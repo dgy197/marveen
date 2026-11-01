@@ -502,10 +502,31 @@ function perlParts(args) {
 // word in it is a JS runner; a Python runner word (pytest.main, unittest.main) is a Python runner, so the
 // /Volumes cwd rule applies to it. The code is not parsed any further (a computed name stays a residual).
 //
-// fe439f0e: for node -e/-p, python -c and osascript -e (kind 'node' | 'python' | 'osascript') a runner word is
-// not enough: the code must start a process (PROC: today's word rule) or call a runner in process (INPROC).
-// Code that holds a runner word only as data (a file name, a JSON key, a message) is no runner. perl and any
-// other kind keep the word rule exactly.
+// fe439f0e (R2, review B1/B3/B4): for node -e/-p, python -c and osascript -e (kind 'node' | 'python' | 'osascript')
+// the word rule runs over the code with its DATA shapes blanked out -- an allowlist, not a list of runner calls:
+// a data file name (vitest-pkg-I.json, pytest.out, vitest.config.ts), node_modules/<runner>/package.json, an ES
+// import specifier (from 'vitest'), unittest.mock, pytest.__version__ / __file__, and a plain `import a, pytest`
+// statement. Any runner word left over (pytest.main, require('jest').run(), 'npx vitest' in any call) keeps the
+// code a runner. Code that starts a process (PROC) keeps the plain word rule. perl and any other kind keep it too.
+const RUNNER_NAMES = '(?:vitest|jest|mocha|pytest|py\\.test|unittest)'
+const DATA_SHAPES = [
+  new RegExp(`[\\w./-]*\\b${RUNNER_NAMES}(?:[-_.][\\w.-]*)?\\.(?:json|txt|log|out|ini|cfg|toml|md|xml|html|csv|yaml|yml|stdout|stderr)\\b`, 'g'),
+  new RegExp(`[\\w./-]*\\b${RUNNER_NAMES}\\.config\\.[cm]?[jt]s\\b`, 'g'),
+  /node_modules\/(?:vitest|jest|jest-cli|mocha)\/package\.json/g,
+  /\bfrom\s+\\?(['"])(?:vitest|@jest\/globals|mocha)\\?\1/g, // a shell-escaped quote (\") too
+  /\bunittest\.mock\b/g,
+  /\b(?:pytest|unittest)\.(?:__version__|__file__|version_tuple)\b/g,
+  /\bfind_spec\(\s*(['"])(?:pytest|unittest)\1\s*\)/g,
+  /^[ \t]*import[ \t]+(?:[\w.]+[ \t]*,[ \t]*)*(?:pytest|unittest)(?:[ \t]*,[ \t]*[\w.]+)*[ \t]*(?=;|$)/gm,
+  /;[ \t]*import[ \t]+(?:[\w.]+[ \t]*,[ \t]*)*(?:pytest|unittest)(?:[ \t]*,[ \t]*[\w.]+)*[ \t]*(?=;|$)/gm,
+]
+// A quoted test file path is data too, unless the code can run a file in process (exec, runpy, import_module ...).
+const TEST_FILE_LITERAL = /(['"])[\w./-]*(?:\btest_[\w.-]*\.py|[\w.-]*[._]test\.py)\1/g
+const RUNS_FILE_PY = /\bexec(?:file)?\s*\(|\bcompile\s*\(|runpy|run_path|run_module|import_module|__import__|\bimp\.|\bload_module\b|exec_module/
+const maskDataShapes = (code) => {
+  const t = DATA_SHAPES.reduce((x, re) => x.replace(re, ' '), code)
+  return RUNS_FILE_PY.test(code) ? t : t.replace(TEST_FILE_LITERAL, ' ')
+}
 const PROC_JS = /child_process|\b(?:execSync|execFileSync|spawnSync)\b|\b(?:exec|execFile|spawn|fork)\s*\(|\bexeca\b|\bBun\.spawn|\bDeno\.(?:Command|run)\b|`/
 const PROC_PY = /\bsubprocess\b|\bos\.(?:system|popen|exec|spawn|posix_spawn)\w*|\bPopen\b|\bpty\.|\bcommands\.|\b(?:popen|execv|execl|spawnv|spawnl|posix_spawn)\w*\s*\(/
 const PROC_OSA = /\bdo\s+(?:shell\s+)?script\b/i
@@ -524,14 +545,9 @@ function embeddedCode(code, steps, kind = 'perl') {
   if (kind !== 'node' && kind !== 'python' && kind !== 'osascript') { wordRule(); return }
   const procRe = kind === 'node' ? PROC_JS : kind === 'python' ? PROC_PY : PROC_OSA
   if (PROC_ANY.test(code) || procRe.test(code)) { wordRule(); return }
-  // Code that writes a test command line (a runner script built in python -c) stays a runner: the script it
-  // writes is run later by a command this gate cannot read (Brainy, 6695).
-  if (RUN_LINE_RE.test(code)) { wordRule(); return }
-  if (kind === 'node' && INPROC_JS.test(code)) steps.push(js)
-  else if (kind === 'python') {
-    const bare = code.replace(/unittest\.mock/g, '')
-    if (PY_RUNNER_RE.test(bare) && INPROC_PY_API.test(bare)) steps.push(py)
-  }
+  const rest = maskDataShapes(code)
+  if (JS_RUNNER_RE.test(rest)) steps.push(js)
+  else if (PY_RUNNER_RE.test(rest)) steps.push(py)
 }
 
 // ---- fe439f0e: a command word that is a parameter path ($N, ${N}, $N/literal)
@@ -629,8 +645,21 @@ function heredocWritesRunner(ctx, depth) {
   ctx.heredocRunner = false
   let lifted
   try { lifted = liftSubstitutions(joinShellLines(ctx.raw)) } catch { ctx.heredocRunner = RUNNER_WORD_RE.test(ctx.raw); return ctx.heredocRunner }
-  for (const h of lifted.heredocs) {
-    const body = lifted.stripped.slice(h.bodyStart, h.bodyEnd)
+  const bodies = lifted.heredocs.map((h) => lifted.stripped.slice(h.bodyStart, h.bodyEnd))
+  // R2 (review B2): a heredoc nested in `bash -c '...'`, eval or $(...) is not a top-level heredoc. Every `<<WORD`
+  // of the raw text is read too: its body runs to a line that is WORD (a closing quote may follow) or to the end.
+  const marker = /(?<!<)<<(?!<)-?[ \t]*(['"]?)([A-Za-z_][\w-]*)\1/g
+  let m; let count = 0
+  while ((m = marker.exec(ctx.raw)) && count++ < 500) {
+    const start = ctx.raw.indexOf('\n', m.index)
+    if (start === -1) break
+    const close = new RegExp(`\\n[ \\t]*${m[2]}[ \\t'"\\\\)]*(?:\\n|$)`, 'g')
+    close.lastIndex = start
+    const end = close.exec(ctx.raw)
+    bodies.push(ctx.raw.slice(start + 1, end ? end.index : ctx.raw.length))
+  }
+  if (count > 500) { ctx.heredocRunner = RUNNER_WORD_RE.test(ctx.raw); return ctx.heredocRunner }
+  for (const body of bodies) {
     if (!RUNNER_WORD_RE.test(body)) continue
     // A runner written in code (a python unittest / pytest driver, a JS runner API call, a test command line).
     const bare = body.replace(/unittest\.mock/g, '')
