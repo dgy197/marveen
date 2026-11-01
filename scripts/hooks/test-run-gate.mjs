@@ -22,7 +22,8 @@
 //      is a Python runner (Brainy N1b D2). fe439f0e: a parameter path as the command word (`$N`, `${N}`,
 //      `$N/literal`) is judged by its own words (lint modules and tools, a wrapper such as `$SB env A=1 $PY ...`,
 //      a definition of N in the text), not by a runner word elsewhere in the text; any other computed command
-//      word stays "unknown".
+//      word stays "unknown". fe439f0e (R3, review B2): a runner word anywhere after the first `<<` of the text
+//      switches both relaxations off and the decision is the strict one of the first version.
 //   R2 except safe-vitest.sh: the one under the live root (derived from this file's place, like
 //      egress-gate.mjs REPO_ROOT), or a copy whose safe-vitest.sh AND sibling safe-vitest.sb are
 //      byte-identical (sha256) to the live ones. Unreadable -> deny.
@@ -419,7 +420,7 @@ function analyzeWords(rawWords, extra, ctx, depth, steps) {
   }
   // B4: code on the command line of an interpreter that can start a process.
   if (name === 'osascript') {
-    for (let k = 0; k < args.length; k++) if (args[k] === '-e') embeddedCode(args[++k], steps, 'osascript')
+    for (let k = 0; k < args.length; k++) if (args[k] === '-e') embeddedCode(args[++k], steps, 'osascript', strictRaw(ctx))
     return
   }
   if (name === 'perl') {
@@ -441,8 +442,8 @@ function analyzeWords(rawWords, extra, ctx, depth, steps) {
   // ---- runners
   if (isJsBin(cmd)) { steps.push({ type: 'run', kind: 'js', args }); return }
   if (PYTEST_NAME.test(name)) { steps.push({ type: 'run', kind: 'py', args }); return }
-  if (PY_NAME.test(name)) { pythonRun(args, steps); return }
-  if (NODE_NAME.test(name)) { nodeRun(args, steps); return }
+  if (PY_NAME.test(name)) { pythonRun(args, steps, strictRaw(ctx)); return }
+  if (NODE_NAME.test(name)) { nodeRun(args, steps, strictRaw(ctx)); return }
   if (LAUNCHERS.has(name)) {
     analyzeWords(peelLauncherOptions(args, steps, ctx, depth), { heredocs: [], herestring: false }, ctx, depth + 1, steps)
     return
@@ -537,12 +538,12 @@ const INPROC_PY_API = /main\s*\(|\bimport\s+(?:console_)?main\b|\bmain\s+as\b|Ru
 // fe439f0e: a test command line inside code text (npx vitest, vitest run, node_modules/.bin/jest, npm test, node --test,
 // -m pytest, pytest -q): the code builds a runner, whether or not it starts a process itself.
 const RUN_LINE_RE = /\b(?:npx|pnpx|bunx|yarn|pnpm\s+(?:exec|dlx))\s+(?:vitest|jest|mocha)\b|\b(?:vitest|jest|mocha)\s+(?:run|watch|--)|node_modules\/\.bin\/(?:vitest|jest|_?mocha)\b|node_modules\/(?:vitest|jest|jest-cli|mocha)\/\S*\.[cm]?js\b|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|t)\b|\bnode\b[^\n;&|]{0,200}\s--test\b|-m\s*(?:pytest|unittest)\b|\bpy\.?test\s+(?:-|\S+\.py\b|tests?\b)/
-function embeddedCode(code, steps, kind = 'perl') {
+function embeddedCode(code, steps, kind = 'perl', strict = false) {
   if (typeof code !== 'string' || code === '') return
   const js = { type: 'run', kind: 'js', args: [] }
   const py = { type: 'run', kind: 'py', args: [] }
   const wordRule = () => { if (JS_RUNNER_RE.test(code)) steps.push(js); else if (PY_RUNNER_RE.test(code)) steps.push(py) }
-  if (kind !== 'node' && kind !== 'python' && kind !== 'osascript') { wordRule(); return }
+  if (strict || (kind !== 'node' && kind !== 'python' && kind !== 'osascript')) { wordRule(); return }
   const procRe = kind === 'node' ? PROC_JS : kind === 'python' ? PROC_PY : PROC_OSA
   if (PROC_ANY.test(code) || procRe.test(code)) { wordRule(); return }
   const rest = maskDataShapes(code)
@@ -674,11 +675,24 @@ function heredocWritesRunner(ctx, depth) {
   return ctx.heredocRunner
 }
 
+// fe439f0e (R3, review B2): a runner word after the first `<<` (any heredoc or here-string) of the whole text
+// (ctx.raw also covers nested bash -c / eval) puts the decision back on the strict rule: no parameter-path
+// judging, no data-shape allowlist for embedded code.
+function strictRaw(ctx) {
+  if (ctx.strict === undefined) { const i = ctx.raw.indexOf('<<'); ctx.strict = i !== -1 && RUNNER_WORD_RE.test(ctx.raw.slice(i + 2)) }
+  return ctx.strict
+}
+
 function computedParamPath(cmd, pp, args, ctx, depth, steps) {
   const name = pp[1] ?? pp[2]
   const path = pp[3] // undefined: a bare `$N`
   const bare = path === undefined
   const unknown = () => steps.push({ type: 'unknown', word: cmd })
+  if (strictRaw(ctx)) {
+    if (bare) { const py = []; pythonRun(args, py, true); if (py.length) { steps.push(...py); return } }
+    unknown()
+    return
+  }
   if (varHoldsRunner(ctx, name) || heredocWritesRunner(ctx, depth)) { unknown(); return }
   const shape = pyShape(args)
   if (shape) {
@@ -707,7 +721,7 @@ function computedParamPath(cmd, pp, args, ctx, depth, steps) {
 // A JS file that is a test runner: `vitest.mjs`, `node_modules/vitest/...`, `.bin/jest`.
 const isJsRunnerFile = (w) => isJsBin(String(w).replace(/\.(?:m?js|cjs)$/, '')) || /node_modules\/(?:vitest|jest|jest-cli|mocha)\//.test(w)
 
-function nodeRun(args, steps) {
+function nodeRun(args, steps, strict = false) {
   for (let k = 0; k < args.length; k++) {
     const w = args[k]
     if (w.startsWith('-')) {
@@ -719,8 +733,8 @@ function nodeRun(args, steps) {
         return
       }
       const ev = /^(--eval|--print)=([\s\S]*)$/.exec(w)
-      if (ev) { embeddedCode(ev[2], steps, 'node'); return }
-      if (NODE_EVAL_OPT.test(w)) { embeddedCode(args[k + 1], steps, 'node'); return }
+      if (ev) { embeddedCode(ev[2], steps, 'node', strict); return }
+      if (NODE_EVAL_OPT.test(w)) { embeddedCode(args[k + 1], steps, 'node', strict); return }
       if (NODE_VALUE_OPTS.has(w)) k++
       continue
     }
@@ -729,11 +743,11 @@ function nodeRun(args, steps) {
   }
 }
 
-function pythonRun(args, steps) {
+function pythonRun(args, steps, strict = false) {
   for (let k = 0; k < args.length; k++) {
     const w = args[k]
-    if (/^-[A-Za-z]*c$/.test(w)) { embeddedCode(args[k + 1], steps, 'python'); return } // B4: python -c CODE / -Ic CODE
-    if (/^-c./.test(w)) { embeddedCode(w.slice(2), steps, 'python'); return }
+    if (/^-[A-Za-z]*c$/.test(w)) { embeddedCode(args[k + 1], steps, 'python', strict); return } // B4: python -c CODE / -Ic CODE
+    if (/^-c./.test(w)) { embeddedCode(w.slice(2), steps, 'python', strict); return }
     let mod
     if (/^-[A-Za-z]*m$/.test(w)) mod = args[k + 1]
     else if (/^-m./.test(w)) mod = w.slice(2)
