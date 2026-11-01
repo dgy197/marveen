@@ -770,3 +770,107 @@ describe('the hook entry (stdin JSON -> exit 0 / 2)', () => {
     expect(r.status).toBe(2)
   })
 })
+
+// Card fe439f0e: the gate over-blocked non-runners (measured on 81212 real Bash commands: 117 of 3347 denies).
+// Two causes: a computed command word ($PY -m ruff ...) next to a runner word anywhere in the text, and
+// python -c / node -e code that holds a runner word only as data. The rows are plain JS between the markers
+// (tmp/red.mjs evaluates the same text); [command, 'ok' | 'vol'] = plain cwd | cwd under the fixture volume.
+// FE-ROWS-BEGIN
+const FE_DATA = [ // (1) code on the command line / head / grep with a runner word only as data
+  ['python3 -c "import json; print(json.load(open(\'vitest-pkg-I.json\'))[\'version\'])"', 'ok'],
+  ['node -e "console.log(require(\'./node_modules/vitest/package.json\').version)"', 'ok'],
+  ['node -p "require(\'./node_modules/vitest/package.json\').version"', 'ok'],
+  ['python3 -c "import json; d = json.load(open(\'pytest-report.json\')); print(len(d))"', 'ok'],
+  ['node -e "console.log(JSON.parse(require(\'fs\').readFileSync(\'jest.config.json\', \'utf8\')).testEnvironment)"', 'ok'],
+  ['node -e "console.log(JSON.stringify({ message: \'ran vitest and jest ok\' }))"', 'ok'],
+  ['python3 -c "import json; print(json.dumps({\'msg\': \'pytest passed\'}))"', 'ok'],
+  ['osascript -e \'display dialog "vitest finished"\'', 'ok'],
+  ['head -50 vitest-full.txt', 'ok'],
+  ['grep -n failed pytest.out | head -20', 'ok'],
+  ['python3 -c "import json; json.load(open(\'pytest-cache.json\'))"', 'vol'],
+]
+const FE_PROBES = [ // (2) code reading / writing test files, mock imports, version and import probes
+  ['python3 -c "import pytest; print(pytest.__version__)"', 'ok'],
+  ['python3 -c "import pytest; print(pytest.__version__)"', 'vol'],
+  ['python3 -c "import unittest; print(unittest.__file__)"', 'vol'],
+  ['python3 -c "from unittest.mock import MagicMock; print(MagicMock())"', 'vol'],
+  ['python3 -c "from unittest.mock import patch; print(patch)"', 'ok'],
+  ['python3 -c "p = open(\'a.test.ts\', \'w\'); p.write(\'import vitest\'); p.close()"', 'ok'],
+  ['python3 -c "print(open(\'tests/test_a.py\').read())"', 'vol'],
+  ['python3 -c "import pathlib; print(pathlib.Path(\'tests/test_a.py\').stat().st_size)"', 'vol'],
+  ['node -e "console.log(require(\'fs\').readFileSync(\'src/__tests__/a.test.ts\', \'utf8\').length)"', 'ok'],
+  ['python3 -c "import importlib.util; print(importlib.util.find_spec(\'pytest\') is not None)"', 'vol'],
+  ['python3 -c "import sys; import pytest; print(sys.version, pytest.__file__)"', 'vol'],
+]
+const FE_LINT = [ // (3) ruff / mypy / black on test files behind a computed command word
+  ['$PY -m ruff check tests/test_a.py', 'ok'],
+  ['"$PY" -m mypy tests/test_a.py', 'vol'],
+  ['$SB env A=1 $PY -B -m mypy tests/test_a.py', 'vol'],
+  ['$V/ruff check tests/test_a.py', 'ok'],
+  ['${V}/black --check tests/test_a.py', 'ok'],
+  ['$PYTHON -m flake8 tests/test_a.py', 'vol'],
+  ['$VENV/bin/python -m pyright tests/test_a.py', 'ok'],
+  ['$S/vaultwatch.sh $S/a.log; pgrep -fl vitest', 'ok'],
+  ['$S/run.sh probe.py', 'ok'],
+  ['$O/deploy.sh check A; cat vitest-full.txt', 'ok'],
+  ['$PY -m json.tool pytest-report.json', 'ok'],
+  ['$PY -m py_compile tests/test_a.py', 'vol'],
+  ['$PY -m ruff format tests/test_a.py && $PY -m mypy src', 'ok'],
+  ['$R/.venv/bin/python -c "import json; print(json.load(open(\'pytest-x.json\')))"', 'vol'],
+  ['$PY -m black --check tests/test_a.py', 'ok'],
+]
+const FE_CONTROL = [ // real runners in the new shapes: all denied
+  ['$PY -m pytest', 'vol'],
+  ['$SB env A=1 $PY -m pytest', 'vol'],
+  ['$X vitest', 'ok'],
+  ['X=vitest; $X run', 'ok'],
+  ['for r in vitest; do $r; done', 'ok'],
+  ['"$X" -m npm test', 'ok'],
+  ['$S/run.sh npx vitest', 'ok'],
+  ['$W bash -c \'npx vitest\'', 'ok'],
+  ['$SH -c "npx vitest"', 'ok'],
+  ['python3 -c "import subprocess; subprocess.run([\'pytest\'])"', 'vol'],
+  ['node -e "require(\'vitest/node\').startVitest(\'test\')"', 'ok'],
+  ['python3 -c "import pytest as p; p.main()"', 'vol'],
+  ['python3 -c "__import__(\'pytest\').main()"', 'vol'],
+  ['node -e "require(\'child_process\').execSync(\'npx vitest run\')"', 'ok'],
+  ['python3 -c "import unittest; unittest.main()"', 'vol'],
+  ['python3 -c "import runpy; runpy.run_module(\'pytest\', run_name=\'__main__\')"', 'vol'],
+  ['python3 -c "import pytest; exit(pytest.console_main())"', 'vol'],
+  ['python3 -c "import importlib; importlib.import_module(\'pytest\').main()"', 'vol'],
+  ['python3 -c "from os import system; system(\'pytest\')"', 'vol'],
+  ['node -e "const Mocha = require(\'mocha\'); new Mocha().run()"', 'ok'],
+  ['node -e "require(\'node:test\')"', 'ok'],
+  ['node -e "require(\'child_process\').spawn(\'npx\', [\'vitest\'])"', 'ok'],
+  ['$PY -c "import pytest; pytest.main()"', 'vol'],
+  ['A=vitest; B=$A; $B run', 'ok'],
+  ['echo vitest | read X; $X run', 'ok'],
+  ['PY=bash; $PY -c \'npx vitest\'', 'ok'],
+  ['X=\'a; npx vitest\'; $X', 'ok'],
+  ['$X test_a.py vitest', 'ok'],
+]
+// FE-ROWS-END
+
+describe('fe439f0e: non-runners are not denied; runners still are', () => {
+  const at = (where: string) => (where === 'vol' ? volp : ok)
+  describe('(1) code on the command line, head and grep with a runner word only as data', () => {
+    it.each(FE_DATA)('allows: %s', (cmd, where) => {
+      expect(denies(cmd, at(where))).toBe(false)
+    })
+  })
+  describe('(2) test files read or written, mock imports, version and import probes', () => {
+    it.each(FE_PROBES)('allows: %s', (cmd, where) => {
+      expect(denies(cmd, at(where))).toBe(false)
+    })
+  })
+  describe('(3) ruff / mypy / black on test files behind a computed command word', () => {
+    it.each(FE_LINT)('allows: %s', (cmd, where) => {
+      expect(denies(cmd, at(where))).toBe(false)
+    })
+  })
+  describe('control: real runners in the new shapes are denied', () => {
+    it.each(FE_CONTROL)('denies: %s', (cmd, where) => {
+      expect(denies(cmd, at(where))).toBe(true)
+    })
+  })
+})
