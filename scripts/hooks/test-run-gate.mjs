@@ -513,6 +513,9 @@ const PROC_ANY = /\bsystem\s*\(/
 const INPROC_JS = /\bstartVitest\b|\bcreateVitest\b|\bvitest\/(?:node|cli|dist)|\brunCLI\b|\bjest-cli\b|@jest\/core|\bjest\.run\b|\bnew\s+Mocha\b|\bmocha\.run\b|\bmocha\/(?:bin|lib)|node:test|\b(?:require\s*\(|import\s*\(?)\s*['"]test['"]/
 const INPROC_PY_API = /main\s*\(|\bimport\s+(?:console_)?main\b|\bmain\s+as\b|Runner|TestProgram|TestLoader|discover|runpy|run_module|run_path|\bexec\s*\(|\bexecfile\b|import_module|__import__|getattr\s*\(|\beval\s*\(/
 
+// fe439f0e: a test command line inside code text (npx vitest, vitest run, node_modules/.bin/jest, npm test, node --test,
+// -m pytest, pytest -q): the code builds a runner, whether or not it starts a process itself.
+const RUN_LINE_RE = /\b(?:npx|pnpx|bunx|yarn|pnpm\s+(?:exec|dlx))\s+(?:vitest|jest|mocha)\b|\b(?:vitest|jest|mocha)\s+(?:run|watch|--)|node_modules\/\.bin\/(?:vitest|jest|_?mocha)\b|node_modules\/(?:vitest|jest|jest-cli|mocha)\/\S*\.[cm]?js\b|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|t)\b|\bnode\b[^\n;&|]{0,200}\s--test\b|-m\s*(?:pytest|unittest)\b|\bpy\.?test\s+(?:-|\S+\.py\b|tests?\b)/
 function embeddedCode(code, steps, kind = 'perl') {
   if (typeof code !== 'string' || code === '') return
   const js = { type: 'run', kind: 'js', args: [] }
@@ -521,6 +524,9 @@ function embeddedCode(code, steps, kind = 'perl') {
   if (kind !== 'node' && kind !== 'python' && kind !== 'osascript') { wordRule(); return }
   const procRe = kind === 'node' ? PROC_JS : kind === 'python' ? PROC_PY : PROC_OSA
   if (PROC_ANY.test(code) || procRe.test(code)) { wordRule(); return }
+  // Code that writes a test command line (a runner script built in python -c) stays a runner: the script it
+  // writes is run later by a command this gate cannot read (Brainy, 6695).
+  if (RUN_LINE_RE.test(code)) { wordRule(); return }
   if (kind === 'node' && INPROC_JS.test(code)) steps.push(js)
   else if (kind === 'python') {
     const bare = code.replace(/unittest\.mock/g, '')
@@ -613,12 +619,38 @@ function pyShape(args) {
   return { kind: 'opts' }
 }
 
+// The text writes a script that runs tests (`cat > $S/run.sh <<EOF ... vitest run ... EOF; $S/run.sh`): a heredoc
+// body that holds a runner as code (RUN_LINE_RE, a runner API) or, read as a shell program, a test run (or a computed
+// word next to a runner word). Computed once per decision over the top-level heredocs; a body that does not parse
+// counts as a runner (it holds a runner word).
+const flatSteps = (steps, out = []) => { for (const s of steps) { if (s.type === 'scope') flatSteps(s.steps, out); else out.push(s) } return out }
+function heredocWritesRunner(ctx, depth) {
+  if (ctx.heredocRunner !== undefined) return ctx.heredocRunner
+  ctx.heredocRunner = false
+  let lifted
+  try { lifted = liftSubstitutions(joinShellLines(ctx.raw)) } catch { ctx.heredocRunner = RUNNER_WORD_RE.test(ctx.raw); return ctx.heredocRunner }
+  for (const h of lifted.heredocs) {
+    const body = lifted.stripped.slice(h.bodyStart, h.bodyEnd)
+    if (!RUNNER_WORD_RE.test(body)) continue
+    // A runner written in code (a python unittest / pytest driver, a JS runner API call, a test command line).
+    const bare = body.replace(/unittest\.mock/g, '')
+    if (RUN_LINE_RE.test(body) || INPROC_JS.test(body) || (PY_RUNNER_RE.test(bare) && INPROC_PY_API.test(bare))) { ctx.heredocRunner = true; break }
+    let runs
+    try {
+      runs = flatSteps(parseSteps(body, newContext(body), depth + 1))
+        .some((s) => s.type === 'run' || s.type === 'unknown' || s.type === 'stdin-shell')
+    } catch { runs = true }
+    if (runs) { ctx.heredocRunner = true; break }
+  }
+  return ctx.heredocRunner
+}
+
 function computedParamPath(cmd, pp, args, ctx, depth, steps) {
   const name = pp[1] ?? pp[2]
   const path = pp[3] // undefined: a bare `$N`
   const bare = path === undefined
   const unknown = () => steps.push({ type: 'unknown', word: cmd })
-  if (varHoldsRunner(ctx, name)) { unknown(); return }
+  if (varHoldsRunner(ctx, name) || heredocWritesRunner(ctx, depth)) { unknown(); return }
   const shape = pyShape(args)
   if (shape) {
     const mod = shape.kind === 'm' ? shape.mod : ''

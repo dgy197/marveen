@@ -848,6 +848,12 @@ const FE_CONTROL = [ // real runners in the new shapes: all denied
   ['PY=bash; $PY -c \'npx vitest\'', 'ok'],
   ['X=\'a; npx vitest\'; $X', 'ok'],
   ['$X test_a.py vitest', 'ok'],
+  // a script that runs tests, written by the same text and run through a computed word (Brainy 6695)
+  ["cat > $S/run.sh <<'EOF'\nnode_modules/.bin/vitest run src\nEOF\n$S/run.sh", 'ok'],
+  ["cat > $S/t.py <<'EOF'\nimport sys, unittest\nunittest.TextTestRunner().run(unittest.defaultTestLoader.discover(sys.argv[1]))\nEOF\n$PY $S/t.py tests", 'ok'],
+  ["cat > $S/t.sh <<'EOF'\ncd src && pytest -q\nEOF\n$S/t.sh", 'ok'],
+  ['python3 -c "open(\'run.sh\', \'w\').write(\'npx vitest run src\\\\n\')"', 'ok'],
+  ['python3 -c "open(\'run.sh\', \'w\').write(\'node_modules/.bin/vitest run\')"', 'ok'],
 ]
 // FE-ROWS-END
 
