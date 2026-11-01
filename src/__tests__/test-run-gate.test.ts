@@ -786,6 +786,8 @@ const FE_DATA = [ // (1) code on the command line / head / grep with a runner wo
   ['head -50 vitest-full.txt', 'ok'],
   ['grep -n failed pytest.out | head -20', 'ok'],
   ['python3 -c "import json; json.load(open(\'pytest-cache.json\'))"', 'vol'],
+  // R3: the runner word sits only BEFORE the first `<<`, so the r2 relaxation stays
+  ['python3 -c "import json; print(json.load(open(\'vitest-pkg-I.json\')))"; cat <<EOF\nok\nEOF', 'ok'],
 ]
 const FE_PROBES = [ // (2) code reading / writing test files, mock imports, version and import probes
   ['python3 -c "import pytest; print(pytest.__version__)"', 'ok'],
@@ -868,6 +870,13 @@ const FE_CONTROL = [ // real runners in the new shapes: all denied
   ["python3 -c \"import pytest; f = pytest.main; f()\"", 'vol'],
   ["python3 -c \"import pytest; pytest.main.__call__([])\"", 'vol'],
   ["python3 -c \"exec(open('tests/test_a.py').read())\"", 'vol'],
+  // R3 (review B2): a runner word after a heredoc opener puts the whole decision back on the strict rule
+  ["bash -c 'cat > $S/r.sh <<\\EOF\nnpx vitest run\nEOF\n'; $S/r.sh", 'ok'],
+  ["cat > $S/r.sh <<\\EOF\nnpx vitest run\nEOF\n$S/r.sh", 'ok'],
+  ["bash -c 'cat > $S/r.sh <<EOF\nnpx vitest run\nEOF)\n'; $S/r.sh", 'ok'],
+  ['cat > $S/r.sh << "EOF"\nnpx jest\nEOF\n$S/r.sh', 'ok'],
+  ['cat <<EOF\nhi\nEOF\npython3 -c "import json; print(json.load(open(\'vitest-pkg-I.json\')))"', 'ok'],
+  ["$PY - <<<'import pytest; pytest.main()'", 'ok'],
 ]
 // FE-ROWS-END
 
