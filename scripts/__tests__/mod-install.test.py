@@ -382,6 +382,7 @@ class ModInstallTest(unittest.TestCase):
     def test_failure_on_settings_write_restores_everything(self):
         reg_before = self.reg_bytes()
         set_before = self.set_bytes()
+        backups_before = sorted(self.backups())
         real = self.mod.replace_file
         settings = self.settings
 
@@ -401,6 +402,49 @@ class ModInstallTest(unittest.TestCase):
         self.assertFalse(os.path.exists("%s/demo/%s" % (self.store, self.v2)))
         left = [n for n in os.listdir(os.path.join(self.store, "demo")) if n.startswith(".tmp-")]
         self.assertEqual(left, [])
+        self.assertEqual(sorted(self.backups()), backups_before)
+
+    def test_restore_failure_keeps_target_and_backup_and_says_so(self):
+        real_replace = self.mod.replace_file
+        real_restore = self.mod.restore_bytes
+        settings = self.settings
+        regpath = os.path.join(self.store, "REGISTRY.json")
+        nb = len(self.backups())
+
+        def failing_replace(src, dst):
+            if dst == settings:
+                raise OSError("injected settings write failure")
+            return real_replace(src, dst)
+
+        def failing_restore(path, data):
+            if path == regpath:
+                raise OSError("injected registry restore failure")
+            return real_restore(path, data)
+
+        self.mod.replace_file = failing_replace
+        self.mod.restore_bytes = failing_restore
+        try:
+            rc, out, err = self.install(self.c2)
+        finally:
+            self.mod.replace_file = real_replace
+            self.mod.restore_bytes = real_restore
+        self.assertEqual(rc, 1)
+        self.assertIn("RESTORE FAILED", err)
+        self.assertNotIn("registry and settings restored", err)
+        self.assertTrue(os.path.isdir("%s/demo/%s" % (self.store, self.v2)))
+        self.assertEqual(len(self.backups()), nb + 1)
+
+    def test_refuses_settings_format_it_cannot_reproduce(self):
+        with open(self.settings, "rb") as f:
+            obj = json.loads(f.read().decode("utf-8"))
+        obj["note"] = "\u00e9"
+        with open(self.settings, "w") as f:
+            f.write(json.dumps(obj, indent=2, ensure_ascii=True) + "\n")
+        before = snapshot(os.path.join(self.root, "store"), self.settings)
+        rc, out, err = self.install(self.c2)
+        self.assertEqual(rc, 2, err)
+        self.assertIn("formatting", err)
+        self.assertEqual(before, snapshot(os.path.join(self.root, "store"), self.settings))
 
     def test_failure_on_registry_write_restores_everything(self):
         reg_before = self.reg_bytes()

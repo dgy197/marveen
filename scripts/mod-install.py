@@ -42,13 +42,21 @@ def dump_registry(obj):
     return json.dumps(obj, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
 
-def dump_settings(obj, original_text):
-    """Re-dump settings keeping the original indent and trailing newline when detectable."""
+def settings_format(original_text):
+    """(indent, trailing newline) that reproduce the settings text byte-exact, or None."""
     nl = "\n" if original_text.endswith("\n") else ""
     for indent in (2, 4, 1):
         if json.dumps(json.loads(original_text), indent=indent, ensure_ascii=False) + nl == original_text:
-            return json.dumps(obj, indent=indent, ensure_ascii=False) + nl
-    return json.dumps(obj, indent=2, ensure_ascii=False) + nl
+            return indent, nl
+    return None
+
+
+def dump_settings(obj, original_text):
+    """Re-dump settings in the original format; refuses a format it cannot reproduce."""
+    fmt = settings_format(original_text)
+    if fmt is None:
+        raise ValueError("settings format is not reproducible")
+    return json.dumps(obj, indent=fmt[0], ensure_ascii=False) + fmt[1]
 
 
 def git(repo, *args):
@@ -152,6 +160,9 @@ def load_state(store, settings_path):
     env = settings.get("env") if isinstance(settings, dict) else None
     if not isinstance(env, dict) or not isinstance(env.get(ENV_KEY), str):
         raise Refuse("settings has no env.%s string" % ENV_KEY)
+    if settings_format(set_bytes.decode("utf-8")) is None:
+        raise Refuse("settings formatting cannot be reproduced (indent 2/4/1, no \\u escapes); "
+                     "refusing to re-format it")
     return reg_path, reg_bytes, registry, set_bytes, settings
 
 
@@ -346,6 +357,7 @@ def apply_plan(plan, args, store, settings_path):
     at, at_epoch, stamp = now_parts()
     created_target = False
     tmp = None
+    backup = None
     try:
         if plan["kind"] == "install":
             tmp = build_tree(store, args.mod, plan["sha"], plan["contents"], plan["files"])
@@ -382,10 +394,15 @@ def apply_plan(plan, args, store, settings_path):
                 errors.append("restore of %s failed: %s" % (path, e2))
         if tmp:
             rmtree_force(tmp)
+        if errors:
+            # The registry or settings may still point at the new target: keep it and the backup.
+            raise RuntimeError("apply failed (%s: %s); RESTORE FAILED, fix by hand: %s; kept target=%s backup=%s" % (
+                type(e).__name__, e, "; ".join(errors), plan["target"] if created_target else "-", backup or "-"))
         if created_target:
             rmtree_force(plan["target"])
-        raise RuntimeError("apply failed (%s: %s); registry and settings restored%s" % (
-            type(e).__name__, e, ("; " + "; ".join(errors)) if errors else ""))
+        if backup:
+            os.unlink(backup)
+        raise RuntimeError("apply failed (%s: %s); registry and settings restored" % (type(e).__name__, e))
     return "installed" if plan["kind"] == "install" else "rolled_back"
 
 
