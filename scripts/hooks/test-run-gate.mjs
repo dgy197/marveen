@@ -15,8 +15,14 @@
 //      Also (review R1): npm|pnpm it / cit / sit / install-test ..., node --run test*, bun <runner file>,
 //      env -S '<cmd>', code on the command line (node -e|-p, python -c, osascript -e, perl -e) that holds a
 //      runner word, and a shell reading its program from a pipe / file when the text holds a runner word.
+//      fe439f0e: node -e|-p, python -c and osascript -e count only when the code starts a process or calls a
+//      runner in process (a runner word as data -- a file name, a JSON key, a message -- is no runner);
+//      perl -e keeps the word rule.
 //      A plain variable as the command word with a python test shape (`"$PY" -m pytest`, `${PY} a.test.py`)
-//      is a Python runner (Brainy N1b D2); any other computed command word stays "unknown".
+//      is a Python runner (Brainy N1b D2). fe439f0e: a parameter path as the command word (`$N`, `${N}`,
+//      `$N/literal`) is judged by its own words (lint modules and tools, a wrapper such as `$SB env A=1 $PY ...`,
+//      a definition of N in the text), not by a runner word elsewhere in the text; any other computed command
+//      word stays "unknown".
 //   R2 except safe-vitest.sh: the one under the live root (derived from this file's place, like
 //      egress-gate.mjs REPO_ROOT), or a copy whose safe-vitest.sh AND sibling safe-vitest.sb are
 //      byte-identical (sha256) to the live ones. Unreadable -> deny.
@@ -29,7 +35,8 @@
 //      --cwd / --rootdir pointing there. A cwd that cannot be resolved (variable, missing path) next to
 //      a runner denies. A Python runner is otherwise allowed (Brainy decision D2).
 //   R4 fail-closed inside its own class only: when the parser throws (or the text is unparseable), the
-//      raw text decides -- a runner word (RUNNER_WORD_RE) denies, anything else is allowed.
+//      raw text decides -- a runner word (RUNNER_WORD_RE) denies, anything else is allowed. (fe439f0e: the
+//      parse fallback and the stdin-shell rule are unchanged; only the "unknown" command word was narrowed.)
 //
 // Quoted argument text is not a runner (`echo "npm test"`, `git commit -m "vitest"`); the body of
 // `bash -c '...'`, `eval '...'` and of a heredoc / here-string fed to a shell IS parsed.
@@ -119,7 +126,18 @@ const XARGS_VALUE_OPTS = new Set(['-a', '-d', '-E', '-I', '-J', '-L', '-n', '-P'
   '--delimiter', '--eof', '--max-args', '--max-procs', '--max-lines', '--max-chars'])
 const SANDBOX_EXEC_VALUE_OPTS = new Set(['-f', '-p', '-n', '-D'])
 const TIMEOUT_VALUE_OPTS = new Set(['-s', '--signal', '-k', '--kill-after'])
-const VAR_WORD = /^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})$/
+// fe439f0e: a parameter path: `$N`, `${N}`, `$N/literal`, `${N}/literal` (no further expansion in the path).
+const PARAM_PATH = /^\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})(?:\/([^$`*?[{]*))?$/
+const LINT_MODS = new Set(['ruff', 'mypy', 'black', 'flake8', 'isort', 'pyright', 'pylint', 'pyflakes', 'pycodestyle',
+  'json.tool', 'py_compile', 'compileall', 'pip'])
+const LINT_BINS = new Set(['ruff', 'mypy', 'black', 'flake8', 'isort', 'pyright', 'pylint'])
+const PY_FLAGS = 'BIEsSuOqvbdxPRit3'
+const PY_PLAIN_OPT = new RegExp(`^-[${PY_FLAGS}]+$`)
+const PY_M_OPT = new RegExp(`^-([${PY_FLAGS}]*)m([\\s\\S]*)$`)
+const PY_C_OPT = new RegExp(`^-([${PY_FLAGS}]*)c([\\s\\S]*)$`)
+const PY_VERSION_OPT = /^(?:-V+|--version|-h|--help)$/
+// A variable defined as one of these is no python, whatever its name says.
+const NON_PY_INTERP = /(?<![A-Za-z0-9_.-])(?:bash|sh|zsh|dash|ksh|ash|mksh|node|nodejs|tsx|ts-node|perl|osascript|env|eval)(?![A-Za-z0-9_])/
 const DIR_OPTS = new Set(['--root', '--dir', '--prefix', '--cwd', '--rootdir', '-C'])
 const DIR_OPT_EQ = /^(--root|--dir|--prefix|--cwd|--rootdir)=([\s\S]*)$/
 const REDIR_OP = /^(?:\d+|&)?(?:<<<|<<-?|<>|>>|>\||>&?|<&?|&>>?)/
@@ -321,13 +339,10 @@ function analyzeWords(rawWords, extra, ctx, depth, steps) {
 
   // A word computed at run time ($X, $(...), a glob or brace pattern) may be anything.
   if (/[$`*?[{]/.test(cmd) && !/^(?:\[|\[\[|\{|\})$/.test(cmd)) {
-    // D2: a plain variable in the command word with a python test shape (`"$PY" -m pytest`,
-    // `${PY} -I a/b.test.py`) is a python runner; every other computed word stays unknown.
-    if (VAR_WORD.test(cmd)) {
-      const py = []
-      pythonRun(args, py)
-      if (py.length) { steps.push(...py); return }
-    }
+    // fe439f0e: a parameter path (`$N`, `${N}`, `$N/literal`) is judged by its own words (D2 is part of it);
+    // every other computed word stays unknown.
+    const pp = PARAM_PATH.exec(cmd)
+    if (pp) { computedParamPath(cmd, pp, args, ctx, depth, steps); return }
     steps.push({ type: 'unknown', word: cmd })
     return
   }
@@ -404,7 +419,7 @@ function analyzeWords(rawWords, extra, ctx, depth, steps) {
   }
   // B4: code on the command line of an interpreter that can start a process.
   if (name === 'osascript') {
-    for (let k = 0; k < args.length; k++) if (args[k] === '-e') embeddedCode(args[++k], steps)
+    for (let k = 0; k < args.length; k++) if (args[k] === '-e') embeddedCode(args[++k], steps, 'osascript')
     return
   }
   if (name === 'perl') {
@@ -486,10 +501,146 @@ function perlParts(args) {
 // B4: code string of an interpreter's command line (node -e, python -c, osascript -e, perl -e). A JS runner
 // word in it is a JS runner; a Python runner word (pytest.main, unittest.main) is a Python runner, so the
 // /Volumes cwd rule applies to it. The code is not parsed any further (a computed name stays a residual).
-function embeddedCode(code, steps) {
+//
+// fe439f0e: for node -e/-p, python -c and osascript -e (kind 'node' | 'python' | 'osascript') a runner word is
+// not enough: the code must start a process (PROC: today's word rule) or call a runner in process (INPROC).
+// Code that holds a runner word only as data (a file name, a JSON key, a message) is no runner. perl and any
+// other kind keep the word rule exactly.
+const PROC_JS = /child_process|\b(?:execSync|execFileSync|spawnSync)\b|\b(?:exec|execFile|spawn|fork)\s*\(|\bexeca\b|\bBun\.spawn|\bDeno\.(?:Command|run)\b|`/
+const PROC_PY = /\bsubprocess\b|\bos\.(?:system|popen|exec|spawn|posix_spawn)\w*|\bPopen\b|\bpty\.|\bcommands\.|\b(?:popen|execv|execl|spawnv|spawnl|posix_spawn)\w*\s*\(/
+const PROC_OSA = /\bdo\s+(?:shell\s+)?script\b/i
+const PROC_ANY = /\bsystem\s*\(/
+const INPROC_JS = /\bstartVitest\b|\bcreateVitest\b|\bvitest\/(?:node|cli|dist)|\brunCLI\b|\bjest-cli\b|@jest\/core|\bjest\.run\b|\bnew\s+Mocha\b|\bmocha\.run\b|\bmocha\/(?:bin|lib)|node:test|\b(?:require\s*\(|import\s*\(?)\s*['"]test['"]/
+const INPROC_PY_API = /main\s*\(|\bimport\s+(?:console_)?main\b|\bmain\s+as\b|Runner|TestProgram|TestLoader|discover|runpy|run_module|run_path|\bexec\s*\(|\bexecfile\b|import_module|__import__|getattr\s*\(|\beval\s*\(/
+
+function embeddedCode(code, steps, kind = 'perl') {
   if (typeof code !== 'string' || code === '') return
-  if (JS_RUNNER_RE.test(code)) steps.push({ type: 'run', kind: 'js', args: [] })
-  else if (PY_RUNNER_RE.test(code)) steps.push({ type: 'run', kind: 'py', args: [] })
+  const js = { type: 'run', kind: 'js', args: [] }
+  const py = { type: 'run', kind: 'py', args: [] }
+  const wordRule = () => { if (JS_RUNNER_RE.test(code)) steps.push(js); else if (PY_RUNNER_RE.test(code)) steps.push(py) }
+  if (kind !== 'node' && kind !== 'python' && kind !== 'osascript') { wordRule(); return }
+  const procRe = kind === 'node' ? PROC_JS : kind === 'python' ? PROC_PY : PROC_OSA
+  if (PROC_ANY.test(code) || procRe.test(code)) { wordRule(); return }
+  if (kind === 'node' && INPROC_JS.test(code)) steps.push(js)
+  else if (kind === 'python') {
+    const bare = code.replace(/unittest\.mock/g, '')
+    if (PY_RUNNER_RE.test(bare) && INPROC_PY_API.test(bare)) steps.push(py)
+  }
+}
+
+// ---- fe439f0e: a command word that is a parameter path ($N, ${N}, $N/literal)
+//
+// The old rule: any computed word + a runner word anywhere in the text = 'unknown' (denied). Now the word is
+// judged by its own words, in this order: V where the text defines N, A the python shape of the arguments,
+// L a lint tool, C a wrapper (`$SB env A=1 $PY ...`), O the step's own words. Only V and O produce 'unknown'.
+
+// One shell segment from `from`: up to the next unquoted ; & | or newline outside parentheses, max 500 chars.
+function defSegment(raw, from) {
+  const end = Math.min(raw.length, from + 500)
+  let q = ''; let paren = 0
+  for (let k = from; k < end; k++) {
+    const c = raw[k]
+    if (c === '\\' && q !== "'") { k++; continue }
+    if (q) { if (c === q) q = ''; continue }
+    if (c === '"' || c === "'" || c === '`') q = c
+    else if (c === '(') paren++
+    else if (c === ')') { if (paren > 0) paren-- }
+    else if (paren === 0 && (c === ';' || c === '&' || c === '|' || c === '\n')) return raw.slice(from, k)
+  }
+  return raw.slice(from, end)
+}
+
+// Every place the text defines a variable, indexed once per decision:
+// N= / N+= / N[i]= (also after export, local, declare...), for|select N in, printf -v N, read|mapfile|readarray|getopts N.
+// `whole`: the value comes from elsewhere (read, mapfile), so any runner word in the text may be it.
+function varDefs(ctx) {
+  if (ctx.varDefs) return ctx.varDefs
+  const map = new Map(); const out = { map, overflow: false }
+  ctx.varDefs = out
+  const raw = ctx.raw
+  const add = (name, seg, whole = false) => { if (!map.has(name)) map.set(name, []); map.get(name).push({ seg, whole }) }
+  let n = 0
+  const scan = (re, onMatch) => {
+    let m
+    while (!out.overflow && (m = re.exec(raw))) {
+      if (++n > 20000) { out.overflow = true; return }
+      onMatch(m)
+    }
+  }
+  scan(/(?<![A-Za-z0-9_-])([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]\n]{0,100}\])?\+?=/g, (m) => add(m[1], defSegment(raw, m.index)))
+  scan(/(?<![A-Za-z0-9_])(?:for|select)\s+([A-Za-z_][A-Za-z0-9_]*)\s+in(?![A-Za-z0-9_])/g, (m) => add(m[1], defSegment(raw, m.index)))
+  scan(/(?<![A-Za-z0-9_])printf\s+-v\s+([A-Za-z_][A-Za-z0-9_]*)/g, (m) => add(m[1], defSegment(raw, m.index)))
+  scan(/(?<![A-Za-z0-9_.-])(?:read|mapfile|readarray|getopts)(?![A-Za-z0-9_])/g, (m) => {
+    const seg = defSegment(raw, m.index)
+    for (const w of seg.split(/\s+/)) if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(w)) add(w, seg, true)
+  })
+  return out
+}
+
+// V: N is defined with a runner word (directly, or through the variables its definition mentions).
+function varHoldsRunner(ctx, name, seen = new Set()) {
+  const defs = varDefs(ctx)
+  if (defs.overflow || seen.size > 50) return true
+  if (seen.has(name)) return false
+  seen.add(name)
+  for (const { seg, whole } of defs.map.get(name) ?? []) {
+    if (whole) { ctx.rawRunner ??= RUNNER_WORD_RE.test(ctx.raw); if (ctx.rawRunner) return true }
+    else if (RUNNER_WORD_RE.test(seg)) return true
+    for (const r of seg.matchAll(/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)|([A-Za-z_][A-Za-z0-9_]*))/g)) {
+      if (varHoldsRunner(ctx, r[1] ?? r[2], seen)) return true
+    }
+  }
+  return false
+}
+
+// The python-shaped argument list: [python options] then -m MOD | -c CODE | - | x.py, or options only.
+// null = not python-shaped (the first word is something else, or an option python does not have).
+function pyShape(args) {
+  for (let k = 0; k < args.length; k++) {
+    const w = args[k]
+    if (PY_PLAIN_OPT.test(w)) continue
+    if (w === '-W' || w === '-X' || w === '-Q') { k++; continue }
+    if (/^-[WXQ]./.test(w)) continue
+    if (PY_VERSION_OPT.test(w)) return { kind: 'opts' }
+    let m = PY_M_OPT.exec(w)
+    if (m) return { kind: 'm', mod: m[2] || args[k + 1] || '' }
+    m = PY_C_OPT.exec(w)
+    if (m) return { kind: 'c' }
+    if (w === '-') return { kind: 'stdin' }
+    if (!w.startsWith('-') && w.endsWith('.py')) return { kind: 'script' }
+    return null
+  }
+  return { kind: 'opts' }
+}
+
+function computedParamPath(cmd, pp, args, ctx, depth, steps) {
+  const name = pp[1] ?? pp[2]
+  const path = pp[3] // undefined: a bare `$N`
+  const bare = path === undefined
+  const unknown = () => steps.push({ type: 'unknown', word: cmd })
+  if (varHoldsRunner(ctx, name)) { unknown(); return }
+  const shape = pyShape(args)
+  if (shape) {
+    const mod = shape.kind === 'm' ? shape.mod : ''
+    if (shape.kind === 'm' && (LINT_MODS.has(mod) || LINT_MODS.has(mod.split('.')[0]))) return
+    if (/py|python/i.test(bare ? name : baseName(path))) {
+      // A name is no proof: `PY=bash; $PY -c '...'` is a shell, so a definition as another interpreter stays unknown.
+      if (shape.kind === 'c' && bare && (varDefs(ctx).map.get(name) ?? []).some((d) => NON_PY_INTERP.test(d.seg))) { unknown(); return }
+      pythonRun(args, steps)
+      return
+    }
+    if (shape.kind !== 'c') { // not py-ish, `-c` stays open (it may be a shell's -c)
+      pythonRun(args, steps)
+      if (RUNNER_WORD_RE.test([cmd, ...args].join(' '))) unknown()
+      return
+    }
+  }
+  if (!bare && LINT_BINS.has(baseName(path))) return
+  if (bare && args.length && !args[0].startsWith('-') && !/[$`*?[{]/.test(args[0])) {
+    analyzeWords(args, { heredocs: [], herestring: false }, ctx, depth + 1, steps)
+    return
+  }
+  if (RUNNER_WORD_RE.test([cmd, ...args].join(' '))) unknown()
 }
 
 // A JS file that is a test runner: `vitest.mjs`, `node_modules/vitest/...`, `.bin/jest`.
@@ -507,8 +658,8 @@ function nodeRun(args, steps) {
         return
       }
       const ev = /^(--eval|--print)=([\s\S]*)$/.exec(w)
-      if (ev) { embeddedCode(ev[2], steps); return }
-      if (NODE_EVAL_OPT.test(w)) { embeddedCode(args[k + 1], steps); return }
+      if (ev) { embeddedCode(ev[2], steps, 'node'); return }
+      if (NODE_EVAL_OPT.test(w)) { embeddedCode(args[k + 1], steps, 'node'); return }
       if (NODE_VALUE_OPTS.has(w)) k++
       continue
     }
@@ -520,8 +671,8 @@ function nodeRun(args, steps) {
 function pythonRun(args, steps) {
   for (let k = 0; k < args.length; k++) {
     const w = args[k]
-    if (/^-[A-Za-z]*c$/.test(w)) { embeddedCode(args[k + 1], steps); return } // B4: python -c CODE / -Ic CODE
-    if (/^-c./.test(w)) { embeddedCode(w.slice(2), steps); return }
+    if (/^-[A-Za-z]*c$/.test(w)) { embeddedCode(args[k + 1], steps, 'python'); return } // B4: python -c CODE / -Ic CODE
+    if (/^-c./.test(w)) { embeddedCode(w.slice(2), steps, 'python'); return }
     let mod
     if (/^-[A-Za-z]*m$/.test(w)) mod = args[k + 1]
     else if (/^-m./.test(w)) mod = w.slice(2)
