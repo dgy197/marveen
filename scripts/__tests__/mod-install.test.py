@@ -183,6 +183,7 @@ class ModInstallTest(unittest.TestCase):
         self.assertEqual(self.mod.dump_registry(json.loads(raw)), raw)
 
     def test_dry_run_writes_nothing_and_reports(self):
+        os.unlink(os.path.join(self.store, ".mod-install.lock"))
         before = snapshot(os.path.join(self.root, "store"), self.settings)
         rc, out, err = self.install(self.c2, "--dry-run")
         self.assertEqual(rc, 0, err)
