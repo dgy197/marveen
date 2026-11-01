@@ -1,8 +1,9 @@
 /**
  * Memory write gate, rubric g2 (card 3e9f6c28, b2): the shadow week showed 21 of 49 decided rows with a
  * non-CREATE op below its threshold, nearly all for a merely RELATED earlier entry. g2 tells the model that
- * related is not the same and that a low-confidence link is a CREATE; the parser downgrades a non-CREATE
- * answer whose own reason says the entries do not overlap.
+ * related is not the same and that a low-confidence link is a CREATE. The parser stays as in g1: it never
+ * rewrites the model's op from the reason text (review b2-E1: a reason regex also matched reasons that
+ * confirm the same fact, e.g. "does not replace X but confirms it").
  */
 import { describe, it, expect } from 'vitest'
 import { buildSystem, RUBRIC } from '../memory-gate/prompt.js'
@@ -30,38 +31,28 @@ describe('g2 rubric text', () => {
   })
 })
 
-describe('g2 parser: a non-CREATE op whose reason says there is no overlap becomes CREATE', () => {
+describe('g2 parser: the op is the model\'s, never rewritten from the reason text', () => {
   it.each([
-    ['REINFORCE', 'A NEW a képes bemenet mérését írja le; nincs közvetlen átfedés az egyikkel sem'],
-    ['SUPERSEDE', 'The two concern different settings; no overlap with C1'],
-    ['REINFORCE', 'Related topic, but not the same fact as C2'],
-    ['SUPERSEDE', 'A new lesson that does not clearly replace C1'],
-    ['REINFORCE', 'Nem ugyanaz a tény, csak rokon téma'],
-  ])('%s with "%s"', (op, reason) => {
-    const r = parseGateOutput(ans(op, 'C1', 0.4, reason), LABELS, NONCE)
-    expect(r.ok).toBe(true)
-    if (!r.ok) return
-    expect(r.decision.op).toBe('CREATE')
-    expect(r.decision.target).toBeNull()
-    expect(r.decision.downgraded).toBe('reason_says_new')
-  })
-
-  it.each([
-    ['REINFORCE', 'The new entry restates the same rule as C1'],
-    ['SUPERSEDE', 'same setting, newer value'],
-    ['SUPERSEDE', 'The C-REACQ export replaces the earlier C export as the current backup'],
-    ['CONTRADICT', 'incompatible with C2 about the same deadline'],
-  ])('keeps %s when the reason agrees: "%s"', (op, reason) => {
+    ['REINFORCE', 'The new entry does not replace C2 but confirms it'],
+    ['REINFORCE', 'Nem ugyanaz a megfogalmazás, de ugyanaz a tény, mint C2'],
+    ['REINFORCE', 'not the same wording, same fact'],
+    ['SUPERSEDE', 'Deadline is not the same as in C2, the newer date replaces it'],
+    ['REINFORCE', 'no overlap with C1; C2 states the same rule'],
+  ])('keeps %s for "%s"', (op, reason) => {
     const r = parseGateOutput(ans(op, 'C2', 0.9, reason), LABELS, NONCE)
     expect(r.ok).toBe(true)
     if (!r.ok) return
     expect(r.decision.op).toBe(op)
     expect(r.decision.target).toBe('C2')
-    expect(r.decision.downgraded).toBeUndefined()
+    expect(r.decision.confidence).toBe(0.9)
+    expect(r.decision.reason).toBe(reason)
   })
 
-  it('a CREATE is never marked', () => {
+  it('a CREATE parses as a CREATE with target null', () => {
     const r = parseGateOutput(ans('CREATE', null, 0.8, 'no overlap with any earlier entry'), LABELS, NONCE)
-    expect(r.ok && r.decision.downgraded).toBeFalsy()
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.decision.op).toBe('CREATE')
+    expect(r.decision.target).toBeNull()
   })
 })
