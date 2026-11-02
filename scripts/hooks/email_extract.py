@@ -685,7 +685,17 @@ _EVENT_RECIPIENT_KEYS = frozenset({"to", "cc", "bcc"})
 # Review round 2 (card e057e7bf): for a calendar-like tool (`calendar_like`) these keys are recipients under ANY
 # parent at ANY depth, not only under an event object: the flat RECIPIENT_FIELDS plus the Graph spellings.
 _CALENDAR_RECIPIENT_KEYS = frozenset({"to", "cc", "bcc", "recipients", "recipient", "recipient_email",
-                                      "torecipients", "ccrecipients", "bccrecipients"})
+                                      "torecipients", "ccrecipients", "bccrecipients",
+                                      "replyto", "reply_to", "reply-to"})
+# Card cd5dfa13 (R3): the same keys are recipients at any depth of a DRAFT-class tool (`draft_like`), except that the
+# flat keys at the TOP level keep their own path (RECIPIENT_FIELDS, measured before the walk): replyTo and the Graph
+# spellings are not flat fields, so they are measured at the top level too.
+_DRAFT_FLAT_TOP_KEYS = frozenset({"to", "cc", "bcc", "recipients", "recipient", "recipient_email"})
+# A string under one of these keys (key case ignored), at any depth of a draft-class tool, is free text that may hold a
+# GraphQL mutation: every address found in it is a recipient (unknown = deny). The address shape is the BARE_ADDRESS
+# class of recipient_ledger.py, also stopping at a brace, an equals sign and a single quote.
+_GRAPHQL_KEYS = frozenset({"query", "mutation", "graphql"})
+_GRAPHQL_ADDRESS = re.compile(r"""[^ \t\r\n\f\v"'<>()\[\]{}\\,;:=@]+@[^ \t\r\n\f\v"'<>()\[\]{}\\,;:=@]+""")
 _ADDRESS_FIELD_KEYS = frozenset({"email", "address", "emailaddress"})
 # The piece split of recipient_ledger.parse_addresses (_ADDR_SEPARATOR, _ADDR_TRIM), for the K3 name check.
 _RECIPIENT_PIECE_SEPARATOR = re.compile(r"[,;]")
@@ -694,6 +704,8 @@ _UNPARSEABLE_SHOWN_MAX = 200
 _WALK_NEUTRAL, _WALK_ATTENDEE, _WALK_FORWARD = 0, 1, 2
 # An object under an `event` / `events` key: read as a plain object, except that its to / cc / bcc are recipients.
 _WALK_EVENT = 3
+# A string (or a list of strings) under a GraphQL key of a draft-class tool: read for addresses with _GRAPHQL_ADDRESS.
+_WALK_GRAPHQL = 4
 _recipient_ledger_parse_cache = []
 
 
@@ -904,7 +916,7 @@ def _name_pieces(s: str):
             if p and "@" not in p]
 
 
-def extended_recipient_values(tool_input, parse_addresses=None, calendar_like=False):
+def extended_recipient_values(tool_input, parse_addresses=None, calendar_like=False, draft_like=False):
     """(addresses, unparseable, over_limit) of the attendee and forward / redirect keys of a tool input --
     extendedRecipientValues in scripts/email-send-gate.mjs, rule for rule. A string under such a key is the
     parse_addresses reading plus its name pieces (a non-empty piece without "@") as unparseable; a
@@ -918,7 +930,10 @@ def extended_recipient_values(tool_input, parse_addresses=None, calendar_like=Fa
     parse_addresses: recipient_ledger.parse_addresses (the approval gate passes its checked copy); loaded
     from the sibling file on first need when omitted.
     calendar_like (review round 2): also read the _CALENDAR_RECIPIENT_KEYS at any depth under any parent as
-    attendee keys (no verb is exempt); default False: the collector is as before."""
+    attendee keys (no verb is exempt); default False: the collector is as before.
+    draft_like (card cd5dfa13, R3): the same keys at any depth for a draft-class tool, except the flat
+    _DRAFT_FLAT_TOP_KEYS at the top level (their own path measures them, so a bare name there is not newly
+    unparseable), plus the addresses of a string under a _GRAPHQL_KEYS key; default False: as before."""
     addresses, unparseable = [], []
     over = ([], [], True)
     if tool_input is None:
@@ -935,6 +950,10 @@ def extended_recipient_values(tool_input, parse_addresses=None, calendar_like=Fa
             stack.append((x, depth + 1, _WALK_FORWARD))
         elif calendar_like and key in _CALENDAR_RECIPIENT_KEYS:
             stack.append((x, depth + 1, _WALK_ATTENDEE))
+        elif draft_like and key in _CALENDAR_RECIPIENT_KEYS and not (depth == 0 and key in _DRAFT_FLAT_TOP_KEYS):
+            stack.append((x, depth + 1, _WALK_ATTENDEE))
+        elif draft_like and key in _GRAPHQL_KEYS and isinstance(x, (str, list, tuple)):
+            stack.append((x, depth + 1, _WALK_GRAPHQL))
         elif isinstance(x, (str, dict, list, tuple)):
             stack.append((x, depth + 1, _WALK_EVENT if key in _EVENT_KEYS else _WALK_NEUTRAL))
 
@@ -945,6 +964,14 @@ def extended_recipient_values(tool_input, parse_addresses=None, calendar_like=Fa
         if v is None:
             continue
         if isinstance(v, str):
+            if mode == _WALK_GRAPHQL:
+                for piece in _GRAPHQL_ADDRESS.findall(v):
+                    if parse is None:
+                        parse = _recipient_ledger_parse()
+                    a, u = parse(piece)
+                    addresses.extend(a)
+                    unparseable.extend(_shown_recipient_value(p) for p in u)
+                continue
             if _FORWARD_JSON_START.match(v):
                 if _js_length_over(v, _FORWARD_JSON_MAX_CHARS):
                     return over
@@ -985,7 +1012,7 @@ def extended_recipient_values(tool_input, parse_addresses=None, calendar_like=Fa
                 if mode not in (_WALK_NEUTRAL, _WALK_EVENT) or isinstance(x, (str, dict, list, tuple)):
                     stack.append((x, depth + 1, mode))
             continue
-        if mode in (_WALK_NEUTRAL, _WALK_EVENT):
+        if mode in (_WALK_NEUTRAL, _WALK_EVENT, _WALK_GRAPHQL):
             for k, x in v.items():
                 nodes += 1
                 if nodes > _FORWARD_WALK_MAX_NODES:

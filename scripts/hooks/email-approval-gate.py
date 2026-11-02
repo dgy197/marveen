@@ -1086,7 +1086,14 @@ def ledger_gate(kind: str, tool_input: dict, cmd: str, tool: str = "") -> None:
     # the JS gate (gateDecision -> extendedRecipientDecision): the walk limits or a value that is not an
     # address deny as unparseable, an address the ledger does not know as unverified. No such address, no
     # ledger file read.
-    extended = _extended_recipients(rl, tool_input, tool)
+    # card cd5dfa13 (R3): a draft-class call (kind draft; manage_email with an outbound or unreadable operation, which
+    # the JS gate decides the same way) also has its recipient keys read at ANY depth and the addresses of a GraphQL
+    # string; a send and a manage_email read keep the narrower reading (a search `query` is not a recipient).
+    # "unclassified" is the kind of every tool while the extractor does not load (classify_tool): the degraded-mode test
+    # of _extended_recipients then cannot tell a draft from a send, so it reads the call as a draft (fail-closed).
+    draft_like = (kind in ("draft", "unclassified")
+                  or (kind == "manage_email" and _manage_email_closed_or_outbound(tool_input)))
+    extended = _extended_recipients(rl, tool_input, tool, draft_like)
     if extended:
         _deny_unverified(rl, known if known is not None else _ledger_known(rl), extended)
 
@@ -1109,23 +1116,50 @@ _CALENDAR_NAME_HINT = re.compile(r"calendar|event|invite|meeting|attendee|guest|
 _CALENDAR_RECIPIENT_HINT = re.compile(r"\bto\b|\bcc\b|\bbcc\b|recipient", re.IGNORECASE)
 
 
-def _may_carry_extended_recipients(tool_input, tool="") -> bool:
+# card cd5dfa13 (R3): a draft-class call also reads recipient keys at any depth, replyTo and the GraphQL keys. Coarse test
+# on the serialized input in the same degraded mode: a JSON KEY of that kind (plain or inside a JSON string, so the
+# quote may be escaped), not the word in prose, and only below the top level for the flat keys, which their own read
+# decides: a draft with flat to / cc / bcc keys and "to" in its text is still decided by its flat read.
+_DRAFT_RECIPIENT_KEY_HINT = re.compile(
+    r"""\\*"(?:to|cc|bcc|recipients?|recipient_email|[a-z]*recipients|reply[-_]?to|query|mutation|graphql)\\*"\s*:""",
+    re.IGNORECASE)
+_DRAFT_TOP_FLAT_FIELDS = frozenset({"to", "cc", "bcc", "recipients", "recipient", "recipient_email"})
+
+
+def _may_carry_extended_recipients(tool_input, tool="", draft_like=False) -> bool:
     try:
         text = json.dumps(tool_input, ensure_ascii=False)
+        below_top = text
+        if draft_like and isinstance(tool_input, dict):
+            below_top = json.dumps({k: v for k, v in tool_input.items()
+                                    if not (isinstance(k, str) and k.lower() in _DRAFT_TOP_FLAT_FIELDS)}, ensure_ascii=False)
     except Exception:  # noqa: BLE001 -- cannot serialize = cannot rule it out
         return True
     if _EXTENDED_KEY_HINT.search(text):
         return True
+    if draft_like and _DRAFT_RECIPIENT_KEY_HINT.search(below_top):
+        return True
     return bool(_CALENDAR_NAME_HINT.search(tool or "") and _CALENDAR_RECIPIENT_HINT.search(text))
 
 
-def _extended_recipients(rl, tool_input, tool="") -> list:
+def _manage_email_closed_or_outbound(tool_input) -> bool:
+    """manage_email with a closed (outbound or unreadable) operation or an outbound `action`: a send or a draft of
+    that multiplexer, the calls the JS gate's manage_email branch measures (a read is not one)."""
+    if not isinstance(tool_input, dict):
+        return True
+    action = tool_input.get("action")
+    action_outbound = isinstance(action, str) and _manage_email_op_outbound(action)
+    return bool(_manage_email_op_closed(tool_input.get("operation")) or action_outbound)
+
+
+def _extended_recipients(rl, tool_input, tool="", draft_like=False) -> list:
     """The attendee and forward / redirect addresses of an MCP call (email_extract.extended_recipient_values,
     read with the gate's own checked parse_addresses), deduplicated; deny on the walk limits or on a value
     that is not exactly one address. The extractor is loaded here; when it does not load (or predates the
     function), a call whose input cannot carry such a key is decided by its flat read as before, any other
     is denied naming the module (fail-closed, HOOKDEPLOAD1008). A calendar-like tool (email_extract.
-    calendar_like_tool, review round 2) also has its to / cc / bcc / recipients keys read at any depth."""
+    calendar_like_tool, review round 2) also has its to / cc / bcc / recipients keys read at any depth; so does
+    a draft-class call (draft_like, card cd5dfa13), plus replyTo and the addresses of a GraphQL string."""
     try:
         sys.path.insert(0, _HERE)
         import email_extract
@@ -1133,13 +1167,17 @@ def _extended_recipients(rl, tool_input, tool="") -> list:
         if not callable(collect):
             raise TypeError("extended_recipient_values is not callable")
         calendar_like = bool(email_extract.calendar_like_tool(tool))
+        if draft_like:
+            # a collector that predates the draft_like parameter is a load failure, not a crash outside this try
+            collect({}, rl.parse_addresses, False, True)
     except Exception as exc:  # noqa: BLE001 -- SyntaxError, ImportError, a stub: anything
-        if not _may_carry_extended_recipients(tool_input, tool):
+        if not _may_carry_extended_recipients(tool_input, tool, draft_like):
             return []
         deny(f"A kapu fuggosege (scripts/hooks/email_extract.py) nem toltheto be ({exc!r}) "
              "-- fail-closed: a resztvevo / tovabbito cimzett nem ellenorizheto, ezert a hivas "
              "nem mehet at.")
-    addresses, unparseable, over_limit = collect(tool_input, rl.parse_addresses, calendar_like)
+    addresses, unparseable, over_limit = (collect(tool_input, rl.parse_addresses, calendar_like, True) if draft_like
+                                          else collect(tool_input, rl.parse_addresses, calendar_like))
     if over_limit or unparseable:
         if over_limit:
             shown = [EXTENDED_OVER_LIMIT]

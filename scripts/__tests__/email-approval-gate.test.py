@@ -1433,7 +1433,7 @@ with tempfile.TemporaryDirectory() as td:
         else:
             check(name, code == 2 and "Nem ertelmezheto cimzett" in err, f"exit={code} err={err[:200]!r}")
     # a send keeps the ledger on its flat fields only: a nested key is not what a send is levelled on here
-    code, _, err = run_gate(st, mcp_send(to="known@example.com"))
+    code, _, err = run_gate(st, mcp_send(to="ok@example.com"))
     check("ledger cd5dfa13 R3: a plain send to a known address is untouched", code == 0, f"exit={code} err={err[:200]!r}")
     # manage_email search with a query string holding an address is a read, not a recipient
     code, _, err = run_gate(st, {"tool_name": "mcp__google-workspace__manage_email",

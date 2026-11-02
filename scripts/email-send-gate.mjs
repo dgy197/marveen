@@ -2580,7 +2580,16 @@ const EVENT_RECIPIENT_KEYS = new Set(['to', 'cc', 'bcc'])
 // recipients under ANY parent at ANY depth (meeting, invite, appointment, payload, data, event.details ...), not only
 // under an event object: the flat RECIPIENT_FIELDS plus the Graph spellings.
 const CALENDAR_RECIPIENT_KEYS = new Set(['to', 'cc', 'bcc', 'recipients', 'recipient', 'recipient_email',
-  'torecipients', 'ccrecipients', 'bccrecipients'])
+  'torecipients', 'ccrecipients', 'bccrecipients', 'replyto', 'reply_to', 'reply-to'])
+// Card cd5dfa13 (R3): the same keys are recipients at any depth of a DRAFT-class tool (extendedRecipientValues'
+// `draftLike`), except that the flat keys at the TOP level keep their own path (RECIPIENT_FIELDS, measured before the
+// walk): replyTo and the Graph spellings are not flat fields, so they are measured at the top level too.
+const DRAFT_FLAT_TOP_KEYS = new Set(['to', 'cc', 'bcc', 'recipients', 'recipient', 'recipient_email'])
+// A string under one of these keys (key case ignored), at any depth of a draft-class tool, is free text that may hold a
+// GraphQL mutation: every address found in it is a recipient (unknown = deny). The address shape is the
+// BARE_ADDRESS class of recipient-ledger.mjs, also stopping at a brace, an equals sign and a single quote.
+const GRAPHQL_KEYS = new Set(['query', 'mutation', 'graphql'])
+const GRAPHQL_ADDRESS = /[^ \t\r\n\f\v"'<>()[\]{}\\,;:=@]+@[^ \t\r\n\f\v"'<>()[\]{}\\,;:=@]+/g
 const ADDRESS_FIELD_KEYS = new Set(['email', 'address', 'emailaddress'])
 // The piece split of recipient-ledger.mjs parseAddresses (ADDR_SEPARATOR, ADDR_TRIM), for the K3 name check.
 const RECIPIENT_PIECE_SEPARATOR = /[,;]/
@@ -2591,6 +2600,8 @@ const WALK_ATTENDEE = 1
 const WALK_FORWARD = 2
 // An object under an `event` / `events` key: read as a plain object, except that its to / cc / bcc are recipients.
 const WALK_EVENT = 3
+// A string (or a list of strings) under a GraphQL key of a draft-class tool: read for addresses with GRAPHQL_ADDRESS.
+const WALK_GRAPHQL = 4
 
 function shownRecipientValue(v) {
   let s
@@ -2606,7 +2617,10 @@ function namePieces(s) {
 
 // `calendarLike` (review round 2): also measure the CALENDAR_RECIPIENT_KEYS at any depth under any parent, read as
 // attendee keys (a calendar reader is no exception: no verb is exempt). Default false: the collector is as before.
-export function extendedRecipientValues(toolInput, calendarLike = false) {
+// `draftLike` (card cd5dfa13, R3): the same keys at any depth for a draft-class tool, except the flat DRAFT_FLAT_TOP_KEYS
+// at the top level (their own path measures them, so a bare name there is not newly unparseable), plus the addresses of
+// a string under a GRAPHQL_KEYS key. Default false: the collector is as before.
+export function extendedRecipientValues(toolInput, calendarLike = false, draftLike = false) {
   const addresses = []
   const unparseable = []
   const over = { addresses: [], unparseable: [], overLimit: true }
@@ -2618,7 +2632,11 @@ export function extendedRecipientValues(toolInput, calendarLike = false) {
     if (ATTENDEE_KEYS.has(key)) stack.push([x, depth + 1, WALK_ATTENDEE])
     else if (key.includes('forward') || key.includes('redirect')) stack.push([x, depth + 1, WALK_FORWARD])
     else if (calendarLike && CALENDAR_RECIPIENT_KEYS.has(key)) stack.push([x, depth + 1, WALK_ATTENDEE])
-    else if (typeof x === 'string' || (typeof x === 'object' && x !== null)) {
+    else if (draftLike && CALENDAR_RECIPIENT_KEYS.has(key) && !(depth === 0 && DRAFT_FLAT_TOP_KEYS.has(key))) {
+      stack.push([x, depth + 1, WALK_ATTENDEE])
+    } else if (draftLike && GRAPHQL_KEYS.has(key) && (typeof x === 'string' || Array.isArray(x))) {
+      stack.push([x, depth + 1, WALK_GRAPHQL])
+    } else if (typeof x === 'string' || (typeof x === 'object' && x !== null)) {
       stack.push([x, depth + 1, EVENT_KEYS.has(key) ? WALK_EVENT : WALK_NEUTRAL])
     }
   }
@@ -2627,6 +2645,14 @@ export function extendedRecipientValues(toolInput, calendarLike = false) {
     if (depth > FORWARD_WALK_MAX_DEPTH) return over
     if (v === undefined || v === null) continue
     if (typeof v === 'string') {
+      if (mode === WALK_GRAPHQL) {
+        for (const piece of v.match(GRAPHQL_ADDRESS) ?? []) {
+          const r = parseAddresses(piece)
+          addresses.push(...r.addresses)
+          unparseable.push(...r.unparseable.map(shownRecipientValue))
+        }
+        continue
+      }
       if (FORWARD_JSON_START.test(v)) {
         if (v.length > FORWARD_JSON_MAX_CHARS) return over
         let parsed
@@ -2656,7 +2682,7 @@ export function extendedRecipientValues(toolInput, calendarLike = false) {
       }
       continue
     }
-    if (mode === WALK_NEUTRAL || mode === WALK_EVENT) {
+    if (mode === WALK_NEUTRAL || mode === WALK_EVENT || mode === WALK_GRAPHQL) {
       for (const [k, x] of Object.entries(v)) {
         if (++nodes > FORWARD_WALK_MAX_NODES) return over
         const key = k.toLowerCase()
@@ -3405,8 +3431,8 @@ export function unparseableRecipients(toolInput) {
 // its own ledger entry.
 const EXTENDED_OVER_LIMIT = 'a resztvevo / tovabbito mezok tul melyek, tul sokak vagy tul hosszuak (bejarasi korlat)'
 const EXTENDED_UNPARSEABLE_SHOWN = 20
-function extendedRecipientDecision(toolInput, verify, calendarLike = false) {
-  const ext = extendedRecipientValues(toolInput, calendarLike)
+function extendedRecipientDecision(toolInput, verify, calendarLike = false, draftLike = false) {
+  const ext = extendedRecipientValues(toolInput, calendarLike, draftLike)
   if (ext.overLimit) return { deny: true, kind: 'unparseable-recipient', addresses: [EXTENDED_OVER_LIMIT] }
   if (ext.unparseable.length) {
     const pieces = [...new Set(ext.unparseable)]
@@ -3502,13 +3528,13 @@ export function gateDecision(toolName, toolInput, isVerified = null, cwd = proce
       if (unparseable.length) return { deny: true, kind: 'unparseable-recipient', addresses: unparseable }
       const bad = unverifiedRecipients({ to: all }, verify)
       if (bad.length) return { deny: true, kind: 'unverified-recipient', addresses: bad }
-      return extendedRecipientDecision(toolInput, verify, calendarLike) ?? { deny: false }
+      return extendedRecipientDecision(toolInput, verify, calendarLike, true) ?? { deny: false }
     }
     const unparseable = unparseableRecipients(toolInput)
     if (unparseable.length) return { deny: true, kind: 'unparseable-recipient', addresses: unparseable }
     const bad = unverifiedRecipients(toolInput, verify)
     if (bad.length) return { deny: true, kind: 'unverified-recipient', addresses: bad }
-    return extendedRecipientDecision(toolInput, verify, calendarLike) ?? { deny: false }
+    return extendedRecipientDecision(toolInput, verify, calendarLike, true) ?? { deny: false }
   }
   // @aaronsb/google-workspace-mcp multiplexes read, draft and send behind one
   // manage_email tool, so the tool NAME cannot decide this one -- the operation
@@ -3529,7 +3555,7 @@ export function gateDecision(toolName, toolInput, isVerified = null, cwd = proce
     if (unparseable.length) return { deny: true, kind: 'unparseable-recipient', addresses: unparseable }
     const bad = unverifiedRecipients(toolInput, verify)
     if (bad.length) return { deny: true, kind: 'unverified-recipient', addresses: bad }
-    const ext = extendedRecipientDecision(toolInput, verify, calendarLike)
+    const ext = extendedRecipientDecision(toolInput, verify, calendarLike, true)
     if (ext) return ext
     // Fail safe: only an explicit draft request passes. A missing/ambiguous
     // flag is treated as a real send, even though the server would itself
@@ -3559,7 +3585,7 @@ export function gateDecision(toolName, toolInput, isVerified = null, cwd = proce
     if (unparseable.length) return { deny: true, kind: 'unparseable-recipient', addresses: unparseable }
     const bad = unverifiedRecipients(toolInput, verify)
     if (bad.length) return { deny: true, kind: 'unverified-recipient', addresses: bad }
-    const ext = extendedRecipientDecision(toolInput, verify, calendarLike)
+    const ext = extendedRecipientDecision(toolInput, verify, calendarLike, true)
     if (ext) return ext
   }
   return { deny: false }

@@ -5120,7 +5120,7 @@
         "js": null
       },
       {
-        "label": "R1: allow (scope boundary, not a calendar tool): to under a non-event parent is out of scope",
+        "label": "R1 -> R3: a draft-class tool now measures a to under a non-event parent (card cd5dfa13)",
         "groups": [
           "flat",
           "manage"
@@ -5135,7 +5135,10 @@
             ]
           }
         },
-        "js": null
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
       },
       {
         "label": "R2: meeting.to",
@@ -5823,10 +5826,9 @@
         ]
       },
       {
-        "label": "R3: draft.to: unknown",
+        "label": "R3: draft.to: unknown (flat only: in the manage group this key would replace the base draft flag)",
         "groups": [
-          "flat",
-          "manage"
+          "flat"
         ],
         "input": {
           "draft": {
@@ -6649,7 +6651,9 @@
             "to": "invented@example.com"
           }
         },
-        "js": "unparseable-recipient"
+        "js": "mail-rule-forward",
+        "py": "deny",
+        "note": "JS walkers share the limits and deny first (mail-rule-forward); the python ledger gate must deny too"
       },
       {
         "label": "R3: 5001 Graph recipients are over the node limit",
@@ -6663,7 +6667,9 @@
           "count": 5001,
           "item": "ok@example.com"
         },
-        "js": "unparseable-recipient"
+        "js": "mail-rule-forward",
+        "py": "deny",
+        "note": "JS walkers share the limits and deny first (mail-rule-forward); the python ledger gate must deny too"
       },
       {
         "label": "R3: a JSON-looking string of 100001 characters under a nested key is over the limit",
@@ -6676,7 +6682,9 @@
           "key": "payload",
           "chars": 100001
         },
-        "js": "unparseable-recipient"
+        "js": "mail-rule-forward",
+        "py": "deny",
+        "note": "JS walkers share the limits and deny first (mail-rule-forward); the python ledger gate must deny too"
       }
     ],
     "singles": [
@@ -9363,7 +9371,7 @@
         ]
       },
       {
-        "label": "R2: control: not calendar-like (gmail draft_email), nested to is still out of scope",
+        "label": "R2 -> R3: control: gmail draft_email, a nested to is now measured (card cd5dfa13)",
         "tool": "mcp__gmail__draft_email",
         "input": {
           "to": [
@@ -9373,7 +9381,10 @@
             "to": "invented@example.com"
           }
         },
-        "js": null
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
       },
       {
         "label": "R2: control: not calendar-like (x get_label), nested to is out of scope",
@@ -9416,7 +9427,7 @@
         "js": null
       },
       {
-        "label": "R2: control: gmail draft with a nested Graph recipient is unchanged (not a calendar tool)",
+        "label": "R2 -> R3: control: gmail draft with a nested Graph recipient is now measured (card cd5dfa13)",
         "tool": "mcp__gmail__create_draft",
         "input": {
           "message": {
@@ -9429,7 +9440,10 @@
             ]
           }
         },
-        "js": null
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
       },
       {
         "label": "R2: ms365 create-calendar-event: a nested toRecipients is measured",
@@ -11766,11 +11780,11 @@
         "over_limit": true
       },
       {
-        "label": "R3: walk nodes: 5000 Graph recipients are not over the limit",
+        "label": "R3: walk nodes: 4999 Graph recipients (5000 nodes with the key) are not over the limit",
         "gen": {
           "kind": "wide",
           "key": "toRecipients",
-          "count": 5000,
+          "count": 4999,
           "item": "ok@example.com"
         },
         "draft_like": true,

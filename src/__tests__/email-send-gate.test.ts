@@ -225,7 +225,7 @@ describe('attendee and nested forward addresses are measured against the recipie
     expect(r3.length).toBeGreaterThanOrEqual(45)
     expect(r3.filter((r) => r.js === 'unverified-recipient').length).toBeGreaterThanOrEqual(30)
     expect(r3.filter((r) => r.js === null).length).toBeGreaterThanOrEqual(15)
-    expect(r3.filter((r) => r.js === 'unparseable-recipient').length).toBeGreaterThanOrEqual(6)
+    expect(r3.filter((r) => r.js === 'unparseable-recipient').length).toBeGreaterThanOrEqual(4)
     expect(LR.singles.filter((r) => r.label.startsWith('R3:')).length).toBeGreaterThanOrEqual(15)
     expect(LR.gatherer.filter((r) => r.draft_like).length).toBeGreaterThanOrEqual(20)
   })
