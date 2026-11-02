@@ -72,6 +72,8 @@ const EXEMPT: Record<string, string> = {
     'shared library imported by outgoing-copy-gate.py (and the level-2 email approval gate, EMAILKAPU901 PR2); not itself a hook',
   'recipient_ledger.py':
     'shared library: the Python twin of scripts/recipient-ledger.mjs, imported by email-approval-gate.py and sender_check.py when the recipient ledger is on for the main agent; not itself a hook',
+  'standing_templates.py':
+    'shared library: the standing-template engine (load / match / digest), imported by email-approval-gate.py (and through it email_send_authorize.py); not itself a hook',
   'sender_check.py':
     'sender-side check, run by scripts/support-mail/send.py (import) and scripts/graph-mail.ts (CLI) before they deliver; not a PreToolUse hook',
   'credential_lib.py':

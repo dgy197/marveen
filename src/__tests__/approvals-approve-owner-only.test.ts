@@ -12,7 +12,7 @@
 // browser sends the stored token alongside it (so the owner approving from the dashboard gets no
 // 403); the bare token only before the first dashboard login exists. Reject and timeout stay open
 // to the token: with them an agent can only cancel a request, never gain a right.
-import { describe, it, expect, vi, afterAll } from 'vitest'
+import { describe, it, expect, vi, afterAll, beforeAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
@@ -28,6 +28,7 @@ import { initDatabase, getApproval, listApprovals, createDashboardUser, getDb } 
 import { tryHandleApprovals } from '../web/routes/approvals.js'
 import { createSession, _clearSessionCacheForTest } from '../web/auth-sessions.js'
 import { SESSION_COOKIE_NAME } from '../web/auth-gate.js'
+import { lit, tplSend, templatesFile, decideTemplates } from './graph-standing-templates.js'
 
 const td = mkdtempSync(join(tmpdir(), 'approvals-owner-only-'))
 afterAll(() => rmSync(td, { recursive: true, force: true }))
@@ -157,18 +158,30 @@ describe('PATCH status=approved', () => {
 describe('standing-recipient activation (STANDING_CATEGORY)', () => {
   const addr = 'allando@pelda.hu'
   const anchor = createHash('sha256').update(addr).digest('hex')
+  // Card 8e800916: a standing letter needs a template BOUND to the address (store/email-standing-templates.json)
+  // and the owner's approval of that file's digest; only then does the address activation decide. The letter
+  // is fixed text so it fits the fixed template.
+  const standingLetter = () => ({
+    tool_name: 'mcp__claude_ai_Gmail__send_message',
+    tool_input: { to: [addr], subject: 'Allando teszt', body: 'Szia! Ez egy fix teszt level.' },
+  })
+  beforeAll(() => {
+    const tpls = templatesFile({ t_fix: tplSend([lit('Allando teszt')], [lit('Szia! Ez egy fix teszt level.')], [addr]) })
+    writeFileSync(join(store, 'email-standing-templates.json'), JSON.stringify(tpls))
+    decideTemplates(getDb(), tpls, 'approved')
+  })
 
   it('the token cannot activate a listed address: neither born approved nor by PATCH, and letters stay gated', async () => {
     writeFileSync(join(store, 'email-standing-recipients.json'), JSON.stringify({ recipients: [addr] }))
-    const first = gate(letter(addr))
+    const first = gate(standingLetter())
     expect(first.code).toBe(2)
     expect(first.err).toMatch(/NINCS ELESITVE/)
     const spoof = await post({ agent_id: 'marveen', category: 'email_standing_recipient', action_description: 'Allando cimzett elesitese', content_hash: anchor, owner_approved_message_id: 3 }, TOKEN)
     expect(spoof.status).toBe(403)
     const pending = await post({ agent_id: 'soma', category: 'email_standing_recipient', action_description: 'Allando cimzett elesitese', content_hash: anchor }, TOKEN)
     expect((await patch(pending.body.id, { status: 'approved', resolved_by: 'telegram_text' }, TOKEN)).status).toBe(403)
-    expect(gate(letter(addr)).code).toBe(2)
-    expect(gate(letter(addr)).code).toBe(2)
+    expect(gate(standingLetter()).code).toBe(2)
+    expect(gate(standingLetter()).code).toBe(2)
     // tidy: the pending row must not answer the owner-control test below
     expect((await patch(pending.body.id, { status: 'rejected', resolved_by: 'test' }, TOKEN)).status).toBe(200)
   })
@@ -176,8 +189,8 @@ describe('standing-recipient activation (STANDING_CATEGORY)', () => {
   it('POSITIVE CONTROL: the owner session activates it, and later letters to it pass', async () => {
     const r = await post({ agent_id: 'marveen', category: 'email_standing_recipient', action_description: 'Allando cimzett elesitese', content_hash: anchor, owner_approved_message_id: 4 }, OWNER)
     expect(r.status).toBe(201)
-    expect(gate(letter(addr)).code).toBe(0)
-    expect(gate(letter(addr)).code).toBe(0)
+    expect(gate(standingLetter()).code).toBe(0)
+    expect(gate(standingLetter()).code).toBe(0)
   })
 })
 
