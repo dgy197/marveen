@@ -260,7 +260,7 @@ describe('(f) OPEN rows (E1): a heredoc body that the shell runs stays visible',
   }
 })
 
-describe('(f) O14 and O20: the limit of this card and a green guard', () => {
+describe('(f) O14 and O20: the written-then-run row (closed by 8f2b9470 R1) and a green guard', () => {
   for (const row of limitRows) {
     it(`${row.id}: ${row.expect} (${row.note})`, () => {
       expect(verdictOf(row.command), JSON.stringify(row.command)).toBe(row.expect)
@@ -619,10 +619,10 @@ const grammarRows = HEREDOC_GRAMMAR_CASES as Row[]
 const grammarAllowRows = HEREDOC_GRAMMAR_ALLOW_CASES as Row[]
 
 describe('(q) 8f2b9470: a heredoc body is data only when the whole command fits the closed positive grammar', () => {
-  it('the corpus has 163 GRAMMAR rows (22 of them base guards), 50 ALLOW controls, and unique ids', () => {
-    expect(grammarRows.length).toBe(163)
+  it('the corpus has 171 GRAMMAR rows (22 of them base guards), 53 ALLOW controls, and unique ids', () => {
+    expect(grammarRows.length).toBe(171)
     expect(grammarRows.filter((r) => r.guard === true).length).toBe(22)
-    expect(grammarAllowRows.length).toBe(50)
+    expect(grammarAllowRows.length).toBe(53)
     const ids = [...grammarRows, ...grammarAllowRows].map((r) => r.id)
     expect(new Set(ids).size).toBe(ids.length)
   })

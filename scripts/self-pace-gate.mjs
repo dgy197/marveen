@@ -1183,9 +1183,12 @@ function bindsNames(ctx) {
 // not recognise is NOT data (fail-visible). The grammar ONLY adds a block (ANDed into wholeCommandBlocksData, Q1);
 // DENY->ALLOW over the fleet corpus is 0 by construction. The two lists are a property of bash 5 / zsh 5 that the text
 // cannot show, so they are closed, exported and pinned by a structural test; a new member is a decision, a longer list
-// only blocks more. KNOWN LIMITS (Q3/Q4, documented, not closed here): a file an interpreter runs later (O14), the
-// state before the command (aliases, functions, already-exported variables), and a program written into a PATH
-// directory earlier in the same command (Q4 adds a block for the measured user-writable PATH dirs).
+// only blocks more. Q4 (review round 1 closed its loose ends): a program written into a PATH directory earlier in the
+// same command is refused for the measured user-writable PATH dirs, and for ANY write whose target is not a plain
+// literal path; a heredoc written into a file on a line that also runs an interpreter, a wrapper or a path-literal
+// program is not data (O14, same line). KNOWN LIMITS (documented, not closed here): a file an interpreter runs in a
+// LATER command, the state before the command (aliases, functions, already-exported variables), and a write done by
+// the code of an interpreter's own inline string (python3 -c, node -e; only `bash -c` strings are read).
 //
 // The command word list: every member is, in bash 5 and zsh 5, either an external program or a builtin that does not
 // bind a name, run a string as code or write a named parameter (P2 options aside). NOT on it: the name-binding words,
@@ -1236,7 +1239,87 @@ const PG_ARITH_OPS = new Set(['-eq', '-ne', '-lt', '-le', '-gt', '-ge'])
 const PG_SET_OPTS = new Set(['pipefail', 'errexit', 'nounset', 'xtrace'])
 // the user-writable PATH directories measured on this install's session PATH (n0-measure section 2): a word pointing
 // into one lets a later command word resolve to a file written here in the same command (Q4, O14 class)
-const PG_PATHDIR_RX = /(?:\/opt\/homebrew\/(?:opt\/[^/\s]+\/)?s?bin|\/usr\/local\/s?bin|(?:~|\$HOME|\$\{HOME\}|\/Users\/[^/\s]+)\/(?:\.local\/bin|\.bun\/bin|\.cargo\/bin|\.npm-global\/bin|bin))(?![A-Za-z0-9_.-])/
+const PG_PATHDIR_RX = /(?:\/opt\/homebrew\/(?:opt\/[^/\s]+\/)?s?bin|\/usr\/local\/s?bin|(?:~|\$HOME|\$\{HOME\}|\/Users\/[^/\s]+)\/(?:\.local\/bin|\.bun\/bin|\.cargo\/bin|\.npm-global\/bin|bin))(?![A-Za-z0-9_.-])/i
+
+// Review round 1 (card 8f2b9470, G2): the PATH-directory rule above compares word TEXT, so a write whose target the text
+// does not spell (`/opt/home*/bin/cat`, `~/.local/b?n/cat`, `bin/cat` after a `cd /opt/homebrew`, `"$D/cat"`) slipped
+// through. A command that WRITES (these programs, and every output redirection) must name a PLAIN LITERAL target: a
+// literal absolute path, a literal `~/` or `$HOME/` path, or a relative one when no `cd` is on the line. Anything else
+// might resolve into a PATH directory, so the body is not data (fail-visible). Source arguments are not targets.
+const PG_WRITERS = new Set(['cp', 'mv', 'ln', 'rsync', 'tee', 'tar']) // the listed programs whose arguments name a file they write
+const PG_WRITE_OPS = new Set(['>', '>>', '>|', '&>', '&>>', '<>', '>&'])
+const PG_SHELL_RX = /^(?:bash|sh|zsh|dash|ksh)$/
+const PG_HOME_PREFIX_RX = /^\$(?:\{HOME\}|HOME)\//
+// text is one target as the shell hands it over; cdSeen: a `cd` is on the line, so a relative path has no fixed anchor
+function pgTargetTextOk(text, cdSeen) {
+  if (text === '' || text.startsWith('=') || /[*?[\]{}$`]/.test(text)) return false // zsh =cmd, a glob, a brace, an expansion
+  if (text.startsWith('~') && !text.startsWith('~/')) return false // ~user, ~+, ~-
+  const absolute = text.startsWith('/') || text.startsWith('~/')
+  const parts = (absolute ? text : text.replace(/^\.\//, '')).split('/')
+  // no `..` or `.` segment and no empty one in the middle (`/opt//homebrew/./bin` is /opt/homebrew/bin to the file system)
+  if (parts.some((p, i) => p === '..' || p === '.' || (p === '' && i > 0 && i < parts.length - 1))) return false
+  return absolute ? true : !cdSeen
+}
+const PG_LEADING_VAR_RX = /^\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))(.*)$/s
+// assigns: name -> [{ plain, value }], every assignment of the command (a pure `NAME=value`, a prefix one, a `for NAME`)
+function pgTargetOk(x, cdSeen, assigns) {
+  if (x.ansi) return false
+  // $HOME is a special parameter the grammar cannot assign (P3), so $HOME/.. reads as ~/..
+  if (x.exp.length === 1 && x.exp[0] === 'name' && !x.glob && !x.brace && PG_HOME_PREFIX_RX.test(x.text)) return pgTargetTextOk(`~/${x.text.replace(PG_HOME_PREFIX_RX, '')}`, cdSeen)
+  // a variable that THIS command assigns, every time to a plain literal: the target reads as that value plus the rest
+  if (x.exp.length === 1 && x.exp[0] === 'name' && !x.glob && !x.brace) {
+    const m = PG_LEADING_VAR_RX.exec(x.text)
+    const values = m && assigns.get(m[1] ?? m[2])
+    if (!values || values.some((v) => !v.plain)) return false
+    return values.every((v) => { const t = v.value + m[3]; return pgTargetTextOk(t, cdSeen) && !PG_PATHDIR_RX.test(t) })
+  }
+  return x.lit && pgTargetTextOk(x.text, cdSeen)
+}
+// the write targets of one writer command: its last argument (the destination) and a -t / --target-directory value
+// for cp, mv, ln, rsync; every file argument for tee and tar (-C, -f ...)
+function pgWriterTargets(name, args) {
+  const files = args.filter((a) => !a.text.startsWith('-') || a.text === '-')
+  if (name === 'tee' || name === 'tar') return files
+  const out = files.slice(-1)
+  for (let j = 0; j < args.length; j++) {
+    const a = args[j]
+    if ((a.text === '-t' || a.text === '--target-directory') && args[j + 1]) out.push(args[j + 1])
+    else if (a.text.startsWith('--target-directory=')) out.push({ ...a, text: a.text.slice(19) })
+    else if (/^-[A-Za-z]*t.+/.test(a.text)) out.push({ ...a, text: a.text.replace(/^-[A-Za-z]*t/, '') })
+  }
+  return out
+}
+// `bash -c '<code>'`: the code string is not parsed by the grammar, so its writers and redirections are read here with
+// the same rule (token level, bounded; a computed or relative target is refused)
+function pgInlineShellOk(code) {
+  const cd = /(?:^|[\s;&|({])cd(?:\s|$)/.test(code)
+  for (const seg of code.split(/[;|\n(){}]+/)) { // not `&`: `2>&1` and `&>f` are redirections, `&&` and a lone `&` end the writer's arguments below
+    const tokens = seg.trim().split(/\s+/).filter(Boolean).map((t) => t.replace(/^['"]|['"]$/g, ''))
+    for (let j = 0; j < tokens.length; j++) {
+      const t = tokens[j]
+      const redir = /^\d*(?:>>|>\||&>>|&>|>&|>)(.*)$/.exec(t)
+      if (redir) {
+        const target = redir[1] || tokens[j + 1] || ''
+        if (/^&?\d+-?$|^-$/.test(target)) continue // fd duplication or close
+        if (!pgTargetTextOk(target.replace(/^['"]|['"]$/g, ''), cd)) return false
+        continue
+      }
+      if (!PG_WRITERS.has(t)) continue
+      const rest = []
+      for (let k = j + 1; k < tokens.length && !/^\d*[<>]|^&+$/.test(tokens[k]); k++) if (!tokens[k].startsWith('-')) rest.push(tokens[k])
+      for (const target of t === 'tee' || t === 'tar' ? rest : rest.slice(-1)) if (!pgTargetTextOk(target, cd)) return false
+    }
+  }
+  return true
+}
+const PG_INLINE_C_RX = /^-[A-Za-z]*c[A-Za-z]*$/
+// G3: the command may be a program that runs a file written earlier on the line (`sh /tmp/f`, `python3 f.py`, `/tmp/f`)
+function pgRunsFile(c) {
+  if (!c) return false
+  if (PG_INTERPRETERS.test(c.name) || c.name === 'sandbox-exec') return true
+  if (c.name === 'find' && c.args.some((a) => /^-(?:exec|ok)/.test(a.text))) return true
+  return c.path.includes('/') && !DATA_COMMAND_BIN_DIRS.has(c.path.slice(0, c.path.lastIndexOf('/')))
+}
 const PG_NAME_RX = /^[A-Za-z_][A-Za-z0-9_]*$/
 const PG_ASSIGN_RX = /^([A-Za-z_][A-Za-z0-9_]*)\+?=/
 const PG_INDEX_ASSIGN_RX = /^[A-Za-z_][A-Za-z0-9_]*\[[^\]]*\]\+?=/
@@ -1333,6 +1416,7 @@ function pgWalk(ctx) {
   let cs = { nest: 0, pat: false }
   const cmdSet = new Set()
   const allStates = []
+  const assigns = new Map() // every assignment of the command, for the G2 variable targets
 
   const inBrace = () => stack.length > 0 && stack[stack.length - 1].kind === 'brace'
   const startWord = () => { if (!w) w = { text: '', kinds: '', exp: [], ansi: false, glob: false, brace: false }; return w }
@@ -1377,6 +1461,11 @@ function pgWalk(ctx) {
     const m = PG_ASSIGN_RX.exec(x.text)
     if (SPECIAL_PARAMS.has(m[1])) pgFail('P3-special')
   }
+  // a shell-variable assignment of the command (not an `env NAME=v` child environment): plain when its value is a literal
+  const recordAssign = (x) => {
+    const m = PG_ASSIGN_RX.exec(x.text)
+    assigns.set(m[1], [...(assigns.get(m[1]) ?? []), { plain: x.lit && !m[0].endsWith('+='), value: x.text.slice(m[0].length) }])
+  }
   const p2 = (t, args) => {
     if (t === 'printf') { if (args.some((a) => /^-[A-Za-z]*v/.test(a.text))) pgFail('P2-printf-v') }
     else if (t === 'set') {
@@ -1404,9 +1493,12 @@ function pgWalk(ctx) {
     const t = cw.text
     if (t.startsWith('=') || t.startsWith('-')) pgFail('P1-dash')
     cmdSet.add(cw)
-    if (t.includes('/')) { return } // Q2: a path-qualified literal word is an external program, not a builtin or a function
+    // the effective command of the state (behind env / time / xargs), read after the walk by the G2 / G3 rules
+    const record = (name) => { st0.cmd = { name, path: t, args: ws.slice(i + 1), xargs: st0.xargs === true } }
+    if (t.includes('/')) { record(t.slice(t.lastIndexOf('/') + 1)); return } // Q2: a path-qualified literal word is an external program, not a builtin or a function
     if (!DATA_COMMAND_SET.has(t) && !VERSIONED_PYTHON_RX.test(t)) pgFail('P1-unlisted')
     if (PG_PRE.has(t)) {
+      if (t === 'xargs') st0.xargs = true
       let j = i + 1
       while (j < ws.length) {
         const x = ws[j]
@@ -1417,6 +1509,7 @@ function pgWalk(ctx) {
       if (j < ws.length) checkCommand(ws, j, st0)
       return
     }
+    record(t)
     p2(t, ws.slice(i + 1))
   }
 
@@ -1427,8 +1520,8 @@ function pgWalk(ctx) {
     const ws = s.words
     let i = 0
     for (;;) {
-      while (i < ws.length && ws[i].bare && PG_ASSIGN_RX.test(ws[i].text)) { checkAssign(ws[i]); cmdSet.add(ws[i]); i++ }
-      if (i < ws.length && !ws[i].bare && PG_ASSIGN_RX.test(ws[i].text) && /^u+$/.test(ws[i].kinds.slice(0, PG_ASSIGN_RX.exec(ws[i].text)[0].length))) { checkAssign(ws[i]); cmdSet.add(ws[i]); i++; continue }
+      while (i < ws.length && ws[i].bare && PG_ASSIGN_RX.test(ws[i].text)) { checkAssign(ws[i]); recordAssign(ws[i]); cmdSet.add(ws[i]); i++ }
+      if (i < ws.length && !ws[i].bare && PG_ASSIGN_RX.test(ws[i].text) && /^u+$/.test(ws[i].kinds.slice(0, PG_ASSIGN_RX.exec(ws[i].text)[0].length))) { checkAssign(ws[i]); recordAssign(ws[i]); cmdSet.add(ws[i]); i++; continue }
       if (i < ws.length && ws[i].bare && PG_CONT_KW.has(ws[i].text)) { cmdSet.add(ws[i]); i++; continue }
       break
     }
@@ -1441,6 +1534,7 @@ function pgWalk(ctx) {
       const nm = ws[i + 1]
       if (!nm || !nm.bare || !PG_NAME_RX.test(nm.text) || SPECIAL_PARAMS.has(nm.text)) pgFail('P3-for')
       cmdSet.add(nm)
+      assigns.set(nm.text, [...(assigns.get(nm.text) ?? []), { plain: false, value: '' }]) // the loop variable takes whatever the word list expands to
       if (ws[i + 2]) { if (!(ws[i + 2].bare && ws[i + 2].text === 'in')) pgFail('P3-for'); cmdSet.add(ws[i + 2]) }
       return
     }
@@ -1606,6 +1700,30 @@ function pgWalk(ctx) {
     for (const r of s.redirs) if (r.target && PG_PATHDIR_RX.test(r.target.text)) pgFail('Q4-pathdir')
     for (const x of s.words) if (cmdSet.has(x) && PG_ASSIGN_RX.test(x.text) && PG_PATHDIR_RX.test(x.text)) pgFail('Q4-pathdir')
   }
+
+  // Review round 1, G2: every write on the line names a plain literal target (see PG_WRITERS). A `cd` anywhere on the
+  // line anchors no relative path (it may point into a PATH directory), whatever its position.
+  const cdSeen = allStates.some((s) => s.cmd?.name === 'cd')
+  for (const s of allStates) {
+    for (const r of s.redirs) if (r.target && PG_WRITE_OPS.has(r.op) && !pgTargetOk(r.target, cdSeen, assigns)) pgFail('Q4-redirect-target')
+    const c = s.cmd
+    if (!c) continue
+    if (PG_WRITERS.has(c.name)) {
+      if (c.xargs) pgFail('Q4-xargs-writer') // the targets come from stdin
+      if (pgWriterTargets(c.name, c.args).some((x) => !pgTargetOk(x, cdSeen, assigns))) pgFail('Q4-writer-target')
+    } else if (PG_SHELL_RX.test(c.name)) {
+      const at = c.args.findIndex((a) => a.bare && PG_INLINE_C_RX.test(a.text))
+      if (at !== -1 && c.args[at + 1] && !pgInlineShellOk(c.args[at + 1].text)) pgFail('Q4-inline-shell')
+    }
+  }
+
+  // Review round 1, G3 (pre-existing): a heredoc written into a file (a redirection other than /dev, or a tee) on a line
+  // that also runs an interpreter, a path-literal program or a wrapper may hand the body to that program. The sources
+  // of a `. file` / `source file` are not on the list, so P1 already refuses those.
+  const fileWrite = (r) => r.target && PG_WRITE_OPS.has(r.op) && !r.target.text.startsWith('/dev/')
+  const heredocFile = allStates.some((s) => s.hasHeredoc && s.redirs.some(fileWrite)) ||
+    allStates.some((s) => s.cmd?.name === 'tee' && s.cmd.args.some((a) => !a.text.startsWith('-')))
+  if (heredocFile && allStates.some((s) => pgRunsFile(s.cmd))) pgFail('Q4-written-then-run')
 }
 
 const PIPE_SCAN_LIMIT = 1500
@@ -1725,13 +1843,18 @@ export function stripHeredocBodies(command) {
 // quotes the gate's own deny text -- so the protected-store-NAME and egress-allowlist-NAME rules must not fire on it
 // (card 8f2b9470, Brainy 7120/7136). This blanks ONLY those bodies and ONLY for the name checks; the self-pace,
 // schedule and scheduler checks still see the full command, so F9 (a tmux/at reference in such a body) stays DENY.
-const FLEET_MSG_OWNER_RX = /^\/[^\s'"$`]*\/agent-msg(?:-close)?\.sh$/
+// Review round 1 (G1): the owner is EXACTLY the approved invocation, nothing looser: the command word is the bare word
+// `bash` (no env / command / time prefix, no sh or zsh, no path-qualified bash, no option, no assignment), and the first
+// argument is one of the two scripts of THIS install (the root the gate derives for itself), byte for byte.
+function fleetMessageScripts() {
+  return [join(PROJECT_ROOT, 'scripts', 'agent-msg.sh'), join(PROJECT_ROOT, 'scripts', 'agent-msg-close.sh')]
+}
 function ownsFleetMessage(ctx, h) {
   const seg = segmentBefore(ctx, h.opStart)
   if (seg.includes('$') || seg.includes('`')) return false // an expansion in the invocation: owner not provable
-  const cmd = commandOfSegment(seg)
-  if (!cmd || cmd.assigned !== 0 || (cmd.word !== 'bash' && cmd.word !== 'sh')) return false // an assignment prefix configures the child
-  return FLEET_MSG_OWNER_RX.test(cmd.rest[0] ?? '') && cmd.rest.includes('-') // `bash <abs>/agent-msg.sh <from> <to> -`
+  const tokens = seg.trim().split(/\s+/).filter(Boolean)
+  if (tokens[0] !== 'bash' || !fleetMessageScripts().includes(tokens[1] ?? '')) return false
+  return tokens.slice(2).includes('-') // `bash <root>/scripts/agent-msg.sh <from> <to> -`
 }
 
 export function stripFleetMessageBodies(command) {

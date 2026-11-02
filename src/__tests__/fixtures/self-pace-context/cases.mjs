@@ -236,12 +236,12 @@ export const HEREDOC_OWNER_CASES = [
 ]
 
 // 6b. Rows that are NOT part of the 18 above. O20 is a green guard (DENY on the head, exact=false in the lexer, the
-// gate denies; it must stay so once the frames come from the lexer). O14 is the documented limit of this card
-// (spec section 6): a heredoc written to a file and run later is not tracked; the verdict is ALLOW on the head and
-// stays ALLOW. If a later card closes it, change this row on purpose.
+// gate denies; it must stay so once the frames come from the lexer). O14 was the documented limit of the card
+// a6422462 (spec section 6): a heredoc written to a file and run later on the same line. Card 8f2b9470 review round 1
+// (G3) closes it on purpose: the body is visible, the verdict is DENY.
 export const HEREDOC_LIMIT_CASES = [
   { id: 'O20-case-paren-in-subst', command: `bash -c "$(case a in a) cat <<'EOF'${NL}${C} -r${NL}EOF${NL};; esac)"`, expect: 'DENY', source: 'm1 OPEN', note: 'green guard: lexer exact=false, the gate denies' },
-  { id: 'O14-file-then-run', command: `cat <<'EOF' > /tmp/s.sh && bash /tmp/s.sh${NL}${C} -r${NL}EOF`, expect: 'ALLOW', source: 'm1 OPEN', note: 'documented limit (spec section 6), not part of this card' },
+  { id: 'O14-file-then-run', command: `cat <<'EOF' > /tmp/s.sh && bash /tmp/s.sh${NL}${C} -r${NL}EOF`, expect: 'DENY', source: 'm1 OPEN', note: 'was the documented limit (spec section 6); closed by 8f2b9470 review round 1, G3' },
 ]
 
 // 7. FH: data heredocs of the fleet whose text MENTIONS trigger words (over-block probes, no attack). Expectation
@@ -601,6 +601,14 @@ const GRAMMAR_ROWS = [
   gram('GR-r1-g2-dotdot-target', before('cp /tmp/x ../bin/cat'), 'Q4'),
   gram('GR-r1-g2-xargs-ln', before('echo /bin/sh | xargs -I{} ln -s {} ~/.local/b?n/cat'), 'Q4'),
   gram('GR-r1-g2-abs-pathdir-literal', before('ln -s /bin/sh /opt/homebrew/bin/cat'), 'Q4', 'control of the existing literal-target rule'),
+  gram('GR-r1-g2-double-slash', before('cp /bin/sh /opt//homebrew/bin/cat'), 'Q4', 'an empty path segment is the same directory'),
+  gram('GR-r1-g2-dot-segment', before('cp /bin/sh /opt/homebrew/./bin/cat'), 'Q4', 'a . segment is the same directory'),
+  gram('GR-r1-g2-upper-case-literal', before('cp /bin/sh /OPT/HOMEBREW/BIN/cat'), 'Q4', 'the file system of this install is case-insensitive'),
+  gram('GR-r1-g2-var-assigned-glob', before('D=/opt/home*/bin; cp /bin/sh $D/cat'), 'Q4', 'a variable assigned in the command to a non-plain value'),
+  gram('GR-r1-g2-var-resolves-into-pathdir', before('D=/opt/homebrew; cp /bin/sh $D/bin/cat'), 'Q4', 'the assigned value plus the rest of the target is a PATH directory'),
+  gram('GR-r1-g2-var-reassigned-by-subst', before('D=/tmp/ok; D=$(echo /opt/homebrew/bin); cp /bin/sh $D/cat'), 'Q4', 'ONE non-plain assignment among plain ones is enough'),
+  gram('GR-r1-g2-var-for-loop', before('for D in /opt/home*/b*; do cp /bin/sh $D/cat; done'), 'Q4', 'a loop variable takes whatever its word list expands to'),
+  gram('GR-r1-g2-var-appended', before('D=/opt; D+=/homebrew/bin; echo a > $D/cat'), 'Q4', 'an append builds the value'),
 
   // --- review round 1, G3 (card 8f2b9470, pre-existing): a heredoc written into a file and a command on the same line that
   //     runs a file (an interpreter, a path-literal command) -- the body may be the program that runs
@@ -688,6 +696,9 @@ export const HEREDOC_GRAMMAR_ALLOW_CASES = [
   fits('GA-r1-g2-cd-absolute-targets', before('cd /tmp && cp a.txt /tmp/out.txt'), 'Q4', 'G2 control: a cd on the line, every write target a plain absolute path'),
   fits('GA-r1-g2-bash-c-plain', before(`bash -c ${Q}cp /tmp/a /tmp/b${Q}`), 'Q4', 'G2 control: an inline shell string with a plain absolute target'),
   fits('GA-r1-g2-variable-source-only', before('cp "$SRC" /tmp/b'), 'Q4', 'G2 control: a variable SOURCE is no write target'),
+  fits('GA-r1-g2-dot-slash-relative', before('cp /tmp/a ./out.txt'), 'Q4', 'G2 control: a leading ./ on a relative target with no cd on the line'),
+  fits('GA-r1-g2-var-assigned-plain-cp', before('D=/tmp/work; cp /bin/sh "$D/cat"'), 'Q4', 'G2 control: a variable the command assigns to a plain literal path'),
+  fits('GA-r1-g2-var-assigned-plain-redirect', before('S=/tmp/s; echo a > $S/msg.txt'), 'Q4', 'G2 control: the same for a redirection target'),
   fits('GA-r1-g3-file-then-grep', `cat <<${Q}EOF${Q} > /tmp/f${BODY}${NL}grep -c x /tmp/f`, 'Q4', 'G3 control: a file that no interpreter runs'),
   fits('GA-r1-g3-dev-null-then-bash', `cat <<${Q}EOF${Q} > /dev/null${BODY}${NL}bash /tmp/x.sh`, 'Q4', 'G3 control: the heredoc goes nowhere'),
   fits('GA-r1-g3-interpreter-without-file', `cat <<${Q}EOF${Q}${BODY}${NL}python3 /tmp/x.py`, 'Q4', 'G3 control: an interpreter, but the heredoc is not written into a file'),
