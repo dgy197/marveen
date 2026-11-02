@@ -114,6 +114,10 @@ const SEND_PATTERNS = [
 // (the body is cut at m.index + m[1].length + 1 .. m.index + m[0].length - m[2].length). Mirrors
 // _HEREDOC in hooks/outgoing-copy-gate.py.
 const HEREDOC_RE = /(<<-?\s*(?:'(?=\w+')|"(?=\w+")|\\|(?!['"\\]))(\w+)[^\n]*)\n[\s\S]*?\n\2(?=\s|$)/g
+// CCDA9C57-R1 (A1): with `<<-` the shell strips LEADING TABS from the closing line, so a TAB-indented marker
+// closes the heredoc (and may be the very first body line). Same groups as HEREDOC_RE; heredocAt picks it.
+// Mirrors _HEREDOC_DASH / _heredoc_at in hooks/outgoing-copy-gate.py.
+const HEREDOC_DASH_RE = /(<<-\s*(?:'(?=\w+')|"(?=\w+")|\\|(?!['"\\]))(\w+)[^\n]*)\n(?:[\s\S]*?\n)??\t*\2(?=\s|$)/y
 // CCDA9C57: a quoted marker (a quote or a backslash right after `<<` / `<<-`) means the shell
 // expands nothing in the body.
 const HEREDOC_QUOTED = /^<<-?\s*['"\\]/
@@ -279,6 +283,10 @@ const WORD_BREAK = ' \t\n;&|()<>`'
 // hooks/outgoing-copy-gate.py.
 const CONT = '\x01'
 const CASE_WORD = /\bcase\b/g
+// CCDA9C57-R1 (A2): the first unquoted `)` closes a `$(` only when the inner text holds neither the word `case`
+// (a pattern `)`) nor a comment (`#` at a word start): then the close is not trusted and the substitution runs
+// to the end. Mirrors _SUBST_UNSURE in hooks/outgoing-copy-gate.py.
+const SUBST_UNSURE = /\bcase\b|(?:^|[\s;&|()<>`])#/
 const NEST_DEPTH = 8
 
 // j = index of the second `(` of `((` / `$((`. The index k of the `)` that matches it when the next
@@ -472,6 +480,31 @@ export function maskSubshellMarkers(cmd, comments = true) {
 
 const HEREDOC_STICKY = new RegExp(HEREDOC_RE.source, 'y')
 
+// The heredoc match whose `<<` is at index i (the `<<-` form closes at a tab-indented marker line).
+function heredocAt(cmd, i) {
+  const re = cmd.startsWith('<<-', i) ? HEREDOC_DASH_RE : HEREDOC_STICKY
+  re.lastIndex = i
+  return re.exec(cmd)
+}
+
+// CCDA9C57-R1 (B3): j = index just after the `[` of a legacy arithmetic `$[`. The index of the `]` that closes
+// it (nested brackets counted, a backslash escapes), else -1. Mirrors _bracket_close.
+function bracketClose(cmd, j) {
+  const n = cmd.length
+  let depth = 1
+  while (j < n) {
+    const c = cmd[j]
+    if (c === '\\') { j += 2; continue }
+    if (c === '[') depth++
+    else if (c === ']') {
+      depth--
+      if (depth === 0) return j
+    }
+    j++
+  }
+  return -1
+}
+
 // The heredocs of cmd, in order: HEREDOC_RE matches whose `<<` is NOT inside quotes. A quoted
 // `<<` (`echo "<<EOF"`) is text, and taking it for a heredoc dropped the commands after it as
 // a body (H1, card 11f53410). The quote scan skips each heredoc BODY it finds, so an
@@ -506,6 +539,19 @@ function heredocMatches(cmd) {
         i = j === -1 ? n : j
         continue
       }
+      // CCDA9C57-R1 (B3): `<<` inside an arithmetic expression is a shift, not a heredoc opener
+      if (ch === '$' && cmd.startsWith('$((', i)) {
+        const k = arithClose(cmd, i + 2)
+        if (k !== -1) { i = k + 2; continue }
+      }
+      if (ch === '$' && cmd.startsWith('$[', i)) {
+        const k = bracketClose(cmd, i + 2)
+        if (k !== -1) { i = k + 1; continue }
+      }
+      if (ch === '(' && cmd.startsWith('((', i)) {
+        const k = arithClose(cmd, i + 1)
+        if (k !== -1) { i = k + 2; continue }
+      }
       if (ch === '<' && cmd.startsWith('<<<', i)) {
         // CCDA9C57: `<<<` is a here-string, never a heredoc opener: step over the whole run, or its
         // 2nd and 3rd `<` would open `<<EOF` / `<<"EOF"` and swallow the next lines as a body.
@@ -514,8 +560,7 @@ function heredocMatches(cmd) {
         continue
       }
       if (ch === '<' && cmd.startsWith('<<', i)) {
-        HEREDOC_STICKY.lastIndex = i
-        const m = HEREDOC_STICKY.exec(cmd)
+        const m = heredocAt(cmd, i)
         if (m) {
           if (!found.has(m.index)) found.set(m.index, m)
           i = m.index + m[0].length
@@ -1044,7 +1089,12 @@ export function flattenSubstitutions(cmd) {
       // had a word break; glued to a word (`NAME=pre-$(x)`, `a$(x)b`) it stays one word.
       const gluedBefore = out.length > 0 && !FLAT_BREAK.includes(out[out.length - 1])
       const gluedAfter = j < cmd.length && !FLAT_BREAK.includes(cmd[j])
-      out += (gluedBefore ? '' : ' ') + '$__SUBST__' + (gluedAfter ? '' : ' ')
+      // CCDA9C57-R1 (A4): the exact lookups `$(which fleet)` / `$(command -v fleet)` (and the backtick forms) get
+      // their own placeholder, so the one carve-out of R2 can tell them from any other substituted word
+      const inner = cmd.slice(i + (opens ? 2 : 1), j - 1)
+      const fleet = ch !== '<' && ch !== '>' && FLEET_LOOKUPS.has(inner) && !gluedBefore && !gluedAfter &&
+        cmd[j - 1] === (opens ? ')' : '`')
+      out += (gluedBefore ? '' : ' ') + (fleet ? SUBST_FLEET : '$__SUBST__') + (gluedAfter ? '' : ' ')
       i = j - 1
       continue
     }
@@ -1089,10 +1139,22 @@ const PARAM_ASSIGN = /\$\{([A-Za-z_][A-Za-z0-9_]*):?=/g
 const REF_BODY = /^([A-Za-z0-9_]+)(?::?-([^${}`]*))?$/
 const REF_NAME = /[A-Za-z0-9_]+/y
 const SUBST_WORD = '$__SUBST__'
+// CCDA9C57-R1 (A4): see _SUBST_FLEET in hooks/outgoing-copy-gate.py
+const FLEET_LOOKUPS = new Set(['which fleet', 'command -v fleet'])
+const SUBST_FLEET = '$__SUBST__FLEET'
+const FLEET_LOOKUP_WORDS = new Set([SUBST_FLEET, '$(which fleet)', '$(command -v fleet)', '`which fleet`', '`command -v fleet`'])
 const IFS_SPLIT = /[ \t\n]+/
 const MAX_VALUES = 8
 const MAX_COMBINATIONS = 16
 const NAME_EVAL_DEPTH = 3
+// CCDA9C57-R1 (A3): names that hold a runtime value without a plain assignment (the last argument of the previous
+// command, the regex match, the getopts argument), the positional parameters once the line can set them (`set`,
+// `shift`, a function), and a marker (not a legal name) for "the line assigns IFS" -- every reference is then
+// runtime. Mirrors _ALWAYS_RUNTIME / _POSITIONALS / _POSITIONAL_SET / _IFS_SET.
+const ALWAYS_RUNTIME = ['_', 'BASH_REMATCH', 'OPTARG']
+const POSITIONALS = [...'123456789@*']
+const POSITIONAL_SET = /(?:^|[ \t\n\r\f\v;&|(){}])(?:set|shift|function)(?![A-Za-z0-9_])|\)[ \t\n\r\f\v]*\{/
+const IFS_SET = '\u0000IFS'
 const NO_LIT = new Map()
 const NO_RT = new Set()
 
@@ -1186,6 +1248,7 @@ function recordAssign(names, tok, nameref = false) {
   const idx = m[2]
   const plus = m[3]
   const val = m[4]
+  if (name === 'IFS') names.rt.add(IFS_SET) // CCDA9C57-R1 (A3): the line changes the field separator: no reference can be trusted
   if (!(nameref || idx || plus) && (val === '$' + name || val === '${' + name + '}')) return true // NAME=$NAME changes nothing (N4b)
   if (nameref || idx || plus || !val || !valueIsLiteral(val)) names.rt.add(name)
   else if (!names.rt.has(name)) {
@@ -1254,6 +1317,11 @@ function collectNames(segments, names, depth = 0) {
       if (!CMD_POSITION_KEYWORDS.has(toks[i])) recordAssign(names, toks[i])
       i++
     }
+    if (i < toks.length && WRAPPERS.has(basename(toks[i]))) {
+      // CCDA9C57-R1 (A3): `env s=sendmail sh -c '$s ...'`: the NAME=value words behind a wrapper reach the
+      // program it runs; recorded line-wide (an over-estimate: more values only add sends)
+      for (const t of toks.slice(i + 1)) recordAssign(names, t)
+    }
     for (const h of commandHeads(toks)) {
       if (h && h.length) namesFromHead(h, names, depth)
     }
@@ -1273,7 +1341,7 @@ function foldSubstValues(toks) {
     if (!m) break
     out.push(t)
     i++
-    if (m[4] === '' && i < n && toks[i] === SUBST_WORD) i++
+    if (m[4] === '' && i < n && (toks[i] === SUBST_WORD || toks[i] === SUBST_FLEET)) i++
   }
   return out.length ? [...out, ...toks.slice(i)] : toks
 }
@@ -1308,8 +1376,11 @@ function wordRefs(word) {
       i = REF_NAME.lastIndex
     } else if (c.charCodeAt(0) > 127) {
       return { refs, status: 2 }
+    } else if (c === '@' || c === '*') {
+      refs.push([i, i + 2, c, null]) // CCDA9C57-R1 (A3): the positionals as a whole are a name (runtime after `set --`)
+      i += 2
     } else {
-      i += 2 // $$ $@ $? $* $! $# $- or a bare `$`: a parameter from outside, R3
+      i += 2 // $$ $? $! $# $- or a bare `$`: a parameter from outside, R3
     }
   }
 }
@@ -1321,12 +1392,15 @@ function runtimeWordSends(h, depth, names) {
   const rt = names ? names.rt : NO_RT
   const strict = wordRules // CCDA9C57 (N4b, H2): off for the stdin DATA of a script file -- R1 only, no R2
   const { refs, status } = wordRefs(word)
-  if (status === 2 || refs.some((r) => rt.has(r[2]))) return strict
+  if (status === 2 || refs.some((r) => rt.has(r[2])) || (strict && refs.length > 0 && rt.has(IFS_SET))) return strict
   if (status === 1) {
     // the one carve-out of the strict rule: an existing golden row (FLEETTOFLAG1025, `$(which fleet)
     // message post --to <agent>`) keeps the address rule for a SUBSTITUTED program word -- the same
-    // exception as for any undecidable program: every --to value a known agent, no `@` on the line
-    return strict && !fleetToExempt(h.slice(1))
+    // exception as for any undecidable program: every --to value a known agent, no `@` on the line.
+    // CCDA9C57-R1 (A4): only for the fleet lookup itself (`which fleet` / `command -v fleet`, exactly) and the
+    // arguments `message post ...`: any other substituted program (`$(which sendmail) -t --to <agent>` reads
+    // its recipients from the message file) is a send
+    return strict && !(FLEET_LOOKUP_WORDS.has(word) && h[1] === 'message' && h[2] === 'post' && fleetToExempt(h.slice(1)))
   }
   const { values: words, resolved } = expandRefs(word, names) // CCDA9C57 (N4b): nested values expand too
   if (words === null) return strict
@@ -1484,7 +1558,12 @@ const heredocBodySends = (body) =>
   CODE_SEND.test(body) || CODE_SEND_MODULE.test(body) || (CODE_EXECISH.test(body) && HEREDOC_SENDER_ARGV.test(body))
 // CCDA9C57 (N4b, root cause H1): the shell is a WHOLE word -- `\b` took a path component such as
 // `scripts/hooks/bash-egress-parser.mjs` on the opener line for a shell and judged a JS body as a script.
-const HEREDOC_SHELL = /(?:^|[\s;&|(])(?:\S*\/)?(?:bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)(?=[\s;&|)<]|$)[^\n<]*$/i
+//
+// CCDA9C57-R1 (A1, B2): the head may hold other redirects (`bash 2</dev/null <<"EOF"`), a redirect or a quote
+// glued to the shell word (`bash>log <<EOF`, `bash"" <<EOF`): only a word CONTINUATION ends the word
+// (`bash-egress-parser.mjs`, `bash.sh`, `bash2`). `source F` / `. F` read a heredoc the same way when F is stdin.
+const HEREDOC_SHELL = /(?:^|[\s;&|(])['"]*(?:\S*\/)?(?:bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)(?![\w.+-])[^\n]*$/i
+const HEREDOC_SOURCE = /(?:^|[;&|(])[ \t]*(?:source|\.)[ \t]+[^\n]*$/
 const HEREDOC_INTERP = /(?:^|[\s;&|(])(?:\S*\/)?(python3?(?:\.\d+)?|node|tsx|ts-node|deno|bun)\b[^\n<]*$/i
 const HEREDOC_PIPE = /\|\s*(?:\S*\/)?(python3?(?:\.\d+)?|node|tsx|ts-node|deno|bun|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)\b/i
 const HEREDOC_REDIRECT = /(?:^|[\s;&|(])(?:cat|tee)\b[^\n]*?(?:>>?|\btee(?:\s+-a)?)\s*(['"]?)([^\s'"<>;&|]+)\1/
@@ -1499,7 +1578,8 @@ function writtenThenRun(cmd, written, depth, names = null) {
       if (!args.length || !written.has(args[0])) continue
       const body = written.get(args[0])
       if ((PYTHON.test(prog) || NODEISH.test(prog)) && heredocBodySends(body)) return true
-      if (WRAPPER_SHELL.test(prog) && depth < 3 && isSendInvocation(body, depth + 1, names)) return true
+      // CCDA9C57-R1 (A5): at the depth bound the written script is out of sight: a send (fail-closed)
+      if (WRAPPER_SHELL.test(prog) && (depth >= 3 || isSendInvocation(body, depth + 1, names))) return true
     }
   }
   return false
@@ -1529,7 +1609,13 @@ function bodySubstitutions(body) {
         else if (c === '(') depth++
         else if (c === ')') depth--
       }
-      out.push(depth === 0 ? body.slice(i + 2, j - 1) : body.slice(i + 2, j))
+      let inner = depth === 0 ? body.slice(i + 2, j - 1) : body.slice(i + 2, j)
+      if (depth === 0 && SUBST_UNSURE.test(inner)) {
+        // CCDA9C57-R1 (A2): a case pattern `)` or a comment may have closed it early: judge to the end
+        inner = body.slice(i + 2)
+        j = n
+      }
+      out.push(inner)
       i = j
       continue
     }
@@ -1549,6 +1635,10 @@ function bodySubstitutions(body) {
 // without a script operand (bare `bash`, `bash -s`, `bash -`); `-c STR` is left as before (judged as a
 // shell body). Mirrors _shell_runs_script_file / _after_first_word.
 const SHELL_OPT_WITH_ARG = new Set(['-o', '+o', '-O', '+O', '--rcfile', '--init-file'])
+// CCDA9C57-R1: a redirection (`2</dev/null`, `>log`, `2> log`) is no operand, and the stdin device (`/dev/stdin`,
+// `/dev/fd/0`, `/proc/self/fd/0`) as operand is the heredoc itself: the program. Mirrors _STDIN_OPERAND / _REDIRECT_WORD.
+const STDIN_OPERAND = /^(?:\/dev\/stdin|\/dev\/fd\/0+|\/proc\/(?:self|\d+|\$\$)\/fd\/0+)$/
+const REDIRECT_WORD = /^(?:\d*|&)(?:<<?<?|>>?|>&|<&|<>|>\|)([\s\S]*)$/
 
 // text without its first word and the separator characters before it.
 function afterFirstWord(text) {
@@ -1563,6 +1653,8 @@ function shellRunsScriptFile(rest) {
   let i = 0
   while (i < words.length) {
     const w = words[i]
+    const rd = REDIRECT_WORD.exec(w)
+    if (rd) { i += rd[1] ? 1 : 2; continue } // a bare operator takes the next word as its target
     if (w === '-' || w === '-s') return false
     if (w === '--') return i + 1 < words.length
     if (SHELL_OPT_WITH_ARG.has(w)) { i += 2; continue }
@@ -1571,7 +1663,7 @@ function shellRunsScriptFile(rest) {
       i++
       continue
     }
-    return true
+    return !STDIN_OPERAND.test(w.replaceAll('/./', '/').replace(/^['"]+|['"]+$/g, '').replace(/\/+/g, '/'))
   }
   return false
 }
@@ -1611,7 +1703,8 @@ function heredocProgramSends(cmd, depth = 0, names = null) {
     if (piped) {
       const pbody = cmd.slice(m.index + m[1].length + 1, m.index + m[0].length - m[2].length)
       if (WRAPPER_SHELL.test(piped[1])) {
-        if (depth < 3 && bodySends(pbody, depth, names, shellRunsScriptFile(m[1].slice(piped.index + piped[0].length)))) return true
+        // CCDA9C57-R1 (A5): at the depth bound the body is out of sight: a send (fail-closed)
+        if (depth >= 3 || bodySends(pbody, depth, names, shellRunsScriptFile(m[1].slice(piped.index + piped[0].length)))) return true
       } else if (heredocBodySends(pbody)) return true
     }
     const lineStart = cmd.lastIndexOf('\n', m.index - 1) + 1
@@ -1620,9 +1713,11 @@ function heredocProgramSends(cmd, depth = 0, names = null) {
     const body = cmd.slice(bodyStart, m.index + m[0].length - m[2].length)
     if (HEREDOC_INTERP.test(head)) {
       if (heredocBodySends(body)) return true
-    } else if (HEREDOC_SHELL.test(head) && depth < 3) {
-      const sh = HEREDOC_SHELL.exec(head)
-      if (bodySends(body, depth, names, shellRunsScriptFile(afterFirstWord(sh[0])))) return true
+    } else {
+      const sh = HEREDOC_SHELL.exec(head) ?? HEREDOC_SOURCE.exec(head)
+      // CCDA9C57-R1 (A1, A5): a shell, `source` or `.` reads the body as a program (unless it runs a script
+      // file); at the depth bound the body is out of sight: a send (fail-closed)
+      if (sh && (depth >= 3 || bodySends(body, depth, names, shellRunsScriptFile(afterFirstWord(sh[0]))))) return true
     }
   }
   return writtenThenRun(cmd, written, depth, names)
@@ -1681,7 +1776,14 @@ function quotedSubsScan(cmd, comments) {
     else if (top === 'P' && ch === ')') {
       stack.pop()
       nparen--
-      if (nparen === 0) out.push(cmd.slice(start, i))
+      if (nparen === 0) {
+        if (SUBST_UNSURE.test(cmd.slice(start, i))) {
+          // CCDA9C57-R1 (A2): a case pattern `)` or a comment may have closed it early: judge to the end
+          out.push(cmd.slice(start))
+          return out
+        }
+        out.push(cmd.slice(start, i))
+      }
       i++
     } else if (top === 'P' && ch === '`') {
       let k = i + 1
@@ -1698,8 +1800,7 @@ function quotedSubsScan(cmd, comments) {
         const mk = HEREDOC_OPEN.exec(cmd)
         const key = mk ? cmd.slice(i, i + mk[0].length + 1) : null // opener text + the char after it (a quote pair is checked there)
         if (mk && !failed.has(key)) {
-          HEREDOC_STICKY.lastIndex = i
-          const m = HEREDOC_STICKY.exec(cmd)
+          const m = heredocAt(cmd, i)
           if (m) jumps.set(m.index + m[1].length, m.index + m[0].length)
           else failed.add(key)
         }
@@ -1740,6 +1841,8 @@ export function isSendInvocation(cmd, depth = 0, inheritedNames = null) {
   let flat = null
   if (cmd.includes('$') || cmd.includes('`')) { // no `$` or backtick: no program word names a variable, nothing to collect
     names = newNames(inheritedNames)
+    for (const k of ALWAYS_RUNTIME) names.rt.add(k) // CCDA9C57-R1 (A3)
+    if (POSITIONAL_SET.test(cmd)) for (const k of POSITIONALS) names.rt.add(k)
     for (const segs of readings) if (segs) collectNames(segs, names)
     // CCDA9C57 (N4b): the flat reading too -- `x=a$(date)b` is a literal `x=a` to the segmenter, but the
     // name holds a runtime value (`x=a$__SUBST__b` there).
@@ -1751,6 +1854,7 @@ export function isSendInvocation(cmd, depth = 0, inheritedNames = null) {
       }
     }
     for (const pm of cmd.matchAll(PARAM_ASSIGN)) names.rt.add(pm[1])
+    if (names.rt.has('IFS')) names.rt.add(IFS_SET)
     finalizeNames(names)
     base = REEXEC.test(cmd) ? null : newNames(inheritedNames) // the literals the caller already holds: the order-reading starts there
   } else {

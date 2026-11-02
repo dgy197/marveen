@@ -86,6 +86,14 @@ import sys
 # the match (the body is cut at m.end(1) + 1 .. m.end() - len(m.group(2))). Mirrored in
 # email-send-gate.mjs (HEREDOC_RE).
 _HEREDOC = re.compile(r"""(<<-?\s*(?:'(?=\w+')|"(?=\w+")|\\|(?!['"\\]))(\w+)[^\n]*)\n.*?\n\2(?=\s|$)""", re.S)
+# CCDA9C57-R1 (A1): with `<<-` the shell strips LEADING TABS from the closing line, so a TAB-indented marker
+# closes the heredoc (and may be the very first body line). Same groups as _HEREDOC; _heredoc_at picks it.
+_HEREDOC_DASH = re.compile(r"""(<<-\s*(?:'(?=\w+')|"(?=\w+")|\\|(?!['"\\]))(\w+)[^\n]*)\n(?:.*?\n)??\t*\2(?=\s|$)""", re.S)
+
+
+def _heredoc_at(cmd: str, i: int):
+    """The heredoc match whose `<<` is at index i (the `<<-` form closes at a tab-indented marker line)."""
+    return (_HEREDOC_DASH if cmd.startswith("<<-", i) else _HEREDOC).match(cmd, i)
 # CCDA9C57: a quoted marker (a quote or a backslash right after `<<` / `<<-`) means the shell
 # expands nothing in the body.
 _HEREDOC_QUOTED = re.compile(r"""<<-?\s*['"\\]""")
@@ -322,6 +330,9 @@ _WORD_BREAK = " \t\n;&|()<>`"
 # Mirrored in email-send-gate.mjs (dqSubstSpan / arithClose / maskSubshellMarkers / segmentsTokens).
 _CONT = "\x01"
 _CASE_WORD = re.compile(r"\bcase\b")
+# CCDA9C57-R1 (A2): the first unquoted `)` closes a `$(` only when the inner text holds neither the word `case`
+# (a pattern `)`) nor a comment (`#` at a word start): then the close is not trusted and the substitution runs to the end.
+_SUBST_UNSURE = re.compile(r"\bcase\b|(?:^|[\s;&|()<>`])#")
 
 
 def _case_between(cases, cmd: str, a: int, b: int) -> bool:
@@ -368,6 +379,25 @@ def _arith_close(cmd: str, j: int) -> int:
             depth -= 1
             if depth == 0:
                 return j if j + 1 < n and cmd[j + 1] == ")" else -1
+        j += 1
+    return -1
+
+
+def _bracket_close(cmd: str, j: int) -> int:
+    """CCDA9C57-R1 (B3): j = index just after the `[` of a legacy arithmetic `$[`. The index of the `]` that
+    closes it (nested brackets counted, a backslash escapes), else -1."""
+    n, depth = len(cmd), 1
+    while j < n:
+        c = cmd[j]
+        if c == "\\":
+            j += 2
+            continue
+        if c == "[":
+            depth += 1
+        elif c == "]":
+            depth -= 1
+            if depth == 0:
+                return j
         j += 1
     return -1
 
@@ -596,6 +626,22 @@ def _heredoc_matches(cmd: str) -> tuple:
                 j = cmd.find("\n", i)
                 i = n if j == -1 else j
                 continue
+            if ch == "$" and cmd.startswith("$((", i):
+                # CCDA9C57-R1 (B3): `<<` inside an arithmetic expression is a shift, not a heredoc opener
+                k = _arith_close(cmd, i + 2)
+                if k != -1:
+                    i = k + 2
+                    continue
+            if ch == "$" and cmd.startswith("$[", i):
+                k = _bracket_close(cmd, i + 2)
+                if k != -1:
+                    i = k + 1
+                    continue
+            if ch == "(" and cmd.startswith("((", i):
+                k = _arith_close(cmd, i + 1)
+                if k != -1:
+                    i = k + 2
+                    continue
             if ch == "<" and cmd.startswith("<<<", i):
                 # CCDA9C57: `<<<` is a here-string, never a heredoc opener: step over the whole
                 # run, or its 2nd and 3rd `<` would open `<<EOF` / `<<"EOF"` and swallow the
@@ -604,7 +650,7 @@ def _heredoc_matches(cmd: str) -> tuple:
                     i += 1
                 continue
             if ch == "<" and cmd.startswith("<<", i):
-                m = _HEREDOC.match(cmd, i)
+                m = _heredoc_at(cmd, i)
                 if m:
                     found.setdefault(m.start(), m)
                     i = m.end()
@@ -1015,10 +1061,22 @@ _PARAM_ASSIGN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?=")
 _REF_BODY = re.compile(r"([A-Za-z0-9_]+)(?::?-([^${}`]*))?")
 _REF_NAME = re.compile(r"[A-Za-z0-9_]+")
 _SUBST_WORD = "$__SUBST__"
+# CCDA9C57-R1 (A4): flatten_substitutions writes the exact lookups `$(which fleet)` / `$(command -v fleet)` (and the
+# backtick forms) as their own placeholder, so the one carve-out of R2 can tell them from any other substituted word
+_SUBST_FLEET = "$__SUBST__FLEET"
+_FLEET_LOOKUPS = frozenset(("which fleet", "command -v fleet"))
+_FLEET_LOOKUP_WORDS = frozenset((_SUBST_FLEET, "$(which fleet)", "$(command -v fleet)", "`which fleet`", "`command -v fleet`"))
 _IFS_SPLIT = re.compile(r"[ \t\n]+")   # the default IFS, ASCII only: the same in both twins
 _MAX_VALUES = 8
 _MAX_COMBINATIONS = 16
 _NAME_EVAL_DEPTH = 3
+# CCDA9C57-R1 (A3): names that hold a runtime value without a plain assignment: the last argument of the previous
+# command, the regex match, the getopts argument; the positional parameters once the line can set them (`set`,
+# `shift`, a function); a marker (not a legal name) for "the line assigns IFS" -- every reference is then runtime.
+_ALWAYS_RUNTIME = ("_", "BASH_REMATCH", "OPTARG")
+_POSITIONALS = tuple("123456789@*")
+_POSITIONAL_SET = re.compile(r"(?:^|[ \t\n\r\f\v;&|(){}])(?:set|shift|function)(?![A-Za-z0-9_])|\)[ \t\n\r\f\v]*\{")
+_IFS_SET = "\0IFS"
 
 
 def _new_names(inherited=None):
@@ -1110,6 +1168,8 @@ def _record_assign(names, tok: str, nameref: bool = False) -> bool:
         return False
     name, idx, plus, val = m.groups()
     lit, rt = names
+    if name == "IFS":
+        rt.add(_IFS_SET)   # CCDA9C57-R1 (A3): the line changes the field separator: no reference can be trusted
     if not (nameref or idx or plus) and val in ("$" + name, "${" + name + "}"):
         return True   # CCDA9C57 (N4b): NAME=$NAME changes nothing (a heredoc body repeats the caller's line)
     if nameref or idx or plus or not val or not _value_is_literal(val):
@@ -1187,6 +1247,11 @@ def _collect_names(segments, names, depth: int = 0) -> None:
             if toks[i] not in _CMD_POSITION_KEYWORDS:
                 _record_assign(names, toks[i])
             i += 1
+        if i < len(toks) and _basename(toks[i]) in _WRAPPERS:
+            # CCDA9C57-R1 (A3): `env s=sendmail sh -c '$s ...'`: the NAME=value words behind a wrapper reach
+            # the program it runs; recorded line-wide (an over-estimate: more values only add sends)
+            for t in toks[i + 1:]:
+                _record_assign(names, t)
         for h in _command_heads(toks):
             if h:
                 _names_from_head(h, names, depth)
@@ -1207,7 +1272,7 @@ def _fold_subst_values(toks):
             break
         out.append(t)
         i += 1
-        if m.group(4) == "" and i < n and toks[i] == _SUBST_WORD:
+        if m.group(4) == "" and i < n and toks[i] in (_SUBST_WORD, _SUBST_FLEET):
             i += 1
     return out + toks[i:] if out else toks
 
@@ -1242,8 +1307,11 @@ def _word_refs(word: str):
             i = m.end()
         elif not c.isascii():
             return refs, 2
+        elif c in "@*":
+            refs.append((i, i + 2, c, None))   # CCDA9C57-R1 (A3): the positionals as a whole are a name (runtime after `set --`)
+            i += 2
         else:
-            i += 2   # $$ $@ $? $* $! $# $- or a bare `$`: a parameter from outside, R3
+            i += 2   # $$ $? $! $# $- or a bare `$`: a parameter from outside, R3
 
 
 def _runtime_word_sends(h, depth: int, names) -> bool:
@@ -1254,13 +1322,16 @@ def _runtime_word_sends(h, depth: int, names) -> bool:
     rt = names[1] if names else set()
     strict = _WORD_RULES[0]   # CCDA9C57 (N4b, H2): off for the stdin DATA of a script file -- R1 only, no R2
     refs, status = _word_refs(word)
-    if status == 2 or any(r[2] in rt for r in refs):
+    if status == 2 or any(r[2] in rt for r in refs) or (strict and refs and _IFS_SET in rt):
         return strict
     if status == 1:
         # the one carve-out of the strict rule: an existing golden row (FLEETTOFLAG1025, `$(which fleet)
         # message post --to <agent>`) keeps the address rule for a SUBSTITUTED program word -- the
-        # same exception as for any undecidable program: every --to value a known agent, no `@` on the line
-        return strict and not _fleet_to_exempt(h[1:])
+        # same exception as for any undecidable program: every --to value a known agent, no `@` on the line.
+        # CCDA9C57-R1 (A4): only for the fleet lookup itself (`which fleet` / `command -v fleet`, exactly) and
+        # the arguments `message post ...`: any other substituted program (`$(which sendmail) -t --to <agent>`
+        # reads its recipients from the message file) is a send
+        return strict and not (word in _FLEET_LOOKUP_WORDS and h[1:3] == ["message", "post"] and _fleet_to_exempt(h[1:]))
     words, resolved = _expand_refs(word, names)   # CCDA9C57 (N4b): nested values expand too
     if words is None:
         return strict
@@ -1486,7 +1557,10 @@ def flatten_substitutions(cmd: str) -> str:
             # already had a word break; glued to a word (`NAME=pre-$(x)`, `a$(x)b`) it stays one word.
             glued_before = bool(out) and out[-1][-1:] not in _FLAT_BREAK
             glued_after = j < n and cmd[j] not in _FLAT_BREAK
-            out.append(("" if glued_before else " ") + "$__SUBST__" + ("" if glued_after else " "))
+            inner = cmd[i + (2 if opens else 1):j - 1]
+            fleet = (ch not in "<>" and inner in _FLEET_LOOKUPS and not glued_before and not glued_after
+                     and cmd[j - 1] == (")" if opens else "`"))
+            out.append(("" if glued_before else " ") + (_SUBST_FLEET if fleet else "$__SUBST__") + ("" if glued_after else " "))
             i = j
             continue
         out.append(ch)
@@ -1671,7 +1745,12 @@ def _heredoc_body_sends(body: str) -> bool:
 
 # CCDA9C57 (N4b, root cause H1): the shell is a WHOLE word -- `\b` took a path component such as
 # `scripts/hooks/bash-egress-parser.mjs` on the opener line for a shell and judged a JS body as a script.
-_HEREDOC_SHELL = re.compile(r"(?:^|[\s;&|(])(?:\S*/)?(?:bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)(?=[\s;&|)<]|$)[^\n<]*$", re.I)
+#
+# CCDA9C57-R1 (A1, B2): the head may hold other redirects (`bash 2</dev/null <<"EOF"`), a redirect or a quote
+# glued to the shell word (`bash>log <<EOF`, `bash"" <<EOF`): only a word CONTINUATION ends the word
+# (`bash-egress-parser.mjs`, `bash.sh`, `bash2`). `source F` / `. F` read a heredoc the same way when F is stdin.
+_HEREDOC_SHELL = re.compile(r"(?:^|[\s;&|(])['\"]*(?:\S*/)?(?:bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)(?![\w.+-])[^\n]*$", re.I)
+_HEREDOC_SOURCE = re.compile(r"(?:^|[;&|(])[ \t]*(?:source|\.)[ \t]+[^\n]*$")
 _HEREDOC_INTERP = re.compile(
     r"(?:^|[\s;&|(])(?:\S*/)?(python3?(?:\.\d+)?|node|tsx|ts-node|deno|bun)\b[^\n<]*$", re.I
 )
@@ -1698,7 +1777,8 @@ def _written_then_run(cmd: str, written: dict, depth: int, names=None) -> bool:
             body = written[args[0]]
             if (_PYTHON.match(prog) or _NODEISH.match(prog)) and _heredoc_body_sends(body):
                 return True
-            if _WRAPPER_SHELL.match(prog) and depth < 3 and is_send_invocation(body, _depth=depth + 1, _names=names):
+            # CCDA9C57-R1 (A5): at the depth bound the written script is out of sight: a send (fail-closed)
+            if _WRAPPER_SHELL.match(prog) and (depth >= 3 or is_send_invocation(body, _depth=depth + 1, _names=names)):
                 return True
     return False
 
@@ -1731,7 +1811,11 @@ def _body_substitutions(body: str) -> list:
                     depth += 1
                 elif c == ")":
                     depth -= 1
-            out.append(body[i + 2:j - 1] if depth == 0 else body[i + 2:j])
+            inner = body[i + 2:j - 1] if depth == 0 else body[i + 2:j]
+            if depth == 0 and _SUBST_UNSURE.search(inner):
+                # CCDA9C57-R1 (A2): a case pattern `)` or a comment may have closed it early: judge to the end
+                inner, j = body[i + 2:], n
+            out.append(inner)
             i = j
             continue
         if ch == "`":
@@ -1757,13 +1841,23 @@ def _after_first_word(text: str) -> str:
     return parts[1] if len(parts) > 1 else ""
 
 
+_STDIN_OPERAND = re.compile(r"/dev/stdin|/dev/fd/0+|/proc/(?:self|\d+|\$\$)/fd/0+")
+_REDIRECT_WORD = re.compile(r"(?:\d*|&)(?:<<?<?|>>?|>&|<&|<>|>\|)(.*)\Z", re.S)
+
+
 def _shell_runs_script_file(rest: str) -> bool:
-    """True when the arguments of a shell (the text after the shell word) name a script file."""
+    """True when the arguments of a shell (the text after the shell word) name a script file.
+    CCDA9C57-R1: a redirection (`2</dev/null`, `>log`, `2> log`) is no operand, and the stdin device
+    (`/dev/stdin`, `/dev/fd/0`, `/proc/self/fd/0`) as operand is the heredoc itself: the program."""
     cut = re.search(r"[;&|)]", rest)
     words = (rest[:cut.start()] if cut else rest).split()
     i = 0
     while i < len(words):
         w = words[i]
+        rd = _REDIRECT_WORD.match(w)
+        if rd:
+            i += 1 if rd.group(1) else 2   # a bare operator takes the next word as its target
+            continue
         if w in ("-", "-s"):
             return False
         if w == "--":
@@ -1776,7 +1870,7 @@ def _shell_runs_script_file(rest: str) -> bool:
                 return False
             i += 1
             continue
-        return True
+        return not _STDIN_OPERAND.fullmatch(re.sub(r"/+", "/", w.replace("/./", "/").strip("'\"")))
     return False
 
 
@@ -1819,7 +1913,8 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
         if piped:
             pbody = cmd[m.end(1) + 1:m.end() - len(m.group(2))]
             if _WRAPPER_SHELL.match(piped.group(1)):
-                if depth < 3 and _body_sends(pbody, depth, names, _shell_runs_script_file(m.group(1)[piped.end(1):])):
+                # CCDA9C57-R1 (A5): at the depth bound the body is out of sight: a send (fail-closed)
+                if depth >= 3 or _body_sends(pbody, depth, names, _shell_runs_script_file(m.group(1)[piped.end(1):])):
                     return True
             elif _heredoc_body_sends(pbody):
                 return True
@@ -1829,9 +1924,11 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
         if _HEREDOC_INTERP.search(head):
             if _heredoc_body_sends(body):
                 return True
-        elif _HEREDOC_SHELL.search(head) and depth < 3:
-            sh = _HEREDOC_SHELL.search(head)
-            if _body_sends(body, depth, names, _shell_runs_script_file(_after_first_word(sh.group(0)))):
+        else:
+            sh = _HEREDOC_SHELL.search(head) or _HEREDOC_SOURCE.search(head)
+            # CCDA9C57-R1 (A1, A5): a shell, `source` or `.` reads the body as a program (unless it runs a script
+            # file); at the depth bound the body is out of sight: a send (fail-closed)
+            if sh and (depth >= 3 or _body_sends(body, depth, names, _shell_runs_script_file(_after_first_word(sh.group(0))))):
                 return True
     return _written_then_run(cmd, written, depth, names)
 
@@ -1901,6 +1998,10 @@ def _quoted_subs_scan(cmd: str, comments: bool) -> list:
             stack.pop()
             nparen -= 1
             if nparen == 0:
+                if _SUBST_UNSURE.search(cmd[start:i]):
+                    # CCDA9C57-R1 (A2): a case pattern `)` or a comment may have closed it early: judge to the end
+                    out.append(cmd[start:])
+                    return out
                 out.append(cmd[start:i])
             i += 1
         elif top == "P" and ch == "`":
@@ -1919,7 +2020,7 @@ def _quoted_subs_scan(cmd: str, comments: bool) -> list:
                 mk = _HEREDOC_OPEN.match(cmd, i)
                 key = cmd[i:mk.end() + 1] if mk is not None else None   # opener text + the char after it (a quote pair is checked there)
                 if mk is not None and key not in failed:
-                    m = _HEREDOC.match(cmd, i)
+                    m = _heredoc_at(cmd, i)
                     if m is not None:
                         jumps[m.end(1)] = m.end()
                     else:
@@ -1961,6 +2062,9 @@ def is_send_invocation(cmd: str, _depth: int = 0, _names=None) -> bool:
     bare = flat = None
     if "$" in cmd or "`" in cmd:   # no `$` or backtick: no program word names a variable, nothing to collect
         names = _new_names(_names)
+        names[1].update(_ALWAYS_RUNTIME)   # CCDA9C57-R1 (A3)
+        if _POSITIONAL_SET.search(cmd):
+            names[1].update(_POSITIONALS)
         for segs in readings:
             if segs is not None:
                 _collect_names(segs, names)
@@ -1976,6 +2080,8 @@ def is_send_invocation(cmd: str, _depth: int = 0, _names=None) -> bool:
                     pass
         for pm in _PARAM_ASSIGN.finditer(cmd):
             names[1].add(pm.group(1))
+        if "IFS" in names[1]:
+            names[1].add(_IFS_SET)
         _finalize_names(names)
         base = None if _REEXEC.search(cmd) else _new_names(_names)   # the literals the caller already holds: the order-reading starts there
     else:
