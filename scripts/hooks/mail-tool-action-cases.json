@@ -6087,8 +6087,8 @@
         "js": null
       },
       {
-        "label": "R1: not calendar-like / excluded server update_settings is not measured",
-        "tool": "mcp__x__update_settings",
+        "label": "R1: not calendar-like / excluded server render_chart is not measured",
+        "tool": "mcp__x__render_chart",
         "input": {
           "attendees": [
             "invented@example.com"

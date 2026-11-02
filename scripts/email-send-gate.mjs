@@ -2550,9 +2550,10 @@ export function hasForwardKey(input) {
 
 // The recipients a draft-class call carries beyond the flat RECIPIENT_FIELDS (card e057e7bf): the values
 // of an attendee key (the closed list below, key case ignored) and of every key containing forward /
-// redirect, at any depth, JSON strings walked like hasForwardKey (double encoding included). The flat
-// fields stay with the existing path, and a flat-field name below the top level is out of scope, so a
-// to / cc that is not under one of these keys is not collected here.
+// redirect, at any depth, JSON strings walked like hasForwardKey (double encoding included), and the to /
+// cc / bcc of an object under an `event` / `events` key (review round 1). The flat fields stay with the
+// existing path, and a flat-field name below the top level is out of scope, so a to / cc that is not under
+// one of these keys (or an event object) is not collected here.
 // Under such a key every value is read as recipients: a string is the parseAddresses reading, plus a
 // non-empty piece without "@" (a bare name the tool may resolve to a contact) is unparseable; a
 // JSON-looking string is parsed and read the same way (if it does not parse, it is read as an address
@@ -2567,8 +2568,14 @@ export function hasForwardKey(input) {
 // repeat. Pure, never throws (parseAddresses only throws when the ledger module did not load, and is only
 // reached for a value under one of these keys). Twin: extended_recipient_values in
 // scripts/hooks/email_extract.py.
+// Review round 1 (card e057e7bf): the list also holds attendee, participants, attendeeEmails, attendee_emails,
+// emailAddresses, organizer and the hyphen spellings required-attendees / optional-attendees; and a `to` / `cc` /
+// `bcc` under an `event` / `events` object is a recipient (WALK_EVENT below), any other parent is still not.
 const ATTENDEE_KEYS = new Set(['attendees', 'requiredattendees', 'optionalattendees', 'required_attendees',
-  'optional_attendees', 'invitees', 'guests'])
+  'optional_attendees', 'invitees', 'guests', 'attendee', 'participants', 'attendeeemails', 'attendee_emails',
+  'emailaddresses', 'organizer', 'required-attendees', 'optional-attendees'])
+const EVENT_KEYS = new Set(['event', 'events'])
+const EVENT_RECIPIENT_KEYS = new Set(['to', 'cc', 'bcc'])
 const ADDRESS_FIELD_KEYS = new Set(['email', 'address', 'emailaddress'])
 // The piece split of recipient-ledger.mjs parseAddresses (ADDR_SEPARATOR, ADDR_TRIM), for the K3 name check.
 const RECIPIENT_PIECE_SEPARATOR = /[,;]/
@@ -2577,6 +2584,8 @@ const UNPARSEABLE_SHOWN_MAX = 200
 const WALK_NEUTRAL = 0
 const WALK_ATTENDEE = 1
 const WALK_FORWARD = 2
+// An object under an `event` / `events` key: read as a plain object, except that its to / cc / bcc are recipients.
+const WALK_EVENT = 3
 
 function shownRecipientValue(v) {
   let s
@@ -2601,7 +2610,9 @@ export function extendedRecipientValues(toolInput) {
   const pushEntry = (key, x, depth) => {
     if (ATTENDEE_KEYS.has(key)) stack.push([x, depth + 1, WALK_ATTENDEE])
     else if (key.includes('forward') || key.includes('redirect')) stack.push([x, depth + 1, WALK_FORWARD])
-    else if (typeof x === 'string' || (typeof x === 'object' && x !== null)) stack.push([x, depth + 1, WALK_NEUTRAL])
+    else if (typeof x === 'string' || (typeof x === 'object' && x !== null)) {
+      stack.push([x, depth + 1, EVENT_KEYS.has(key) ? WALK_EVENT : WALK_NEUTRAL])
+    }
   }
   while (stack.length) {
     const [v, depth, mode] = stack.pop()
@@ -2618,7 +2629,7 @@ export function extendedRecipientValues(toolInput) {
           continue
         }
       }
-      if (mode === WALK_NEUTRAL) continue
+      if (mode === WALK_NEUTRAL || mode === WALK_EVENT) continue
       const r = parseAddresses(v)
       addresses.push(...r.addresses)
       unparseable.push(...namePieces(v).map(shownRecipientValue), ...r.unparseable.map(shownRecipientValue))
@@ -2631,14 +2642,18 @@ export function extendedRecipientValues(toolInput) {
     if (Array.isArray(v)) {
       for (const x of v) {
         if (++nodes > FORWARD_WALK_MAX_NODES) return over
-        if (mode !== WALK_NEUTRAL || typeof x === 'string' || (typeof x === 'object' && x !== null)) stack.push([x, depth + 1, mode])
+        if ((mode !== WALK_NEUTRAL && mode !== WALK_EVENT) || typeof x === 'string' || (typeof x === 'object' && x !== null)) {
+          stack.push([x, depth + 1, mode])
+        }
       }
       continue
     }
-    if (mode === WALK_NEUTRAL) {
+    if (mode === WALK_NEUTRAL || mode === WALK_EVENT) {
       for (const [k, x] of Object.entries(v)) {
         if (++nodes > FORWARD_WALK_MAX_NODES) return over
-        pushEntry(k.toLowerCase(), x, depth)
+        const key = k.toLowerCase()
+        if (mode === WALK_EVENT && EVENT_RECIPIENT_KEYS.has(key)) stack.push([x, depth + 1, WALK_ATTENDEE])
+        else pushEntry(key, x, depth)
       }
       continue
     }
@@ -2779,7 +2794,8 @@ const NON_READ_SIGNS = ['create', 'update', 'set', 'add', 'save', 'edit', 'modif
   'upload', 'init', 'rename', 'reset', 'restore', 'revoke', 'sync']
 const NON_READ_WORDS = new Set(['and', 'then'])
 const BENIGN_LOOKALIKES = /settings?|address(?:es)?|inputs?|outputs?|assets?|datasets?|offsets?|bookmarks?|rulesets?/g
-export function isReadAction(segments) {
+// `readWords` is the closed list of read verbs (default READ_WORDS); calendarWriterTool passes a shorter one.
+export function isReadAction(segments, readWords = READ_WORDS) {
   const words = []
   for (const s of segments) words.push(...segmentWords(String(s)))
   let read = false
@@ -2787,7 +2803,7 @@ export function isReadAction(segments) {
     if (NON_READ_WORDS.has(w)) return false
     const bare = w.replace(BENIGN_LOOKALIKES, '')
     if (NON_READ_SIGNS.some((n) => bare.includes(n))) return false
-    if (READ_WORDS.some((r) => w === r || w.startsWith(r))) read = true
+    if (readWords.some((r) => w === r || w.startsWith(r))) read = true
   }
   return read
 }
@@ -3300,6 +3316,33 @@ export function mailToolAction(toolName, toolInput = undefined) {
   return null
 }
 
+// Is this a calendar / invite tool that WRITES (card e057e7bf, review round 1 L1)? The verb classifier above
+// calls only some calendar verbs a draft (create, update, edit ...), so a calendar writer under a verb it does
+// not list (modify_event, patch_event, insert_event, import_event, add_event, schedule_event, upsert_event,
+// invite_attendees, add_attendees ...) got no action and its attendees were never measured. This asks the
+// question the other way round: the tool is calendar-like when the SERVER name holds `calendar`, or the TOOL
+// name holds calendar, event, invite, meeting, attendee, guest or appointment (the words the sub-agent matcher
+// routes on, as substrings of the lower-cased tool part), and it is a writer unless it is a reader: some word
+// is one of the CALENDAR_READ_WORDS and no word carries a write / forwarding sign (isReadAction, fail-closed:
+// an unknown verb is a writer). The reader list is deliberately short: get, list, search, find, query, read,
+// watch; count, show, view, check, download, export, lookup, preview, verify, fetch ... are NOT exempt here
+// (a reader that carries an attendee key then needs a ledger address; the price is an over-block, never a
+// pass). gateDecision treats a writer as a draft-class call: the flat fields and the attendee / forward keys
+// are measured. The channel plugins and the non-mail servers stay out, as in mailToolAction. Pure, never
+// throws. Twin: calendar_writer_tool in scripts/hooks/email_extract.py.
+const CALENDAR_READ_WORDS = ['get', 'list', 'search', 'find', 'query', 'read', 'watch']
+const CALENDAR_TOOL_NOUNS = ['calendar', 'event', 'invite', 'meeting', 'attendee', 'guest', 'appointment']
+export function calendarWriterTool(toolName) {
+  const name = typeof toolName === 'string' ? toolName : ''
+  const parts = name.split('__')
+  if (parts.length < 3 || parts[0].toLowerCase() !== 'mcp' || CHANNEL_PLUGIN_RE.test(name)) return false
+  if (NON_MAIL_SERVER_RE.test(name.slice(5))) return false
+  const segments = parts.slice(2)
+  const tool = segments.join('__').toLowerCase()
+  const calendarLike = parts[1].toLowerCase().includes('calendar') || CALENDAR_TOOL_NOUNS.some((w) => tool.includes(w))
+  return calendarLike && !isReadAction(segments, CALENDAR_READ_WORDS)
+}
+
 // RECOVERYPATH920: the recovery command in the deny message used to be the
 // relative `node scripts/recipient-ledger.mjs`. Sub-agents run with cwd
 // agents/<name>/, which has NO scripts/ directory, so from a gated agent the
@@ -3493,7 +3536,9 @@ export function gateDecision(toolName, toolInput, isVerified = null, cwd = proce
   // action. A send is the governance block, unconditionally (never the
   // thread-reply narrowing, which reads send_email-shaped fields); a draft is
   // allowed to a sourced address only, exactly like DRAFT_TOOL_RE above.
-  const action = mailToolAction(name, toolInput)
+  // A calendar writer under a verb the classifier does not list (modify_event, patch_event ...) is a draft-class
+  // call too: its attendees are measured (calendarWriterTool, card e057e7bf review round 1 L1).
+  const action = mailToolAction(name, toolInput) ?? (calendarWriterTool(name) ? 'draft' : null)
   if (action === 'send') return { deny: true, kind: 'mail-tool-send' }
   if (action === 'draft') {
     // AC9 (card e057e7bf): the flat fields are read the strict way here too, an object or two

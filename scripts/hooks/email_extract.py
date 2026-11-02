@@ -673,14 +673,23 @@ def _has_forward_key(value) -> bool:
 # forward / redirect, at any depth, JSON strings walked like _has_forward_key. Twin of
 # extendedRecipientValues in scripts/email-send-gate.mjs; every rule is documented there and copied here
 # exactly, the shared vectors are the `ledger_recipients` block of mail-tool-action-cases.json.
+# Review round 1 (card e057e7bf): the list also holds attendee, participants, attendeeEmails, attendee_emails,
+# emailAddresses, organizer and the hyphen spellings required-attendees / optional-attendees; and a to / cc /
+# bcc under an `event` / `events` object is a recipient (_WALK_EVENT), any other parent is still not.
 _ATTENDEE_KEYS = frozenset({"attendees", "requiredattendees", "optionalattendees", "required_attendees",
-                            "optional_attendees", "invitees", "guests"})
+                            "optional_attendees", "invitees", "guests", "attendee", "participants",
+                            "attendeeemails", "attendee_emails", "emailaddresses", "organizer",
+                            "required-attendees", "optional-attendees"})
+_EVENT_KEYS = frozenset({"event", "events"})
+_EVENT_RECIPIENT_KEYS = frozenset({"to", "cc", "bcc"})
 _ADDRESS_FIELD_KEYS = frozenset({"email", "address", "emailaddress"})
 # The piece split of recipient_ledger.parse_addresses (_ADDR_SEPARATOR, _ADDR_TRIM), for the K3 name check.
 _RECIPIENT_PIECE_SEPARATOR = re.compile(r"[,;]")
 _RECIPIENT_PIECE_WS = " \t\r\n\f\v"
 _UNPARSEABLE_SHOWN_MAX = 200
 _WALK_NEUTRAL, _WALK_ATTENDEE, _WALK_FORWARD = 0, 1, 2
+# An object under an `event` / `events` key: read as a plain object, except that its to / cc / bcc are recipients.
+_WALK_EVENT = 3
 _recipient_ledger_parse_cache = []
 
 
@@ -709,20 +718,79 @@ def _js_length_over(s: str, limit: int) -> bool:
     return len(s.encode("utf-16-le", "surrogatepass")) // 2 > limit
 
 
+_JS_SAFE_INT = 2 ** 53
+
+
+def _js_number_str(v) -> str:
+    """Number::toString of a finite JS number (an int or float read from JSON; an int beyond 2**53 is the
+    double JS would hold). Shortest round-trip digits, positional between 1e-6 and 1e21, else exponent form
+    ("1e+21", "1e-7"); -0 reads "0". For the shown unparseable piece only."""
+    from decimal import Decimal
+    if isinstance(v, int):
+        if abs(v) <= _JS_SAFE_INT:
+            return str(v)
+        try:
+            v = float(v)
+        except OverflowError:
+            return "Infinity" if v > 0 else "-Infinity"
+    if v == 0:
+        return "0"
+    sign, digits, exp = Decimal(repr(abs(v))).as_tuple()
+    ds = "".join(str(d) for d in digits).rstrip("0") or "0"
+    exp += len(digits) - len(ds)  # trailing zeros of the digit string moved into the exponent
+    k = len(ds)
+    n = k + exp  # the decimal point sits after n digits
+    if k <= n <= 21:
+        out = ds + "0" * (n - k)
+    elif 0 < n <= 21:
+        out = ds[:n] + "." + ds[n:]
+    elif -6 < n <= 0:
+        out = "0." + "0" * (-n) + ds
+    else:
+        e = n - 1
+        mant = ds if k == 1 else ds[0] + "." + ds[1:]
+        out = f"{mant}e{'+' if e >= 0 else '-'}{abs(e)}"
+    return ("-" if v < 0 else "") + out
+
+
 def _js_scalar(v) -> str:
-    """String(v) of a JSON scalar, for the shown unparseable piece only (a float 5.0 reads "5" as in JS)."""
+    """String(v) of a JSON scalar, for the shown unparseable piece only. A bare NaN reads "Infinity": the JS
+    twin's reader turns NaN into Infinity (parseWalkerJson). A float 5.0 reads "5" as in JS."""
     if v is True:
         return "true"
     if v is False:
         return "false"
     if isinstance(v, float):
         if v != v:
-            return "NaN"
+            return "Infinity"
         if v in (float("inf"), float("-inf")):
             return "Infinity" if v > 0 else "-Infinity"
-        if v.is_integer() and abs(v) < 1e21:
-            return str(int(v))
+        return _js_number_str(v)
+    if isinstance(v, int):
+        return _js_number_str(v)
     return str(v)
+
+
+def _js_json_dumps(v) -> str:
+    """JSON.stringify(v) of a value read from JSON, for the shown unparseable piece only: compact, no ASCII
+    escaping, NaN / Infinity / -Infinity read null, numbers print as JS prints them (a float 5.0 is 5, an int
+    beyond 2**53 is its double). A key order that JS re-sorts (integer-like keys first) is not mirrored."""
+    if v is None:
+        return "null"
+    if v is True:
+        return "true"
+    if v is False:
+        return "false"
+    if isinstance(v, str):
+        return json.dumps(v, ensure_ascii=False)
+    if isinstance(v, float):
+        return "null" if (v != v or v in (float("inf"), float("-inf"))) else _js_number_str(v)
+    if isinstance(v, int):
+        s = _js_number_str(v)
+        return "null" if s in ("Infinity", "-Infinity") else s
+    if isinstance(v, dict):
+        return "{" + ",".join(json.dumps(str(k), ensure_ascii=False) + ":" + _js_json_dumps(x) for k, x in v.items()) + "}"
+    return "[" + ",".join(_js_json_dumps(x) for x in v) + "]"
 
 
 def _shown_recipient_value(v) -> str:
@@ -730,7 +798,7 @@ def _shown_recipient_value(v) -> str:
         s = v
     elif isinstance(v, (dict, list, tuple)):
         try:
-            s = json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+            s = _js_json_dumps(v)
         except Exception:  # noqa: BLE001 -- a cycle or a blown stack: shown, not walked
             s = "[object]"
     else:
@@ -860,7 +928,7 @@ def extended_recipient_values(tool_input, parse_addresses=None):
         elif "forward" in key or "redirect" in key:
             stack.append((x, depth + 1, _WALK_FORWARD))
         elif isinstance(x, (str, dict, list, tuple)):
-            stack.append((x, depth + 1, _WALK_NEUTRAL))
+            stack.append((x, depth + 1, _WALK_EVENT if key in _EVENT_KEYS else _WALK_NEUTRAL))
 
     while stack:
         v, depth, mode = stack.pop()
@@ -888,7 +956,7 @@ def extended_recipient_values(tool_input, parse_addresses=None):
                 if ok and isinstance(parsed, (dict, list, str)):
                     stack.append((parsed, depth + 1, mode))
                     continue
-            if mode == _WALK_NEUTRAL:
+            if mode in (_WALK_NEUTRAL, _WALK_EVENT):
                 continue
             if parse is None:
                 parse = _recipient_ledger_parse()
@@ -906,15 +974,19 @@ def extended_recipient_values(tool_input, parse_addresses=None):
                 nodes += 1
                 if nodes > _FORWARD_WALK_MAX_NODES:
                     return over
-                if mode != _WALK_NEUTRAL or isinstance(x, (str, dict, list, tuple)):
+                if mode not in (_WALK_NEUTRAL, _WALK_EVENT) or isinstance(x, (str, dict, list, tuple)):
                     stack.append((x, depth + 1, mode))
             continue
-        if mode == _WALK_NEUTRAL:
+        if mode in (_WALK_NEUTRAL, _WALK_EVENT):
             for k, x in v.items():
                 nodes += 1
                 if nodes > _FORWARD_WALK_MAX_NODES:
                     return over
-                push_entry((k if isinstance(k, str) else str(k)).lower(), x, depth)
+                key = (k if isinstance(k, str) else str(k)).lower()
+                if mode == _WALK_EVENT and key in _EVENT_RECIPIENT_KEYS:
+                    stack.append((x, depth + 1, _WALK_ATTENDEE))
+                else:
+                    push_entry(key, x, depth)
             continue
         # an object under an attendee / forward key: one recipient, read from its address field(s)
         found = False
@@ -1457,7 +1529,11 @@ _NON_READ_WORDS = frozenset({"and", "then"})
 _BENIGN_LOOKALIKES = re.compile(r"settings?|address(?:es)?|inputs?|outputs?|assets?|datasets?|offsets?|bookmarks?|rulesets?")
 
 
-def _is_read_action(segments) -> bool:
+def _is_read_action(segments, read_words=None) -> bool:
+    """`read_words` is the closed list of read verbs (default _READ_WORDS); calendar_writer_tool passes a
+    shorter one. Twin: isReadAction in scripts/email-send-gate.mjs."""
+    if read_words is None:
+        read_words = _READ_WORDS
     words = []
     for s in segments:
         words.extend(_action_words(str(s)))
@@ -1468,7 +1544,7 @@ def _is_read_action(segments) -> bool:
         bare = _BENIGN_LOOKALIKES.sub("", w)
         if any(n in bare for n in _NON_READ_SIGNS):
             return False
-        if any(w == r or w.startswith(r) for r in _READ_WORDS):
+        if any(w == r or w.startswith(r) for r in read_words):
             read = True
     return read
 
@@ -2109,6 +2185,37 @@ def mail_tool_action(tool_name, tool_input=_NO_INPUT):
     if "draft" in found:
         return "draft"
     return None
+
+
+# Is this a calendar / invite tool that WRITES (card e057e7bf, review round 1 L1)? The verb classifier above
+# calls only some calendar verbs a draft, so a calendar writer under a verb it does not list (modify_event,
+# patch_event, insert_event, import_event, add_event, schedule_event, upsert_event, invite_attendees ...) got
+# no action and its attendees were never measured. The tool is calendar-like when the SERVER name holds
+# `calendar`, or the TOOL name holds calendar, event, invite, meeting, attendee, guest or appointment (the
+# words the sub-agent matcher routes on, as substrings of the lower-cased tool part), and it is a writer
+# unless it is a reader: some word is one of the _CALENDAR_READ_WORDS and no word carries a write /
+# forwarding sign (_is_read_action, fail-closed: an unknown verb is a writer). The reader list is short on
+# purpose (count, show, view, check, download, export, lookup, preview, verify, fetch ... are NOT exempt:
+# a reader that carries an attendee key then needs a ledger address, an over-block and never a pass). The
+# JS gate treats a writer as a draft-class call; the main-agent hook (email-approval-gate.py) does not reach
+# calendar tools, so this twin is pinned by the shared `calendar_tools` rows only. Pure, never raises. The
+# channel plugins and the non-mail servers stay out, as in mail_tool_action.
+# Twin: calendarWriterTool in scripts/email-send-gate.mjs.
+_CALENDAR_READ_WORDS = ("get", "list", "search", "find", "query", "read", "watch")
+_CALENDAR_TOOL_NOUNS = ("calendar", "event", "invite", "meeting", "attendee", "guest", "appointment")
+
+
+def calendar_writer_tool(tool_name) -> bool:
+    name = tool_name if isinstance(tool_name, str) else ""
+    parts = name.split("__")
+    if len(parts) < 3 or parts[0].lower() != "mcp" or _CHANNEL_PLUGIN_RE.match(name):
+        return False
+    if _NON_MAIL_SERVER_RE.match(name[5:]):
+        return False
+    segments = parts[2:]
+    tool = "__".join(segments).lower()
+    calendar_like = "calendar" in parts[1].lower() or any(w in tool for w in _CALENDAR_TOOL_NOUNS)
+    return calendar_like and not _is_read_action(segments, _CALENDAR_READ_WORDS)
 
 
 # Outbound-shaped operations of the multiplexed manage_email tool, in NORMALISED

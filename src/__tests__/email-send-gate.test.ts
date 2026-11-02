@@ -516,7 +516,10 @@ describe('injectEmailSendGate', () => {
     expect(re.test('send_email')).toBe(true)
     expect(re.test('Bash')).toBe(true)
     expect(re.test('Read')).toBe(false)
-    expect(re.test('mcp__google-workspace__manage_calendar')).toBe(false)
+    // a tool of the same server with no mail or calendar word stays out; manage_calendar is routed since
+    // review round 1 (L2: the word calendar in the TOOL name counts, AC12)
+    expect(re.test('mcp__google-workspace__manage_drive')).toBe(false)
+    expect(re.test('mcp__google-workspace__manage_calendar')).toBe(true)
   })
 
   it('is idempotent (no duplicate entries on re-apply / respawn)', () => {
