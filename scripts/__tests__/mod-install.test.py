@@ -467,6 +467,241 @@ class ModInstallTest(unittest.TestCase):
         self.assertEqual(self.set_bytes(), set_before)
         self.assertFalse(os.path.exists("%s/demo/%s" % (self.store, self.v2)))
 
+    # R2 failure-injection tests --------------------------------------------
+    def fail_settings_write(self):
+        """Patch replace_file so the write to the settings path fails; returns an undo callable."""
+        real = self.mod.replace_file
+        settings = self.settings
+
+        def failing(src, dst):
+            if dst == settings:
+                raise OSError("injected settings write failure")
+            return real(src, dst)
+
+        self.mod.replace_file = failing
+        return lambda: setattr(self.mod, "replace_file", real)
+
+    def test_failing_settings_restore_keeps_target_and_backup(self):
+        real_restore = self.mod.restore_bytes
+        settings = self.settings
+        nb = len(self.backups())
+
+        def failing_restore(path, data):
+            if path == settings:
+                raise OSError("injected settings restore failure")
+            return real_restore(path, data)
+
+        reg_before = self.reg_bytes()
+        undo = self.fail_settings_write()
+        self.mod.restore_bytes = failing_restore
+        try:
+            rc, out, err = self.install(self.c2)
+        finally:
+            undo()
+            self.mod.restore_bytes = real_restore
+        self.assertEqual(rc, 1)
+        self.assertIn("RESTORE FAILED", err)
+        self.assertNotIn("registry and settings restored", err)
+        self.assertTrue(os.path.isdir("%s/demo/%s" % (self.store, self.v2)))
+        self.assertEqual(len(self.backups()), nb + 1)
+        self.assertEqual(self.reg_bytes(), reg_before)
+
+    def test_rollback_settings_write_failure_restores_everything(self):
+        self.assertEqual(self.install(self.c2)[0], 0)
+        reg_before = self.reg_bytes()
+        set_before = self.set_bytes()
+        backups_before = self.backups()
+        undo = self.fail_settings_write()
+        try:
+            rc, out, err = self.run_main("--mod", "demo", "--rollback", self.v1, "--apply")
+        finally:
+            undo()
+        self.assertEqual(rc, 1, err)
+        self.assertEqual(self.reg_bytes(), reg_before)
+        self.assertEqual(self.set_bytes(), set_before)
+        self.assertEqual(self.backups(), backups_before)
+        self.assertTrue(os.path.isdir("%s/demo/%s" % (self.store, self.v1)))
+        self.assertTrue(os.path.isdir("%s/demo/%s" % (self.store, self.v2)))
+
+    def test_rollback_with_failing_restore_says_restore_failed(self):
+        self.assertEqual(self.install(self.c2)[0], 0)
+        real_restore = self.mod.restore_bytes
+        settings = self.settings
+        backups_before = self.backups()
+
+        def failing_restore(path, data):
+            if path == settings:
+                raise OSError("injected settings restore failure")
+            return real_restore(path, data)
+
+        undo = self.fail_settings_write()
+        self.mod.restore_bytes = failing_restore
+        try:
+            rc, out, err = self.run_main("--mod", "demo", "--rollback", self.v1, "--apply")
+        finally:
+            undo()
+            self.mod.restore_bytes = real_restore
+        self.assertEqual(rc, 1)
+        self.assertIn("RESTORE FAILED", err)
+        self.assertNotIn("registry and settings restored", err)
+        self.assertEqual(len(self.backups()), len(backups_before) + 1)
+
+    def test_backup_unlink_failure_after_clean_restore_still_exit_1(self):
+        real_unlink = os.unlink
+        bdir = os.path.join(self.store, "backups")
+        reg_before = self.reg_bytes()
+        set_before = self.set_bytes()
+        failed = []
+
+        def failing_unlink(path, *a, **kw):
+            if os.path.dirname(str(path)) == bdir:
+                failed.append(str(path))
+                raise OSError("injected backup unlink failure")
+            return real_unlink(path, *a, **kw)
+
+        undo = self.fail_settings_write()
+        os.unlink = failing_unlink
+        try:
+            rc, out, err = self.install(self.c2)
+        finally:
+            os.unlink = real_unlink
+            undo()
+        self.assertEqual(rc, 1, err)
+        self.assertEqual(len(failed), 1)
+        self.assertIn("restored", err)
+        self.assertNotIn("RESTORE FAILED", err)
+        self.assertIn(failed[0], err)
+        self.assertIn("injected backup unlink failure", err)
+        self.assertEqual(self.reg_bytes(), reg_before)
+        self.assertEqual(self.set_bytes(), set_before)
+        self.assertFalse(os.path.exists("%s/demo/%s" % (self.store, self.v2)))
+
+    def test_target_cleanup_failure_after_clean_restore_still_exit_1(self):
+        real_rm = self.mod.rmtree_force
+        target = "%s/demo/%s" % (self.store, self.v2)
+        reg_before = self.reg_bytes()
+        set_before = self.set_bytes()
+
+        def failing_rm(path):
+            if path == target:
+                raise OSError("injected target removal failure")
+            return real_rm(path)
+
+        undo = self.fail_settings_write()
+        self.mod.rmtree_force = failing_rm
+        try:
+            rc, out, err = self.install(self.c2)
+        finally:
+            self.mod.rmtree_force = real_rm
+            undo()
+        self.assertEqual(rc, 1, err)
+        self.assertIn("restored", err)
+        self.assertIn(target, err)
+        self.assertIn("injected target removal failure", err)
+        self.assertEqual(self.reg_bytes(), reg_before)
+        self.assertEqual(self.set_bytes(), set_before)
+        # the backup is still cleaned up even though the target could not be
+        self.assertEqual(len(self.backups()), 1)
+
+    def test_restore_bytes_leaves_no_temp_file_on_failure(self):
+        real_replace = os.replace
+        victim = os.path.join(self.root, "victim.json")
+        with open(victim, "wb") as f:
+            f.write(b"old")
+
+        def failing_replace(src, dst, *a, **kw):
+            if dst == victim:
+                raise OSError("injected replace failure")
+            return real_replace(src, dst, *a, **kw)
+
+        os.replace = failing_replace
+        try:
+            with self.assertRaises(OSError):
+                self.mod.restore_bytes(victim, b"new")
+        finally:
+            os.replace = real_replace
+        self.assertEqual([n for n in os.listdir(self.root) if ".restore-" in n], [])
+        with open(victim, "rb") as f:
+            self.assertEqual(f.read(), b"old")
+
+    def test_make_backup_failure_leaves_no_partial_file_and_no_fd(self):
+        bdir = os.path.join(self.store, "backups")
+        before = self.backups()
+        real_fsync, real_fdopen, real_open = os.fsync, os.fdopen, os.open
+        opened = []
+
+        def spy_open(path, *a, **kw):
+            fd = real_open(path, *a, **kw)
+            opened.append(fd)
+            return fd
+
+        def failing_fsync(fd):
+            raise OSError("injected fsync failure")
+
+        def failing_fdopen(*a, **kw):
+            raise OSError("injected fdopen failure")
+
+        for label, patch_name, patched in (("write", "fsync", failing_fsync), ("fdopen", "fdopen", failing_fdopen)):
+            del opened[:]
+            os.open = spy_open
+            setattr(os, patch_name, patched)
+            try:
+                with self.assertRaises(OSError, msg=label):
+                    self.mod.make_backup(self.store, b"data", "20260101T000000Z")
+            finally:
+                os.open = real_open
+                os.fsync, os.fdopen = real_fsync, real_fdopen
+            self.assertEqual(self.backups(), before, label)
+            self.assertEqual(len(opened), 1, label)
+            with self.assertRaises(OSError, msg=label + " fd still open"):
+                os.fstat(opened[0])
+        self.assertTrue(os.path.isdir(bdir))
+
+    def test_settings_text_is_built_before_any_write(self):
+        reg_before = self.reg_bytes()
+        calls = []
+        real_replace, real_restore = self.mod.replace_file, self.mod.restore_bytes
+
+        def spy_replace(src, dst):
+            calls.append(("replace", dst))
+            return real_replace(src, dst)
+
+        def spy_restore(path, data):
+            calls.append(("restore", path))
+            return real_restore(path, data)
+
+        def broken_dump(obj, original_text):
+            raise ValueError("injected format error")
+
+        real_dump = self.mod.dump_settings
+        self.mod.replace_file = spy_replace
+        self.mod.restore_bytes = spy_restore
+        self.mod.dump_settings = broken_dump
+        try:
+            rc, out, err = self.install(self.c2)
+        finally:
+            self.mod.replace_file = real_replace
+            self.mod.restore_bytes = real_restore
+            self.mod.dump_settings = real_dump
+        self.assertEqual(rc, 1, err)
+        self.assertEqual([c for c in calls if c[0] == "replace"], [])
+        self.assertEqual(self.reg_bytes(), reg_before)
+        self.assertFalse(os.path.exists("%s/demo/%s" % (self.store, self.v2)))
+        self.assertEqual(len(self.backups()), 1)
+
+    def test_unreproducible_settings_format_refused_under_dry_run_too(self):
+        with open(self.settings, "rb") as f:
+            obj = json.loads(f.read().decode("utf-8"))
+        obj["note"] = "\u00e9"
+        with open(self.settings, "w") as f:
+            f.write(json.dumps(obj, indent=2, ensure_ascii=True) + "\n")
+        before = snapshot(os.path.join(self.root, "store"), self.settings)
+        rc, out, err = self.install(self.c2, "--dry-run")
+        self.assertEqual(rc, 2, err)
+        self.assertIn("formatting", err)
+        self.assertEqual(out, "")
+        self.assertEqual(before, snapshot(os.path.join(self.root, "store"), self.settings))
+
     def test_cli_requires_exactly_one_of_dry_run_apply(self):
         base = ["/usr/bin/python3", "-I", SCRIPT, "--mod", "demo", "--repo", self.repo, "--commit", self.c2,
                 "--store", self.store, "--settings", self.settings]
