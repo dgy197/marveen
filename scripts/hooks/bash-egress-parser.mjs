@@ -56,9 +56,19 @@
 // os.system ... see PY_DYNAMIC), (b) imports anything outside PY_PLAIN_MODULES (so a module the
 // heredoc just wrote cannot be imported to do the call), (c) has an f-string (it runs its braces,
 // so its content stays code) with unbalanced braces, or a string the scan cannot read to its end.
-// Not relaxed: node, perl, ruby, php, deno, bun, PowerShell, and one-liners (-c). A written script
+// Not relaxed: perl, ruby, php, deno, bun, PowerShell, and one-liners (-c, -e). A written script
 // that is RUN BY ANOTHER COMMAND is the "network calls inside a script file" family below: the hook
 // never sees it, and the relaxation does not change that, it only stops denying the WRITE of it.
+// SECOND relaxation (card 95474362, Brainy 7089): a Python or node program fed on stdin (`python3 - <<'PY'`,
+// `node <<'EOF'`, a here-string) is judged by its LITERAL CALL TARGET, not by every URL in its text: a
+// vendor call whose JSON payload carries a redirect URL is data, not a destination. It holds only when
+// every network call (urllib.request urlopen / Request, requests.get/post/..., node fetch) names a plain
+// string literal, there is one destination in all and it is local or a vendor host, and nothing in the
+// program or the command opens another route (a proxy of any kind, a handler / opener / session, the
+// environment, a name, f-string or concatenation as target, a dynamic construct, another network name,
+// an unlisted import). Anything else is the old whole-text rule, unchanged. The same program, with a
+// proxy variable in the command or set in its code, now denies whenever it uses the network, with or
+// without an external URL: a proxy reroutes a literal vendor target (see pythonLiteralDestinations).
 // localhost / 127.0.0.1 / [::1] ALWAYS pass: the dashboard's own calls (memory, kanban, message
 // queue, approvals) go over http://localhost and a gate that cut them would silence the fleet.
 // Hosts are cut with a regex, not URL(), so http://localhost:$PORT stays local, while
@@ -278,7 +288,7 @@ const PY_PLAIN_MODULES = new Set(['os', 'sys', 'json', 're', 'pathlib', 'datetim
   'random', 'statistics', 'zipfile', 'tarfile', 'difflib', 'pprint', 'typing', 'dataclasses', 'functools', 'operator', 'enum', 'fnmatch'])
 // The program with its string literals and comments blanked (newlines kept), or null when the scan cannot
 // vouch for where a string ends. An f-string is NOT blanked: it runs its braces, so its text counts as code.
-export function pythonCodeOnly(text) {
+export function pythonCodeOnly(text, blankFStrings = false) {
   const out = []
   const n = text.length
   let i = 0
@@ -306,7 +316,7 @@ export function pythonCodeOnly(text) {
     }
     if (!closed) return null
     const body = text.slice(i + delim.length, j)
-    if (/[fF]/.test(word)) {
+    if (/[fF]/.test(word) && !blankFStrings) {
       // Brace balance: an unbalanced f-string means this scan ended it where Python (3.12 allows the same
       // quote inside the braces) did not, and from there on the scan would be blanking real code.
       const open = (body.match(/\{/g) ?? []).length, close = (body.match(/\}/g) ?? []).length
@@ -342,6 +352,332 @@ function pythonUsesNetwork(text) {
   if (code === null || PY_DYNAMIC.test(code) || !pythonImportsPlain(code)) return NET_PRIMITIVE.test(text)
   return NET_PRIMITIVE.test(code)
 }
+// --- Literal destinations of an interpreter heredoc (card 95474362, Brainy 7089) ----------------------
+// The whole-text rule reads EVERY external URL in a network-using heredoc as a destination, so a vendor
+// call whose JSON payload merely CARRIES a redirect URL was denied. This section reads the destination
+// from the program instead, in one shape that can be proven and nothing else: a Python or node program
+// fed on stdin whose every network call names a plain string literal as its target, one destination
+// in all, local or vendor. It only ever returns a host list or null; null (anything unproven, any doubt)
+// leaves the whole-text rule in charge, so this can turn a deny into an allow only for such a program.
+// What is read: Python `urllib.request.urlopen("<url>", ...)`, `urlopen(Request("<url>", ...))`,
+// `urlopen(<name>)` for a name assigned once from a literal Request and never touched otherwise,
+// `requests.get/post/put/patch/delete/head/options("<url>", ...)` and `requests.request("<VERB>", "<url>",
+// ...)`; node `fetch("<url>", ...)`. What denies it (null): a target that is not one plain literal
+// (name, f-string / template, concatenation, keyword url=), any other network name or import, a
+// handler / opener / session / proxy, os.environ / putenv, `**` in a call, dynamic constructs
+// (PY_DYNAMIC; node eval, Function, constructor, process, require outside fs / path, import, computed
+// string keys), a second destination. A redirect the vendor host answers is followed, as with curl -L:
+// the vendor host is trusted to that extent. Node's http(s).request is NOT read: it stays on the old rule.
+const LITERAL_URL = /^https?:\/\/(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::\d{1,5})?(?:[/?#][^\s\\'"`<>]*)?$/i
+// { host, authority } of a plain http(s) URL literal with no userinfo, or null.
+function literalAuthority(s) {
+  const m = LITERAL_URL.exec(s)
+  if (!m) return null
+  return { host: m[1].toLowerCase(), authority: /^[a-z]+:\/\/([^/?#]*)/i.exec(s)[1].toLowerCase() }
+}
+function skipBlank(s, i) {
+  while (i < s.length && /\s/.test(s[i])) i++
+  return i
+}
+// The `)` that closes the `(` at code[open], or -1. `code` has its string literals blanked.
+function closeParen(code, open) {
+  let depth = 0
+  for (let i = open; i < code.length; i++) {
+    if (code[i] === '(') depth++
+    else if (code[i] === ')' && --depth === 0) return i
+  }
+  return -1
+}
+// A single-line, escape-free quoted literal that STARTS at code[i] (code = the program with string bodies
+// blanked, same offsets as text): { content, end } or null. Python allows an r / u prefix; no f, b, triple.
+function plainLiteralAt(code, text, i, python) {
+  const m = (python ? /^[rRuU]?(["'])/ : /^(["'])/).exec(code.slice(i, i + 2))
+  if (!m) return null
+  const q = m[1]
+  const open = i + m[0].length - 1
+  if (code.startsWith(q.repeat(3), open)) return null
+  const close = code.indexOf(q, open + 1)
+  if (close === -1) return null
+  const content = text.slice(open + 1, close)
+  if (/[\\\n\r]/.test(content)) return null
+  return { content, end: close + 1 }
+}
+// After a first argument that ended at `end`: the next significant character is `,` or the call's own `)`.
+const argEndsAt = (code, end, close) => { const k = skipBlank(code, end); return code[k] === ',' || (code[k] === ')' && k === close) }
+const blankSpans = (s, spans0) => { const a = s.split(''); for (const [x, y] of spans0) for (let k = x; k < y; k++) if (a[k] !== '\n') a[k] = ' '; return a.join('') }
+
+const PY_ODD_CHARS = /[\x00\x0b\x0c\x85\p{Zl}\p{Zp}]|\r(?!\n)/u
+const PY_NET_IMPORTS = new Set(['urllib.request', 'urllib.parse', 'urllib.error', 'requests'])
+const PY_FROM_NAMES = { request: ['urlopen', 'Request'], parse: ['urlencode', 'quote', 'quote_plus', 'unquote', 'urlparse', 'urljoin', 'parse_qs'], error: ['HTTPError', 'URLError'] }
+// pythonImportsPlain, plus the few network imports this section reads (and never with `as`).
+function pythonImportsRelaxed(code) {
+  for (const raw of code.split(/[\n;]/)) {
+    const st = raw.trim()
+    if (!/\bimport\b/.test(st)) continue
+    let m
+    if ((m = /^import\s+(.+)$/.exec(st))) {
+      for (const part of m[1].split(',')) {
+        const p = part.trim()
+        if (PY_NET_IMPORTS.has(p)) continue
+        if (/\bas\b/.test(p) && /urllib|requests/.test(p)) return false
+        if (!PY_PLAIN_MODULES.has(p.split(/\s+/)[0].split('.')[0])) return false
+      }
+    } else if ((m = /^from\s+urllib\.(request|parse|error)\s+import\s+(\w+(?:\s*,\s*\w+)*)$/.exec(st))) {
+      for (const name of m[2].split(',')) if (!PY_FROM_NAMES[m[1]].includes(name.trim())) return false
+    } else if ((m = /^from\s+([\w.]+)\s+import\b/.exec(st))) {
+      if (!PY_PLAIN_MODULES.has(m[1].split('.')[0])) return false
+    } else return false
+  }
+  return true
+}
+// Names that open a second route to a destination: handlers / openers / sessions / connections, the
+// request attributes that rewrite a target, the environment, dunders.
+const PY_RELAX_FORBIDDEN = /\b(?:environ\w*|putenv|unsetenv|\w*[Hh]andler\w*|\w*[Oo]pener\w*|\w*[Pp]roxy\w*|\w*[Pp]roxies\w*|trust_env|full_url|selector|\w*[Hh]ost\w*|\w*[Ss]ession\w*|\w*[Cc]onnection\w*|adapters|mount|socket\w*|ssl\w*|__(?!name__)\w+__)\b/
+const PY_CALL = /(?<![\w.])(?:urllib\.request\.)?(urlopen|Request)\s*\(|(?<![\w.])requests\.(get|post|put|patch|delete|head|options|request)\s*\(/g
+const PY_REQUEST_AT = /(?:urllib\.request\.)?Request\s*\(/y
+// The destinations (host names, one authority at most) of a Python program whose every network call
+// names a plain literal, or null. `source` is the program text as the interpreter reads it.
+export function pythonLiteralDestinations(source) {
+  if (source !== source.normalize('NFKC') || PY_ODD_CHARS.test(source)) return null
+  const text = source
+  const code = pythonCodeOnly(text)                       // f-string bodies stay: they run their braces
+  const codeP = pythonCodeOnly(text, true)                // f-strings blanked too: call sites are read here
+  if (code === null || codeP === null || code.length !== text.length || codeP.length !== text.length) return null
+  if (PY_DYNAMIC.test(code) || !pythonImportsRelaxed(code)) return null
+  if (PY_RELAX_FORBIDDEN.test(code) || /proxy|proxies/i.test(text)) return null
+  const covered = []
+  const dests = []
+  const uses = []                                         // { name, at }: urlopen(<name>)
+  for (const m of codeP.matchAll(PY_CALL)) {
+    const open = m.index + m[0].length - 1
+    const close = closeParen(codeP, open)
+    if (close === -1 || /\*\*/.test(codeP.slice(open, close))) return null
+    const i = skipBlank(codeP, open + 1)
+    const fn = m[2] ? `requests.${m[2]}` : m[1]
+    let lit
+    if (fn === 'requests.request') {
+      const verb = plainLiteralAt(codeP, text, i, true)
+      if (!verb || !/^[A-Za-z]+$/.test(verb.content)) return null
+      const k = skipBlank(codeP, verb.end)
+      if (codeP[k] !== ',') return null
+      lit = plainLiteralAt(codeP, text, skipBlank(codeP, k + 1), true)
+    } else if (fn === 'urlopen') {
+      lit = plainLiteralAt(codeP, text, i, true)
+      if (!lit) {
+        PY_REQUEST_AT.lastIndex = i
+        const r = PY_REQUEST_AT.exec(codeP)
+        if (r) {
+          // urlopen(Request(...)): the Request call is a site of its own; nothing else may follow it in the argument.
+          const rc = closeParen(codeP, i + r[0].length - 1)
+          if (rc === -1 || !argEndsAt(codeP, rc + 1, close)) return null
+          covered.push([m.index, m.index + m[0].length])
+          continue
+        }
+        const id = /[A-Za-z_]\w*/y
+        id.lastIndex = i
+        const nm = id.exec(codeP)
+        if (!nm || !argEndsAt(codeP, i + nm[0].length, close)) return null
+        uses.push({ name: nm[0], at: i })
+        covered.push([m.index, m.index + m[0].length])
+        continue
+      }
+    } else {
+      lit = plainLiteralAt(codeP, text, i, true)
+    }
+    if (!lit || !argEndsAt(codeP, lit.end, close)) return null
+    const a = literalAuthority(lit.content)
+    if (!a) return null
+    dests.push(a)
+    covered.push([m.index, m.index + m[0].length])
+  }
+  // urlopen(<name>): the name must be assigned exactly once, straight from a literal Request, and appear
+  // nowhere else but as an urlopen argument or in add_header (full_url / host / set_proxy are forbidden above).
+  for (const name of new Set(uses.map((u) => u.name))) {
+    const okAt = new Set(uses.filter((u) => u.name === name).map((u) => u.at))
+    const assigns = [...codeP.matchAll(new RegExp(`(?:^|;)[ \\t]*(${name})[ \\t]*=(?!=)[ \\t]*(?:urllib\\.request\\.)?Request[ \\t]*\\(`, 'dgm'))]
+    if (assigns.length !== 1) return null
+    const ac = closeParen(codeP, assigns[0].index + assigns[0][0].length - 1)
+    if (ac === -1 || !/^[ \t]*(?:\r?\n|;|$)/.test(codeP.slice(ac + 1))) return null
+    okAt.add(assigns[0].indices[1][0])
+    for (const h of codeP.matchAll(new RegExp(`(?<![\\w.])${name}\\.(?:add_header|add_unredirected_header)[ \\t]*\\(`, 'g'))) okAt.add(h.index)
+    for (const o of code.matchAll(new RegExp(`(?<!\\w)${name}(?!\\w)`, 'g'))) if (!okAt.has(o.index)) return null
+  }
+  if (dests.length === 0) return null
+  // Nothing network-ish may be left once the accepted calls, the imports and the urllib.parse / .error
+  // helpers are taken out.
+  const imports = []
+  for (const m of code.matchAll(/(^|[\n;])([ \t]*(?:import|from)\b[^\n;]*)/g)) imports.push([m.index + m[1].length, m.index + m[0].length])
+  const helpers = [...code.matchAll(/(?<![\w.])urllib\.(?:parse|error)\.[A-Za-z_]\w*/g)].map((m) => [m.index, m.index + m[0].length])
+  const rest = blankSpans(code, [...imports, ...covered, ...helpers])
+  if (/\b(?:urllib|requests|urlopen|Request)\b/.test(rest) || NET_PRIMITIVE.test(rest)) return null
+  if (new Set(dests.map((d) => d.authority)).size > 1) return null
+  return [...new Set(dests.map((d) => d.host))]
+}
+// Proxy evidence in a Python program that uses the network, or null: a proxy handler / argument / session
+// attribute, or the environment touched next to a *_proxy name. Read on the code, or on the whole text
+// when the scan cannot read the program (stricter).
+export function pythonProxyEvidence(source) {
+  const text = source.normalize('NFKC')
+  const code = pythonCodeOnly(text) ?? text
+  let m = /\b(?:ProxyHandler|ProxyBasicAuthHandler|ProxyDigestAuthHandler|set_proxy|proxies|trust_env)\b/.exec(code)
+  if (m) return m[0]
+  if (/\b(?:environ\w*|putenv|unsetenv)\b/.test(code) && (m = /\b(?!no_proxy\b)[A-Za-z0-9]+_proxy\b/i.exec(text))) return m[0]
+  return null
+}
+
+// --- node: the same idea for `fetch("<url>", ...)` -----------------------------------------------------
+// The program with string bodies, template text and comments blanked (offsets kept; a `${...}` expression
+// stays code), or null when it cannot be read with certainty: a `/` that is not a comment (division or a
+// regex literal, told apart only by a real parser), an unterminated string or template, odd nesting.
+export function jsCodeOnly(text) {
+  const n = text.length
+  const out = text.split('')
+  let i = 0
+  const blank = (a, b) => { for (let k = a; k < b; k++) if (out[k] !== '\n') out[k] = ' ' }
+  const scanTemplate = (depth) => {
+    if (depth > 6) return false
+    i++
+    let seg = i
+    while (i < n) {
+      const c = text[i]
+      if (c === '\\') { i += 2; continue }
+      if (c === '`') { blank(seg, i); i++; return true }
+      if (c === '$' && text[i + 1] === '{') {
+        blank(seg, i + 2); i += 2
+        if (!scanCode(depth, true)) return false
+        out[i] = ' '; i++; seg = i
+        continue
+      }
+      i++
+    }
+    return false
+  }
+  const scanCode = (depth, inExpr) => {
+    let braces = 0
+    while (i < n) {
+      const c = text[i]
+      if (c === '/') {
+        const d = text[i + 1]
+        if (d === '/') { const e = text.indexOf('\n', i); const end = e === -1 ? n : e; blank(i, end); i = end; continue }
+        if (d === '*') { const e = text.indexOf('*/', i + 2); if (e === -1) return false; blank(i, e + 2); i = e + 2; continue }
+        return false
+      }
+      if (c === "'" || c === '"') {
+        let j = i + 1
+        while (j < n && text[j] !== c) { if (text[j] === '\\') j += 2; else if (text[j] === '\n') return false; else j++ }
+        if (j >= n) return false
+        blank(i + 1, j); i = j + 1; continue
+      }
+      if (c === '`') { if (!scanTemplate(depth + 1)) return false; continue }
+      if (c === '{') braces++
+      else if (c === '}') { if (braces === 0) return inExpr; braces-- }
+      i++
+    }
+    return !inExpr
+  }
+  return scanCode(0, false) ? out.join('') : null
+}
+const NODE_FORBIDDEN = /\b(?:eval|Function|constructor|prototype|__proto__|globalThis|global|window|self|this|Reflect|Proxy|process|env|child_process|exec\w*|spawn\w*|fork|Worker|WebSocket|EventSource|XMLHttpRequest|sendBeacon|navigator|Deno|Bun|\w*Agent\w*|https?|http2|net|tls|dgram|dns|undici|axios|got|superagent|needle|vm|importScripts|WebAssembly|Atomics)\b/
+// Destinations of a node program whose every network call is `fetch("<url>", ...)`, or null (see above).
+export function nodeLiteralDestinations(source) {
+  if (PY_ODD_CHARS.test(source)) return null
+  const code = jsCodeOnly(source)
+  if (code === null || code.length !== source.length) return null
+  if (/\bimport\b/.test(code) || /\[\s*['"`]/.test(code) || /proxy|proxies|dispatcher/i.test(source)) return null
+  // process.exit / .exitCode / .argv / .stdout / .stderr are harmless; any other `process` reaches the environment.
+  if (NODE_FORBIDDEN.test(blankSpans(code, [...code.matchAll(/\bprocess\.(?:exit|exitCode|argv|stdout|stderr)\b/g)].map((m) => [m.index, m.index + m[0].length])))) return null
+  for (const m of code.matchAll(/\brequire\b/g)) {
+    const re = /require\s*\(\s*(['"])(?:node:)?(?:fs|path)\1\s*\)/y
+    re.lastIndex = m.index
+    if (!re.test(source)) return null
+  }
+  const covered = []
+  const dests = []
+  for (const m of code.matchAll(/(?<![\w$.])fetch\s*\(/g)) {
+    const open = m.index + m[0].length - 1
+    const close = closeParen(code, open)
+    if (close === -1) return null
+    const lit = plainLiteralAt(code, source, skipBlank(code, open + 1), false)
+    if (!lit || !argEndsAt(code, lit.end, close)) return null
+    const a = literalAuthority(lit.content)
+    if (!a) return null
+    dests.push(a)
+    covered.push([m.index, m.index + m[0].length])
+  }
+  if (dests.length === 0) return null
+  const rest = blankSpans(code, covered)
+  if (/\bfetch\b/.test(rest) || NET_PRIMITIVE.test(rest)) return null
+  if (new Set(dests.map((d) => d.authority)).size > 1) return null
+  return [...new Set(dests.map((d) => d.host))]
+}
+export function nodeProxyEvidence(source) {
+  const code = jsCodeOnly(source) ?? source
+  let m = /\b(?:ProxyAgent|EnvHttpProxyAgent|setGlobalDispatcher)\b/.exec(code)
+  if (m) return m[0]
+  if (/\benv\b/.test(code) && (m = /\b(?!no_proxy\b)[A-Za-z0-9]+_proxy\b/i.exec(source))) return m[0]
+  return null
+}
+const STDIN_PROGRAM_FLAGS = { python: new Set(['-', '-u', '-B', '-E', '-s', '-S', '-q', '-I', '-O', '-OO']), node: new Set(['-', '--no-warnings']) }
+// Environment that changes which code or which certificates an interpreter loads.
+const RELAX_ENV = /(?:^|[\s;&|(!{])(?:PYTHON(?!UNBUFFERED=|IOENCODING=|DONTWRITEBYTECODE=)\w*|NODE_\w*|LD_\w*|DYLD_\w*|SSL_\w*|REQUESTS_\w*|CURL_\w*|PATH)=/
+const interpreterLang = (cmd) => { const c = String(cmd).toLowerCase(); return PYTHON.test(c) ? 'python' : /^node(?:js)?$/.test(c) ? 'node' : null }
+// Is the heredoc / here-string at offset `at` THE PROGRAM of its interpreter? `python3 script.py <<EOF` and
+// `python3 -m mod <<EOF` feed it as data to a program the hook cannot see, so only a bare `-` or a few
+// harmless flags, exactly one stdin feed, and at most output redirections qualify.
+function programFedOnStdin(orig, masked, at, env, lang, here, feedText) {
+  for (const [a, b] of spans(masked)) {
+    if (at < a || at > b) continue
+    const uw = shellWords(expand(orig.slice(a, b), env))
+    const ci = commandIndex(uw)
+    if (ci >= uw.length) return false
+    const rest = uw.slice(ci + 1)
+    let feeds = 0
+    for (let k = 0; k < rest.length; k++) {
+      const w = rest[k]
+      if (STDIN_PROGRAM_FLAGS[lang].has(w)) continue
+      if (/^<<<?-?$/.test(w)) { feeds++; k++; continue }
+      if (/^<<<?-?\S/.test(w)) { feeds++; continue }
+      if (/^\d*>>?(?:&\d+|[^<>&\s]+)$/.test(w) || /^&>>?[^<>&\s]+$/.test(w)) continue
+      if (/^\d*>>?$/.test(w)) { k++; continue }
+      // The lifted here-string operator is gone from the text: its word (the program) is the one left over.
+      if (here) { feeds++; continue }
+      return false
+    }
+    // A here-string's word must be the feed itself, not some other leftover argument.
+    if (here && rest[rest.length - 1] !== feedText) return false
+    return feeds === 1
+  }
+  return false
+}
+// Every literal call target in `text` is local or a vendor host (and there is exactly one destination).
+function literalTargetsAllowed(lang, text, vendorHosts, vendorDomains) {
+  const hosts = lang === 'python' ? pythonLiteralDestinations(text) : nodeLiteralDestinations(text)
+  return hosts !== null && hosts.length > 0 && hosts.every((h) => isLocalHost(h) || vendorHosts.has(h) || hostInDomains(h, vendorDomains))
+}
+// The verdict for one Python / node program fed on stdin that uses the network: { proxy, literalOnly }.
+// `proxy` is the evidence of a proxy (command, enclosing level or code), which denies; `literalOnly` is true
+// when the program may be judged by its literal call targets alone. An internal error in this section reads as
+// "cannot tell": a proxy marker (deny) or no relaxation (the old rule), never a fail-open of the hook.
+function stdinProgramVerdict(lang, text, f, orig, masked, env, vendorHosts, vendorDomains) {
+  let proxy
+  try {
+    proxy = sessionEnvProxy ?? envRedirect(masked) ?? (lang === 'python' ? pythonProxyEvidence(text) : nodeProxyEvidence(text))
+  } catch {
+    proxy = '<proxy check failed>'
+  }
+  if (proxy) return { proxy, literalOnly: false }
+  try {
+    const literalOnly = !((f.expands || f.here) && /[$`\\]/.test(text))
+      && !sessionLoadEnv && envIndirect(orig, masked) === null
+      && programFedOnStdin(orig, masked, f.at, env, lang, f.here === true, f.text)
+      && literalTargetsAllowed(lang, text, vendorHosts, vendorDomains)
+    return { proxy: null, literalOnly }
+  } catch (error) {
+    if (error instanceof AmbiguousShellSyntax) throw error
+    return { proxy: null, literalOnly: false }
+  }
+}
+
 // Words that can stand before the real command word of a sub-command. The shell keywords are here
 // because `for p in a b; do curl ...` splits at `;` into a span that starts with `do`, and without
 // them a curl inside a loop or an if/then body was never looked at.
@@ -1223,7 +1559,7 @@ function stdinFeeds(orig, masked, heredocs, herestrings, env) {
     const raw = hereStringWord(orig, at + 3)
     if (!raw) continue
     const expands = !raw.startsWith("'")
-    feeds.push({ at, text: shellWords(expands ? expand(raw, env) : raw).join(' '), expands: false })
+    feeds.push({ at, text: shellWords(expands ? expand(raw, env) : raw).join(' '), expands: false, here: true })
   }
   return feeds
 }
@@ -1975,8 +2311,12 @@ function rawAnsiInputDeny(raw) {
   return false
 }
 
+// The first proxy / rc variable assignment seen in this command or any enclosing level of it (reset at the
+// top): an interpreter heredoc inside `HTTPS_PROXY=x bash <<'EOF'` inherits it (card 95474362).
+let sessionEnvProxy = null
+let sessionLoadEnv = false                                      // RELAX_ENV, the same way
 function classifyCommand(command, depth, vendorHosts, vendorDomains, stdinTainted) {
-  if (depth === 0) fnMemo = new Map()
+  if (depth === 0) { fnMemo = new Map(); sessionEnvProxy = null; sessionLoadEnv = false }
   const raw = String(command ?? '')
   if (rawAnsiInputDeny(raw)) return { deny: true, reason: 'raw-ansi-execution-context', hosts: [] }
   // The shell's own line continuation, from the shared lexer (card 0983a3fc): the pair vanishes, no space
@@ -1997,6 +2337,8 @@ function classifyCommand(command, depth, vendorHosts, vendorDomains, stdinTainte
     // the fail-open (#1931 delta review).
     return fetches ? { deny: true, reason: 'unparseable', hosts: ['<unparseable command>'] } : { deny: false, reason: 'unparseable', hosts: [] }
   }
+  sessionEnvProxy ??= envRedirect(masked)
+  sessionLoadEnv ||= RELAX_ENV.test(masked)
   // Shell functions (class 1): cut out of the text, judged per call (see functionDefs). defsText is
   // handed to every body judged on behalf of this command (a call, a substitution), so a function
   // calling another one, or one called inside $(...), is still resolved.
@@ -2072,11 +2414,19 @@ function classifyCommand(command, depth, vendorHosts, vendorDomains, stdinTainte
         if (!computed) continue
       }
       if (!(PYTHON.test(cmd.toLowerCase()) ? pythonUsesNetwork(text) : usesNetwork(cmd, text))) continue
+      // Card 95474362: a Python / node program fed on stdin. A proxy anywhere (the command, an enclosing
+      // level, the code) can reroute a literal target, so it denies as soon as the program uses the
+      // network; with none, a program whose every call names a literal local / vendor target is judged by
+      // those targets, and a URL elsewhere in it is data (see the header and pythonLiteralDestinations).
+      const lang = shell ? null : interpreterLang(cmd)
+      const { proxy, literalOnly } = lang === null ? { proxy: null, literalOnly: false }
+        : stdinProgramVerdict(lang, text, f, orig, masked, env, vendorHosts, vendorDomains)
       // The body is read as the interpreter gets it (no shell join: quotes are literal here); a host
       // that is not provably complete is a finding of its own (codeDestinations).
-      const found = interpreterDestinations(text, { shellJoin: false })
+      const found = literalOnly ? [] : interpreterDestinations(text, { shellJoin: false })
       const hosts = [...new Set(found)].filter((h) => !vendorHosts.has(h) && !hostInDomains(h, vendorDomains))
       if (hosts.length) return { deny: true, reason: 'heredoc-external', hosts }
+      if (proxy) return { deny: true, reason: 'heredoc-proxy', hosts: [proxy] }
     }
     if (variants === null) return { deny: true, reason: 'heredoc-loop-unbounded', hosts: [] }
   }

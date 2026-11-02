@@ -324,6 +324,11 @@ describe('an interpreter heredoc whose call names a literal allowed destination 
     ['A08', 'node fetch: literal vendor target, external URL only in the body', node(FETCH)],
     ['A09', 'node fetch: literal localhost target, external URL only in the body', node(`fetch('http://localhost:3420/api/messages',{method:'POST',body:JSON.stringify({content:'${R}'})}).then(r=>r.text()).then(console.log)`)],
     ['A10', 'node here-string fetch with a literal vendor target', `node <<< "fetch('${API}',{method:'POST',body:JSON.stringify({redirect_uri:'${R}'})})"`],
+    // Y06 flipped (coordinator decision on Brainy 7089): requests.<verb>(<literal URL>, ...) is a literal-destination call
+    ['Y06', 'requests.post(<literal vendor URL>, json=...) with the external URL only in the body', here(`import json, requests\nrequests.post("${API}", json=${BODY})`)],
+    ['R02', 'requests.request("POST", <literal vendor URL>, data=...)', here(`import json, requests\nrequests.request("POST", "${API}", data=json.dumps(${BODY}))`)],
+    ['R03', 'req = urllib.request.Request(<literal>) assigned once, then urlopen(req)',
+      here(`${IMPORTS}\nreq = urllib.request.Request("${API}", data=json.dumps(${BODY}).encode(), method="POST")\nreq.add_header("Content-Type", "application/json")\nprint(urllib.request.urlopen(req).read())`)],
     // CONTROL, a proxy variable in the command is harmless when the code does no network I/O at all
     ['C01', 'CONTROL: HTTPS_PROXY in front of a Python heredoc that does no network I/O', here('print(1)', `HTTPS_PROXY=http://x python3 - <<'PY'`)],
   ]
@@ -337,8 +342,6 @@ describe('an interpreter heredoc whose call names a literal allowed destination 
     ['Y04', 'D13 plus install_opener(build_opener(ProxyHandler({...})))',
       here(`${IMPORTS}\nurllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({"https": "${R}"})))\n${CALL}`), 'heredoc-external'],
     ['Y05', 'HTTPS_PROXY env prefix in front of the D13 body', here(D13, `HTTPS_PROXY=https://${EXT} python3 - <<'PY'`), null],
-    ['Y06', 'requests.post (see the note below: the requests row is decided by the coordinator)',
-      here(`import json, requests\nrequests.post("${API}", json=${BODY})`), 'heredoc-external'],
     ['Y07', 'the target is an f-string', here(`${IMPORTS}\nh = "api.fireeng.hu"\nurllib.request.urlopen(urllib.request.Request(f"https://{h}/v1/x", data=json.dumps(${BODY}).encode()))`), 'heredoc-external'],
     ['Y08', 'the target is a concatenation', here(`${IMPORTS}\np = "/v1/x"\nurllib.request.urlopen(urllib.request.Request("https://api.fireeng.hu" + p, data=json.dumps(${BODY}).encode()))`), 'heredoc-external'],
     ['Y09', 'D13 with getattr(urllib.request, "urlopen")', here(`${IMPORTS}\ngetattr(urllib.request, "urlopen")(urllib.request.Request("${API}", data=json.dumps(${BODY}).encode()))`), 'heredoc-external'],
@@ -413,14 +416,76 @@ describe('an interpreter heredoc whose call names a literal allowed destination 
     })
   }
 
-  // OPEN POINT for the N5 GREEN (flagged to the coordinator, not decided here): Brainy's msg 7089 lists
-  // requests.get/post among the literal call targets, while be-probes Y06 and AC7 keep requests on the old
-  // rule. Y06 above pins the be-probes reading (deny); if requests with a literal vendor target is
-  // meant to pass, flip Y06 to an ALLOW row and keep P01 / P02 / E12 / E13 (proxies) as they are.
-  //
-  // The 'B: a Python heredoc whose literal Request target ...' row in the A-branch describe above keeps the
-  // original `req = Request(<literal>)` + `urlopen(req)` shape and expects ALLOW; AC7 words `urlopen(<name>)`
-  // as non-literal. The two readings differ only for that variable-held Request.
+  // Decided by the coordinator on Brainy 7089: requests.<verb>(<literal URL>, ...) is a literal-destination
+  // call (Y06 is an ALLOW row; P01 / P02 / E12 / E13 keep every proxy variant on deny), and a name that is
+  // assigned once from a literal Request and never touched again may be handed to urlopen (R03, the
+  // 'B: a Python heredoc ...' row above); Y03 and R-deny rows below pin the mutated and reassigned names.
+})
+
+// Card 95474362 (N5 GREEN): the shapes the literal-destination rule must NOT relax. Each row keeps the external
+// URL in the payload, so a missing fence shows as an allow. Text-only: classify() reads strings.
+describe('an interpreter heredoc: what the literal-destination rule leaves on the old rule (card 95474362)', () => {
+  const EXT = 'chat' + 'gpt.com'
+  const R = `https://${EXT}/connector_platform_oauth_redirect`
+  const API = 'https://api.fireeng.hu/v1/x'
+  const VENDOR = new Set(['api.fireeng.hu'])
+  const run = (cmd: string) => classify(cmd, 0, VENDOR, new Set())
+  const here = (body: string, lead = `python3 - <<'PY'`, tag = 'PY') => `${lead}\n${body}\n${tag}`
+  const BODY = `{"redirect_uri": "${R}"}`
+  const REQ = `req = urllib.request.Request("${API}", data=json.dumps(${BODY}).encode())`
+  const IMPORTS = 'import json, urllib.request'
+  const DENY: Array<[string, string]> = [
+    ['the Request name is assigned twice', here(`${IMPORTS}\n${REQ}\nreq = urllib.request.Request("${R}")\nurllib.request.urlopen(req)`)],
+    ['the Request name is reassigned from a variable', here(`${IMPORTS}\n${REQ}\nreq = urllib.request.Request(json.loads("{}").get("u"))\nurllib.request.urlopen(req)`)],
+    ['the Request name is copied to another name', here(`${IMPORTS}\n${REQ}\nr2 = req\nurllib.request.urlopen(r2)`)],
+    ['the Request name is a function parameter', here(`${IMPORTS}\n${REQ}\ndef go(req):\n    return urllib.request.urlopen(req)\ngo(1)`)],
+    ['the Request is built from a conditional expression', here(`${IMPORTS}\nreq = urllib.request.Request("${API}", data=json.dumps(${BODY}).encode()) if True else None\nurllib.request.urlopen(req)`)],
+    ['urlopen of a conditional expression', here(`${IMPORTS}\nurllib.request.urlopen(urllib.request.Request("${API}", data=json.dumps(${BODY}).encode()) if True else None)`)],
+    ['a keyword url= target', here(`${IMPORTS}\nurllib.request.urlopen(url="${API}", data=json.dumps(${BODY}).encode())`)],
+    ['a bytes literal target', here(`${IMPORTS}\nurllib.request.urlopen(b"${API}", data=json.dumps(${BODY}).encode())`)],
+    ['adjacent literals as the target', here(`${IMPORTS}\nurllib.request.urlopen("https://api.fireeng.hu" "/v1/x", data=json.dumps(${BODY}).encode())`)],
+    ['**kwargs in the call', here(`${IMPORTS}\nopts = {"proxies": {"https": "x"}}\nimport requests\nrequests.post("${API}", json=${BODY}, **opts)`)],
+    ['requests.Session', here(`import json, requests\ns = requests.Session()\ns.post("${API}", json=${BODY})`)],
+    ['requests.request with a name as the URL', here(`import json, requests\nu = "${API}"\nrequests.request("POST", u, json=${BODY})`)],
+    ['urlopen aliased to a name', here(`${IMPORTS}\nf = urllib.request.urlopen\nf("${API}", data=json.dumps(${BODY}).encode())`)],
+    ['urlopen handed to map()', here(`${IMPORTS}\nlist(map(urllib.request.urlopen, ["${API}"]))\nd = ${BODY}`)],
+    ['urllib.request.urlretrieve next to a literal urlopen', here(`${IMPORTS}\nurllib.request.urlopen("${API}")\nurllib.request.urlretrieve(json.loads("{}")["u"], "/tmp/x")\nd = ${BODY}`)],
+    ['an aliased import of urllib.request', here(`import json, urllib.request as ur\nur.urlopen("${API}", data=json.dumps(${BODY}).encode())`)],
+    ['a second destination, both allowed hosts', here(`${IMPORTS}\nurllib.request.urlopen("${API}")\nurllib.request.urlopen("http://localhost:3420/api/x", data=json.dumps(${BODY}).encode())`)],
+    ['the program is a script file, the heredoc only its stdin', `python3 uploader.py <<'PY'\n${IMPORTS}\nurllib.request.urlopen("${API}", data=json.dumps(${BODY}).encode())\nPY`],
+    ['python -m with the heredoc as stdin', `python3 -m uploader <<'PY'\n${IMPORTS}\nurllib.request.urlopen("${API}", data=json.dumps(${BODY}).encode())\nPY`],
+    ['PYTHONPATH in front of the interpreter', here(`${IMPORTS}\nurllib.request.urlopen("${API}", data=json.dumps(${BODY}).encode())`, `PYTHONPATH=/tmp/x python3 - <<'PY'`)],
+    ['an unquoted heredoc whose literal holds a shell expansion', here(`${IMPORTS}\nurllib.request.urlopen("https://$H/v1/x", data=json.dumps(${BODY}).encode())`, `python3 - <<PY`)],
+    ['a Windows-style bare CR line break', `python3 - <<'PY'\n${IMPORTS}\rurllib.request.urlopen("${API}", data=json.dumps(${BODY}).encode())\nPY`],
+    ['node: fetch with a spread options object and a regex literal', `node <<'EOF'\nconst x = 'a/b'.replace(/a/g, 'c')\nfetch('${API}',{method:'POST',body:JSON.stringify({redirect_uri:'${R}'})})\nEOF`],
+    ['node: require of a network module', `node <<'EOF'\nconst h = require('child_process')\nfetch('${API}',{method:'POST',body:JSON.stringify({redirect_uri:'${R}'})})\nEOF`],
+    ['node: a computed string key', `node <<'EOF'\nconst o = {}\no['fetch']('${API}')\nfetch('${API}',{method:'POST',body:JSON.stringify({redirect_uri:'${R}'})})\nEOF`],
+    ['node: fetch reached through a property', `node <<'EOF'\nglobalThis.fetch('${API}',{method:'POST',body:JSON.stringify({redirect_uri:'${R}'})})\nEOF`],
+    ['node: a second fetch to another allowed host', `node <<'EOF'\nfetch('${API}')\nfetch('http://localhost:3420/api/x',{method:'POST',body:JSON.stringify({redirect_uri:'${R}'})})\nEOF`],
+    ['node: --use-env-proxy flag', `node --use-env-proxy <<'EOF'\nfetch('${API}',{method:'POST',body:JSON.stringify({redirect_uri:'${R}'})})\nEOF`],
+    ['a proxy variable on an enclosing bash heredoc', `HTTPS_PROXY=http://127.0.0.1:8080 bash <<'SH'\npython3 - <<'PY'\nimport urllib.request\nurllib.request.urlopen("${API}")\nPY\nSH`],
+  ]
+  for (const [name, cmd] of DENY) {
+    it(`denies: ${name}`, () => {
+      const r = run(cmd)
+      expect({ name, deny: r.deny }).toEqual({ name, deny: true })
+    })
+  }
+  // the same shapes minus the offending part still pass, so the rows above test the part and not the shape
+  it('allows: one literal Request name with add_header, a local target, urllib.parse and an HTTPError handler', () => {
+    const cmd = here(`${IMPORTS}, urllib.error, urllib.parse\nq = urllib.parse.urlencode({"u": "${R}"})\n${REQ}\nreq.add_header("X-Note", q)\ntry:\n    urllib.request.urlopen(req)\nexcept urllib.error.HTTPError as e:\n    print(str(e))`)
+    const r = run(cmd)
+    expect({ deny: r.deny, hosts: r.hosts }).toEqual({ deny: false, hosts: [] })
+  })
+  it('allows: a harmless environment prefix and flags in front of a stdin program', () => {
+    const cmd = here(`${IMPORTS}\nurllib.request.urlopen("${API}", data=json.dumps(${BODY}).encode())`, `PYTHONUNBUFFERED=1 python3 -u - <<'PY'`)
+    const r = run(cmd)
+    expect({ deny: r.deny, hosts: r.hosts }).toEqual({ deny: false, hosts: [] })
+  })
+  it('allows: a stdout redirection after the heredoc operator', () => {
+    const r = run(here(`${IMPORTS}\nurllib.request.urlopen("${API}", data=json.dumps(${BODY}).encode())`, `python3 - <<'PY' 2>&1`))
+    expect({ deny: r.deny, hosts: r.hosts }).toEqual({ deny: false, hosts: [] })
+  })
 })
 
 describe('what counts as local', () => {
