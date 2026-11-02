@@ -78,8 +78,9 @@ capped at 256 KB), which calls the shared batch client
 the Vault inside the child; the dashboard process never sees it. Spend goes to
 `usage.jsonl`, so the credit gate's ledger counts it.
 
-The model's one-line `reason` is stored masked and at most 200 characters, and
-is NEVER returned by the API (see below). Logs carry numbers and error classes,
+The model's one-line `reason` is stored masked and at most 200 characters (a
+longer one is masked first and then cut to 200, not rejected; the prompt asks
+for 150), and is NEVER returned by the API (see below). Logs carry numbers and error classes,
 never memory text.
 
 ## Configuration (`.env` only)

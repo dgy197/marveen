@@ -6,7 +6,9 @@
 // not offered, a number out of range, duplicate keys even when spelt through unicode
 // escapes, prose around the object, more than one code fence) is invalid and the worker
 // records a failed decision with op = UNKNOWN and error_class = bad_output (nothing is
-// created from it). No retry, no repair.
+// created from it). No retry, no repair; the one named exception is a string reason longer
+// than 200 characters, which is cut to 200 instead of rejected (card 943bc128: the reason
+// decides nothing, op/target/confidence stay strict).
 //
 // `UNKNOWN` is the gate's own marker for "no usable decision" and is NEVER accepted from
 // the model.
@@ -179,7 +181,8 @@ export function parseGateOutput(raw: unknown, offered: readonly string[], nonce?
   if (typeof confidence !== 'number' || !Number.isFinite(confidence) || confidence < 0 || confidence > 1) return BAD
 
   const reason = obj.reason
-  if (typeof reason !== 'string' || Array.from(reason).length > MAX_REASON_CHARS) return BAD
+  // An over-long string reason is not an error: sanitiseReason masks the full text first and then cuts it.
+  if (typeof reason !== 'string') return BAD
 
   return {
     ok: true,
