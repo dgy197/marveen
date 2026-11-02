@@ -682,6 +682,10 @@ _ATTENDEE_KEYS = frozenset({"attendees", "requiredattendees", "optionalattendees
                             "required-attendees", "optional-attendees"})
 _EVENT_KEYS = frozenset({"event", "events"})
 _EVENT_RECIPIENT_KEYS = frozenset({"to", "cc", "bcc"})
+# Review round 2 (card e057e7bf): for a calendar-like tool (`calendar_like`) these keys are recipients under ANY
+# parent at ANY depth, not only under an event object: the flat RECIPIENT_FIELDS plus the Graph spellings.
+_CALENDAR_RECIPIENT_KEYS = frozenset({"to", "cc", "bcc", "recipients", "recipient", "recipient_email",
+                                      "torecipients", "ccrecipients", "bccrecipients"})
 _ADDRESS_FIELD_KEYS = frozenset({"email", "address", "emailaddress"})
 # The piece split of recipient_ledger.parse_addresses (_ADDR_SEPARATOR, _ADDR_TRIM), for the K3 name check.
 _RECIPIENT_PIECE_SEPARATOR = re.compile(r"[,;]")
@@ -900,7 +904,7 @@ def _name_pieces(s: str):
             if p and "@" not in p]
 
 
-def extended_recipient_values(tool_input, parse_addresses=None):
+def extended_recipient_values(tool_input, parse_addresses=None, calendar_like=False):
     """(addresses, unparseable, over_limit) of the attendee and forward / redirect keys of a tool input --
     extendedRecipientValues in scripts/email-send-gate.mjs, rule for rule. A string under such a key is the
     parse_addresses reading plus its name pieces (a non-empty piece without "@") as unparseable; a
@@ -912,7 +916,9 @@ def extended_recipient_values(tool_input, parse_addresses=None):
     _has_forward_key bounds: past the depth, the node count, a JSON-looking string too long to parse, or a
     parse that blows the stack -> ([], [], True). Addresses come lowercased and may repeat.
     parse_addresses: recipient_ledger.parse_addresses (the approval gate passes its checked copy); loaded
-    from the sibling file on first need when omitted."""
+    from the sibling file on first need when omitted.
+    calendar_like (review round 2): also read the _CALENDAR_RECIPIENT_KEYS at any depth under any parent as
+    attendee keys (no verb is exempt); default False: the collector is as before."""
     addresses, unparseable = [], []
     over = ([], [], True)
     if tool_input is None:
@@ -927,6 +933,8 @@ def extended_recipient_values(tool_input, parse_addresses=None):
             stack.append((x, depth + 1, _WALK_ATTENDEE))
         elif "forward" in key or "redirect" in key:
             stack.append((x, depth + 1, _WALK_FORWARD))
+        elif calendar_like and key in _CALENDAR_RECIPIENT_KEYS:
+            stack.append((x, depth + 1, _WALK_ATTENDEE))
         elif isinstance(x, (str, dict, list, tuple)):
             stack.append((x, depth + 1, _WALK_EVENT if key in _EVENT_KEYS else _WALK_NEUTRAL))
 
@@ -1530,8 +1538,8 @@ _BENIGN_LOOKALIKES = re.compile(r"settings?|address(?:es)?|inputs?|outputs?|asse
 
 
 def _is_read_action(segments, read_words=None) -> bool:
-    """`read_words` is the closed list of read verbs (default _READ_WORDS); calendar_writer_tool passes a
-    shorter one. Twin: isReadAction in scripts/email-send-gate.mjs."""
+    """`read_words` is the closed list of read verbs (default _READ_WORDS); no caller passes a
+    shorter one any more. Twin: isReadAction in scripts/email-send-gate.mjs."""
     if read_words is None:
         read_words = _READ_WORDS
     words = []
@@ -2187,35 +2195,39 @@ def mail_tool_action(tool_name, tool_input=_NO_INPUT):
     return None
 
 
-# Is this a calendar / invite tool that WRITES (card e057e7bf, review round 1 L1)? The verb classifier above
-# calls only some calendar verbs a draft, so a calendar writer under a verb it does not list (modify_event,
-# patch_event, insert_event, import_event, add_event, schedule_event, upsert_event, invite_attendees ...) got
-# no action and its attendees were never measured. The tool is calendar-like when the SERVER name holds
-# `calendar`, or the TOOL name holds calendar, event, invite, meeting, attendee, guest or appointment (the
-# words the sub-agent matcher routes on, as substrings of the lower-cased tool part), and it is a writer
-# unless it is a reader: some word is one of the _CALENDAR_READ_WORDS and no word carries a write /
-# forwarding sign (_is_read_action, fail-closed: an unknown verb is a writer). The reader list is short on
-# purpose (count, show, view, check, download, export, lookup, preview, verify, fetch ... are NOT exempt:
-# a reader that carries an attendee key then needs a ledger address, an over-block and never a pass). The
-# JS gate treats a writer as a draft-class call; the main-agent hook (email-approval-gate.py) does not reach
-# calendar tools, so this twin is pinned by the shared `calendar_tools` rows only. Pure, never raises. The
-# channel plugins and the non-mail servers stay out, as in mail_tool_action.
-# Twin: calendarWriterTool in scripts/email-send-gate.mjs.
-_CALENDAR_READ_WORDS = ("get", "list", "search", "find", "query", "read", "watch")
+# Is this a calendar / invite-like tool (card e057e7bf, review round 2, Brainy decision 7160)? The verb
+# classifier above calls only some calendar verbs a draft, and round 1 added a reader/writer split on top; a
+# reader under a compound name (get_or_create_event, list_and_invite, find_meeting_times_and_book ...) slipped
+# through that split. There is NO verb exemption any more: the tool is calendar-like when the SERVER name holds
+# `calendar`, or the TOOL name holds calendar, event, invite, meeting, attendee, guest or appointment (the words
+# the sub-agent matcher routes on, as substrings of the lower-cased tool part). The JS gate then treats it as a
+# draft-class call whatever its verb (flat fields, attendee / forward keys, and the to / cc / bcc / recipients
+# keys at any depth under any parent); ledger_gate in email-approval-gate.py reads the same for the tools that
+# reach it. A reader with no recipient-like key passes as before; one that carries an unknown address in such a
+# key is denied (an over-block, never a pass). A non-ASCII character in a name stands for any ONE letter of
+# those words, so a look-alike letter cannot hide a noun (ev<Cyrillic e>nt). Pure, never raises. The channel
+# plugins and the non-mail servers stay out, as in mail_tool_action.
+# Twin: calendarLikeTool in scripts/email-send-gate.mjs.
 _CALENDAR_TOOL_NOUNS = ("calendar", "event", "invite", "meeting", "attendee", "guest", "appointment")
 
 
-def calendar_writer_tool(tool_name) -> bool:
+def _calendar_noun_pattern(word: str) -> str:
+    return "".join("(?:" + c + r"|[^\x00-\x7f])" for c in word)
+
+
+_CALENDAR_SERVER_RE = re.compile(_calendar_noun_pattern("calendar"))
+_CALENDAR_TOOL_RE = re.compile("|".join(_calendar_noun_pattern(w) for w in _CALENDAR_TOOL_NOUNS))
+
+
+def calendar_like_tool(tool_name) -> bool:
     name = tool_name if isinstance(tool_name, str) else ""
     parts = name.split("__")
     if len(parts) < 3 or parts[0].lower() != "mcp" or _CHANNEL_PLUGIN_RE.match(name):
         return False
     if _NON_MAIL_SERVER_RE.match(name[5:]):
         return False
-    segments = parts[2:]
-    tool = "__".join(segments).lower()
-    calendar_like = "calendar" in parts[1].lower() or any(w in tool for w in _CALENDAR_TOOL_NOUNS)
-    return calendar_like and not _is_read_action(segments, _CALENDAR_READ_WORDS)
+    tool = "__".join(parts[2:]).lower()
+    return bool(_CALENDAR_SERVER_RE.search(parts[1].lower()) or _CALENDAR_TOOL_RE.search(tool))
 
 
 # Outbound-shaped operations of the multiplexed manage_email tool, in NORMALISED

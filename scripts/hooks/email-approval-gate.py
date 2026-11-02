@@ -1086,7 +1086,7 @@ def ledger_gate(kind: str, tool_input: dict, cmd: str, tool: str = "") -> None:
     # the JS gate (gateDecision -> extendedRecipientDecision): the walk limits or a value that is not an
     # address deny as unparseable, an address the ledger does not know as unverified. No such address, no
     # ledger file read.
-    extended = _extended_recipients(rl, tool_input)
+    extended = _extended_recipients(rl, tool_input, tool)
     if extended:
         _deny_unverified(rl, known if known is not None else _ledger_known(rl), extended)
 
@@ -1101,35 +1101,45 @@ EXTENDED_UNPARSEABLE_SHOWN = 20
 # "forwardTo" with its "f" written as backslash-u0066). A hit is a deny naming the module; no hit is a call
 # that needs only the flat read, decided as before.
 _EXTENDED_KEY_HINT = re.compile(r"attendee|invitee|guest|forward|redirect|\\u", re.IGNORECASE)
+# Review round 2 (card e057e7bf): a calendar-like tool also reads to / cc / bcc / recipients keys at any depth. The
+# extractor that classifies it is the module that did not load, so the name test is local and coarse: one of the
+# calendar words in the name, or any non-ASCII character in it; then any recipient-like word in the serialized
+# input is a hit (a deny naming the module), no hit is a call that needs only the flat read.
+_CALENDAR_NAME_HINT = re.compile(r"calendar|event|invite|meeting|attendee|guest|appointment|[^\x00-\x7f]", re.IGNORECASE)
+_CALENDAR_RECIPIENT_HINT = re.compile(r"\bto\b|\bcc\b|\bbcc\b|recipient", re.IGNORECASE)
 
 
-def _may_carry_extended_recipients(tool_input) -> bool:
+def _may_carry_extended_recipients(tool_input, tool="") -> bool:
     try:
         text = json.dumps(tool_input, ensure_ascii=False)
     except Exception:  # noqa: BLE001 -- cannot serialize = cannot rule it out
         return True
-    return bool(_EXTENDED_KEY_HINT.search(text))
+    if _EXTENDED_KEY_HINT.search(text):
+        return True
+    return bool(_CALENDAR_NAME_HINT.search(tool or "") and _CALENDAR_RECIPIENT_HINT.search(text))
 
 
-def _extended_recipients(rl, tool_input) -> list:
+def _extended_recipients(rl, tool_input, tool="") -> list:
     """The attendee and forward / redirect addresses of an MCP call (email_extract.extended_recipient_values,
     read with the gate's own checked parse_addresses), deduplicated; deny on the walk limits or on a value
     that is not exactly one address. The extractor is loaded here; when it does not load (or predates the
     function), a call whose input cannot carry such a key is decided by its flat read as before, any other
-    is denied naming the module (fail-closed, HOOKDEPLOAD1008)."""
+    is denied naming the module (fail-closed, HOOKDEPLOAD1008). A calendar-like tool (email_extract.
+    calendar_like_tool, review round 2) also has its to / cc / bcc / recipients keys read at any depth."""
     try:
         sys.path.insert(0, _HERE)
         import email_extract
         collect = email_extract.extended_recipient_values
         if not callable(collect):
             raise TypeError("extended_recipient_values is not callable")
+        calendar_like = bool(email_extract.calendar_like_tool(tool))
     except Exception as exc:  # noqa: BLE001 -- SyntaxError, ImportError, a stub: anything
-        if not _may_carry_extended_recipients(tool_input):
+        if not _may_carry_extended_recipients(tool_input, tool):
             return []
         deny(f"A kapu fuggosege (scripts/hooks/email_extract.py) nem toltheto be ({exc!r}) "
              "-- fail-closed: a resztvevo / tovabbito cimzett nem ellenorizheto, ezert a hivas "
              "nem mehet at.")
-    addresses, unparseable, over_limit = collect(tool_input, rl.parse_addresses)
+    addresses, unparseable, over_limit = collect(tool_input, rl.parse_addresses, calendar_like)
     if over_limit or unparseable:
         if over_limit:
             shown = [EXTENDED_OVER_LIMIT]

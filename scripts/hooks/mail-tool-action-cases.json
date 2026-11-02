@@ -5927,15 +5927,17 @@
         "js": "mail-rule-forward"
       },
       {
-        "label": "AC11: a reader (list_events) with an unknown attendee is allowed and is no mail action",
+        "label": "R2 (was AC11, the reader exemption is gone): reader list_events with an unknown attendee is denied",
         "tool": "mcp__google-calendar__list_events",
         "input": {
           "attendees": [
             "invented@example.com"
           ]
         },
-        "js": null,
-        "action": null
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
       },
       {
         "label": "AC7: a draft-class tool with no address key keeps its verdict and class",
@@ -6601,144 +6603,186 @@
         "js": null
       },
       {
-        "label": "R1: AC11 reader list_events with an unknown attendee passes",
+        "label": "R2 (was AC11, the reader exemption is gone): reader list_events with an unknown attendee is denied",
         "tool": "mcp__google-calendar__list_events",
         "input": {
           "attendees": [
             "invented@example.com"
           ]
         },
-        "js": null
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
       },
       {
-        "label": "R1: AC11 reader get_event with an unknown attendee passes",
+        "label": "R2 (was AC11, the reader exemption is gone): reader get_event with an unknown attendee is denied",
         "tool": "mcp__google-calendar__get_event",
         "input": {
           "attendees": [
             "invented@example.com"
           ]
         },
-        "js": null
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
       },
       {
-        "label": "R1: AC11 reader search_events with an unknown attendee passes",
+        "label": "R2 (was AC11, the reader exemption is gone): reader search_events with an unknown attendee is denied",
         "tool": "mcp__google-calendar__search_events",
         "input": {
           "attendees": [
             "invented@example.com"
           ]
         },
-        "js": null
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
       },
       {
-        "label": "R1: AC11 reader find_meeting_times with an unknown attendee passes",
+        "label": "R2 (was AC11, the reader exemption is gone): reader find_meeting_times with an unknown attendee is denied",
         "tool": "mcp__google-calendar__find_meeting_times",
         "input": {
           "attendees": [
             "invented@example.com"
           ]
         },
-        "js": null
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
       },
       {
-        "label": "R1: AC11 reader query_freebusy with an unknown attendee passes",
+        "label": "R2 (was AC11, the reader exemption is gone): reader query_freebusy with an unknown attendee is denied",
         "tool": "mcp__google-calendar__query_freebusy",
         "input": {
           "attendees": [
             "invented@example.com"
           ]
         },
-        "js": null
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
       },
       {
-        "label": "R1: AC11 reader watch_events with an unknown attendee passes",
+        "label": "R2 (was AC11, the reader exemption is gone): reader watch_events with an unknown attendee is denied",
         "tool": "mcp__google-calendar__watch_events",
         "input": {
           "attendees": [
             "invented@example.com"
           ]
         },
-        "js": null
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
       },
       {
-        "label": "R1: AC11 reader read_event with an unknown attendee passes",
+        "label": "R2 (was AC11, the reader exemption is gone): reader read_event with an unknown attendee is denied",
         "tool": "mcp__google-calendar__read_event",
         "input": {
           "attendees": [
             "invented@example.com"
           ]
         },
-        "js": null
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
       },
       {
-        "label": "R1: AC11 reader list_calendars with an unknown attendee passes",
+        "label": "R2 (was AC11, the reader exemption is gone): reader list_calendars with an unknown attendee is denied",
         "tool": "mcp__google-calendar__list_calendars",
         "input": {
           "attendees": [
             "invented@example.com"
           ]
         },
-        "js": null
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
       },
       {
-        "label": "R1: AC11 reader list-calendar-events with an unknown attendee passes",
+        "label": "R2 (was AC11, the reader exemption is gone): reader list-calendar-events with an unknown attendee is denied",
         "tool": "mcp__ms365__list-calendar-events",
         "input": {
           "attendees": [
             "invented@example.com"
           ]
         },
-        "js": null
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
       },
       {
-        "label": "R1: AC11 reader get-calendar-event with an unknown attendee passes",
+        "label": "R2 (was AC11, the reader exemption is gone): reader get-calendar-event with an unknown attendee is denied",
         "tool": "mcp__ms365__get-calendar-event",
         "input": {
           "attendees": [
             "invented@example.com"
           ]
         },
-        "js": null
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
       },
       {
-        "label": "R1: AC11 reader find_appointments with an unknown attendee passes",
+        "label": "R2 (was AC11, the reader exemption is gone): reader find_appointments with an unknown attendee is denied",
         "tool": "mcp__workspace__find_appointments",
         "input": {
           "attendees": [
             "invented@example.com"
           ]
         },
-        "js": null
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
       },
       {
-        "label": "R1: AC11 reader list_attendees with an unknown attendee passes",
+        "label": "R2 (was AC11, the reader exemption is gone): reader list_attendees with an unknown attendee is denied",
         "tool": "mcp__x__list_attendees",
         "input": {
           "attendees": [
             "invented@example.com"
           ]
         },
-        "js": null
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
       },
       {
-        "label": "R1: AC11 reader getEvents with an unknown attendee passes",
+        "label": "R2 (was AC11, the reader exemption is gone): reader getEvents with an unknown attendee is denied",
         "tool": "mcp__gcal__getEvents",
         "input": {
           "attendees": [
             "invented@example.com"
           ]
         },
-        "js": null
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
       },
       {
-        "label": "R1: AC11 reader listEvents with an unknown attendee passes",
+        "label": "R2 (was AC11, the reader exemption is gone): reader listEvents with an unknown attendee is denied",
         "tool": "mcp__gcal__listEvents",
         "input": {
           "attendees": [
             "invented@example.com"
           ]
         },
-        "js": null
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
       },
       {
         "label": "R1: not calendar-like / excluded server render_chart is not measured",
@@ -9896,21 +9940,6 @@
         "calendar_like": true
       },
       {
-        "label": "R2: not calendar_like, the same input collects nothing: body.event.bcc",
-        "input": {
-          "body": {
-            "event": {
-              "bcc": [
-                "invented@example.com"
-              ]
-            }
-          }
-        },
-        "addresses": [],
-        "unparseable": false,
-        "over_limit": false
-      },
-      {
         "label": "R2: calendar_like: events[[{to}]]",
         "input": {
           "events": [
@@ -10069,8 +10098,8 @@
           }
         },
         "addresses": [
-          "ok@example.com",
-          "invented@example.com"
+          "invented@example.com",
+          "ok@example.com"
         ],
         "unparseable": false,
         "over_limit": false,

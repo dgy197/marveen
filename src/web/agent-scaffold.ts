@@ -1112,13 +1112,14 @@ export const MAIL_TOOL_ALTERNATIVE = verbAlt('mail')
 // asks for "noun + a writing verb", but a verb set needs an inner '|' (the drift test
 // splits on it) and a negative read-verb list would fail open on a write tool whose name
 // happens to hold "get" or "list". So the noun alone routes, fail-closed: a reader
-// (list_events, get_event) is passed by the hook, which decides (gateDecision). `event`
+// (list_events, get_event) is decided by the hook (gateDecision; since review round 2 it
+// measures a reader's recipient keys too, no verb is exempt). `event`
 // also reaches names like `prevent_x`: over-routing only costs a hook run.
 // Review round 1 (L2): AC12 counts the word `calendar` in the TOOL name too, and the nouns
 // attendee, guest and appointment name the same writes (mcp__x__create_calendar_entry,
 // mcp__workspace__add_attendees, schedule_appointment, share_calendar, add-guest,
 // mcp__google-workspace__manage_calendar reached no gate before). scripts/email-send-gate.mjs
-// calendarWriterTool measures the same words.
+// calendarLikeTool measures the same words.
 export const CALENDAR_TOOL_WORDS = ['event', 'invite', 'meeting', 'filter', 'rule', 'calendar', 'attendee', 'guest', 'appointment']
 export const CALENDAR_TOOL_ALTERNATIVES = CALENDAR_TOOL_WORDS.map(verbAlt)
 // Binding: email-gate-matcher-drift.test.ts asserts this matcher fires for

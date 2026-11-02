@@ -2576,6 +2576,11 @@ const ATTENDEE_KEYS = new Set(['attendees', 'requiredattendees', 'optionalattend
   'emailaddresses', 'organizer', 'required-attendees', 'optional-attendees'])
 const EVENT_KEYS = new Set(['event', 'events'])
 const EVENT_RECIPIENT_KEYS = new Set(['to', 'cc', 'bcc'])
+// Review round 2 (card e057e7bf): for a calendar-like tool (extendedRecipientValues' `calendarLike`) these keys are
+// recipients under ANY parent at ANY depth (meeting, invite, appointment, payload, data, event.details ...), not only
+// under an event object: the flat RECIPIENT_FIELDS plus the Graph spellings.
+const CALENDAR_RECIPIENT_KEYS = new Set(['to', 'cc', 'bcc', 'recipients', 'recipient', 'recipient_email',
+  'torecipients', 'ccrecipients', 'bccrecipients'])
 const ADDRESS_FIELD_KEYS = new Set(['email', 'address', 'emailaddress'])
 // The piece split of recipient-ledger.mjs parseAddresses (ADDR_SEPARATOR, ADDR_TRIM), for the K3 name check.
 const RECIPIENT_PIECE_SEPARATOR = /[,;]/
@@ -2599,7 +2604,9 @@ function namePieces(s) {
     .filter((piece) => piece !== '' && !piece.includes('@'))
 }
 
-export function extendedRecipientValues(toolInput) {
+// `calendarLike` (review round 2): also measure the CALENDAR_RECIPIENT_KEYS at any depth under any parent, read as
+// attendee keys (a calendar reader is no exception: no verb is exempt). Default false: the collector is as before.
+export function extendedRecipientValues(toolInput, calendarLike = false) {
   const addresses = []
   const unparseable = []
   const over = { addresses: [], unparseable: [], overLimit: true }
@@ -2610,6 +2617,7 @@ export function extendedRecipientValues(toolInput) {
   const pushEntry = (key, x, depth) => {
     if (ATTENDEE_KEYS.has(key)) stack.push([x, depth + 1, WALK_ATTENDEE])
     else if (key.includes('forward') || key.includes('redirect')) stack.push([x, depth + 1, WALK_FORWARD])
+    else if (calendarLike && CALENDAR_RECIPIENT_KEYS.has(key)) stack.push([x, depth + 1, WALK_ATTENDEE])
     else if (typeof x === 'string' || (typeof x === 'object' && x !== null)) {
       stack.push([x, depth + 1, EVENT_KEYS.has(key) ? WALK_EVENT : WALK_NEUTRAL])
     }
@@ -2794,7 +2802,7 @@ const NON_READ_SIGNS = ['create', 'update', 'set', 'add', 'save', 'edit', 'modif
   'upload', 'init', 'rename', 'reset', 'restore', 'revoke', 'sync']
 const NON_READ_WORDS = new Set(['and', 'then'])
 const BENIGN_LOOKALIKES = /settings?|address(?:es)?|inputs?|outputs?|assets?|datasets?|offsets?|bookmarks?|rulesets?/g
-// `readWords` is the closed list of read verbs (default READ_WORDS); calendarWriterTool passes a shorter one.
+// `readWords` is the closed list of read verbs (default READ_WORDS); no caller passes a shorter one any more.
 export function isReadAction(segments, readWords = READ_WORDS) {
   const words = []
   for (const s of segments) words.push(...segmentWords(String(s)))
@@ -3316,31 +3324,31 @@ export function mailToolAction(toolName, toolInput = undefined) {
   return null
 }
 
-// Is this a calendar / invite tool that WRITES (card e057e7bf, review round 1 L1)? The verb classifier above
-// calls only some calendar verbs a draft (create, update, edit ...), so a calendar writer under a verb it does
-// not list (modify_event, patch_event, insert_event, import_event, add_event, schedule_event, upsert_event,
-// invite_attendees, add_attendees ...) got no action and its attendees were never measured. This asks the
-// question the other way round: the tool is calendar-like when the SERVER name holds `calendar`, or the TOOL
-// name holds calendar, event, invite, meeting, attendee, guest or appointment (the words the sub-agent matcher
-// routes on, as substrings of the lower-cased tool part), and it is a writer unless it is a reader: some word
-// is one of the CALENDAR_READ_WORDS and no word carries a write / forwarding sign (isReadAction, fail-closed:
-// an unknown verb is a writer). The reader list is deliberately short: get, list, search, find, query, read,
-// watch; count, show, view, check, download, export, lookup, preview, verify, fetch ... are NOT exempt here
-// (a reader that carries an attendee key then needs a ledger address; the price is an over-block, never a
-// pass). gateDecision treats a writer as a draft-class call: the flat fields and the attendee / forward keys
-// are measured. The channel plugins and the non-mail servers stay out, as in mailToolAction. Pure, never
-// throws. Twin: calendar_writer_tool in scripts/hooks/email_extract.py.
-const CALENDAR_READ_WORDS = ['get', 'list', 'search', 'find', 'query', 'read', 'watch']
+// Is this a calendar / invite-like tool (card e057e7bf, review round 2, Brainy decision 7160)? The verb
+// classifier above calls only some calendar verbs a draft, and round 1 added a reader/writer split on top; a
+// reader under a compound name (get_or_create_event, list_and_invite, find_meeting_times_and_book ...) slipped
+// through that split. There is NO verb exemption any more: the tool is calendar-like when the SERVER name holds
+// `calendar`, or the TOOL name holds calendar, event, invite, meeting, attendee, guest or appointment (the words
+// the sub-agent matcher routes on, as substrings of the lower-cased tool part), and gateDecision then treats it as
+// a draft-class call whatever its verb: the flat fields, the attendee / forward keys and, at any depth under any
+// parent, the to / cc / bcc / recipients keys (extendedRecipientValues with calendarLike) are measured. A reader
+// with no recipient-like key passes as before; one that carries an unknown address in such a key is denied (the
+// price is an over-block, never a pass). A non-ASCII character in a name stands for any ONE letter of those
+// words, so a look-alike letter cannot hide a noun (ev<Cyrillic e>nt). The channel plugins and the non-mail
+// servers stay out, as in mailToolAction. Pure, never throws. Twin: calendar_like_tool in
+// scripts/hooks/email_extract.py.
 const CALENDAR_TOOL_NOUNS = ['calendar', 'event', 'invite', 'meeting', 'attendee', 'guest', 'appointment']
-export function calendarWriterTool(toolName) {
+const NON_ASCII_CLASS = '[^\\x00-\\x7f]'
+const calendarNounPattern = (word) => [...word].map((c) => `(?:${c}|${NON_ASCII_CLASS})`).join('')
+const CALENDAR_SERVER_RE = new RegExp(calendarNounPattern('calendar'), 'u')
+const CALENDAR_TOOL_RE = new RegExp(CALENDAR_TOOL_NOUNS.map(calendarNounPattern).join('|'), 'u')
+export function calendarLikeTool(toolName) {
   const name = typeof toolName === 'string' ? toolName : ''
   const parts = name.split('__')
   if (parts.length < 3 || parts[0].toLowerCase() !== 'mcp' || CHANNEL_PLUGIN_RE.test(name)) return false
   if (NON_MAIL_SERVER_RE.test(name.slice(5))) return false
-  const segments = parts.slice(2)
-  const tool = segments.join('__').toLowerCase()
-  const calendarLike = parts[1].toLowerCase().includes('calendar') || CALENDAR_TOOL_NOUNS.some((w) => tool.includes(w))
-  return calendarLike && !isReadAction(segments, CALENDAR_READ_WORDS)
+  const tool = parts.slice(2).join('__').toLowerCase()
+  return CALENDAR_SERVER_RE.test(parts[1].toLowerCase()) || CALENDAR_TOOL_RE.test(tool)
 }
 
 // RECOVERYPATH920: the recovery command in the deny message used to be the
@@ -3397,8 +3405,8 @@ export function unparseableRecipients(toolInput) {
 // its own ledger entry.
 const EXTENDED_OVER_LIMIT = 'a resztvevo / tovabbito mezok tul melyek, tul sokak vagy tul hosszuak (bejarasi korlat)'
 const EXTENDED_UNPARSEABLE_SHOWN = 20
-function extendedRecipientDecision(toolInput, verify) {
-  const ext = extendedRecipientValues(toolInput)
+function extendedRecipientDecision(toolInput, verify, calendarLike = false) {
+  const ext = extendedRecipientValues(toolInput, calendarLike)
   if (ext.overLimit) return { deny: true, kind: 'unparseable-recipient', addresses: [EXTENDED_OVER_LIMIT] }
   if (ext.unparseable.length) {
     const pieces = [...new Set(ext.unparseable)]
@@ -3437,6 +3445,9 @@ export function gateDecision(toolName, toolInput, isVerified = null, cwd = proce
   // sends mail out is denied outright, before any name branch, whatever the ledger
   // says about an address in it (mailRuleForward).
   if (mailRuleForward(name, toolInput)) return { deny: true, kind: 'mail-rule-forward' }
+  // A calendar-like tool (calendarLikeTool): whatever its verb, the attendee / forward keys and the to / cc / bcc /
+  // recipients keys at any depth are measured (card e057e7bf review round 2; no reader exemption).
+  const calendarLike = calendarLikeTool(name)
   // Lazy: only build the ledger lookup when a call actually carries addresses,
   // so a read-shaped tool call never pays a file read.
   const verify = isVerified ?? (() => {
@@ -3491,13 +3502,13 @@ export function gateDecision(toolName, toolInput, isVerified = null, cwd = proce
       if (unparseable.length) return { deny: true, kind: 'unparseable-recipient', addresses: unparseable }
       const bad = unverifiedRecipients({ to: all }, verify)
       if (bad.length) return { deny: true, kind: 'unverified-recipient', addresses: bad }
-      return extendedRecipientDecision(toolInput, verify) ?? { deny: false }
+      return extendedRecipientDecision(toolInput, verify, calendarLike) ?? { deny: false }
     }
     const unparseable = unparseableRecipients(toolInput)
     if (unparseable.length) return { deny: true, kind: 'unparseable-recipient', addresses: unparseable }
     const bad = unverifiedRecipients(toolInput, verify)
     if (bad.length) return { deny: true, kind: 'unverified-recipient', addresses: bad }
-    return extendedRecipientDecision(toolInput, verify) ?? { deny: false }
+    return extendedRecipientDecision(toolInput, verify, calendarLike) ?? { deny: false }
   }
   // @aaronsb/google-workspace-mcp multiplexes read, draft and send behind one
   // manage_email tool, so the tool NAME cannot decide this one -- the operation
@@ -3518,7 +3529,7 @@ export function gateDecision(toolName, toolInput, isVerified = null, cwd = proce
     if (unparseable.length) return { deny: true, kind: 'unparseable-recipient', addresses: unparseable }
     const bad = unverifiedRecipients(toolInput, verify)
     if (bad.length) return { deny: true, kind: 'unverified-recipient', addresses: bad }
-    const ext = extendedRecipientDecision(toolInput, verify)
+    const ext = extendedRecipientDecision(toolInput, verify, calendarLike)
     if (ext) return ext
     // Fail safe: only an explicit draft request passes. A missing/ambiguous
     // flag is treated as a real send, even though the server would itself
@@ -3536,9 +3547,10 @@ export function gateDecision(toolName, toolInput, isVerified = null, cwd = proce
   // action. A send is the governance block, unconditionally (never the
   // thread-reply narrowing, which reads send_email-shaped fields); a draft is
   // allowed to a sourced address only, exactly like DRAFT_TOOL_RE above.
-  // A calendar writer under a verb the classifier does not list (modify_event, patch_event ...) is a draft-class
-  // call too: its attendees are measured (calendarWriterTool, card e057e7bf review round 1 L1).
-  const action = mailToolAction(name, toolInput) ?? (calendarWriterTool(name) ? 'draft' : null)
+  // A calendar-like tool under any verb the classifier does not list (modify_event, get_or_create_event, list_events
+  // ...) is a draft-class call too: its attendees and recipients are measured (calendarLikeTool, card e057e7bf
+  // review round 2: no reader exemption).
+  const action = mailToolAction(name, toolInput) ?? (calendarLike ? 'draft' : null)
   if (action === 'send') return { deny: true, kind: 'mail-tool-send' }
   if (action === 'draft') {
     // AC9 (card e057e7bf): the flat fields are read the strict way here too, an object or two
@@ -3547,7 +3559,7 @@ export function gateDecision(toolName, toolInput, isVerified = null, cwd = proce
     if (unparseable.length) return { deny: true, kind: 'unparseable-recipient', addresses: unparseable }
     const bad = unverifiedRecipients(toolInput, verify)
     if (bad.length) return { deny: true, kind: 'unverified-recipient', addresses: bad }
-    const ext = extendedRecipientDecision(toolInput, verify)
+    const ext = extendedRecipientDecision(toolInput, verify, calendarLike)
     if (ext) return ext
   }
   return { deny: false }
