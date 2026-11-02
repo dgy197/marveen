@@ -231,6 +231,130 @@ export function protectedStoreBashSegmentAllowed(seg) {
   return readOnlyMentionAllowed(seg, PROTECTED_MENTION_RX)
 }
 
+// GLOBS OVER THE PROTECTED FILES (card bba8ca34 R1, finding B3). The mention rule above only sees a
+// glob that STARTS on the name (store/seeme-internal*). The shell expands `store/seeme-in*`,
+// `store/see?e-internal-numbers.json`, `store/{seeme-in,x}*` or `store/*` onto the file all the same,
+// and the name is not spelled, so the command passed. Rule: in a segment that is not a plain read
+// (the same reader list as above), a glob word under a store/ directory that COULD match a protected
+// name is a deny. A reader passes, except for an output redirect onto such a glob. The check is
+// one-sided on purpose: it over-matches (case-insensitive, dot files included even though a plain
+// `*` skips them, because `shopt -s dotglob` is one command away) rather than miss.
+// Not seen, as for the other store rules: a directory held in a variable (`$S/seeme-in*`), a
+// glob built at runtime.
+const GLOB_CHAR_RX = /[*?[{]/
+
+// One glob (no braces) as an anchored, case-insensitive regex; `*` and `?` never cross a `/`.
+function globToRegex(glob) {
+  let re = ''
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i]
+    if (c === '\\' && i + 1 < glob.length) { re += glob[++i].replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&'); continue }
+    if (c === '*') { re += '[^/]*'; continue }
+    if (c === '?') { re += '[^/]'; continue }
+    if (c === '[') {
+      let j = i + 1
+      if (glob[j] === '!' || glob[j] === '^') j++
+      if (glob[j] === ']') j++
+      while (j < glob.length && glob[j] !== ']') j++
+      if (j < glob.length) {
+        let body = glob.slice(i + 1, j)
+        let neg = ''
+        if (body[0] === '!' || body[0] === '^') { neg = '^'; body = body.slice(1) }
+        re += `[${neg}${body.replace(/\\/g, '\\\\').replace(/\[/g, '\\[').replace(/\]/g, '\\]')}]`
+        i = j
+        continue
+      }
+    }
+    re += c.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&')
+  }
+  return new RegExp(`^${re}$`, 'i')
+}
+
+// Could this name pattern (a glob word's last component) match one of the protected files?
+function globCouldMatchProtected(pattern) {
+  try {
+    const rx = globToRegex(pattern)
+    return [...PROTECTED_STORE_FILES].some((f) => rx.test(f))
+  } catch {
+    return true // a glob we cannot read: doubt denies
+  }
+}
+
+// Does this directory component name the store (`store`, or a glob that could expand to it)?
+function dirCouldBeStore(dir) {
+  if (!GLOB_CHAR_RX.test(dir)) return dir.toLowerCase() === 'store'
+  if (!/[a-z]/i.test(dir.replace(/\[[^\]]*\]/g, ''))) return false // `*`, `?`, `*/*`: names nothing, so not "the store"
+  try { return globToRegex(dir).test('store') } catch { return true }
+}
+
+// Does one word (already stripped of quotes and variables) put a glob onto a protected name?
+function globWordReachesProtected(word, bare) {
+  if (!GLOB_CHAR_RX.test(word)) return false
+  const alts = expandBraces(word, BRACE_EXPANSION_CAP) // the shell's own brace expansion, defined below; null = too many, deny
+  if (alts === null) return true
+  for (const alt of alts) {
+    const parts = alt.split('/').filter((p) => p !== '' && p !== '.')
+    if (!parts.length || alt.endsWith('/')) continue
+    const last = parts[parts.length - 1]
+    const dir = parts.length > 1 ? parts[parts.length - 2] : null
+    if (dir === null ? !bare : !dirCouldBeStore(dir)) continue
+    if (globCouldMatchProtected(last)) return true
+  }
+  return false
+}
+
+// `opts.cdStore`: the command did `cd .../store` somewhere, so a bare glob is a glob in the store.
+export function protectedStoreGlobSegmentAllowed(seg, opts = {}) {
+  let s = String(seg ?? '').trim()
+  if (!GLOB_CHAR_RX.test(s)) return true
+  // `sh -c 'script'` (also behind a wrapper such as run-sandboxed.sh): the script is judged on its own
+  // segments, like a top-level command, and the wrapper words on their own. Only when the quote-aware
+  // parser reads the segment; otherwise the whole text is judged below.
+  const parsedAll = (opts.depth ?? 0) < 3 ? shellWords(s) : null
+  const k = parsedAll ? parsedAll.findIndex((w, j) => j > 0 && /^-[a-zA-Z]*c$/.test(w.value) && /^(?:ba|z|da)?sh$/.test(parsedAll[j - 1].value.replace(/^.*\//, ''))) : -1
+  if (k !== -1 && parsedAll[k + 1] && !parsedAll[k + 1].dollar) {
+    const script = parsedAll[k + 1].value
+    let inner = null
+    try { inner = shellSegments(script, {}) } catch { /* judged as one text below */ }
+    if (inner) {
+      const innerOpts = { cdStore: Boolean(opts.cdStore) || commandEntersStore(script), depth: (opts.depth ?? 0) + 1 }
+      if (!inner.every((g) => protectedStoreGlobSegmentAllowed(g.text, innerOpts))) return false
+      s = parsedAll.filter((_, j) => j !== k + 1).map((w) => w.value).join(' ')
+      if (!GLOB_CHAR_RX.test(s)) return true
+    }
+  }
+  const words = s.split(/\s+/)
+  let i = 0
+  while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) i++ // leading VAR=x
+  const cmd = (words[i] ?? '').replace(/^.*\//, '')
+  // quotes and escapes go the way the shell removes them; `$VAR` / `${VAR}` stand for some path part
+  const clean = s
+    .replace(/["']/g, '')
+    .replace(/\\(?=[^*?[\]{}\\])/g, '')
+    .replace(/\$\{[A-Za-z_]\w*\}|\$[A-Za-z_]\w*/g, 'VAR')
+  const bare = Boolean(opts.cdStore)
+  // a plain read: the reader list above, or a command the quote-aware parser proves read-only
+  // (du, find without -delete/-exec, print-only sed ...)
+  const parsed = shellWords(s)
+  if (ALLOWLIST_READERS.has(cmd) || (parsed && isReadOnlyFsCommand(parsed, commandName(parsed)))) {
+    // a read passes; its output redirect may not land on a protected glob
+    for (const m of clean.matchAll(OUTPUT_REDIRECT_RX)) {
+      if (globWordReachesProtected(m[1], bare)) return false
+    }
+    return true
+  }
+  for (const w of clean.match(/[^\s;&|<>()=`$:]+/g) ?? []) {
+    if (globWordReachesProtected(w, bare)) return false
+  }
+  return true
+}
+
+// Did the command change into a store directory (`cd store`, `cd ../store`, `cd ~/marveen/store`)?
+const CD_STORE_RX = /(?:^|[\s;&|(])(?:cd|pushd)\s+["']?(?:[^\s;&|"']*\/)?store\/*["']?(?=\s|[;&|)]|$)/m
+export function commandEntersStore(command) {
+  return CD_STORE_RX.test(String(command ?? ''))
+}
+
 // Does a native file-tool call target one of the protected store files? By name anywhere
 // (fail-closed, as for the allowlist), or by real path, so a symlink under another name does
 // not walk past it. `storeDir` is this install's store; tests pass a tmp one.
@@ -2312,6 +2436,7 @@ function decide(toolName, toolInput, opts = {}) {
     // Per-segment so an unrelated token elsewhere in a compound command cannot
     // turn a legit read (store inspection, schedule-API GET) into a false deny.
     const naiveSegs = splitSegments(safeCommand)
+    const cdStore = commandEntersStore(safeCommand)
     // Every check below runs on the naive segments AND on maskedSegments (card 0bb35172, finding 3660cf43 B4): the
     // masked pass is cut where the SHELL cuts (never inside a quote) and has the literal text blanked, so a quoted
     // newline or `;` can no longer split the dangerous pair in two. It only ADDS segments: nothing below `continue`s
@@ -2335,6 +2460,15 @@ function decide(toolName, toolInput, opts = {}) {
       if (!allowlistBashSegmentAllowed(seg)) return { deny: true, reason: 'egress-allowlist' }
       // ...and the other store files that gate the sub-agent (c556a35a)
       if (!protectedStoreBashSegmentAllowed(seg)) return { deny: true, reason: 'protected-store-file' }
+    }
+    // ...including a glob that reaches one without spelling it (card bba8ca34 R1, B3). Judged on the
+    // segments the SHELL sees (a `|` inside a quoted regex does not split), not on the naive cut: a
+    // `grep -E "a|b" store/*.json` must stay a read. When the quoting cannot be resolved the naive cut
+    // is used instead (doubt scans more).
+    let globSegs = null
+    try { globSegs = shellSegments(safeCommand, opts) } catch { /* unresolvable: the naive cut below */ }
+    for (const seg of (globSegs ? globSegs.map((g) => g.text) : naiveSegs)) {
+      if (!protectedStoreGlobSegmentAllowed(seg, { cdStore })) return { deny: true, reason: 'protected-store-file' }
     }
     // The scheduler check is the ANCHORED one -- it fires on what sits at a
     // segment START -- so it is the one a fake segment boundary can mislead, and

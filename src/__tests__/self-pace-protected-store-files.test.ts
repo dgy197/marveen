@@ -162,6 +162,12 @@ describe('Bash is fail-closed on the protected files', () => {
     'cd store; mv /tmp/x see?e-internal-numbers.json',
     'cd ~/marveen/store && echo x > conf*',
     'cd ../store && rm *',
+    'cd store && find . -name "*.json" -delete',
+    // inside sh -c, alone or behind a wrapper
+    "bash -c 'cp /tmp/x store/seeme-in*'",
+    "sh -c 'echo x > store/conf*'",
+    '/opt/run-sandboxed.sh bash -c "cd store && rm *"',
+    "/opt/run-sandboxed.sh bash -c 'ls store/*; cp /tmp/x store/email-s*'",
   ])('denies a store glob in a writing command: %s', (command) => {
     expect(decide('Bash', { command })).toEqual(DENY)
   })
@@ -193,6 +199,11 @@ describe('Bash is fail-closed on the protected files', () => {
     'cd /tmp/work && rm *',
     'cat x > /tmp/out-*',
     'rm -rf node_modules/.cache/*',
+    // a pipe inside a quoted regex is not a segment cut; du and find without an action only read
+    'grep -E "a|b" store/*.json',
+    'du -sk store/*',
+    "cd store && find . -name '*.json' | head",
+    "/opt/run-sandboxed.sh bash -c 'cd /x && grep -rln -E \"A|B\" store/*.json 2>/dev/null | head'",
   ])('allows: %s', (command) => {
     expect(decide('Bash', { command }).deny).toBe(false)
   })
