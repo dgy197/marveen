@@ -2548,6 +2548,119 @@ export function hasForwardKey(input) {
   return false
 }
 
+// The recipients a draft-class call carries beyond the flat RECIPIENT_FIELDS (card e057e7bf): the values
+// of an attendee key (the closed list below, key case ignored) and of every key containing forward /
+// redirect, at any depth, JSON strings walked like hasForwardKey (double encoding included). The flat
+// fields stay with the existing path, and a flat-field name below the top level is out of scope, so a
+// to / cc that is not under one of these keys is not collected here.
+// Under such a key every value is read as recipients: a string is the parseAddresses reading, plus a
+// non-empty piece without "@" (a bare name the tool may resolve to a contact) is unparseable; a
+// JSON-looking string is parsed and read the same way (if it does not parse, it is read as an address
+// string); a list is read item by item; an object must carry an address field (email, address,
+// emailAddress: a string holding exactly one address, or an object such as Graph {address, name}), its
+// other keys are walked like any key. Decision K3: under an attendee key a number or bool is
+// unparseable, under a forward key a bool / number is skipped (forwardingEnabled: false); null and an
+// empty string are nothing in both. The walk has the hasForwardKey bounds: past the depth, the node
+// count, a JSON-looking string too long to parse, or a parse that blows the stack -> overLimit, and
+// nothing else is reported (the caller denies on it).
+// Returns { addresses, unparseable, overLimit }; addresses come lowercased from parseAddresses and may
+// repeat. Pure, never throws (parseAddresses only throws when the ledger module did not load, and is only
+// reached for a value under one of these keys). Twin: extended_recipient_values in
+// scripts/hooks/email_extract.py.
+const ATTENDEE_KEYS = new Set(['attendees', 'requiredattendees', 'optionalattendees', 'required_attendees',
+  'optional_attendees', 'invitees', 'guests'])
+const ADDRESS_FIELD_KEYS = new Set(['email', 'address', 'emailaddress'])
+// The piece split of recipient-ledger.mjs parseAddresses (ADDR_SEPARATOR, ADDR_TRIM), for the K3 name check.
+const RECIPIENT_PIECE_SEPARATOR = /[,;]/
+const RECIPIENT_PIECE_TRIM = /^[ \t\r\n\f\v]+|[ \t\r\n\f\v]+$/g
+const UNPARSEABLE_SHOWN_MAX = 200
+const WALK_NEUTRAL = 0
+const WALK_ATTENDEE = 1
+const WALK_FORWARD = 2
+
+function shownRecipientValue(v) {
+  let s
+  try { s = typeof v === 'string' ? v : (JSON.stringify(v) ?? String(v)) } catch { s = '[object]' }
+  return s.length > UNPARSEABLE_SHOWN_MAX ? s.slice(0, UNPARSEABLE_SHOWN_MAX) + '...' : s
+}
+
+// The non-empty pieces of a recipient string that hold no "@" (parseAddresses steps over them).
+function namePieces(s) {
+  return s.split(RECIPIENT_PIECE_SEPARATOR).map((raw) => raw.replace(RECIPIENT_PIECE_TRIM, ''))
+    .filter((piece) => piece !== '' && !piece.includes('@'))
+}
+
+export function extendedRecipientValues(toolInput) {
+  const addresses = []
+  const unparseable = []
+  const over = { addresses: [], unparseable: [], overLimit: true }
+  if (toolInput === undefined || toolInput === null) return { addresses, unparseable, overLimit: false }
+  let nodes = 0
+  const stack = [[toolInput, 0, WALK_NEUTRAL]]
+  // An entry of an object read as a plain object (not as an address): the key decides the mode of its value.
+  const pushEntry = (key, x, depth) => {
+    if (ATTENDEE_KEYS.has(key)) stack.push([x, depth + 1, WALK_ATTENDEE])
+    else if (key.includes('forward') || key.includes('redirect')) stack.push([x, depth + 1, WALK_FORWARD])
+    else if (typeof x === 'string' || (typeof x === 'object' && x !== null)) stack.push([x, depth + 1, WALK_NEUTRAL])
+  }
+  while (stack.length) {
+    const [v, depth, mode] = stack.pop()
+    if (depth > FORWARD_WALK_MAX_DEPTH) return over
+    if (v === undefined || v === null) continue
+    if (typeof v === 'string') {
+      if (FORWARD_JSON_START.test(v)) {
+        if (v.length > FORWARD_JSON_MAX_CHARS) return over
+        let parsed
+        let ok = true
+        try { parsed = parseWalkerJson(v) } catch (err) { if (!(err instanceof SyntaxError)) return over; ok = false }
+        if (ok && ((typeof parsed === 'object' && parsed !== null) || typeof parsed === 'string')) {
+          stack.push([parsed, depth + 1, mode])
+          continue
+        }
+      }
+      if (mode === WALK_NEUTRAL) continue
+      const r = parseAddresses(v)
+      addresses.push(...r.addresses)
+      unparseable.push(...namePieces(v).map(shownRecipientValue), ...r.unparseable.map(shownRecipientValue))
+      continue
+    }
+    if (typeof v !== 'object') {
+      if (mode === WALK_ATTENDEE) unparseable.push(String(v))
+      continue
+    }
+    if (Array.isArray(v)) {
+      for (const x of v) {
+        if (++nodes > FORWARD_WALK_MAX_NODES) return over
+        if (mode !== WALK_NEUTRAL || typeof x === 'string' || (typeof x === 'object' && x !== null)) stack.push([x, depth + 1, mode])
+      }
+      continue
+    }
+    if (mode === WALK_NEUTRAL) {
+      for (const [k, x] of Object.entries(v)) {
+        if (++nodes > FORWARD_WALK_MAX_NODES) return over
+        pushEntry(k.toLowerCase(), x, depth)
+      }
+      continue
+    }
+    // An object under an attendee / forward key: one recipient, read from its address field(s).
+    let found = false
+    let bad = false
+    for (const [k, x] of Object.entries(v)) {
+      if (++nodes > FORWARD_WALK_MAX_NODES) return over
+      const key = k.toLowerCase()
+      if (!ADDRESS_FIELD_KEYS.has(key)) { pushEntry(key, x, depth); continue }
+      found = true
+      if (typeof x === 'object' && x !== null && !Array.isArray(x)) { stack.push([x, depth + 1, mode]); continue }
+      // an address field holds exactly ONE address: not empty, not two, no name piece beside it
+      const r = typeof x === 'string' ? parseAddresses(x) : null
+      if (r && r.addresses.length === 1 && !r.unparseable.length && !namePieces(x).length) addresses.push(r.addresses[0])
+      else bad = true
+    }
+    if (!found || bad) unparseable.push(shownRecipientValue(v))
+  }
+  return { addresses, unparseable, overLimit: false }
+}
+
 // {verb, noun}: the verb a word stands for ("sendmessage" -> send + message), or null.
 function mailVerb(word) {
   if (MAIL_VERBS.has(word)) return { verb: word, noun: '' }
@@ -3233,6 +3346,28 @@ export function unparseableRecipients(toolInput) {
   return out
 }
 
+// card e057e7bf: the attendee and forward / redirect recipients of a draft-class call
+// (extendedRecipientValues), measured after the flat fields in every draft branch: a walk past its limits
+// or a value that is not an address denies as unparseable (fail-closed), an address with no ledger source
+// as unverified. null when they all pass. The unparseable pieces shown are capped (a list of thousands
+// of numbers is one deny, not a thousand-piece message); every unverified address is named, each needs
+// its own ledger entry.
+const EXTENDED_OVER_LIMIT = 'a resztvevo / tovabbito mezok tul melyek, tul sokak vagy tul hosszuak (bejarasi korlat)'
+const EXTENDED_UNPARSEABLE_SHOWN = 20
+function extendedRecipientDecision(toolInput, verify) {
+  const ext = extendedRecipientValues(toolInput)
+  if (ext.overLimit) return { deny: true, kind: 'unparseable-recipient', addresses: [EXTENDED_OVER_LIMIT] }
+  if (ext.unparseable.length) {
+    const pieces = [...new Set(ext.unparseable)]
+    const shown = pieces.slice(0, EXTENDED_UNPARSEABLE_SHOWN)
+    if (pieces.length > shown.length) shown.push(`... (+${pieces.length - shown.length})`)
+    return { deny: true, kind: 'unparseable-recipient', addresses: shown }
+  }
+  const bad = unverifiedRecipients({ to: ext.addresses }, verify)
+  if (bad.length) return { deny: true, kind: 'unverified-recipient', addresses: bad }
+  return null
+}
+
 // Default lookup for the live hook: read the ledger once per invocation. A
 // missing or corrupt ledger means nothing is verified, so the gate blocks --
 // an evidence store that cannot be read must never open the gate silently.
@@ -3308,13 +3443,13 @@ export function gateDecision(toolName, toolInput, isVerified = null, cwd = proce
       if (unparseable.length) return { deny: true, kind: 'unparseable-recipient', addresses: unparseable }
       const bad = unverifiedRecipients({ to: all }, verify)
       if (bad.length) return { deny: true, kind: 'unverified-recipient', addresses: bad }
-      return { deny: false }
+      return extendedRecipientDecision(toolInput, verify) ?? { deny: false }
     }
     const unparseable = unparseableRecipients(toolInput)
     if (unparseable.length) return { deny: true, kind: 'unparseable-recipient', addresses: unparseable }
     const bad = unverifiedRecipients(toolInput, verify)
     if (bad.length) return { deny: true, kind: 'unverified-recipient', addresses: bad }
-    return { deny: false }
+    return extendedRecipientDecision(toolInput, verify) ?? { deny: false }
   }
   // @aaronsb/google-workspace-mcp multiplexes read, draft and send behind one
   // manage_email tool, so the tool NAME cannot decide this one -- the operation
@@ -3335,6 +3470,8 @@ export function gateDecision(toolName, toolInput, isVerified = null, cwd = proce
     if (unparseable.length) return { deny: true, kind: 'unparseable-recipient', addresses: unparseable }
     const bad = unverifiedRecipients(toolInput, verify)
     if (bad.length) return { deny: true, kind: 'unverified-recipient', addresses: bad }
+    const ext = extendedRecipientDecision(toolInput, verify)
+    if (ext) return ext
     // Fail safe: only an explicit draft request passes. A missing/ambiguous
     // flag is treated as a real send, even though the server would itself
     // force a draft when attachments are present.
@@ -3354,8 +3491,14 @@ export function gateDecision(toolName, toolInput, isVerified = null, cwd = proce
   const action = mailToolAction(name, toolInput)
   if (action === 'send') return { deny: true, kind: 'mail-tool-send' }
   if (action === 'draft') {
+    // AC9 (card e057e7bf): the flat fields are read the strict way here too, an object or two
+    // addresses in one piece deny before the ledger lookup, as in the draft branch above.
+    const unparseable = unparseableRecipients(toolInput)
+    if (unparseable.length) return { deny: true, kind: 'unparseable-recipient', addresses: unparseable }
     const bad = unverifiedRecipients(toolInput, verify)
     if (bad.length) return { deny: true, kind: 'unverified-recipient', addresses: bad }
+    const ext = extendedRecipientDecision(toolInput, verify)
+    if (ext) return ext
   }
   return { deny: false }
 }
