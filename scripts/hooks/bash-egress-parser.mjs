@@ -2287,11 +2287,60 @@ function overestimatingAnsiJoin(raw) {
   return raw.replace(/(\\+)(\r?\n)/g, (m, bs) => (bs.length % 2 === 1 ? bs.slice(0, -1) : m))
 }
 
+// Does this one reading hold a `$'` that can open an ANSI-C quote (card 95474362, N5c)? Walks the text with
+// the shell's own quoting: a backslash takes the next character, a single-quoted span is skipped whole, so
+// the `$` that ENDS such a span (`rg 'foo$'`) is not an opener. Everything that is not provably plain text
+// counts as an opener, so this can only find fewer false alarms, never hide a real one:
+//   - an unquoted `$'` is an opener;
+//   - a double-quoted span holding `$'` (also `\$'`: a `bash -c "..."` payload is re-read by a shell) or a
+//     substitution (`$(`, `${`, `$[`, backtick: quotes inside it pair differently) counts;
+//   - a `$` ending a single-quoted span counts when the very next character glues on a quote, an escape or
+//     an expansion (`'eval $'"'x'"` joins to `eval $'x'`); a metacharacter, a blank or a letter does not;
+//   - an unterminated quote, or a heredoc / here-string (its body is not shell text, its apostrophes would
+//     shift the pairing), falls back to the old textual rule: any `$'` counts.
+// `commentsOn` skips `#...` to the end of the line; the caller runs both readings, because a `#` is not a
+// comment in every shell and an apostrophe in a comment would otherwise shift the pairing.
+function hasAnsiOpener(text, commentsOn) {
+  if (!text.includes("$'")) return false
+  if (text.includes('<<')) return true
+  const n = text.length
+  let i = 0
+  while (i < n) {
+    const c = text[i]
+    if (c === '\\') { i += 2; continue }
+    if (c === "'") {
+      const end = text.indexOf("'", i + 1)
+      if (end === -1) return true
+      if (text[end - 1] === '$' && end - 1 > i && /["\\$`]/.test(text[end + 1] ?? '')) return true
+      i = end + 1
+      continue
+    }
+    if (c === '"') {
+      let j = i + 1
+      while (j < n && text[j] !== '"') j += text[j] === '\\' ? 2 : 1
+      if (j >= n) return true
+      if (/\$['(\[{]|`/.test(text.slice(i + 1, j))) return true
+      i = j + 1
+      continue
+    }
+    if (c === '$' && text[i + 1] === "'") return true
+    if (commentsOn && c === '#' && (i === 0 || /[\s;&|()<>]/.test(text[i - 1]))) {
+      const eol = text.indexOf('\n', i)
+      if (eol === -1) break
+      i = eol
+      continue
+    }
+    i++
+  }
+  return false
+}
+
 // Check raw input, including feeds, before any transformation can hide an ANSI prefix.
 // Only a complete literal echo/printf command is exempt; unknown execution contexts deny.
 function rawAnsiInputDeny(raw) {
   const joined = joinShellLines(raw)
-  if (!raw.includes("$'") && !joined.includes("$'") && !overestimatingAnsiJoin(raw).includes("$'")) return false
+  const readings = [raw, joined, overestimatingAnsiJoin(raw)]
+  if (!readings.some((r) => hasAnsiOpener(r, true) || hasAnsiOpener(r, false))) return false
   if (/\\\r?\n/.test(raw)) return true
   const literal = /^(?:[^\s'"\\$`;|&<>(){}*?\[\]#]|\\[^\r\n]|\$'(?:[^'\\]|\\[^\r\n])*'|'[^']*'|"(?:[^"\\$`]|\\[^\r\n]|\$\$|\$')*")+/
   const start = /^[ \t]*(?:echo|printf)(?=[ \t]|$)/.exec(raw)
