@@ -1086,9 +1086,9 @@ def ledger_gate(kind: str, tool_input: dict, cmd: str, tool: str = "") -> None:
     # the JS gate (gateDecision -> extendedRecipientDecision): the walk limits or a value that is not an
     # address deny as unparseable, an address the ledger does not know as unverified. No such address, no
     # ledger file read.
-    # card cd5dfa13 (R3): a draft-class call (kind draft; manage_email with an outbound or unreadable operation, which
-    # the JS gate decides the same way) also has its recipient keys read at ANY depth and the addresses of a GraphQL
-    # string; a send and a manage_email read keep the narrower reading (a search `query` is not a recipient).
+    # card cd5dfa13 (R1): a draft-class call (kind draft; manage_email with an outbound or unreadable operation, which
+    # the JS gate decides the same way) also has EVERY address-shaped string of its input measured (value shape, content
+    # keys excepted); a send and a manage_email read keep the narrower reading (a search `query` is not a recipient).
     # "unclassified" is the kind of every tool while the extractor does not load (classify_tool): the degraded-mode test
     # of _extended_recipients then cannot tell a draft from a send, so it reads the call as a draft (fail-closed).
     draft_like = (kind in ("draft", "unclassified")
@@ -1116,13 +1116,12 @@ _CALENDAR_NAME_HINT = re.compile(r"calendar|event|invite|meeting|attendee|guest|
 _CALENDAR_RECIPIENT_HINT = re.compile(r"\bto\b|\bcc\b|\bbcc\b|recipient", re.IGNORECASE)
 
 
-# card cd5dfa13 (R3): a draft-class call also reads recipient keys at any depth, replyTo and the GraphQL keys. Coarse test
-# on the serialized input in the same degraded mode: a JSON KEY of that kind (plain or inside a JSON string, so the
-# quote may be escaped), not the word in prose, and only below the top level for the flat keys, which their own read
-# decides: a draft with flat to / cc / bcc keys and "to" in its text is still decided by its flat read.
-_DRAFT_RECIPIENT_KEY_HINT = re.compile(
-    r"""\\*"(?:to|cc|bcc|recipients?|recipient_email|[a-z]*recipients|reply[-_]?to|query|mutation|graphql)\\*"\s*:""",
-    re.IGNORECASE)
+# card cd5dfa13 (R1): a draft-class call is measured by VALUE SHAPE (any address-shaped string anywhere, content keys
+# excepted). Coarse test on the serialized input in the same degraded mode: an "@", or the start of anything that decodes to
+# one (a backslash escape, a percent escape, an entity, a fullwidth / small-form character), anywhere below the exact
+# top-level flat keys, which their own read decides: a draft with flat to / cc / bcc keys and nothing else with an "@" is
+# still decided by its flat read. The content-key exemption is not applied here: unreadable collector = fail closed.
+_DRAFT_VALUE_HINT = re.compile(r"@|\\|%[0-9a-f]{2}|&#|&commat;|&amp;|[＀-￯﹐-﹯]", re.IGNORECASE)
 _DRAFT_TOP_FLAT_FIELDS = frozenset({"to", "cc", "bcc", "recipients", "recipient", "recipient_email"})
 
 
@@ -1132,12 +1131,12 @@ def _may_carry_extended_recipients(tool_input, tool="", draft_like=False) -> boo
         below_top = text
         if draft_like and isinstance(tool_input, dict):
             below_top = json.dumps({k: v for k, v in tool_input.items()
-                                    if not (isinstance(k, str) and k.lower() in _DRAFT_TOP_FLAT_FIELDS)}, ensure_ascii=False)
+                                    if not (isinstance(k, str) and k in _DRAFT_TOP_FLAT_FIELDS)}, ensure_ascii=False)
     except Exception:  # noqa: BLE001 -- cannot serialize = cannot rule it out
         return True
     if _EXTENDED_KEY_HINT.search(text):
         return True
-    if draft_like and _DRAFT_RECIPIENT_KEY_HINT.search(below_top):
+    if draft_like and _DRAFT_VALUE_HINT.search(below_top):
         return True
     return bool(_CALENDAR_NAME_HINT.search(tool or "") and _CALENDAR_RECIPIENT_HINT.search(text))
 
@@ -1159,7 +1158,7 @@ def _extended_recipients(rl, tool_input, tool="", draft_like=False) -> list:
     function), a call whose input cannot carry such a key is decided by its flat read as before, any other
     is denied naming the module (fail-closed, HOOKDEPLOAD1008). A calendar-like tool (email_extract.
     calendar_like_tool, review round 2) also has its to / cc / bcc / recipients keys read at any depth; so does
-    a draft-class call (draft_like, card cd5dfa13), plus replyTo and the addresses of a GraphQL string."""
+    a draft-class call (draft_like, card cd5dfa13 R1) has every address-shaped string of its input read."""
     try:
         sys.path.insert(0, _HERE)
         import email_extract

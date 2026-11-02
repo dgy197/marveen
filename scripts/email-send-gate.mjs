@@ -2581,15 +2581,35 @@ const EVENT_RECIPIENT_KEYS = new Set(['to', 'cc', 'bcc'])
 // under an event object: the flat RECIPIENT_FIELDS plus the Graph spellings.
 const CALENDAR_RECIPIENT_KEYS = new Set(['to', 'cc', 'bcc', 'recipients', 'recipient', 'recipient_email',
   'torecipients', 'ccrecipients', 'bccrecipients', 'replyto', 'reply_to', 'reply-to'])
-// Card cd5dfa13 (R3): the same keys are recipients at any depth of a DRAFT-class tool (extendedRecipientValues'
-// `draftLike`), except that the flat keys at the TOP level keep their own path (RECIPIENT_FIELDS, measured before the
-// walk): replyTo and the Graph spellings are not flat fields, so they are measured at the top level too.
-const DRAFT_FLAT_TOP_KEYS = new Set(['to', 'cc', 'bcc', 'recipients', 'recipient', 'recipient_email'])
-// A string under one of these keys (key case ignored), at any depth of a draft-class tool, is free text that may hold a
-// GraphQL mutation: every address found in it is a recipient (unknown = deny). The address shape is the
-// BARE_ADDRESS class of recipient-ledger.mjs, also stopping at a brace, an equals sign and a single quote.
-const GRAPHQL_KEYS = new Set(['query', 'mutation', 'graphql'])
-const GRAPHQL_ADDRESS = /[^ \t\r\n\f\v"'<>()[\]{}\\,;:=@]+@[^ \t\r\n\f\v"'<>()[\]{}\\,;:=@]+/g
+// Card cd5dfa13 (R1): a DRAFT-class call (extendedRecipientValues' `draftLike`) is measured by VALUE SHAPE, not by key name.
+// Every string anywhere in the input (any depth, object keys included; a JSON-in-JSON string is just text) that holds an
+// email-address shape, after its escapes are decoded, is a recipient candidate and must be in the ledger. Key lists never
+// converged (to, To, sendTo, to_recipients, recipientList, a GraphQL variable ...); a value shape does not depend on a name.
+// The ONLY exemption is the closed list below of content / metadata keys (key case, "_" and "-" ignored) whose STRING value
+// (or list of strings) is letter text or an id, not a recipient: body, text, html, content, subject, signature, snippet,
+// preview, bodyPreview, htmlBody, textBody, message_id, in_reply_to, references, thread_id, internetMessageId.
+// `headers`, `from`, `sender`, `reply_to` and `description` are NOT on it. An OBJECT under such a key is walked normally
+// (a `body` that wraps the message is not text), and so is a content string that starts like JSON ({ [ "). No exemption at all when a key named query / mutation / graphql /
+// document exists anywhere in the input (a GraphQL variable may be called "body"). The flat keys at the TOP level keep
+// their own path (RECIPIENT_FIELDS, EXACT case-sensitive key: a top-level "To" is measured here). Twin: _shape_walk in
+// scripts/hooks/email_extract.py.
+const SHAPE_CONTENT_KEYS = new Set(['body', 'text', 'html', 'content', 'subject', 'signature', 'snippet', 'preview',
+  'bodypreview', 'htmlbody', 'textbody', 'messageid', 'inreplyto', 'references', 'threadid', 'internetmessageid'])
+const SHAPE_GRAPHQL_KEYS = new Set(['query', 'mutation', 'graphql', 'document'])
+const SHAPE_FLAT_TOP_KEYS = new Set(['to', 'cc', 'bcc', 'recipients', 'recipient', 'recipient_email'])
+// A run is the text between separators (whitespace, quotes, brackets, backslash, comma, semicolon, colon, equals sign); it
+// is a candidate when it holds an "@" with a non-"@" character on both sides. Linear (no leading-class backtracking).
+const SHAPE_RUN = /[^ \t\r\n\f\v"'<>()[\]{}\\,;:=]+/g
+const SHAPE_HAS_AT = /[^@]@+[^@]/
+// \uXXXX, \u{X}, \xHH (one or more backslashes: a JSON-in-JSON string doubles them), a backslash before an @, %HH
+// (ASCII only), &#N; &#xH; &commat; &amp;: decoded (and NFKC-normalized) until stable. The lookbehind keeps a long
+// run of backslashes linear (the match starts only at the first backslash of a run).
+const SHAPE_ESCAPE = /(?<!\\)\\+(?:u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|@)|%([0-9a-fA-F]{2})|&#[xX]([0-9a-fA-F]{1,6});|&#([0-9]{1,7});|&(commat|amp);/g
+const SHAPE_DECODE_PASSES = 8
+// A non-ASCII space (NBSP, en / em space, ideographic space ...) would become a plain space under NFKC and so split an
+// "x@<nbsp>y.de" into two harmless-looking runs while a lenient tool may still read one address: it is kept as a
+// non-separator character ("_") instead, so the run stays one (unknown) address shape.
+const SHAPE_UNICODE_SPACE = /[   -   　]/g
 const ADDRESS_FIELD_KEYS = new Set(['email', 'address', 'emailaddress'])
 // The piece split of recipient-ledger.mjs parseAddresses (ADDR_SEPARATOR, ADDR_TRIM), for the K3 name check.
 const RECIPIENT_PIECE_SEPARATOR = /[,;]/
@@ -2600,8 +2620,6 @@ const WALK_ATTENDEE = 1
 const WALK_FORWARD = 2
 // An object under an `event` / `events` key: read as a plain object, except that its to / cc / bcc are recipients.
 const WALK_EVENT = 3
-// A string (or a list of strings) under a GraphQL key of a draft-class tool: read for addresses with GRAPHQL_ADDRESS.
-const WALK_GRAPHQL = 4
 
 function shownRecipientValue(v) {
   let s
@@ -2615,11 +2633,99 @@ function namePieces(s) {
     .filter((piece) => piece !== '' && !piece.includes('@'))
 }
 
+// The string with its escapes decoded (SHAPE_ESCAPE) and NFKC-normalized, repeated until stable; null when it is still
+// changing after SHAPE_DECODE_PASSES passes (over the limit). Twin: _shape_decode.
+function shapeUnescape(m, h1, h2, h3, h4, h5, d6, named) {
+  if (named !== undefined) return named === 'commat' ? '@' : '&'
+  let n
+  if (d6 !== undefined) n = Number.parseInt(d6, 10)
+  else if (h4 !== undefined) {
+    n = Number.parseInt(h4, 16)
+    if (n > 0x7f) return m // a percent escape is read as ASCII only
+  } else {
+    const h = h1 ?? h2 ?? h3 ?? h5
+    if (h === undefined) return '@' // backslashes before an @
+    n = Number.parseInt(h, 16)
+  }
+  return n <= 0x10ffff ? String.fromCodePoint(n) : m
+}
+function shapeDecode(s) {
+  for (let i = 0; i < SHAPE_DECODE_PASSES; i++) {
+    const t = s.replace(SHAPE_ESCAPE, shapeUnescape).replace(SHAPE_UNICODE_SPACE, '_').normalize('NFKC')
+    if (t === s) return s
+    s = t
+  }
+  return null
+}
+const shapeNormKey = (k) => String(k).toLowerCase().replace(/[_-]/g, '')
+
+// Read the address-shaped runs of one string into addresses / unparseable; true when over the limit.
+// Twin: _shape_scan_string.
+function shapeScanString(s, addresses, unparseable) {
+  if (!s.includes('@') && !s.includes('\\') && !s.includes('%') && !s.includes('&') && !/[^\x00-\x7f]/.test(s)) return false
+  const d = shapeDecode(s)
+  if (d === null) return true
+  for (const raw of d.match(SHAPE_RUN) ?? []) {
+    if (!raw.includes('@')) continue
+    let end = raw.length
+    while (end > 0 && (raw[end - 1] === '.' || raw[end - 1] === '!' || raw[end - 1] === '?')) end--
+    const run = raw.slice(0, end)
+    if (!SHAPE_HAS_AT.test(run)) continue
+    const r = parseAddresses(run)
+    addresses.push(...r.addresses)
+    unparseable.push(...r.unparseable.map(shownRecipientValue))
+  }
+  return false
+}
+
+// card cd5dfa13 (R1), the draftLike value-shape reading: appends the addresses / unparseable pieces of every
+// address-shaped string of the input, content keys excepted (SHAPE_CONTENT_KEYS). true when over the limits (depth,
+// nodes, an escape chain that never settles). Twin: _shape_walk in scripts/hooks/email_extract.py.
+function shapeWalk(toolInput, addresses, unparseable) {
+  let nodes = 0
+  let graphql = false
+  const isObj = (x) => typeof x === 'object' && x !== null
+  let pre = [[toolInput, 0]]
+  while (pre.length) {
+    const [v, depth] = pre.pop()
+    if (depth > FORWARD_WALK_MAX_DEPTH) return true
+    if (!isObj(v)) continue
+    const items = Array.isArray(v) ? v.map((x) => [null, x]) : Object.entries(v)
+    for (const [k, x] of items) {
+      if (++nodes > FORWARD_WALK_MAX_NODES) return true
+      if (k !== null && SHAPE_GRAPHQL_KEYS.has(shapeNormKey(k))) graphql = true
+      if (isObj(x)) pre.push([x, depth + 1])
+    }
+  }
+  nodes = 0
+  const stack = [[toolInput, 0, false]]
+  while (stack.length) {
+    const [v, depth, exempt] = stack.pop()
+    if (depth > FORWARD_WALK_MAX_DEPTH) return true
+    if (typeof v === 'string') {
+      // a content string that starts like JSON ({ [ ") may be a request body, not letter text: read as well
+      if ((!exempt || FORWARD_JSON_START.test(v)) && shapeScanString(v, addresses, unparseable)) return true
+    } else if (Array.isArray(v)) {
+      for (const x of v) {
+        if (++nodes > FORWARD_WALK_MAX_NODES) return true
+        stack.push([x, depth + 1, exempt])
+      }
+    } else if (isObj(v)) {
+      for (const [k, x] of Object.entries(v)) {
+        if (++nodes > FORWARD_WALK_MAX_NODES) return true
+        if (depth === 0 && SHAPE_FLAT_TOP_KEYS.has(k)) continue // their own flat path measures them (exact key)
+        if (shapeScanString(k, addresses, unparseable)) return true
+        stack.push([x, depth + 1, !graphql && SHAPE_CONTENT_KEYS.has(shapeNormKey(k))])
+      }
+    }
+  }
+  return false
+}
+
 // `calendarLike` (review round 2): also measure the CALENDAR_RECIPIENT_KEYS at any depth under any parent, read as
 // attendee keys (a calendar reader is no exception: no verb is exempt). Default false: the collector is as before.
-// `draftLike` (card cd5dfa13, R3): the same keys at any depth for a draft-class tool, except the flat DRAFT_FLAT_TOP_KEYS
-// at the top level (their own path measures them, so a bare name there is not newly unparseable), plus the addresses of
-// a string under a GRAPHQL_KEYS key. Default false: the collector is as before.
+// `draftLike` (card cd5dfa13, R1): besides the walk below, every address-shaped string anywhere in the input is a
+// recipient (shapeWalk: by value shape, content keys excepted). Default false: the collector is as before.
 export function extendedRecipientValues(toolInput, calendarLike = false, draftLike = false) {
   const addresses = []
   const unparseable = []
@@ -2632,11 +2738,7 @@ export function extendedRecipientValues(toolInput, calendarLike = false, draftLi
     if (ATTENDEE_KEYS.has(key)) stack.push([x, depth + 1, WALK_ATTENDEE])
     else if (key.includes('forward') || key.includes('redirect')) stack.push([x, depth + 1, WALK_FORWARD])
     else if (calendarLike && CALENDAR_RECIPIENT_KEYS.has(key)) stack.push([x, depth + 1, WALK_ATTENDEE])
-    else if (draftLike && CALENDAR_RECIPIENT_KEYS.has(key) && !(depth === 0 && DRAFT_FLAT_TOP_KEYS.has(key))) {
-      stack.push([x, depth + 1, WALK_ATTENDEE])
-    } else if (draftLike && GRAPHQL_KEYS.has(key) && (typeof x === 'string' || Array.isArray(x))) {
-      stack.push([x, depth + 1, WALK_GRAPHQL])
-    } else if (typeof x === 'string' || (typeof x === 'object' && x !== null)) {
+    else if (typeof x === 'string' || (typeof x === 'object' && x !== null)) {
       stack.push([x, depth + 1, EVENT_KEYS.has(key) ? WALK_EVENT : WALK_NEUTRAL])
     }
   }
@@ -2645,14 +2747,6 @@ export function extendedRecipientValues(toolInput, calendarLike = false, draftLi
     if (depth > FORWARD_WALK_MAX_DEPTH) return over
     if (v === undefined || v === null) continue
     if (typeof v === 'string') {
-      if (mode === WALK_GRAPHQL) {
-        for (const piece of v.match(GRAPHQL_ADDRESS) ?? []) {
-          const r = parseAddresses(piece)
-          addresses.push(...r.addresses)
-          unparseable.push(...r.unparseable.map(shownRecipientValue))
-        }
-        continue
-      }
       if (FORWARD_JSON_START.test(v)) {
         if (v.length > FORWARD_JSON_MAX_CHARS) return over
         let parsed
@@ -2682,7 +2776,7 @@ export function extendedRecipientValues(toolInput, calendarLike = false, draftLi
       }
       continue
     }
-    if (mode === WALK_NEUTRAL || mode === WALK_EVENT || mode === WALK_GRAPHQL) {
+    if (mode === WALK_NEUTRAL || mode === WALK_EVENT) {
       for (const [k, x] of Object.entries(v)) {
         if (++nodes > FORWARD_WALK_MAX_NODES) return over
         const key = k.toLowerCase()
@@ -2707,6 +2801,8 @@ export function extendedRecipientValues(toolInput, calendarLike = false, draftLi
     }
     if (!found || bad) unparseable.push(shownRecipientValue(v))
   }
+  // card cd5dfa13 (R1): the value-shape reading of the whole input, after the key-based walk above
+  if (draftLike && shapeWalk(toolInput, addresses, unparseable)) return over
   return { addresses, unparseable, overLimit: false }
 }
 
@@ -3576,6 +3672,8 @@ export function gateDecision(toolName, toolInput, isVerified = null, cwd = proce
   // A calendar-like tool under any verb the classifier does not list (modify_event, get_or_create_event, list_events
   // ...) is a draft-class call too: its attendees and recipients are measured (calendarLikeTool, card e057e7bf
   // review round 2: no reader exemption).
+  // Card cd5dfa13 (R1): the value-shape reading (draftLike) is for a non-calendar tool the classifier calls a draft; a
+  // calendar-like tool keeps its key-based reading (R2: an address in an event description is prose there).
   const action = mailToolAction(name, toolInput) ?? (calendarLike ? 'draft' : null)
   if (action === 'send') return { deny: true, kind: 'mail-tool-send' }
   if (action === 'draft') {
@@ -3585,7 +3683,7 @@ export function gateDecision(toolName, toolInput, isVerified = null, cwd = proce
     if (unparseable.length) return { deny: true, kind: 'unparseable-recipient', addresses: unparseable }
     const bad = unverifiedRecipients(toolInput, verify)
     if (bad.length) return { deny: true, kind: 'unverified-recipient', addresses: bad }
-    const ext = extendedRecipientDecision(toolInput, verify, calendarLike, true)
+    const ext = extendedRecipientDecision(toolInput, verify, calendarLike, !calendarLike)
     if (ext) return ext
   }
   return { deny: false }

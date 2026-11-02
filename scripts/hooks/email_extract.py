@@ -687,15 +687,36 @@ _EVENT_RECIPIENT_KEYS = frozenset({"to", "cc", "bcc"})
 _CALENDAR_RECIPIENT_KEYS = frozenset({"to", "cc", "bcc", "recipients", "recipient", "recipient_email",
                                       "torecipients", "ccrecipients", "bccrecipients",
                                       "replyto", "reply_to", "reply-to"})
-# Card cd5dfa13 (R3): the same keys are recipients at any depth of a DRAFT-class tool (`draft_like`), except that the
-# flat keys at the TOP level keep their own path (RECIPIENT_FIELDS, measured before the walk): replyTo and the Graph
-# spellings are not flat fields, so they are measured at the top level too.
-_DRAFT_FLAT_TOP_KEYS = frozenset({"to", "cc", "bcc", "recipients", "recipient", "recipient_email"})
-# A string under one of these keys (key case ignored), at any depth of a draft-class tool, is free text that may hold a
-# GraphQL mutation: every address found in it is a recipient (unknown = deny). The address shape is the BARE_ADDRESS
-# class of recipient_ledger.py, also stopping at a brace, an equals sign and a single quote.
-_GRAPHQL_KEYS = frozenset({"query", "mutation", "graphql"})
-_GRAPHQL_ADDRESS = re.compile(r"""[^ \t\r\n\f\v"'<>()\[\]{}\\,;:=@]+@[^ \t\r\n\f\v"'<>()\[\]{}\\,;:=@]+""")
+# Card cd5dfa13 (R1): a DRAFT-class call (`draft_like`) is measured by VALUE SHAPE, not by key name. Every string anywhere
+# in the input (any depth, object keys included; a JSON-in-JSON string is just text) that holds an email-address shape,
+# after its escapes are decoded, is a recipient candidate and must be in the ledger. Key lists never converged (to, To,
+# sendTo, to_recipients, recipientList, a GraphQL variable ...); a value shape does not depend on a name.
+# The ONLY exemption is the closed list below of content / metadata keys (key case, "_" and "-" ignored) whose STRING value
+# (or list of strings) is letter text or an id, not a recipient: body, text, html, content, subject, signature, snippet,
+# preview, bodyPreview, htmlBody, textBody, message_id, in_reply_to, references, thread_id, internetMessageId.
+# `headers`, `from`, `sender`, `reply_to` and `description` are NOT on it. An OBJECT under such a key is walked normally
+# (a `body` that wraps the message is not text), and so is a content string that starts like JSON ({ [ "). No exemption at all when a key named query / mutation / graphql /
+# document exists anywhere in the input (a GraphQL variable may be called "body"). The flat keys at the TOP level keep
+# their own path (RECIPIENT_FIELDS, EXACT case-sensitive key: a top-level "To" is measured here).
+_SHAPE_CONTENT_KEYS = frozenset({"body", "text", "html", "content", "subject", "signature", "snippet", "preview",
+                                 "bodypreview", "htmlbody", "textbody", "messageid", "inreplyto", "references",
+                                 "threadid", "internetmessageid"})
+_SHAPE_GRAPHQL_KEYS = frozenset({"query", "mutation", "graphql", "document"})
+_SHAPE_FLAT_TOP_KEYS = frozenset({"to", "cc", "bcc", "recipients", "recipient", "recipient_email"})
+# A run is the text between separators (whitespace, quotes, brackets, backslash, comma, semicolon, colon, equals sign);
+# it is a candidate when it holds an "@" with a non-"@" character on both sides. Linear (no leading-class backtracking).
+_SHAPE_RUN = re.compile(r"""[^ \t\r\n\f\v"'<>()\[\]{}\\,;:=]+""")
+_SHAPE_HAS_AT = re.compile(r"[^@]@+[^@]")
+# \uXXXX, \u{X}, \xHH (one or more backslashes: a JSON-in-JSON string doubles them), a backslash before an @, %HH
+# (ASCII only), &#N; &#xH; &commat; &amp;: decoded (and NFKC-normalized) until stable. The lookbehind keeps a long
+# run of backslashes linear (the match starts only at the first backslash of a run).
+_SHAPE_ESCAPE = re.compile(r"(?<!\\)\\+(?:u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|@)|%([0-9a-fA-F]{2})"
+                           r"|&#[xX]([0-9a-fA-F]{1,6});|&#([0-9]{1,7});|&(commat|amp);")
+_SHAPE_DECODE_PASSES = 8
+# A non-ASCII space (NBSP, en / em space, ideographic space ...) would become a plain space under NFKC and so split an
+# "x@<nbsp>y.de" into two harmless-looking runs while a lenient tool may still read one address: it is kept as a
+# non-separator character ("_") instead, so the run stays one (unknown) address shape.
+_SHAPE_UNICODE_SPACE = re.compile("[   -   　]")
 _ADDRESS_FIELD_KEYS = frozenset({"email", "address", "emailaddress"})
 # The piece split of recipient_ledger.parse_addresses (_ADDR_SEPARATOR, _ADDR_TRIM), for the K3 name check.
 _RECIPIENT_PIECE_SEPARATOR = re.compile(r"[,;]")
@@ -704,8 +725,6 @@ _UNPARSEABLE_SHOWN_MAX = 200
 _WALK_NEUTRAL, _WALK_ATTENDEE, _WALK_FORWARD = 0, 1, 2
 # An object under an `event` / `events` key: read as a plain object, except that its to / cc / bcc are recipients.
 _WALK_EVENT = 3
-# A string (or a list of strings) under a GraphQL key of a draft-class tool: read for addresses with _GRAPHQL_ADDRESS.
-_WALK_GRAPHQL = 4
 _recipient_ledger_parse_cache = []
 
 
@@ -916,6 +935,122 @@ def _name_pieces(s: str):
             if p and "@" not in p]
 
 
+def _shape_unescape(m) -> str:
+    if m.group(7) is not None:
+        return "@" if m.group(7) == "commat" else "&"
+    if m.group(6) is not None:
+        n = int(m.group(6))
+    elif m.group(4) is not None:
+        n = int(m.group(4), 16)
+        if n > 0x7F:
+            return m.group(0)  # a percent escape is read as ASCII only
+    else:
+        h = m.group(1) or m.group(2) or m.group(3) or m.group(5)
+        if h is None:
+            return "@"  # backslashes before an @
+        n = int(h, 16)
+    return chr(n) if n <= 0x10FFFF else m.group(0)
+
+
+def _shape_decode(s: str):
+    """The string with its escapes decoded (_SHAPE_ESCAPE) and NFKC-normalized, repeated until stable; None when it is
+    still changing after _SHAPE_DECODE_PASSES passes (over the limit). Twin: shapeDecode."""
+    import unicodedata
+    for _ in range(_SHAPE_DECODE_PASSES):
+        t = unicodedata.normalize("NFKC", _SHAPE_UNICODE_SPACE.sub("_", _SHAPE_ESCAPE.sub(_shape_unescape, s)))
+        if t == s:
+            break
+        s = t
+    else:
+        return None
+    try:  # a surrogate pair written as two escapes is one character, as it is in JS
+        s = s.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+    except Exception:  # noqa: BLE001
+        pass
+    return s
+
+
+def _shape_norm_key(k) -> str:
+    return (k if isinstance(k, str) else str(k)).lower().replace("_", "").replace("-", "")
+
+
+def _shape_scan_string(s: str, parse, addresses, unparseable) -> bool:
+    """Read the address-shaped runs of one string into addresses / unparseable; True when over the limit.
+    Twin: shapeScanString."""
+    if "@" not in s and "\\" not in s and "%" not in s and "&" not in s and s.isascii():
+        return False  # no "@", and nothing that decodes to one
+    d = _shape_decode(s)
+    if d is None:
+        return True
+    for run in _SHAPE_RUN.findall(d):
+        if "@" not in run:
+            continue
+        run = run.rstrip(".!?")
+        if not _SHAPE_HAS_AT.search(run):
+            continue
+        a, u = parse(run)
+        addresses.extend(a)
+        unparseable.extend(_shown_recipient_value(p) for p in u)
+    return False
+
+
+def _shape_walk(tool_input, parse, addresses, unparseable) -> bool:
+    """card cd5dfa13 (R1), the draft_like value-shape reading: appends the addresses / unparseable pieces of every
+    address-shaped string of the input, content keys excepted (see _SHAPE_CONTENT_KEYS). True when over the limits
+    (depth, nodes, an escape chain that never settles). Twin: shapeWalk in scripts/email-send-gate.mjs."""
+    nodes = 0
+    graphql = False
+    stack = [(tool_input, 0)]
+    while stack:  # pre-pass: does a GraphQL key exist anywhere? Then no content key is exempt.
+        v, depth = stack.pop()
+        if depth > _FORWARD_WALK_MAX_DEPTH:
+            return True
+        if isinstance(v, dict):
+            for k, x in v.items():
+                nodes += 1
+                if nodes > _FORWARD_WALK_MAX_NODES:
+                    return True
+                if _shape_norm_key(k) in _SHAPE_GRAPHQL_KEYS:
+                    graphql = True
+                if isinstance(x, (dict, list, tuple)):
+                    stack.append((x, depth + 1))
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                nodes += 1
+                if nodes > _FORWARD_WALK_MAX_NODES:
+                    return True
+                if isinstance(x, (dict, list, tuple)):
+                    stack.append((x, depth + 1))
+    nodes = 0
+    stack = [(tool_input, 0, False)]
+    while stack:
+        v, depth, exempt = stack.pop()
+        if depth > _FORWARD_WALK_MAX_DEPTH:
+            return True
+        if isinstance(v, str):
+            # a content string that starts like JSON ({ [ ") may be a request body, not letter text: read as well
+            if (not exempt or _FORWARD_JSON_START.match(v)) and _shape_scan_string(v, parse, addresses, unparseable):
+                return True
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                nodes += 1
+                if nodes > _FORWARD_WALK_MAX_NODES:
+                    return True
+                stack.append((x, depth + 1, exempt))
+        elif isinstance(v, dict):
+            for k, x in v.items():
+                nodes += 1
+                if nodes > _FORWARD_WALK_MAX_NODES:
+                    return True
+                key = k if isinstance(k, str) else str(k)
+                if depth == 0 and key in _SHAPE_FLAT_TOP_KEYS:
+                    continue  # their own flat path measures them (exact, case-sensitive key)
+                if _shape_scan_string(key, parse, addresses, unparseable):
+                    return True
+                stack.append((x, depth + 1, not graphql and _shape_norm_key(key) in _SHAPE_CONTENT_KEYS))
+    return False
+
+
 def extended_recipient_values(tool_input, parse_addresses=None, calendar_like=False, draft_like=False):
     """(addresses, unparseable, over_limit) of the attendee and forward / redirect keys of a tool input --
     extendedRecipientValues in scripts/email-send-gate.mjs, rule for rule. A string under such a key is the
@@ -931,9 +1066,8 @@ def extended_recipient_values(tool_input, parse_addresses=None, calendar_like=Fa
     from the sibling file on first need when omitted.
     calendar_like (review round 2): also read the _CALENDAR_RECIPIENT_KEYS at any depth under any parent as
     attendee keys (no verb is exempt); default False: the collector is as before.
-    draft_like (card cd5dfa13, R3): the same keys at any depth for a draft-class tool, except the flat
-    _DRAFT_FLAT_TOP_KEYS at the top level (their own path measures them, so a bare name there is not newly
-    unparseable), plus the addresses of a string under a _GRAPHQL_KEYS key; default False: as before."""
+    draft_like (card cd5dfa13, R1): besides the walk above, every address-shaped string anywhere in the input is a
+    recipient (_shape_walk: by value shape, content keys excepted); default False: as before."""
     addresses, unparseable = [], []
     over = ([], [], True)
     if tool_input is None:
@@ -950,10 +1084,6 @@ def extended_recipient_values(tool_input, parse_addresses=None, calendar_like=Fa
             stack.append((x, depth + 1, _WALK_FORWARD))
         elif calendar_like and key in _CALENDAR_RECIPIENT_KEYS:
             stack.append((x, depth + 1, _WALK_ATTENDEE))
-        elif draft_like and key in _CALENDAR_RECIPIENT_KEYS and not (depth == 0 and key in _DRAFT_FLAT_TOP_KEYS):
-            stack.append((x, depth + 1, _WALK_ATTENDEE))
-        elif draft_like and key in _GRAPHQL_KEYS and isinstance(x, (str, list, tuple)):
-            stack.append((x, depth + 1, _WALK_GRAPHQL))
         elif isinstance(x, (str, dict, list, tuple)):
             stack.append((x, depth + 1, _WALK_EVENT if key in _EVENT_KEYS else _WALK_NEUTRAL))
 
@@ -964,14 +1094,6 @@ def extended_recipient_values(tool_input, parse_addresses=None, calendar_like=Fa
         if v is None:
             continue
         if isinstance(v, str):
-            if mode == _WALK_GRAPHQL:
-                for piece in _GRAPHQL_ADDRESS.findall(v):
-                    if parse is None:
-                        parse = _recipient_ledger_parse()
-                    a, u = parse(piece)
-                    addresses.extend(a)
-                    unparseable.extend(_shown_recipient_value(p) for p in u)
-                continue
             if _FORWARD_JSON_START.match(v):
                 if _js_length_over(v, _FORWARD_JSON_MAX_CHARS):
                     return over
@@ -1012,7 +1134,7 @@ def extended_recipient_values(tool_input, parse_addresses=None, calendar_like=Fa
                 if mode not in (_WALK_NEUTRAL, _WALK_EVENT) or isinstance(x, (str, dict, list, tuple)):
                     stack.append((x, depth + 1, mode))
             continue
-        if mode in (_WALK_NEUTRAL, _WALK_EVENT, _WALK_GRAPHQL):
+        if mode in (_WALK_NEUTRAL, _WALK_EVENT):
             for k, x in v.items():
                 nodes += 1
                 if nodes > _FORWARD_WALK_MAX_NODES:
@@ -1050,6 +1172,16 @@ def extended_recipient_values(tool_input, parse_addresses=None, calendar_like=Fa
                 bad = True
         if not found or bad:
             unparseable.append(_shown_recipient_value(v))
+    if draft_like:
+        # card cd5dfa13 (R1): the value-shape reading of the whole input, after the key-based walk above
+        def shape_parse(run):
+            nonlocal parse
+            if parse is None:
+                parse = _recipient_ledger_parse()
+            return parse(run)
+
+        if _shape_walk(tool_input, shape_parse, addresses, unparseable):
+            return over
     return addresses, unparseable, False
 
 
