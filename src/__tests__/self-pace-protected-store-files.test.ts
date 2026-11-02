@@ -280,10 +280,10 @@ describe('Bash is fail-closed on the protected files', () => {
 describe('a heredoc body that is data may name a protected store file (card 8f2b9470)', () => {
   type PRow = { id: string; command: string; expect: 'DENY' | 'ALLOW'; reason?: string; note?: string }
   const rows = HEREDOC_PROTECTED_CASES as PRow[]
-  it('the corpus has the 23 rows: 7 ALLOW (4 of them red on b89ff7d1) and 16 DENY', () => {
-    expect(rows.length).toBe(23)
-    expect(rows.filter((r) => r.expect === 'ALLOW').length).toBe(7)
-    expect(rows.filter((r) => r.expect === 'DENY').length).toBe(16)
+  it('the corpus has the 35 rows: 8 ALLOW (5 of them red on b89ff7d1) and 27 DENY', () => {
+    expect(rows.length).toBe(35)
+    expect(rows.filter((r) => r.expect === 'ALLOW').length).toBe(8)
+    expect(rows.filter((r) => r.expect === 'DENY').length).toBe(27)
   })
   for (const row of rows.filter((r) => r.expect === 'ALLOW')) {
     it(`${row.id}: allowed${row.note ? ` (${row.note})` : ''}`, () => {

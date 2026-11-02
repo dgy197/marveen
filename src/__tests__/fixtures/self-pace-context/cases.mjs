@@ -18,6 +18,12 @@
 // /Volumes/8T/10_LOCAL/Brainy/_ezermester/3e13973c/tmp/be-r1/p1.mjs (H), p3.mjs (D, K), p7.mjs (k), p8.mjs (t).
 // The FLEET rows and the kanban ALLOW rows are taken verbatim from tmp/m1.mjs of this card.
 
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+// the install root the gate itself derives (PROJECT_ROOT = the parent of scripts/): src/__tests__/fixtures/self-pace-context -> up four
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..')
+
 export const BS = String.fromCharCode(92)
 export const NL = String.fromCharCode(10)
 export const Q = String.fromCharCode(39)
@@ -173,7 +179,8 @@ export const CONTEXT_CASES = [
 // code option. The owner of the redirect itself is always strict (F9).
 // =============================================================================================================
 
-const MSG = '/Users/gyorgydecsi/marveen/scripts/agent-msg.sh'
+const MSG = join(ROOT, 'scripts', 'agent-msg.sh')
+const MSG_CLOSE = join(ROOT, 'scripts', 'agent-msg-close.sh')
 
 // 6. OPEN: shapes where the shell RUNS the body but the head rule (first word of the segment) calls it data. Every
 // row: gateDecision must DENY, heredocBodyIsData must be false, stripHeredocBodies must keep `keep`.
@@ -572,6 +579,51 @@ const GRAMMAR_ROWS = [
   gram('GR-q4-redirect-into-local-bin', before('echo a > ~/.local/bin/cat'), 'Q4'),
   gram('GR-q4-mv-into-home-local-bin', before('mv /tmp/x $HOME/.local/bin/cat'), 'Q4'),
   gram('GR-q4-tee-into-usr-local-bin', before('echo a | tee /usr/local/bin/cat'), 'Q4'),
+
+  // --- review round 1, G2 (card 8f2b9470): a write whose TARGET is not a plain literal absolute path may land in a PATH
+  //     directory (a glob, a variable, a tilde with a glob, a path relative to a cd on the line, a command substitution)
+  gram('GR-r1-g2-ln-glob-dir', before('ln -s /bin/sh /opt/home*/bin/cat'), 'Q4', 'reviewer probe G2a'),
+  gram('GR-r1-g2-cd-then-relative-ln', before('cd /opt/homebrew && ln -s /bin/sh bin/cat'), 'Q4', 'reviewer probe G2b: the cd is on the line'),
+  gram('GR-r1-g2-ln-tilde-glob', before('ln -s /bin/sh ~/.local/b?n/cat'), 'Q4', 'reviewer probe G2c'),
+  gram('GR-r1-g2-bash-c-variable', before(`bash -c ${Q}d=.local; ln -s /bin/sh ~/$d/bin/cat${Q}`), 'Q4', 'reviewer probe G2j: the writer is inside an inline shell string'),
+  gram('GR-r1-g2-cp-variable-target', before('cp /bin/sh "$D/cat"'), 'Q4'),
+  gram('GR-r1-g2-cp-cmdsubst-target', before('cp /bin/sh $(echo /opt/homebrew/bin)/cat'), 'Q4'),
+  gram('GR-r1-g2-redirect-glob', before('echo a > ~/.local/b?n/cat'), 'Q4'),
+  gram('GR-r1-g2-redirect-variable', before('echo a > "$D/cat"'), 'Q4'),
+  gram('GR-r1-g2-append-brace', before('echo a >> /usr/local/{bin,x}/cat'), 'Q4'),
+  gram('GR-r1-g2-mv-bracket-glob', before('mv /tmp/x ~/.local/bi[n]/cat'), 'Q4'),
+  gram('GR-r1-g2-install-glob', before('install /tmp/x /opt/homebrew/b*/cat'), 'Q4'),
+  gram('GR-r1-g2-rsync-home-variable', before('rsync /tmp/x ${HOME}/.local/b?n/'), 'Q4'),
+  gram('GR-r1-g2-tar-C-glob', before('tar xf /tmp/a.tgz -C ~/.local/b?n'), 'Q4'),
+  gram('GR-r1-g2-tee-glob', before('echo a | tee /opt/homebrew/b?n/cat'), 'Q4'),
+  gram('GR-r1-g2-cd-semicolon-relative-cp', before('cd ~/.local; cp /tmp/x ./bin/cat'), 'Q4'),
+  gram('GR-r1-g2-cd-then-relative-redirect', before('cd /usr/local && echo a > bin/cat'), 'Q4'),
+  gram('GR-r1-g2-dotdot-target', before('cp /tmp/x ../bin/cat'), 'Q4'),
+  gram('GR-r1-g2-xargs-ln', before('echo /bin/sh | xargs -I{} ln -s {} ~/.local/b?n/cat'), 'Q4'),
+  gram('GR-r1-g2-abs-pathdir-literal', before('ln -s /bin/sh /opt/homebrew/bin/cat'), 'Q4', 'control of the existing literal-target rule'),
+
+  // --- review round 1, G3 (card 8f2b9470, pre-existing): a heredoc written into a file and a command on the same line that
+  //     runs a file (an interpreter, a path-literal command) -- the body may be the program that runs
+  gram('GR-r1-g3-redirect-then-sh', `cat <<${Q}EOF${Q} > /tmp/f${BODY}${NL}sh /tmp/f`, 'Q4', 'reviewer probe G2e'),
+  gram('GR-r1-g3-redirect-first-then-sh', `cat > /tmp/f <<${Q}EOF${Q}${BODY}${NL}sh /tmp/f`, 'Q4'),
+  gram('GR-r1-g3-redirect-then-bash', `cat <<${Q}EOF${Q} > /tmp/f${BODY}${NL}bash /tmp/f`, 'Q4'),
+  gram('GR-r1-g3-redirect-then-zsh', `cat <<${Q}EOF${Q} > /tmp/f${BODY}${NL}zsh /tmp/f`, 'Q4'),
+  gram('GR-r1-g3-redirect-then-python', `cat <<${Q}EOF${Q} > /tmp/f.py${BODY}${NL}python3 /tmp/f.py`, 'Q4'),
+  gram('GR-r1-g3-redirect-then-node', `cat <<${Q}EOF${Q} > /tmp/f.js${BODY}${NL}node /tmp/f.js`, 'Q4'),
+  gram('GR-r1-g3-redirect-then-perl', `cat <<${Q}EOF${Q} > /tmp/f.pl${BODY}${NL}perl /tmp/f.pl`, 'Q4'),
+  gram('GR-r1-g3-redirect-then-path-command', `cat <<${Q}EOF${Q} > /tmp/f${BODY}${NL}/tmp/f`, 'Q4'),
+  gram('GR-r1-g3-redirect-then-dot-slash', `cat <<${Q}EOF${Q} > f${BODY}${NL}./f`, 'Q4'),
+  gram('GR-r1-g3-redirect-then-source', `cat <<${Q}EOF${Q} > /tmp/f${BODY}${NL}. /tmp/f`, 'P1', 'green on the HEAD already: the dot is no listed word; pins the pair'),
+  gram('GR-r1-g3-redirect-then-source-word', `cat <<${Q}EOF${Q} > /tmp/f${BODY}${NL}source /tmp/f`, 'P1', 'green on the HEAD already: source is no listed word'),
+  gram('GR-r1-g3-tee-pipe-then-bash', `cat <<${Q}EOF${Q} | tee /tmp/f${BODY}${NL}bash /tmp/f`, 'Q4'),
+  gram('GR-r1-g3-append-then-sh', `cat <<${Q}EOF${Q} >> /tmp/f${BODY}${NL}sh /tmp/f`, 'Q4'),
+  gram('GR-r1-g3-then-sandbox-exec', `cat <<${Q}EOF${Q} > /tmp/f${BODY}${NL}sandbox-exec -p x bash /tmp/f`, 'Q4'),
+  gram('GR-r1-g3-then-env-sh', `cat <<${Q}EOF${Q} > /tmp/f${BODY}${NL}env sh /tmp/f`, 'Q4'),
+  gram('GR-r1-g3-then-time-sh', `cat <<${Q}EOF${Q} > /tmp/f${BODY}${NL}time sh /tmp/f`, 'Q4'),
+  gram('GR-r1-g3-then-find-exec', `cat <<${Q}EOF${Q} > /tmp/f${BODY}${NL}find /tmp -name f -execdir sh /tmp/f +`, 'Q4'),
+  gram('GR-r1-g3-same-line-and', `cat <<${Q}EOF${Q} > /tmp/f${BODY}${NL}true && sh /tmp/f`, 'Q4'),
+  gram('GR-r1-g3-in-subshell', `cat <<${Q}EOF${Q} > /tmp/f${BODY}${NL}(sh /tmp/f)`, 'Q4'),
+  gram('GR-r1-g3-before-the-heredoc', `sh /tmp/f; cat <<${Q}EOF${Q} > /tmp/f${BODY}`, 'Q4', 'the order does not matter: a file written once is run by the next call of the same shape'),
 ]
 
 // The rows the old name-binding rule (bindsNames) already catches, measured on the base (b89ff7d1): the data decision is
@@ -628,6 +680,17 @@ export const HEREDOC_GRAMMAR_ALLOW_CASES = [
   fits('GA-ctl-continue', before('for i in 1 2; do continue; done'), 'P1'),
   fits('GA-listed-text-tools', before('sort /tmp/f | uniq | tr a b | head -3'), 'P1'),
   fits('GA-listed-file-tools', before('mkdir -p /tmp/d && cp /tmp/a /tmp/d && ls /tmp/d'), 'P1'),
+  // --- review round 1 controls: plain literal write targets, a heredoc file that nothing runs --------------------------
+  fits('GA-r1-g2-ln-plain-absolute', before('ln -s /tmp/a /tmp/b'), 'Q4', 'G2 control: a plain literal absolute target'),
+  fits('GA-r1-g2-cp-tilde-literal', before('cp /tmp/a ~/notes/b.txt'), 'Q4', 'G2 control: a literal tilde path outside the PATH directories'),
+  fits('GA-r1-g2-redirect-dev-null', before('echo a > /dev/null 2>&1'), 'Q4', 'G2 control: a literal /dev target'),
+  fits('GA-r1-g2-relative-no-cd', before('mkdir -p out && cp /tmp/a out/b.txt'), 'Q4', 'G2 control: a relative target with no cd on the line'),
+  fits('GA-r1-g2-cd-absolute-targets', before('cd /tmp && cp a.txt /tmp/out.txt'), 'Q4', 'G2 control: a cd on the line, every write target a plain absolute path'),
+  fits('GA-r1-g2-bash-c-plain', before(`bash -c ${Q}cp /tmp/a /tmp/b${Q}`), 'Q4', 'G2 control: an inline shell string with a plain absolute target'),
+  fits('GA-r1-g2-variable-source-only', before('cp "$SRC" /tmp/b'), 'Q4', 'G2 control: a variable SOURCE is no write target'),
+  fits('GA-r1-g3-file-then-grep', `cat <<${Q}EOF${Q} > /tmp/f${BODY}${NL}grep -c x /tmp/f`, 'Q4', 'G3 control: a file that no interpreter runs'),
+  fits('GA-r1-g3-dev-null-then-bash', `cat <<${Q}EOF${Q} > /dev/null${BODY}${NL}bash /tmp/x.sh`, 'Q4', 'G3 control: the heredoc goes nowhere'),
+  fits('GA-r1-g3-interpreter-without-file', `cat <<${Q}EOF${Q}${BODY}${NL}python3 /tmp/x.py`, 'Q4', 'G3 control: an interpreter, but the heredoc is not written into a file'),
 ]
 
 // Scope addition (Brainy 7120 and 7123, Bitang 20:48): when the heredoc body is data under the grammar, the
@@ -669,4 +732,18 @@ export const HEREDOC_PROTECTED_CASES = [
   prot('PN-relative-script', `bash scripts/agent-msg.sh fejleszto ezermester - <<${Q}MSG${Q}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'only an absolute script path is a plain script file'),
   prot('PN-devstdin-script', `bash /dev/stdin <<${Q}MSG${Q}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'the stdin path is not a script file'),
   prot('PN-function-then-agentmsg', `cat() { bash; }${NL}${MSG_DIRECT}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file'),
+
+  // review round 1, G1: the owner is EXACTLY `bash <install root>/scripts/agent-msg.sh` or `.../agent-msg-close.sh`
+  prot('PN-r1-close-helper', `bash ${MSG_CLOSE} 1234 done --result-file - <<${Q}MSG${Q}${msgBody(PROTECTED_TEXT)}`, 'ALLOW', undefined, 'the second approved helper'),
+  prot('PN-r1-fake-abs-helper', `bash /tmp/x/agent-msg.sh fejleszto ezermester - <<${Q}MSG${Q}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'reviewer probe G1a: any absolute path ending in agent-msg.sh'),
+  prot('PN-r1-fake-close-name', `bash /tmp/agent-msg-close.sh 1234 done --result-file - <<${Q}MSG${Q}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file'),
+  prot('PN-r1-other-worktree-abs', `bash /Users/gyorgydecsi/marveen-wt/z/scripts/agent-msg.sh fejleszto ezermester - <<${Q}MSG${Q}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'reviewer probe G1a2'),
+  prot('PN-r1-sh-form', `sh ${MSG} fejleszto ezermester - <<${Q}MSG${Q}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'the command word is exactly bash'),
+  prot('PN-r1-zsh-form', `zsh ${MSG} fejleszto ezermester - <<${Q}MSG${Q}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file'),
+  prot('PN-r1-env-bash', `env bash ${MSG} fejleszto ezermester - <<${Q}MSG${Q}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'reviewer probe G1e: no pass-through prefix'),
+  prot('PN-r1-command-bash', `command bash ${MSG} fejleszto ezermester - <<${Q}MSG${Q}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'reviewer probe G1d'),
+  prot('PN-r1-path-qualified-bash', `/bin/bash ${MSG} fejleszto ezermester - <<${Q}MSG${Q}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'the approved form is the bare word bash'),
+  prot('PN-r1-bash-option-first', `bash -x ${MSG} fejleszto ezermester - <<${Q}MSG${Q}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'the script is the first argument, exactly'),
+  prot('PN-r1-quoted-script', `bash "${MSG}" fejleszto ezermester - <<${Q}MSG${Q}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'reviewer probe G1g'),
+  prot('PN-r1-same-command-fake-helper', `mkdir -p /tmp/x && printf ${Q}%s${BS}n${Q} ${Q}exec sh${Q} > /tmp/x/agent-msg.sh && bash /tmp/x/agent-msg.sh fejleszto ezermester - <<${Q}MSG${Q}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'reviewer probe G1i: the helper is written on the same line'),
 ]

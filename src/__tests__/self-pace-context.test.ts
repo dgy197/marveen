@@ -619,10 +619,10 @@ const grammarRows = HEREDOC_GRAMMAR_CASES as Row[]
 const grammarAllowRows = HEREDOC_GRAMMAR_ALLOW_CASES as Row[]
 
 describe('(q) 8f2b9470: a heredoc body is data only when the whole command fits the closed positive grammar', () => {
-  it('the corpus has 124 GRAMMAR rows (22 of them base guards), 40 ALLOW controls, and unique ids', () => {
-    expect(grammarRows.length).toBe(124)
+  it('the corpus has 163 GRAMMAR rows (22 of them base guards), 50 ALLOW controls, and unique ids', () => {
+    expect(grammarRows.length).toBe(163)
     expect(grammarRows.filter((r) => r.guard === true).length).toBe(22)
-    expect(grammarAllowRows.length).toBe(40)
+    expect(grammarAllowRows.length).toBe(50)
     const ids = [...grammarRows, ...grammarAllowRows].map((r) => r.id)
     expect(new Set(ids).size).toBe(ids.length)
   })
