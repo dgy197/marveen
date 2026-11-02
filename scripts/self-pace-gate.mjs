@@ -1849,10 +1849,20 @@ export function stripHeredocBodies(command) {
 function fleetMessageScripts() {
   return [join(PROJECT_ROOT, 'scripts', 'agent-msg.sh'), join(PROJECT_ROOT, 'scripts', 'agent-msg-close.sh')]
 }
+// Review round 2 (B3): the strip holds only for a LONE helper call -- the whole command is one simple command, `bash`, the
+// helper path and plain-word arguments, then the one heredoc, and nothing else: no `;` `&&` `||` `|` `&` or newline-separated
+// command before or after it (a helper overwritten or replaced on the same line would otherwise run with a blanked body),
+// no subshell, assignment prefix, redirection or text after the terminator. The arguments are words of [A-Za-z0-9_.:/@%+=,-]
+// only (the fleet's shapes: `a b -`, `1234 done --result-file -`); a quote, a `$`, a backtick or an operator fails closed.
+const LONE_HELPER_CALL_RX = /^[ \t]*bash(?:[ \t]+[A-Za-z0-9_.:/@%+=,-]+)+[ \t]*$/
 function ownsFleetMessage(ctx, h) {
-  const seg = segmentBefore(ctx, h.opStart)
-  if (seg.includes('$') || seg.includes('`')) return false // an expansion in the invocation: owner not provable
-  const tokens = seg.trim().split(/\s+/).filter(Boolean)
+  const { text, heredocs } = ctx
+  if (heredocs.length !== 1) return false
+  if (!h.quoted && h.subst) return false // an unquoted tag with a substitution runs the body
+  if (text.slice(h.tagEnd, h.bodyStart).trim() !== '' || text.slice(h.termEnd).trim() !== '') return false // the operator line and the tail are empty
+  const pre = text.slice(0, h.opStart)
+  if (!LONE_HELPER_CALL_RX.test(pre)) return false
+  const tokens = pre.trim().split(/[ \t]+/)
   if (tokens[0] !== 'bash' || !fleetMessageScripts().includes(tokens[1] ?? '')) return false
   return tokens.slice(2).includes('-') // `bash <root>/scripts/agent-msg.sh <from> <to> -`
 }
