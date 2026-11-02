@@ -3724,6 +3724,26 @@
       "name": "card ccda9c57 RD1e: R1 replay: shell heredoc after an interpreter word, harmless body (control)",
       "cmd": "echo python3; bash <<EOF\necho hi\nEOF",
       "expected": false
+    },
+    {
+      "name": "card ccda9c57 R2-1-plain: heredoc whose first body line is the marker, a sender follows",
+      "cmd": "cat <<EOF\nEOF\nsendmail -t < m.txt\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 R2-1-sq: heredoc whose first body line is the marker, a sender follows",
+      "cmd": "cat <<'EOF'\nEOF\nsendmail -t < m.txt\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 R2-1-dq: heredoc whose first body line is the marker, a sender follows",
+      "cmd": "cat <<\"EOF\"\nEOF\nsendmail -t < m.txt\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 R2-1-control: heredoc whose first body line is the marker, a benign line follows",
+      "cmd": "cat <<EOF\nEOF\necho hi\nEOF",
+      "expected": false
     }
   ]
 }
