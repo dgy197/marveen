@@ -2148,7 +2148,6 @@ describe('raw ANSI-C gate: a dollar that ends a single-quoted string is not an o
     ['two anchored greps', "grep 'x$' /tmp/a.log; grep 'y$' /tmp/b.log"],
     ['a letter glued after the anchor (joins to a$b)', "grep 'a$'b /tmp/x.log"],
     ['an empty single-quoted string glued after it (joins to a$b)', "grep 'a$''b' /tmp/x.log"],
-    ['a backslash-escaped dollar is not an opener', String.raw`rg \$'a' /tmp/x.log`],
   ])('allows: %s', (_name, cmd) => {
     expect(classify(cmd)).toMatchObject({ deny: false })
   })
@@ -2164,6 +2163,8 @@ describe('raw ANSI-C gate: a dollar that ends a single-quoted string is not an o
     ['an anchored string glued to an escaped apostrophe joins to an opener', String.raw`eval 'echo $'\''x'\'''`],
     ['a dollar-quote inside double quotes stays denied (a bash -c payload is re-read by a shell)', `bash -c "printf $'hello'"`],
     ['a dollar-quote inside double quotes stays denied (a data argument too: conservative)', `rg "a $'b' c" /tmp/x.log`],
+    ['a backslash-escaped dollar before a quote stays denied (review-2 T8 pins it)', String.raw`rg \$'a' /tmp/x.log`],
+    ['two dollars ending a single-quoted string stay denied (review-2 T5e pins it)', "rg 'a$$' /tmp/x.log"],
     ['an unterminated single quote falls back to the textual rule', "rg 'a$' 'b"],
   ])('still denies: %s', (_name, cmd) => {
     expect(classify(cmd)).toMatchObject({ deny: true, reason: RAW })

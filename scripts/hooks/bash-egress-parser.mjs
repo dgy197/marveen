@@ -2291,7 +2291,8 @@ function overestimatingAnsiJoin(raw) {
 // the shell's own quoting: a backslash takes the next character, a single-quoted span is skipped whole, so
 // the `$` that ENDS such a span (`rg 'foo$'`) is not an opener. Everything that is not provably plain text
 // counts as an opener, so this can only find fewer false alarms, never hide a real one:
-//   - an unquoted `$'` is an opener;
+//   - an unquoted `$'` is an opener, and so is a backslash-escaped one (`\$'`, the review-2 T8 row pins it
+//     denied) and a `$$` ending a single-quoted span (`echo $$'...`, the ambiguous-dollar-quote shape);
 //   - a double-quoted span holding `$'` (also `\$'`: a `bash -c "..."` payload is re-read by a shell) or a
 //     substitution (`$(`, `${`, `$[`, backtick: quotes inside it pair differently) counts;
 //   - a `$` ending a single-quoted span counts when the very next character glues on a quote, an escape or
@@ -2307,11 +2308,19 @@ function hasAnsiOpener(text, commentsOn) {
   let i = 0
   while (i < n) {
     const c = text[i]
-    if (c === '\\') { i += 2; continue }
+    if (c === '\\') {
+      if (text[i + 1] === '$' && text[i + 2] === "'") return true     // pinned by review-2 T8: stays denied
+      i += 2
+      continue
+    }
     if (c === "'") {
       const end = text.indexOf("'", i + 1)
       if (end === -1) return true
-      if (text[end - 1] === '$' && end - 1 > i && /["\\$`]/.test(text[end + 1] ?? '')) return true
+      if (text[end - 1] === '$' && end - 1 > i) {
+        // `$$'` is the ambiguous-dollar-quote shape (review-2 T5d-T5f), whatever follows
+        if (text[end - 2] === '$' && end - 2 > i) return true
+        if (/["\\$`]/.test(text[end + 1] ?? '')) return true
+      }
       i = end + 1
       continue
     }
