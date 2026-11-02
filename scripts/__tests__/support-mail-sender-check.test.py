@@ -463,18 +463,18 @@ with tempfile.TemporaryDirectory() as td:
     # parity: the main agent's hook and the sender decide the same envelope the same way
     HOOK = os.path.join("scripts", "hooks", "email-approval-gate.py")
 
-    def hook_verdict(r_, to, subject, body):
+    def hook_verdict(r_, to, subject, body, extra=None):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("SUPPORT_", "EMAIL_APPROVAL"))}
         env.update({"EMAIL_APPROVAL_GATE_STORE": os.path.join(r_, "store"), "EMAIL_APPROVAL_WINDOW_S": "1800",
                     "OUTGOING_COPY_GATE_RULES": os.path.join(r_, "store", "no-rules.json"), "WEB_PORT": "1"})
         payload = {"tool_name": "mcp__server-gmail-autoauth-mcp__send_email",
-                   "tool_input": {"to": [to], "subject": subject, "body": body}}
+                   "tool_input": dict({"to": [to], "subject": subject, "body": body}, **(extra or {}))}
         p = subprocess.run([sys.executable, "-I", os.path.join(r_, HOOK)], input=json.dumps(payload).encode("utf-8"),
                            capture_output=True, env=env, cwd=r_, timeout=60)
         return p.returncode == 0, MISMATCH in p.stderr.decode("utf-8", "replace")
 
-    def sender_verdict(r_, to, subject, body):
-        res, err = inproc(r_, ["--to", to, "--subject", subject, "--body", body])
+    def sender_verdict(r_, to, subject, body, extra_args=()):
+        res, err = inproc(r_, ["--to", to, "--subject", subject, "--body", body] + list(extra_args))
         return bool(res["sent"].get("rcpt")) and res["exit"] != 3, MISMATCH in err
 
     par_templates = tpl_file(
@@ -494,6 +494,31 @@ with tempfile.TemporaryDirectory() as td:
               h_allowed == s_allowed == want_allowed, f"hook allowed={h_allowed} sender allowed={s_allowed}")
         check(f"N3b parity ({label}): both name {MISMATCH} or neither does",
               h_mm == s_mm == (not want_allowed), f"hook={h_mm} sender={s_mm}")
+
+    # W1 (slice-2 security review): the fitting letter plus HTML or attachments. The hook's MCP view sees neither
+    # flag nor attachments unless it looks at the call's keys, so it must refuse what the sender refuses.
+    def cli_verdict(r_, letter):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("SUPPORT_", "EMAIL_APPROVAL"))}
+        p = subprocess.run([sys.executable, "-I", os.path.join(r_, "scripts", "hooks", "sender_check.py")], input=json.dumps(letter),
+                           capture_output=True, text=True, env=env, cwd=r_, timeout=60)
+        return p.returncode == 0, MISMATCH in p.stderr
+
+    pdf = {"name": "irat.pdf", "sha256": "0" * 64, "size": 3}
+    for label, h_extra, s_args, c_extra in (
+            ("HTML", {"isHtml": True}, ["--html"], None),
+            ("HTML wrapped", {"htmlBody": "<p>x</p>"}, ["--html-wrap"], None),
+            ("an attachment", {"attachments": [{"filename": "irat.pdf", "content": "QUJD"}]}, None, {"attachments": [pdf]})):
+        root = sproj("w1-parity-" + re.sub(r"[^a-z]+", "-", label.lower()), templates=par_templates, live=(A, C, JANI), listed=(A, C, JANI))
+        h_allowed, h_mm = hook_verdict(root, A, SEND_SUBJECT, SEND_BODY, h_extra)
+        if s_args is not None:
+            s_allowed, s_mm = sender_verdict(root, A, SEND_SUBJECT, SEND_BODY, s_args)
+        else:
+            letter = {"to": [A], "cc": [], "explicit_to": [A], "explicit_cc": [], "text": SEND_SUBJECT + "\n" + SEND_BODY}
+            letter.update(c_extra)
+            s_allowed, s_mm = cli_verdict(root, letter)
+        check(f"W1 parity ({label}): the hook and the sender both refuse the fitting letter",
+              h_allowed is False and s_allowed is False, f"hook allowed={h_allowed} sender allowed={s_allowed}")
+        check(f"W1 parity ({label}): both name {MISMATCH}", h_mm and s_mm, f"hook={h_mm} sender={s_mm}")
 
     # --- level 3 / missing config ---------------------------------------------
     root = make_project(os.path.join(td, "l3"), level=3)

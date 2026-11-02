@@ -1124,6 +1124,29 @@ with tempfile.TemporaryDirectory() as td:
     refused_as_mismatch("N4 a multi-line subject that would rebuild the template text", st, ml_subj,
                         run_gate(st, ml_subj, NO_DASH))
 
+    # W1 (slice-2 security review): the MCP branch sees no attachments, HTML flag, from or reply-to, so a send
+    # with ANY key besides to / subject / body must never match a template (the CLI and sender_check refuse
+    # these letters; the hash route decides). Only the plain {to, subject, body} shape is rebuilt.
+    st = n3b_store("w1-control")
+    code, out, _ = run_gate(st, mcp_send(to=A, subject=N_SUBJ, body=N_BODY), NO_DASH)
+    check("W1 control: the plain {to, subject, body} call still matches its template", code == 0 and "allando cimzett" in out,
+          f"exit={code} out={out[:160]!r}")
+    for w1_i, (label, key, val) in enumerate((
+            ("an attachments list", "attachments", [{"filename": "irat.pdf", "content": "QUJD"}]),
+            ("an empty attachments list", "attachments", []),
+            ("isHtml true", "isHtml", True), ("isHtml false", "isHtml", False),
+            ("a from", "from", "masvalaki@pelda.hu"), ("a replyTo", "replyTo", "masvalaki@pelda.hu"),
+            ("an empty cc list", "cc", []), ("an empty bcc list", "bcc", []),
+            ("a threadId", "threadId", "t-1"), ("a mimeType", "mimeType", "text/html"))):
+        st = n3b_store(f"w1-{w1_i}")
+        w1_payload = mcp_send(to=A, subject=N_SUBJ, body=N_BODY)
+        w1_payload["tool_input"][key] = val
+        refused_as_mismatch(f"W1 a fitting subject and body plus {label}", st, w1_payload, run_gate(st, w1_payload, NO_DASH))
+    st = n3b_store("w1-other-tool")
+    w1_payload = {"tool_name": "mcp__claude_ai_Gmail__send_message",
+                  "tool_input": {"to": [A], "subject": N_SUBJ, "body": N_BODY, "attachments": [{"filename": "irat.pdf", "content": "QUJD"}]}}
+    refused_as_mismatch("W1 the claude.ai Gmail connector with an attachments list", st, w1_payload, run_gate(st, w1_payload, NO_DASH))
+
     # SQLite-version portability, kept as a STATIC check on purpose. The
     # behavioural cases above only catch the bad call on a host whose sqlite is
     # older than 3.38 -- on CI (newer) they stay green while the live install

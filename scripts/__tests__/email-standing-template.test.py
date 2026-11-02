@@ -110,8 +110,10 @@ def env(text, **extra):
 
 
 def envt(text, addr=ADDR, **extra):
-    """An envelope the way every caller builds it: exactly one to-address, the standing one (R1 S3)."""
+    """An envelope the way every caller builds it: exactly one to-address, the standing one (R1 S3),
+    and the declared attachment list ([] = none; R1 W1: an absent list is not "no attachments")."""
     extra.setdefault("to", [addr])
+    extra.setdefault("attachments", [])
     return env(text, **extra)
 
 
@@ -297,7 +299,12 @@ t_a1 = mk({"t": tpl(body_att, attachments={"max": 1, "ext": [".pdf"], "max_bytes
 check("attachment template loads", t_a1 is not None)
 check("attachment max 1: one pdf", matches(t_a1, "T\nx", attachments=[pdf]))
 check("attachment: upper-case extension", matches(t_a1, "T\nx", attachments=[dict(pdf, name="IRAT.PDF")]))
-check("attachment: no attachment is fine", matches(t_a1, "T\nx"))
+check("attachment: an empty declared list is fine", matches(t_a1, "T\nx"))
+check("attachment (R1 W1): an absent attachment list is a mismatch, even for a template that allows attachments",
+      M.match(t_a1, env("T\nx", to=[ADDR]), ADDR, "send", None, NOW)[0] is None)
+check("attachment (R1 W1): an absent list is a mismatch for a max 0 template",
+      M.match(t_a0, env("T\nx", to=[ADDR]), ADDR, "send", None, NOW)[0] is None)
+check("attachment (R1 W1): attachments None is a mismatch", not matches(t_a0, "T\nx", attachments=None))
 check("attachment: two attachments: no match", not matches(t_a1, "T\nx", attachments=[pdf, pdf]))
 check("attachment: wrong extension: no match", not matches(t_a1, "T\nx", attachments=[dict(pdf, name="irat.exe")]))
 check("attachment: double extension ending wrong: no match", not matches(t_a1, "T\nx", attachments=[dict(pdf, name="irat.pdf.exe")]))
@@ -787,6 +794,7 @@ t_nd = loaded([L("x")])
 
 
 def nd(**kw):
+    kw.setdefault("attachments", [])
     return M.match(t_nd, env("T\nx", **kw), ADDR, "send", None, NOW)[0] == "t"
 
 
