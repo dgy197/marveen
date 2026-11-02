@@ -1089,7 +1089,7 @@ const WHOLE_COMMAND_BLOCKS = new WeakMap()
 function wholeCommandBlocksData(ctx) {
   let blocked = WHOLE_COMMAND_BLOCKS.get(ctx)
   if (blocked === undefined) {
-    blocked = redirectsOutputElsewhere(ctx) || definesFunctionOrAlias(ctx) || bindsNames(ctx)
+    blocked = redirectsOutputElsewhere(ctx) || definesFunctionOrAlias(ctx) || bindsNames(ctx) || !positiveGrammarHolds(ctx)
     WHOLE_COMMAND_BLOCKS.set(ctx, blocked)
   }
   return blocked
@@ -1134,7 +1134,10 @@ function bindsNames(ctx) {
     .replace(/(?<!\$)\{(?![\s}])/g, '$')
     .replace(/`/g, () => '$`') // a function: in a replacement string `$` + backtick means "the text before"
     .replace(/>\|/g, '>')
-    .replace(/(?<=[<>])&|&(?=>)/g, '')
+    // a dup/move/close redirection (`>&-`, `2>&-`, `>&2`, `0<&3-`) is ONE operator: the fd or dash is its target, so
+    // the word right after it is NOT consumed (card 8f2b9470 B1). Collapse it to a target-less `>&` token first, so the
+    // general operator rule below does not eat the following command word.
+    .replace(/\d*[<>]&[0-9]*-?/g, ' >& ')
     .replace(/[<>]+-?/g, ' > ')
   for (const segment of scan.split(/[\n;|&(){}`]/)) {
     const tokens = segment.split(/\s+/).filter(Boolean)
@@ -1148,6 +1151,7 @@ function bindsNames(ctx) {
         continue
       }
       if (/^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/.test(t) || SHELL_KEYWORDS.has(t)) { i++; continue }
+      if (t === '>&') { i++; continue } // a dup/move/close redirection: its fd/dash target is part of the operator (B1)
       if (t === '>') { i += 2; continue } // a redirection and its target
       if (/^\d+$/.test(t) && tokens[i + 1] === '>') { i++; continue } // the descriptor of `2>f`
       if (t === 'repeat') { i += 2; continue } // zsh: repeat N command
@@ -1167,6 +1171,441 @@ function bindsNames(ctx) {
     if ((word === 'set' || word === 'setopt' || word === 'unsetopt') && args.some((x) => (word === 'set' && /^[-+][A-Za-z]*[aAk]/.test(x)) || /allexport|keyword/i.test(x.replace(/_/g, '')))) return true
   }
   return false
+}
+
+// THE POSITIVE GRAMMAR (card 8f2b9470, findings B1 and B2 of a6422462). bindsNames above (rule 0) is a deny-list: it
+// blocks the name-binding words it knows. B1 (a `>&-`/`2>&-` dup/close redirection read as `>` + a following command
+// word) and B2 (zsh parameter/glob flags, bash ${x@P}, bash 5.3 ${ cmd;} / ${| cmd;}, the zsh module builtins that
+// write a named parameter: strftime -s, zstat -A, zformat, zstyle, sysread ...) showed the deny-list can always be
+// out-grown. So on TOP of it a POSITIVE grammar: a heredoc body is data only when the WHOLE command (every line, every
+// $( ), backtick, group, subshell, loop, if, case) is provably one whose every word and expansion cannot change the
+// current shell's name resolution or state and never runs or assigns through an expansion. Anything the grammar does
+// not recognise is NOT data (fail-visible). The grammar ONLY adds a block (ANDed into wholeCommandBlocksData, Q1);
+// DENY->ALLOW over the fleet corpus is 0 by construction. The two lists are a property of bash 5 / zsh 5 that the text
+// cannot show, so they are closed, exported and pinned by a structural test; a new member is a decision, a longer list
+// only blocks more. KNOWN LIMITS (Q3/Q4, documented, not closed here): a file an interpreter runs later (O14), the
+// state before the command (aliases, functions, already-exported variables), and a program written into a PATH
+// directory earlier in the same command (Q4 adds a block for the measured user-writable PATH dirs).
+//
+// The command word list: every member is, in bash 5 and zsh 5, either an external program or a builtin that does not
+// bind a name, run a string as code or write a named parameter (P2 options aside). NOT on it: the name-binding words,
+// the zsh module builtins (stat is one: the zsh/stat module binds -A; /usr/bin/stat passes as a path word), and the
+// self-pace surfaces (tmux, launchctl: their body must stay visible). Brainy 7123 approved the list and the control
+// builtins.
+export const DATA_COMMAND_WORDS = Object.freeze([
+  'cat', 'tee', 'wc', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'sort', 'uniq', 'tr', 'base64', 'diff', 'cmp', 'shasum', 'sha256sum', 'md5', 'jq', 'gh', 'glab', 'curl',
+  'cd', 'echo', 'printf', 'pwd', 'test', '[', '[[', 'break', 'umask', 'sleep', 'set', 'mkdir', 'cp', 'mv', 'rm', 'ln', 'ls', 'date', 'chmod', 'cut', 'sed', 'awk', 'find', 'xargs', 'seq', 'pgrep', 'pkill', 'tar', 'rsync',
+  'plutil', 'pdftotext', 'pdfinfo', 'pdftoppm', 'tesseract', 'xxd', 'id', 'which', 'gog', 'git', 'bash', 'sh', 'zsh', 'python3', 'node', 'npx', 'uv', 'perl', 'sandbox-exec', 'env', 'time', 'memory_pressure', 'security', 'fdesetup',
+  'true', 'false', ':', 'exit', 'return', 'continue', // control builtins: a script that ends in `exit 0` after a heredoc keeps its data status
+])
+const DATA_COMMAND_SET = new Set(DATA_COMMAND_WORDS)
+const VERSIONED_PYTHON_RX = /^python[0-9.]*$/ // the python3.13 family (python3 itself is a member of the list)
+
+// SPECIAL_PARAMS: an assignment target must be an ORDINARY name (Q5) -- a variable name is the user's choice and cannot
+// be a positive list, so this is the one deny-list left: the bash "Shell Variables", the zsh "Parameters Set/Used By
+// The Shell", the zsh/parameter tables, and the zsh code-hook arrays. Assigning one of these changes command lookup,
+// prompt/trace expansion or a code hook, so a body behind such a command is not provably data.
+export const SPECIAL_PARAMS = Object.freeze(new Set([
+  'BASH', 'BASHOPTS', 'BASHPID', 'BASH_ALIASES', 'BASH_ARGC', 'BASH_ARGV', 'BASH_ARGV0', 'BASH_CMDS', 'BASH_COMMAND', 'BASH_COMPAT', 'BASH_ENV', 'BASH_EXECUTION_STRING',
+  'BASH_LINENO', 'BASH_LOADABLES_PATH', 'BASH_REMATCH', 'BASH_SOURCE', 'BASH_SUBSHELL', 'BASH_VERSINFO', 'BASH_VERSION', 'BASH_XTRACEFD', 'CDPATH', 'CHILD_MAX', 'COLUMNS',
+  'COMP_CWORD', 'COMP_KEY', 'COMP_LINE', 'COMP_POINT', 'COMP_TYPE', 'COMP_WORDBREAKS', 'COMP_WORDS', 'COMPREPLY', 'COPROC', 'DIRSTACK', 'EMACS', 'ENV', 'EPOCHREALTIME',
+  'EPOCHSECONDS', 'EUID', 'EXECIGNORE', 'FCEDIT', 'FIGNORE', 'FUNCNAME', 'FUNCNEST', 'GLOBIGNORE', 'GROUPS', 'HISTCMD', 'HISTCONTROL', 'HISTFILE', 'HISTFILESIZE', 'HISTIGNORE',
+  'HISTSIZE', 'HISTTIMEFORMAT', 'HOME', 'HOSTFILE', 'HOSTNAME', 'HOSTTYPE', 'IFS', 'IGNOREEOF', 'INPUTRC', 'INSIDE_EMACS', 'LANG', 'LC_ALL', 'LC_COLLATE', 'LC_CTYPE',
+  'LC_MESSAGES', 'LC_NUMERIC', 'LC_TIME', 'LINENO', 'LINES', 'MACHTYPE', 'MAIL', 'MAILCHECK', 'MAILPATH', 'MAPFILE', 'OLDPWD', 'OPTARG', 'OPTERR', 'OPTIND', 'OSTYPE', 'PATH',
+  'PIPESTATUS', 'POSIXLY_CORRECT', 'PPID', 'PROMPT_COMMAND', 'PROMPT_DIRTRIM', 'PS0', 'PS1', 'PS2', 'PS3', 'PS4', 'PWD', 'RANDOM', 'READLINE_ARGUMENT', 'READLINE_LINE',
+  'READLINE_MARK', 'READLINE_POINT', 'REPLY', 'SECONDS', 'SHELL', 'SHELLOPTS', 'SHLVL', 'SRANDOM', 'TIMEFORMAT', 'TMOUT', 'UID',
+  'ARGC', 'argv', 'cdpath', 'COLORTERM', 'CORRECT_IGNORE', 'CORRECT_IGNORE_FILE', 'EGID', 'ERRNO', 'fignore', 'fpath', 'FPATH', 'funcfiletrace', 'funcsourcetrace', 'funcstack',
+  'functrace', 'GID', 'HISTCHARS', 'HISTORY_IGNORE', 'KEYBOARD_HACK', 'KEYTIMEOUT', 'LISTMAX', 'LOGCHECK', 'manpath', 'MANPATH', 'match', 'MATCH', 'MBEGIN', 'mbegin', 'MEND',
+  'mend', 'module_path', 'MODULE_PATH', 'NULLCMD', 'path', 'pipestatus', 'POSTEDIT', 'prompt', 'PROMPT', 'PROMPT2', 'PROMPT3', 'PROMPT4', 'PSVAR', 'psvar', 'READNULLCMD',
+  'reply', 'REPORTTIME', 'RPROMPT', 'RPS1', 'RPROMPT2', 'RPS2', 'SAVEHIST', 'signals', 'SPROMPT', 'STTY', 'TERM', 'TERMINFO', 'TERMINFO_DIRS', 'TIMEFMT', 'TMPPREFIX',
+  'TRY_BLOCK_ERROR', 'TRY_BLOCK_INTERRUPT', 'TTY', 'TTYIDLE', 'USERNAME', 'VENDOR', 'WATCH', 'WATCHFMT', 'WORDCHARS', 'ZBEEP', 'ZDOTDIR', 'ZLE_LINE_ABORTED', 'ZLE_REMOVE_SUFFIX_CHARS',
+  'ZLE_SPACE_SUFFIX_CHARS', 'ZLE_STATE', 'ZSH_ARGZERO', 'ZSH_EVAL_CONTEXT', 'ZSH_EXECUTION_STRING', 'ZSH_NAME', 'ZSH_PATCHLEVEL', 'ZSH_SCRIPT', 'ZSH_SUBSHELL', 'ZSH_VERSION',
+  'ZSH_DEBUG_CMD',
+  'aliases', 'builtins', 'commands', 'dirstack', 'dis_aliases', 'dis_builtins', 'dis_functions', 'dis_galiases', 'dis_patchars', 'dis_reswords', 'dis_saliases', 'functions',
+  'galiases', 'history', 'historywords', 'jobdirs', 'jobstates', 'jobtexts', 'modules', 'nameddirs', 'options', 'parameters', 'patchars', 'reswords', 'saliases', 'userdirs',
+  'usergroups', 'zle_highlight', 'DIRSTACKSIZE',
+  // zsh hook arrays: assigning one installs a code hook that runs on cd / before a prompt / before a command / on exit
+  'chpwd_functions', 'precmd_functions', 'preexec_functions', 'periodic_functions', 'zshexit_functions',
+]))
+
+const PG_PRE = new Set(['env', 'time', 'xargs']) // listed precommands: the next word is a command word too
+const PG_CONT_KW = new Set(['if', 'then', 'else', 'elif', 'while', 'until', 'do', '!', '{'])
+const PG_TERMINATORS = new Set(['fi', 'done', '}'])
+const PG_INTERPRETERS = /^(?:bash|sh|zsh|dash|ksh|python[0-9.]*|node|perl|ruby|php|uv|npx)$/
+const PG_ARITH_OPS = new Set(['-eq', '-ne', '-lt', '-le', '-gt', '-ge'])
+const PG_SET_OPTS = new Set(['pipefail', 'errexit', 'nounset', 'xtrace'])
+// the user-writable PATH directories measured on this install's session PATH (n0-measure section 2): a word pointing
+// into one lets a later command word resolve to a file written here in the same command (Q4, O14 class)
+const PG_PATHDIR_RX = /(?:\/opt\/homebrew\/(?:opt\/[^/\s]+\/)?s?bin|\/usr\/local\/s?bin|(?:~|\$HOME|\$\{HOME\}|\/Users\/[^/\s]+)\/(?:\.local\/bin|\.bun\/bin|\.cargo\/bin|\.npm-global\/bin|bin))(?![A-Za-z0-9_.-])/
+const PG_NAME_RX = /^[A-Za-z_][A-Za-z0-9_]*$/
+const PG_ASSIGN_RX = /^([A-Za-z_][A-Za-z0-9_]*)\+?=/
+const PG_INDEX_ASSIGN_RX = /^[A-Za-z_][A-Za-z0-9_]*\[[^\]]*\]\+?=/
+const PG_ARITH_BODY_RX = /^[0-9\s+\-*/%()<>=!&|]*$/
+
+function pgArithOk(body) {
+  return PG_ARITH_BODY_RX.test(body) && !/=/.test(body.replace(/==|!=|<=|>=/g, ''))
+}
+// text[start] is the first `(` of `((`; returns the index after the closing `))`, or -1
+function pgArithClose(text, start) {
+  let open = 0
+  for (let j = start; j < text.length; j++) {
+    const c = text[j]
+    if (c === '(') open++
+    else if (c === ')') { open--; if (open === 0) return text[j - 1] === ')' && j - 1 > start + 1 ? j + 1 : -1 }
+  }
+  return -1
+}
+// P5: the positive braced-expansion shapes; anything else (a zsh flag/modifier, a bash @transform, a funsub/valsub, a
+// := / = assignment, a computed index or offset) is forbidden
+const PG_CLOSED_FORMS = [
+  [/^\$\{=?[A-Za-z_]\w*\}/, 'name'],
+  [/^\$\{#[A-Za-z_]\w*\}/, 'length'],
+  [/^\$\{\d+\}/, 'digits'],
+  [/^\$\{#?[A-Za-z_]\w*\[(?:@|\*|\d+)\]\}/, 'array'],
+  [/^\$\{[A-Za-z_]\w*:\d+(?::\d+)?\}/, 'substring'],
+]
+const PG_OPEN_FORM = /^\$\{=?[A-Za-z_]\w*(:-|:\+|-|\+|##|#|%%|%|\/\/|\/)/
+
+// P5 on the ONE code-level text (.literal, so a ${(e)x} inside "..." is seen too): every ${...} is a closed positive
+// shape and every $((..)) / $[..] is a purely numeric arithmetic. Everything else makes the body visible.
+function bracedExpansionsHold(literal) {
+  for (let k = literal.indexOf('$'); k !== -1; k = literal.indexOf('$', k + 1)) {
+    const c1 = literal[k + 1]
+    if (c1 === '[') return false // $[ .. ]: old arithmetic (evaluates a name)
+    if (c1 === '{') {
+      const rest = literal.slice(k, k + 300)
+      if (PG_CLOSED_FORMS.some(([rx]) => rx.test(rest)) || PG_OPEN_FORM.test(rest)) continue
+      return false
+    }
+    if (c1 === '(' && literal[k + 2] === '(') {
+      const end = pgArithClose(literal, k + 1)
+      if (end === -1 || !pgArithOk(literal.slice(k + 3, end - 2))) return false
+      k = end - 1
+    }
+  }
+  return true
+}
+
+class PgFail { constructor(rule) { this.rule = rule } }
+const pgFail = (rule) => { throw new PgFail(rule) }
+const pgNewState = () => ({ words: [], redirs: [], expectTarget: false, pendingOp: null, test: false, afterGroup: false })
+
+const POSITIVE_GRAMMAR = new WeakMap()
+// true when the WHOLE command fits the closed positive grammar (P0-P7). Reads the one code-level text: .literal for the
+// P5 braced-expansion rule, and a frame walker over the lexer context for P0/P1/P2/P3/P4, arithmetic and glob. Only ever
+// a stricter answer for wholeCommandBlocksData (ANDed, Q1). Cached per reading.
+function positiveGrammarHolds(ctx) {
+  let ok = POSITIVE_GRAMMAR.get(ctx)
+  if (ok !== undefined) return ok
+  const { literal } = codeLevelText(ctx)
+  ok = bracedExpansionsHold(literal) && pgGrammarWalk(ctx)
+  POSITIVE_GRAMMAR.set(ctx, ok)
+  return ok
+}
+
+// P0/P1/P2/P3/P4 + arithmetic + glob over the lexer context (shellContext frames: no bracket counting of its own, no
+// heredoc re-detection). Returns boolean; a recognised failure answers false, an unexpected error rethrows.
+function pgGrammarWalk(ctx) {
+  try { pgWalk(ctx); return true } catch (e) { if (e instanceof PgFail) return false; throw e }
+}
+
+function pgWalk(ctx) {
+  const { text, cls, heredocs, substs, quotes, exact } = ctx
+  if (!exact) pgFail('P0-inexact')
+  const n = text.length
+  const skip = new Uint8Array(n)
+  for (const h of heredocs) skip.fill(1, h.bodyStart, Math.max(h.bodyStart, h.termEnd))
+  const hdAt = new Map(heredocs.map((h) => [h.opStart, h]))
+  const delim = new Uint8Array(n)
+  const ansiAt = new Set()
+  for (const q of quotes) {
+    if (q.kind === 'sq') { delim[q.start] = 1; delim[q.end - 1] = 1 }
+    else if (q.kind === 'ansi') { delim[q.start] = 1; delim[q.start + 1] = 1; delim[q.end - 1] = 1; ansiAt.add(q.start) }
+    else { delim[q.start] = 1; if (text[q.start] === '$') delim[q.start + 1] = 1; delim[q.end - 1] = 1 }
+  }
+  const bqStart = new Set(), bqEnd = new Set()
+  for (const s of substs) if (s.kind === 'bq' && s.end !== -1) { bqStart.add(s.start); bqEnd.add(s.end - 1) }
+  if (substs.some((s) => s.kind === 'bq' && s.end === -1)) pgFail('P0-bq-open')
+
+  let st = pgNewState()
+  const stack = []
+  let w = null
+  let cs = { nest: 0, pat: false }
+  const cmdSet = new Set()
+  const allStates = []
+
+  const inBrace = () => stack.length > 0 && stack[stack.length - 1].kind === 'brace'
+  const startWord = () => { if (!w) w = { text: '', kinds: '', exp: [], ansi: false, glob: false, brace: false }; return w }
+  const addChar = (ch, kind) => {
+    startWord(); w.text += ch; w.kinds += kind
+    if (kind === 'u' && !inBrace()) { if (ch === '*' || ch === '?' || ch === '[') w.glob = true; else if (ch === '{') w.brace = true }
+  }
+  const finalize = (x) => {
+    x.bare = !/[^u]/.test(x.kinds) && x.exp.length === 0 && !x.ansi
+    if (x.bare && (x.text === '[' || x.text === '[[' || x.text === ']' || x.text === ']]')) x.glob = false
+    x.lit = !x.glob && !x.brace && !x.ansi && x.exp.length === 0
+    return x
+  }
+  const commandIndex = (words) => {
+    let i = 0
+    for (;;) {
+      while (i < words.length && words[i].bare && PG_ASSIGN_RX.test(words[i].text)) i++
+      if (i < words.length && words[i].bare && PG_CONT_KW.has(words[i].text)) { i++; continue }
+      return i
+    }
+  }
+  const pushWord = (x) => {
+    if (st.expectTarget) { st.redirs.push({ op: st.pendingOp, target: x }); st.expectTarget = false; return }
+    st.words.push(x)
+    if (!st.test && x.bare && x.text === '[[' && commandIndex(st.words) === st.words.length - 1) st.test = true
+    else if (st.test && x.bare && x.text === ']]') st.test = false
+    const L = st.words.length
+    if (!cs.pat && L >= 3 && x.bare && x.text === 'in') {
+      const c = st.words[L - 3]
+      if (c.bare && c.text === 'case' && commandIndex(st.words.slice(0, L - 3)) === L - 3) { st.words.length = 0; cs.nest++; cs.pat = true }
+    }
+  }
+  const endWord = () => {
+    if (!w) return
+    const x = finalize(w); w = null
+    if (cs.pat) { if (x.bare && x.text === 'esac') { cs.pat = false; cs.nest-- } return }
+    pushWord(x)
+  }
+  const sep = (nlOrSemi) => { endWord(); if (st.test && nlOrSemi) pgFail('P0-test-unclosed'); finishCommand(st); st = pgNewState() }
+  const checkAssign = (x) => {
+    if (PG_INDEX_ASSIGN_RX.test(x.text)) pgFail('P3-index')
+    const m = PG_ASSIGN_RX.exec(x.text)
+    if (SPECIAL_PARAMS.has(m[1])) pgFail('P3-special')
+  }
+  const p2 = (t, args) => {
+    if (t === 'printf') { if (args.some((a) => /^-[A-Za-z]*v/.test(a.text))) pgFail('P2-printf-v') }
+    else if (t === 'set') {
+      for (let j = 0; j < args.length; j++) {
+        const s = args[j].text
+        if (s === '--') break
+        if (/^[-+][eux]*o$/.test(s)) { if (!PG_SET_OPTS.has(args[j + 1]?.text)) pgFail('P2-set'); j++; continue }
+        if (/^[-+][eux]+$/.test(s)) continue
+        if (/^[-+]/.test(s)) pgFail('P2-set')
+        break
+      }
+    } else if (t === '[' || t === 'test' || t === '[[') {
+      const num = (x) => !!x && ((x.lit && /^\d+$/.test(x.text)) || x.text === '$?' || x.text === '$#')
+      for (let j = 0; j < args.length; j++) {
+        const a = args[j].text
+        if (a === '-v' && args[j].bare) pgFail('P2-test-v')
+        if (PG_ARITH_OPS.has(a) && args[j].bare && !(num(args[j - 1]) && num(args[j + 1]))) pgFail('P2-test-arith')
+      }
+    }
+  }
+  const checkCommand = (ws, i, st0) => {
+    const cw = ws[i]
+    if (cw.arith) return
+    if (!cw.lit || cw.ansi) pgFail('P1-nonliteral')
+    const t = cw.text
+    if (t.startsWith('=') || t.startsWith('-')) pgFail('P1-dash')
+    cmdSet.add(cw)
+    if (t.includes('/')) { return } // Q2: a path-qualified literal word is an external program, not a builtin or a function
+    if (!DATA_COMMAND_SET.has(t) && !VERSIONED_PYTHON_RX.test(t)) pgFail('P1-unlisted')
+    if (PG_PRE.has(t)) {
+      let j = i + 1
+      while (j < ws.length) {
+        const x = ws[j]
+        if (t === 'env' && PG_ASSIGN_RX.test(x.text)) { checkAssign(x); cmdSet.add(x); j++; continue } // env NAME=val child env
+        if (x.text.startsWith('-') && x.text.length > 1) { j++; continue }
+        break
+      }
+      if (j < ws.length) checkCommand(ws, j, st0)
+      return
+    }
+    p2(t, ws.slice(i + 1))
+  }
+
+  function finishCommand(s) {
+    if (s.words.length === 0 && s.redirs.length === 0) return
+    if (s.expectTarget) pgFail('P4-no-target')
+    allStates.push(s)
+    const ws = s.words
+    let i = 0
+    for (;;) {
+      while (i < ws.length && ws[i].bare && PG_ASSIGN_RX.test(ws[i].text)) { checkAssign(ws[i]); cmdSet.add(ws[i]); i++ }
+      if (i < ws.length && !ws[i].bare && PG_ASSIGN_RX.test(ws[i].text) && /^u+$/.test(ws[i].kinds.slice(0, PG_ASSIGN_RX.exec(ws[i].text)[0].length))) { checkAssign(ws[i]); cmdSet.add(ws[i]); i++; continue }
+      if (i < ws.length && ws[i].bare && PG_CONT_KW.has(ws[i].text)) { cmdSet.add(ws[i]); i++; continue }
+      break
+    }
+    if (i >= ws.length) return
+    const cw = ws[i]
+    if (cw.bare && PG_TERMINATORS.has(cw.text) && i === ws.length - 1) { cmdSet.add(cw); return }
+    if (cw.bare && cw.text === 'esac' && i === ws.length - 1 && cs.nest > 0) { cmdSet.add(cw); cs.nest--; return }
+    if (cw.bare && cw.text === 'for') {
+      cmdSet.add(cw)
+      const nm = ws[i + 1]
+      if (!nm || !nm.bare || !PG_NAME_RX.test(nm.text) || SPECIAL_PARAMS.has(nm.text)) pgFail('P3-for')
+      cmdSet.add(nm)
+      if (ws[i + 2]) { if (!(ws[i + 2].bare && ws[i + 2].text === 'in')) pgFail('P3-for'); cmdSet.add(ws[i + 2]) }
+      return
+    }
+    checkCommand(ws, i, s)
+  }
+
+  const dollar = (k) => {
+    const c1 = text[k + 1]
+    const rest = text.slice(k, k + 300)
+    if (c1 === '(') {
+      if (text[k + 2] === '(') {
+        const end = pgArithClose(text, k + 1)
+        if (end === -1 || !pgArithOk(text.slice(k + 3, end - 2))) pgFail('P5-arith')
+        startWord(); w.text += text.slice(k, end); w.kinds += 'u'.repeat(end - k); w.exp.push('arith'); return end
+      }
+      startWord(); w.text += '$('; w.kinds += 'uu'; w.exp.push('cmdsubst')
+      stack.push({ kind: 'cmd', st, w, cs }); st = pgNewState(); w = null; cs = { nest: 0, pat: false }
+      return k + 2
+    }
+    if (c1 === '{') {
+      for (const [rx, label] of PG_CLOSED_FORMS) {
+        const m = rx.exec(rest)
+        if (m) { startWord(); w.text += m[0]; w.kinds += 'u'.repeat(m[0].length); w.exp.push(label); return k + m[0].length }
+      }
+      // any other ${...}: consumed opaquely to its closing brace (bracedExpansionsHold judged the shape on .literal)
+      startWord(); w.text += '${'; w.kinds += 'uu'; w.exp.push('brace')
+      stack.push({ kind: 'brace', st, w: null })
+      return k + 2
+    }
+    if (c1 !== undefined && /[A-Za-z_]/.test(c1)) {
+      const m = /^\$[A-Za-z_]\w*/.exec(rest); startWord(); w.text += m[0]; w.kinds += 'u'.repeat(m[0].length); w.exp.push('name'); return k + m[0].length
+    }
+    if (c1 !== undefined && /[0-9]/.test(c1)) { startWord(); w.text += '$' + c1; w.kinds += 'uu'; w.exp.push('digit'); return k + 2 }
+    if (c1 !== undefined && /[?$#@*!-]/.test(c1)) { startWord(); w.text += '$' + c1; w.kinds += 'uu'; w.exp.push('special'); return k + 2 }
+    if (c1 === '[') pgFail('P5-dollar-bracket')
+    addChar('$', 'q')
+    return k + 1
+  }
+
+  const endWordForOp = () => {
+    if (!w) return
+    if (w.kinds && !/[^u]/.test(w.kinds) && /^\d+$/.test(w.text) && w.exp.length === 0) { w = null; return }
+    if (!/[^u]/.test(w.kinds) && /^\{[A-Za-z_]\w*\}$/.test(w.text)) pgFail('P4-fdvar') // {name}>f assigns the fd var
+    endWord()
+  }
+
+  for (let k = 0; k < n;) {
+    if (skip[k]) { k++; continue }
+    const kindCls = cls[k]
+    const ch = text[k]
+    if (kindCls === CTX_CLASS.COMMENT || kindCls === CTX_CLASS.HEREDOC_Q || kindCls === CTX_CLASS.HEREDOC_U) { k++; continue }
+    if (hdAt.has(k) && kindCls === CTX_CLASS.CODE) {
+      const h = hdAt.get(k); endWordForOp(); st.redirs.push({ op: 'heredoc', h, target: null }); st.hasHeredoc = true; k = h.tagEnd; continue
+    }
+    if (kindCls === CTX_CLASS.SQ || kindCls === CTX_CLASS.ANSI) {
+      if (kindCls === CTX_CLASS.ANSI && ansiAt.has(k)) { startWord(); w.ansi = true }
+      if (delim[k]) { startWord(); k++; continue }
+      addChar(ch, 'q'); k++; continue
+    }
+    if (kindCls === CTX_CLASS.DQ) {
+      if (delim[k]) { startWord(); k++; continue }
+      if (ch === '}' && inBrace()) { stack.pop(); k++; continue }
+      if (ch === '\\' && /[$`"\\]/.test(text[k + 1] ?? '')) { addChar(text[k + 1], 'q'); k += 2; continue }
+      if (ch === '$') { k = dollar(k); continue }
+      addChar(ch, 'd'); k++; continue
+    }
+    if (kindCls === CTX_CLASS.BQ) {
+      if (bqStart.has(k)) { stack.push({ kind: 'bq', st, w, cs }); st = pgNewState(); w = null; cs = { nest: 0, pat: false }; k++; continue }
+      if (bqEnd.has(k)) {
+        const top = stack.pop(); if (!top || top.kind !== 'bq') pgFail('P0-bq')
+        endWord(); finishCommand(st); if (cs.nest > 0) pgFail('P0-case-unclosed')
+        st = top.st; w = top.w; cs = top.cs
+        startWord(); w.text += '`'; w.kinds += 'u'; w.exp.push('backtick'); k++; continue
+      }
+      if (ch === "'" || ch === '"' || ch === '\\') pgFail('P0-bq-quote')
+    }
+    if (ch === '\\') { const nx = text[k + 1]; if (nx === undefined) { k++; continue } addChar(nx, 'q'); k += 2; continue }
+    if (ch === '$') { k = dollar(k); continue }
+    if (ch === ' ' || ch === '\t') { if (inBrace()) { addChar(ch, 'u'); k++; continue } endWord(); k++; continue }
+    if (inBrace()) { if (ch === '}') { stack.pop(); k++; continue } addChar(ch, 'u'); k++; continue }
+    if (ch === '\n') { if (cs.pat) { endWord(); k++; continue } sep(true); k++; continue }
+    if (ch === ';') {
+      if (text[k + 1] === ';' || text[k + 1] === '&') { endWord(); if (cs.nest === 0 || cs.pat) pgFail('P0-case'); sep(true); cs.pat = true; k += text.startsWith(';;&', k) ? 3 : 2; continue }
+      endWord(); if (cs.pat) pgFail('P0-case'); sep(true); k++; continue
+    }
+    if (ch === '&') {
+      if (text[k + 1] === '>') { endWordForOp(); const op = text.startsWith('&>>', k) ? '&>>' : '&>'; st.expectTarget = true; st.pendingOp = op; k += op.length; continue }
+      if (st.test) { addChar(ch, 'u'); k++; continue }
+      sep(false); k += text[k + 1] === '&' ? 2 : 1; continue
+    }
+    if (ch === '|') {
+      if (cs.pat) { endWord(); k++; continue }
+      if (st.test) { addChar(ch, 'u'); k++; continue }
+      sep(false); k += text[k + 1] === '|' || text[k + 1] === '&' ? 2 : 1; continue
+    }
+    if (ch === '<' || ch === '>') {
+      if (text[k + 1] === '(') pgFail('P4-procsubst')
+      if (st.test) { endWord(); addChar(ch, 'u'); endWord(); k++; continue }
+      endWordForOp()
+      let op
+      if (text.startsWith('<<<', k)) op = '<<<'
+      else if (text.startsWith('<<', k)) pgFail('P4-heredoc-unknown')
+      else if (text.startsWith('>>', k)) op = '>>'
+      else if (text.startsWith('>|', k)) op = '>|'
+      else if (text.startsWith('<>', k)) op = '<>'
+      else if (text.startsWith('>&', k)) op = '>&'
+      else if (text.startsWith('<&', k)) op = '<&'
+      else op = ch
+      k += op.length
+      if (op === '>&' || op === '<&') { const m = /^(?:\d+-?|-)/.exec(text.slice(k, k + 12)); if (m) { k += m[0].length; continue } } // B1: the fd/dash is the target
+      st.expectTarget = true; st.pendingOp = op; continue
+    }
+    if (ch === '(') {
+      if (cs.pat) { if (w) pgFail('P5-paren'); k++; continue } // the optional `(` before a case pattern
+      if (st.test) { if (w) pgFail('P5-paren'); addChar(ch, 'u'); endWord(); k++; continue }
+      if (!w && !st.expectTarget && commandIndex(st.words) === st.words.length && !st.redirs.length) {
+        if (text[k + 1] === '(') {
+          const end = pgArithClose(text, k)
+          if (end === -1 || !pgArithOk(text.slice(k + 2, end - 2))) pgFail('P5-arith')
+          st.words.push(finalize({ text: '((arith))', kinds: 'u', exp: [], ansi: false, glob: false, brace: false, arith: true })); k = end; continue
+        }
+        stack.push({ kind: 'sub', st, w: null, cs }); st = pgNewState(); cs = { nest: 0, pat: false }; k++; continue
+      }
+      pgFail('P5-paren')
+    }
+    if (ch === ')') {
+      if (cs.pat) { endWord(); cs.pat = false; k++; continue }
+      if (st.test) { endWord(); addChar(ch, 'u'); endWord(); k++; continue }
+      const top = stack[stack.length - 1]
+      if (!top || (top.kind !== 'cmd' && top.kind !== 'sub')) pgFail('P0-paren')
+      stack.pop(); endWord(); finishCommand(st); if (cs.nest > 0) pgFail('P0-case-unclosed')
+      st = top.st; w = top.w; cs = top.cs
+      if (top.kind === 'sub') st.afterGroup = true
+      k++; continue
+    }
+    addChar(ch, 'u'); k++
+  }
+  if (stack.length) pgFail('P0-unclosed')
+  endWord(); if (st.test) pgFail('P0-test-unclosed'); finishCommand(st)
+  if (cs.nest > 0 || cs.pat) pgFail('P0-case-unclosed')
+
+  // unquoted heredoc bodies expand: only the closed simple forms (codeLevelText blanks these bodies, so they are read
+  // here on the raw body, not on .literal)
+  for (const h of heredocs) {
+    if (h.quoted) continue
+    if (h.subst) pgFail('P5-uheredoc-subst')
+    const body = text.slice(h.bodyStart, h.bodyEnd)
+    for (let j = body.indexOf('$'); j !== -1; j = body.indexOf('$', j + 1)) {
+      let bs = 0
+      while (j - bs - 1 >= 0 && body[j - bs - 1] === '\\') bs++
+      if (bs % 2 === 1) continue
+      const r = body.slice(j, j + 300)
+      if (/^\$(?:[A-Za-z_]\w*|\d|[?$#@*!-])/.test(r)) continue
+      if (PG_CLOSED_FORMS.some(([rx]) => rx.test(r))) continue
+      if (/^\$(?:[^A-Za-z_({0-9?$#@*!\-'"\[=~^+])/.test(r) || r === '$') continue
+      pgFail('P5-uheredoc')
+    }
+  }
+
+  // Q4: a word (not a command word) that points into a user-writable PATH directory makes a later command findable
+  for (const s of allStates) {
+    for (const x of s.words) if (!cmdSet.has(x) && PG_PATHDIR_RX.test(x.text)) pgFail('Q4-pathdir')
+    for (const r of s.redirs) if (r.target && PG_PATHDIR_RX.test(r.target.text)) pgFail('Q4-pathdir')
+    for (const x of s.words) if (cmdSet.has(x) && PG_ASSIGN_RX.test(x.text) && PG_PATHDIR_RX.test(x.text)) pgFail('Q4-pathdir')
+  }
 }
 
 const PIPE_SCAN_LIMIT = 1500
@@ -1274,6 +1713,37 @@ export function stripHeredocBodies(command) {
     if (!h.quoted && h.subst) continue
     // A quoted body the shell will not expand is still executed unless its owner provably takes it as data.
     if (!heredocBodyIsData(ctx, h)) continue
+    out += text.slice(last, h.bodyStart)
+    last = h.bodyEnd
+  }
+  return out + text.slice(last)
+}
+
+// The fleet messaging helpers, invoked by ABSOLUTE path as `bash <abs>/agent-msg.sh` or `.../agent-msg-close.sh`: their
+// stdin (a heredoc on `- `) is the message CONTENT, not a file write. When the whole command fits the grammar (nothing
+// binds a name, defines a function, redirects elsewhere or runs the body), the body is a message payload that often
+// quotes the gate's own deny text -- so the protected-store-NAME and egress-allowlist-NAME rules must not fire on it
+// (card 8f2b9470, Brainy 7120/7136). This blanks ONLY those bodies and ONLY for the name checks; the self-pace,
+// schedule and scheduler checks still see the full command, so F9 (a tmux/at reference in such a body) stays DENY.
+const FLEET_MSG_OWNER_RX = /^\/[^\s'"$`]*\/agent-msg(?:-close)?\.sh$/
+function ownsFleetMessage(ctx, h) {
+  const seg = segmentBefore(ctx, h.opStart)
+  if (seg.includes('$') || seg.includes('`')) return false // an expansion in the invocation: owner not provable
+  const cmd = commandOfSegment(seg)
+  if (!cmd || cmd.assigned !== 0 || (cmd.word !== 'bash' && cmd.word !== 'sh')) return false // an assignment prefix configures the child
+  return FLEET_MSG_OWNER_RX.test(cmd.rest[0] ?? '') && cmd.rest.includes('-') // `bash <abs>/agent-msg.sh <from> <to> -`
+}
+
+export function stripFleetMessageBodies(command) {
+  const ctx = shellContext(String(command ?? ''))
+  const { text, heredocs, exact } = ctx
+  if (!exact || !heredocs.length) return text
+  if (wholeCommandBlocksData(ctx)) return text // only when the whole command is grammar-clean (an eval/function/write elsewhere keeps the body visible)
+  let out = ''
+  let last = 0
+  for (const h of heredocs) {
+    if (h.bodyEnd === h.termEnd) continue // unterminated
+    if (!ownsFleetMessage(ctx, h)) continue
     out += text.slice(last, h.bodyStart)
     last = h.bodyEnd
   }
@@ -2462,6 +2932,14 @@ function decide(toolName, toolInput, opts = {}) {
       if (SCHEDULE_STORE_RX.test(seg) && WRITE_INTENT_RX.test(seg)) return { deny: true }
       // dashboard schedule API: block WRITE methods only (GET list/pending is legit)
       if (SCHEDULE_API_RX.test(seg) && HTTP_WRITE_RX.test(seg)) return { deny: true }
+    }
+    // The egress-allowlist and protected-store NAME rules read a text where the body of a fleet messaging helper
+    // (bash <abs>/agent-msg.sh|agent-msg-close.sh - <<'MSG'), in an otherwise grammar-clean command, is blanked: that
+    // body is the message payload, often a quote of the gate's own deny text, not a file write (card 8f2b9470). Every
+    // check above still ran on the full command, so a tmux/at reference or a protected write OUTSIDE such a body is
+    // unaffected (F9 stays DENY).
+    const nameSafeCommand = stripFleetMessageBodies(safeCommand)
+    for (const seg of [...splitSegments(nameSafeCommand), ...maskedSegments(nameSafeCommand)]) {
       // the egress allowlist: a plain read only (EGRESSSELFEDIT824)
       if (!allowlistBashSegmentAllowed(seg)) return { deny: true, reason: 'egress-allowlist' }
       // ...and the other store files that gate the sub-agent (c556a35a)
