@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { EMAIL_GATE_MATCHER, MAIL_SERVER_ALTERNATIVES, MAIL_TOOL_ALTERNATIVE, emailGateMatcherStale, injectEmailSendGate } from '../web/agent-scaffold.js'
+import { CALENDAR_TOOL_ALTERNATIVES, EMAIL_GATE_MATCHER, MAIL_SERVER_ALTERNATIVES, MAIL_TOOL_ALTERNATIVE, emailGateMatcherStale, injectEmailSendGate } from '../web/agent-scaffold.js'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { gateDecision, classifyMailTool } from '../../scripts/email-send-gate.mjs'
 
@@ -330,7 +330,8 @@ describe('main-agent email hook matchers cover the canonical EMAIL_GATE_MATCHER'
     const connectorOther = [
       'mcp__claude_ai_Google_Drive__search_files', 'mcp__claude_ai_Google_Drive__read_file_content',
       'mcp__claude_ai_Google_Drive__create_file', 'mcp__claude_ai_Google_Drive__download_file_content',
-      'mcp__claude_ai_Google_Calendar__list_events', 'mcp__claude_ai_Google_Calendar__create_event',
+      // (the Google Calendar connector left this list in card e057e7bf K1: a `calendar` server
+      // word routes it, see the calendar block below)
       'mcp__claude_ai_Slack__list_channels', 'mcp__claude_ai_Slack__read_channel', 'mcp__claude_ai_Slack__search_messages',
       'mcp__claude_ai_Notion__notion-search', 'mcp__claude_ai_Linear__list_issues',
       'mcp__claude_ai_Atlassian__searchJiraIssuesUsingJql', 'mcp__claude_ai_Canva__generate_design',
@@ -395,6 +396,48 @@ describe('main-agent email hook matchers cover the canonical EMAIL_GATE_MATCHER'
     expect(CANONICAL.filter((a) => a.endsWith('[Mm][Aa][Ii][Ll].*') && a.startsWith('[Mm][Cc][Pp]__'))).toHaveLength(1)
     expect(CANONICAL).toContain(MAIL_TOOL_ALTERNATIVE)
     expect(MAIL_TOOL_ALTERNATIVE).not.toContain('|')
+  })
+
+  it('calendar / invite / rule tools reach all three gate surfaces; the channel plugins stay out (card e057e7bf K1, AC12)', () => {
+    // Explicit vectors, not derived from the constant under test. Spec F5: these
+    // names matched no alternative, so the hook never ran for them.
+    const fires = [
+      'mcp__google-calendar__create_event', 'mcp__claude_ai_Google_Calendar__create_event',
+      'mcp__claude_ai_Google_Calendar__list_events', 'mcp__google-calendar__createInvite',
+      'mcp__google-calendar__create_meeting', 'mcp__GoogleCalendar__update_event',
+      'mcp__workspace__create_meeting', 'mcp__workspace__send_invite',
+      'mcp__google_workspace__create_filter', 'mcp__google-workspace__create_rule',
+    ]
+    const stays = [
+      'mcp__plugin_telegram_telegram__create_event', 'mcp__plugin_discord_discord__create_meeting',
+      'mcp__plugin_slack_slack__create_invite', 'mcp__plugin_slack-channel_slack__create_rule',
+      'mcp__github__create_event', 'mcp__github__create_rule',
+      // the Google Drive connector and a calendar-less workspace tool are not routed
+      'mcp__claude_ai_Google_Drive__create_file', 'mcp__google-workspace__manage_calendar',
+    ]
+    const canonical = new RegExp(`^(${EMAIL_GATE_MATCHER})$`)
+    const own = (script: string) => (SETTINGS.hooks?.PreToolUse ?? [])
+      .filter((e) => (e.hooks ?? []).some((h) => (h.command ?? '').includes(script)))
+    const fired = (script: string, tool: string) => own(script).some((e) => new RegExp(`^(${e.matcher ?? ''})$`).test(tool))
+    for (const tool of fires) {
+      expect(canonical.test(tool), `EMAIL_GATE_MATCHER misses ${tool}`).toBe(true)
+      for (const script of EMAIL_HOOKS) expect(fired(script, tool), `${script} misses ${tool}`).toBe(true)
+    }
+    for (const tool of stays) {
+      expect(canonical.test(tool), `EMAIL_GATE_MATCHER fires on ${tool}`).toBe(false)
+      for (const script of EMAIL_HOOKS) expect(fired(script, tool), `${script} fires on ${tool}`).toBe(false)
+    }
+    // flat tokens: the drift split on '|' must keep every calendar alternative whole
+    expect(CALENDAR_TOOL_ALTERNATIVES.length).toBeGreaterThanOrEqual(5)
+    for (const alt of CALENDAR_TOOL_ALTERNATIVES) {
+      expect(alt).not.toContain('|')
+      expect(CANONICAL).toContain(alt)
+    }
+    // a sub-agent file written before this change is stale and is repaired
+    const preMatcher = EMAIL_GATE_MATCHER.replace('|' + CALENDAR_TOOL_ALTERNATIVES.join('|'), '')
+    expect(preMatcher).not.toBe(EMAIL_GATE_MATCHER)
+    const cmd = { type: 'command', command: 'node /x/scripts/email-send-gate.mjs' }
+    expect(emailGateMatcherStale([{ matcher: preMatcher, hooks: [cmd] }])).toBe(true)
   })
 
   it('a sub-agent settings file with the pre-3d6e5181 matcher is stale and is repaired on inject (card 3d6e5181 P1)', () => {
