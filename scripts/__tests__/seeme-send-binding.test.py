@@ -157,19 +157,25 @@ def _guard(self, addr):
 socket.socket.connect = _guard
 ''')
 
-ENVV = {
-    "SEEME_INTERNAL_FILE": os.path.join(FIX, "internal.json"),
-    "SEEME_DASH_TOKEN_FILE": os.path.join(FIX, ".dashboard-token"),
-    "SEEME_ENV_FILE": os.path.join(FIX, "seeme-gateway.env"),
-    "SEEME_LOG_FILE": os.path.join(FIX, "seeme-send.log"),
-    "SEEME_DASH_BASE": "http://127.0.0.1:%d" % PORT,
-    "PYTHONPATH": GUARD,
+ENVV = {"PYTHONPATH": GUARD}
+# Card bba8ca34: the production script reads no environment variable for these; they reach
+# it in-process through the driver (paths.json -> main(paths=...)).
+DRIVER = os.path.join(HERE, "seeme-send-driver.py")
+PATHS = {
+    "internal_file": os.path.join(FIX, "internal.json"),
+    "dash_token_file": os.path.join(FIX, ".dashboard-token"),
+    "env_file": os.path.join(FIX, "seeme-gateway.env"),
+    "log_file": os.path.join(FIX, "seeme-send.log"),
+    "dash_base": "http://127.0.0.1:%d" % PORT,
 }
-with open(ENVV["SEEME_INTERNAL_FILE"], "w") as fh:
+PATHS_FILE = os.path.join(FIX, "paths.json")
+with open(PATHS_FILE, "w") as fh:
+    json.dump(PATHS, fh)
+with open(PATHS["internal_file"], "w") as fh:
     fh.write('{"internal": ["36305552860"]}')
-with open(ENVV["SEEME_DASH_TOKEN_FILE"], "w") as fh:
+with open(PATHS["dash_token_file"], "w") as fh:
     fh.write("test-token-not-a-secret")
-with open(ENVV["SEEME_ENV_FILE"], "w") as fh:
+with open(PATHS["env_file"], "w") as fh:
     fh.write("SEEME_API_KEY=fake\nSEEME_SENDER=36300000000\nSEEME_BASE=http://127.0.0.1:%d/gateway\n" % PORT)
 
 
@@ -177,7 +183,7 @@ def run(text, to, approval, extra=(), script=SCRIPT, env_extra=None, raw_approva
     env = dict(os.environ)
     env.update(ENVV)
     env.update(env_extra or {})
-    args = [sys.executable, script, "--to", to]
+    args = [sys.executable, DRIVER, script, PATHS_FILE, "--to", to]
     if approval:
         args += ["--approval", approval if raw_approval else uid(approval)]
     args += list(extra)

@@ -89,24 +89,24 @@ BELSO SZAMOK: store/seeme-internal-numbers.json -> {"internal": ["36305552860", 
 """
 import argparse, hashlib, json, os, re, sys, time, unicodedata, urllib.error, urllib.parse, urllib.request
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+# PATHS. The internal number list, the dashboard token, the credentials file, the log and
+# the dashboard address come from THIS file's real location (realpath -> repo root ->
+# store/). No environment variable can redirect them (card bba8ca34): an agent that could
+# point SEEME_INTERNAL_FILE at its own list would make any external number "internal" and
+# send without an approval; a redirected dashboard address or token file would let it
+# fake the approval itself; a redirected log would hide the trail. Tests reach other
+# paths ONLY by importing this module and calling main(paths=...) in-process (see
+# scripts/__tests__/seeme-send-driver.py): the command-line entry point has no argument
+# and no variable for it, so production cannot reach that parameter.
+# The one remaining variable, SEEME_APPROVAL_WINDOW_S, can only NARROW the 1800 s window.
+INTERNAL_FILE = os.path.join(ROOT, "store", "seeme-internal-numbers.json")
+DASH_TOKEN_FILE = os.path.join(ROOT, "store", ".dashboard-token")
 ENV_FILE = os.path.join(ROOT, "store", "seeme-gateway.env")
-# INTERNAL_FILE es DASH_TOKEN_FILE felulirhato env-valtozoval -- KIZAROLAG a
-# hermetikus teszt (seeme-send.test.sh) miatt, ami egy fris checkoutban (CI,
-# uj worktree) SOSEM latja a valodi store/ tartalmat (gitignore-olt). Alapertelmezett
-# viselkedes valtozatlan: eles hasznalatnal egyik env-valtozo sincs beallitva, tehat
-# a ROOT-hoz kepesti utvonal marad ervenyben. Mert eset: script-tests-runner.test.ts
-# a CI-n PIROSAT adott (`osztalyozas` mindig KULSO -- "a fajl NEM LETEZIK"), mert a
-# +36305552860 teszt-szam csak az EN sajat, nem-committolt store/seeme-internal-
-# numbers.json-omban szerepelt -- egy fris checkout ezt sosem latja.
-INTERNAL_FILE = os.environ.get("SEEME_INTERNAL_FILE") or os.path.join(ROOT, "store", "seeme-internal-numbers.json")
-DASH_TOKEN_FILE = os.environ.get("SEEME_DASH_TOKEN_FILE") or os.path.join(ROOT, "store", ".dashboard-token")
-# Ugyanaz az ok (APPROVALCONSUME1022): a fogyasztas-teszt egy hamis dashboardot es egy
-# hamis SeeMe-atjarot futtat, ezert a credentials-fajl, a naplo es a dashboard cime is
-# atallithato. Eles hasznalatnal egyik sincs beallitva.
-ENV_FILE = os.environ.get("SEEME_ENV_FILE") or ENV_FILE
-LOG_FILE = os.environ.get("SEEME_LOG_FILE") or os.path.join(ROOT, "store", "seeme-send.log")
-DASH_BASE = os.environ.get("SEEME_DASH_BASE") or "http://localhost:3420"
+LOG_FILE = os.path.join(ROOT, "store", "seeme-send.log")
+DASH_BASE = "http://localhost:3420"
+_PATH_KEYS = {"internal_file": "INTERNAL_FILE", "dash_token_file": "DASH_TOKEN_FILE",
+              "env_file": "ENV_FILE", "log_file": "LOG_FILE", "dash_base": "DASH_BASE"}
 CONSUMER = "seeme-send.py"
 DEFAULT_BASE = "https://seeme.hu/gateway"
 # Elovigyazatossagbol, NEM mert protekcio -- lasd a fejlecet.
@@ -384,7 +384,13 @@ def log(line):
         print(f"FIGYELEM: a naplo-iras nem sikerult ({exc})", file=sys.stderr)
 
 
-def main():
+def main(paths=None):
+    """Entry point. `paths` (in-process tests only) overrides the keys of _PATH_KEYS."""
+    if paths:
+        unknown = set(paths) - set(_PATH_KEYS)
+        if unknown:
+            raise ValueError("unknown path keys: %s" % sorted(unknown))
+        globals().update({_PATH_KEYS[k]: v for k, v in paths.items()})
     ap = argparse.ArgumentParser(add_help=True)
     ap.add_argument("--to", required=True, help="cimzett, magyar mobil, barmilyen szokasos alakban")
     ap.add_argument("--approval", default=None, help="approval UUID (kulso cimzettnel KOTELEZO)")

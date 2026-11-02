@@ -90,17 +90,21 @@ for _ in $(seq 1 50); do [ -s "$FIX/port" ] && break; sleep 0.1; done
 PORT="$(cat "$FIX/port" 2>/dev/null)"
 if [ -z "$PORT" ]; then echo "SKIP (control unmet): the fake server did not start"; exit 77; fi
 
-export SEEME_INTERNAL_FILE="$FIX/internal.json"
-export SEEME_DASH_TOKEN_FILE="$FIX/.dashboard-token"
-export SEEME_ENV_FILE="$FIX/seeme-gateway.env"
-export SEEME_LOG_FILE="$FIX/seeme-send.log"
-export SEEME_DASH_BASE="http://127.0.0.1:$PORT"
-printf '{"internal": ["36305552860"]}' > "$SEEME_INTERNAL_FILE"
-printf 'teszt-fixture-token-nem-valodi' > "$SEEME_DASH_TOKEN_FILE"
-printf 'SEEME_API_KEY=fake\nSEEME_SENDER=36300000000\nSEEME_BASE=http://127.0.0.1:%s/gateway\n' "$PORT" > "$SEEME_ENV_FILE"
+# Card bba8ca34: no environment variable redirects these in the production script; the
+# fixtures reach it in-process through the driver (paths.json -> main(paths=...)).
+DRIVER="$INSTALL_DIR/scripts/__tests__/seeme-send-driver.py"
+printf '{"internal": ["36305552860"]}' > "$FIX/internal.json"
+printf 'teszt-fixture-token-nem-valodi' > "$FIX/.dashboard-token"
+printf 'SEEME_API_KEY=fake\nSEEME_SENDER=36300000000\nSEEME_BASE=http://127.0.0.1:%s/gateway\n' "$PORT" > "$FIX/seeme-gateway.env"
+mkpaths(){ # mkpaths <file> <dash-port>
+  printf '{"internal_file": "%s/internal.json", "dash_token_file": "%s/.dashboard-token", "env_file": "%s/seeme-gateway.env", "log_file": "%s/seeme-send.log", "dash_base": "http://127.0.0.1:%s"}' \
+    "$FIX" "$FIX" "$FIX" "$FIX" "$2" > "$1"
+}
+PATHS_FIX="$FIX/paths.json"; mkpaths "$PATHS_FIX" "$PORT"
+sm(){ python3 "$DRIVER" "$1" "${PATHS_USE:-$PATHS_FIX}" "${@:2}"; }
 
 send(){ # send <script> <approval> [--dry-run]
-  printf '%s' "teszt uzenet" | python3 "$1" --to "$EXT" --approval "$2" ${3:-} 2>&1
+  printf '%s' "teszt uzenet" | sm "$1" --to "$EXT" --approval "$2" ${3:-} 2>&1
 }
 count(){ grep -c "$1" "$REQLOG"; }
 
@@ -139,20 +143,21 @@ out="$(send "$SCRIPT" "$GONE")"; rc=$?
 echo "--- dashboard unreachable at consume: no send ---"
 : > "$REQLOG"
 DEAD="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')"
-out="$(SEEME_DASH_BASE="http://127.0.0.1:$DEAD" send "$SCRIPT" "$APPROVAL2")"; rc=$?
+mkpaths "$FIX/paths-dead.json" "$DEAD"
+out="$(PATHS_USE="$FIX/paths-dead.json" send "$SCRIPT" "$APPROVAL2")"; rc=$?
 [ $rc -ne 0 ] && [ "$(count '^GATEWAY')" -eq 0 ] \
   && pass "no dashboard: exit $rc, nothing sent" \
   || fail "an unreachable dashboard must not send (rc=$rc): $out"
 
 echo "--- internal recipient: nothing to consume ---"
 : > "$REQLOG"
-out="$(printf '%s' "teszt" | python3 "$SCRIPT" --to 36305552860 2>&1)"; rc=$?
+out="$(printf '%s' "teszt" | sm "$SCRIPT" --to 36305552860 2>&1)"; rc=$?
 [ $rc -eq 0 ] && [ "$(count '^CONSUME')" -eq 0 ] && [ "$(count '^GATEWAY')" -eq 1 ] \
   && pass "internal number: sent once, no consume call" \
   || fail "internal send must not consume (rc=$rc): $(cat "$REQLOG") $out"
 
 echo "--- the refusal without --approval prints a recipe that exists ---"
-out="$(printf '%s' "teszt" | python3 "$SCRIPT" --to "$EXT" --dry-run 2>&1)"
+out="$(printf '%s' "teszt" | sm "$SCRIPT" --to "$EXT" --dry-run 2>&1)"
 if echo "$out" | grep -q "approval-request.sh"; then
   fail "the refusal still names scripts/approval-request.sh, which does not exist"
 elif echo "$out" | grep -q "/api/approvals" && echo "$out" | grep -q -- "--print-request"; then
@@ -160,7 +165,7 @@ elif echo "$out" | grep -q "/api/approvals" && echo "$out" | grep -q -- "--print
 else
   fail "the refusal recipe is missing: $out"
 fi
-body="$(printf '%s' "teszt" | python3 "$SCRIPT" --to "$EXT" --print-request tesztagens 2>&1)"
+body="$(printf '%s' "teszt" | sm "$SCRIPT" --to "$EXT" --print-request tesztagens 2>&1)"
 if printf '%s' "$body" | python3 -c '
 import hashlib, json, sys
 d = json.load(sys.stdin)
@@ -177,14 +182,14 @@ fi
 
 echo "--- a text other than the approved one: nothing consumed, nothing sent ---"
 : > "$REQLOG"
-out="$(printf '%s' "masik uzenet" | python3 "$SCRIPT" --to "$EXT" --approval "$APPROVAL2" 2>&1)"; rc=$?
+out="$(printf '%s' "masik uzenet" | sm "$SCRIPT" --to "$EXT" --approval "$APPROVAL2" 2>&1)"; rc=$?
 [ $rc -ne 0 ] && [ "$(count '^CONSUME')" -eq 0 ] && [ "$(count '^GATEWAY')" -eq 0 ] \
   && pass "another text than the approved envelope: exit $rc, no consume, no send" \
   || fail "a changed text must neither consume nor send (rc=$rc): $(cat "$REQLOG") $out"
 
 echo "--- a non-UUID --approval never reaches the dashboard ---"
 : > "$REQLOG"
-out="$(printf '%s' "teszt uzenet" | python3 "$SCRIPT" --to "$EXT" --approval "appr-ext-1" 2>&1)"; rc=$?
+out="$(printf '%s' "teszt uzenet" | sm "$SCRIPT" --to "$EXT" --approval "appr-ext-1" 2>&1)"; rc=$?
 [ $rc -ne 0 ] && [ ! -s "$REQLOG" ] && echo "$out" | grep -q "nem UUID" \
   && pass "non-UUID --approval: exit $rc, no request at all" \
   || fail "a non-UUID --approval must be refused before any request (rc=$rc): $(cat "$REQLOG") $out"

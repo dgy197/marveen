@@ -19,16 +19,23 @@ fail(){ echo "  FAIL  $*"; FAILED=1; }
 # A +36305552860 teszt-szam ezert csak NALAM klasszifikalodott BELSo-kent --
 # CI-n a szkript minden cimzettet KULSonek latott ("a fajl NEM LETEZIK"),
 # es a script-tests-runner.test.ts PIROSAT adott. A ket fixture SAJAT,
-# eldobhato temp konyvtarban el, es a szkript env-valtozon at latja oket
-# (seeme-send.py: SEEME_INTERNAL_FILE / SEEME_DASH_TOKEN_FILE) -- a valodi
+# eldobhato temp konyvtarban el, es a szkript a driveren at (in-process, main(paths=...)) latja oket -- a valodi
 # store/ tartalmat egyaltalan nem erinti a teszt.
 FIXTURE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/seeme-send-fixtures-XXXX")"
 export SEEME_INTERNAL_FILE="$FIXTURE_DIR/seeme-internal-numbers.json"
 export SEEME_DASH_TOKEN_FILE="$FIXTURE_DIR/.dashboard-token"
 # never the live dashboard: a dead loopback port (card e487f46c)
-export SEEME_DASH_BASE="http://127.0.0.1:9"
-printf '{"internal": ["36305552860"]}' > "$SEEME_INTERNAL_FILE"
-printf 'teszt-fixture-token-nem-valodi' > "$SEEME_DASH_TOKEN_FILE"
+# Card bba8ca34: the production script reads NO environment variable for these; the
+# fixtures reach it in-process through the driver (paths.json -> main(paths=...)).
+DRIVER="$INSTALL_DIR/scripts/__tests__/seeme-send-driver.py"
+INTERNAL_FIX="$FIXTURE_DIR/seeme-internal-numbers.json"
+TOKEN_FIX="$FIXTURE_DIR/.dashboard-token"
+PATHS_FIX="$FIXTURE_DIR/paths.json"
+printf '{"internal": ["36305552860"]}' > "$INTERNAL_FIX"
+printf 'teszt-fixture-token-nem-valodi' > "$TOKEN_FIX"
+printf '{"internal_file": "%s", "dash_token_file": "%s", "dash_base": "http://127.0.0.1:9", "log_file": "%s", "env_file": "%s"}' \
+  "$INTERNAL_FIX" "$TOKEN_FIX" "$FIXTURE_DIR/seeme-send.log" "$FIXTURE_DIR/seeme-gateway.env" > "$PATHS_FIX"
+sm(){ python3 "$DRIVER" "$1" "$PATHS_FIX" "${@:2}"; }
 trap 'rm -rf "$FIXTURE_DIR"' EXIT
 
 run() {
@@ -36,55 +43,55 @@ run() {
   local to="$1" approval="$2" text="$3"
   local args=(--to "$to" --dry-run)
   [ -n "$approval" ] && args=(--to "$to" --approval "$approval" --dry-run)
-  printf '%s' "$text" | python3 "$SCRIPT" "${args[@]}" 2>&1
+  printf '%s' "$text" | sm "$SCRIPT" "${args[@]}" 2>&1
 }
 
 echo "--- alapveto osztalyozas es normalizalas ---"
 
-out="$(printf '%s' "teszt" | python3 "$SCRIPT" --to +36305552860 --dry-run 2>&1)"; rc=$?
+out="$(printf '%s' "teszt" | sm "$SCRIPT" --to +36305552860 --dry-run 2>&1)"; rc=$?
 [ $rc -eq 0 ] && echo "$out" | grep -q "osztalyozas : BELSO" \
   && pass "sajat szam (+36305552860) BELSo, exit 0" \
   || fail "sajat szam BELSo varva, kaptam (rc=$rc): $out"
 
-out="$(printf '%s' "teszt" | python3 "$SCRIPT" --to 06305552860 --dry-run 2>&1)"; rc=$?
+out="$(printf '%s' "teszt" | sm "$SCRIPT" --to 06305552860 --dry-run 2>&1)"; rc=$?
 [ $rc -eq 0 ] && echo "$out" | grep -q "cimzett     : 36305552860" \
   && pass "06-os alak ugyanarra a kanonikus szamra normalizal, mint a +36-os" \
   || fail "06-os normalizalas varva, kaptam (rc=$rc): $out"
 
-out="$(printf '%s' "teszt" | python3 "$SCRIPT" --to 36305552860 --dry-run 2>&1)"; rc=$?
+out="$(printf '%s' "teszt" | sm "$SCRIPT" --to 36305552860 --dry-run 2>&1)"; rc=$?
 [ $rc -eq 0 ] && echo "$out" | grep -q "osztalyozas : BELSO" \
   && pass "csupasz 36-os alak is BELSo" \
   || fail "csupasz 36-os alak varva BELSo, kaptam (rc=$rc): $out"
 
-out="$(printf '%s' "teszt" | python3 "$SCRIPT" --to +36301234567 --dry-run 2>&1)"; rc=$?
+out="$(printf '%s' "teszt" | sm "$SCRIPT" --to +36301234567 --dry-run 2>&1)"; rc=$?
 [ $rc -eq 1 ] && echo "$out" | grep -q "KULSO cimzett, es nincs --approval" \
   && pass "ismeretlen szam KULSo, approval nelkul elutasitva (rc=1)" \
   || fail "KULSo elutasitas varva, kaptam (rc=$rc): $out"
 
 echo "--- hibas bemenet ---"
 
-out="$(printf '%s' "teszt" | python3 "$SCRIPT" --to "nem-egy-telefonszam" --dry-run 2>&1)"; rc=$?
+out="$(printf '%s' "teszt" | sm "$SCRIPT" --to "nem-egy-telefonszam" --dry-run 2>&1)"; rc=$?
 [ $rc -eq 1 ] && echo "$out" | grep -q "nem magyar mobilszam" \
   && pass "ertelmezhetetlen szam elutasitva" \
   || fail "ertelmezhetetlen szam elutasitasat vartam, kaptam (rc=$rc): $out"
 
-out="$(printf '%s' "" | python3 "$SCRIPT" --to +36305552860 --dry-run 2>&1)"; rc=$?
+out="$(printf '%s' "" | sm "$SCRIPT" --to +36305552860 --dry-run 2>&1)"; rc=$?
 [ $rc -eq 1 ] && echo "$out" | grep -q "ures a szoveg" \
   && pass "ures STDIN elutasitva" \
   || fail "ures STDIN elutasitasat vartam, kaptam (rc=$rc): $out"
 
 long_text="$(python3 -c "print('a'*1601)")"
-out="$(printf '%s' "$long_text" | python3 "$SCRIPT" --to +36305552860 --dry-run 2>&1)"; rc=$?
+out="$(printf '%s' "$long_text" | sm "$SCRIPT" --to +36305552860 --dry-run 2>&1)"; rc=$?
 [ $rc -eq 1 ] && echo "$out" | grep -q "1601 karakter" \
   && pass "1600 karakter feletti szoveg elutasitva" \
   || fail "hossz-limit elutasitasat vartam, kaptam (rc=$rc): $out"
 
-out="$(printf '%s' "teszt" | python3 "$SCRIPT" --to +36301234567 --approval "44444444-4444-4444-8444-444444444444" --dry-run 2>&1)"; rc=$?
+out="$(printf '%s' "teszt" | sm "$SCRIPT" --to +36301234567 --approval "44444444-4444-4444-8444-444444444444" --dry-run 2>&1)"; rc=$?
 [ $rc -eq 1 ] && echo "$out" | grep -qi "az approval lekerdezese" \
   && pass "nem letezo approval-id -> lekerdezesi hiba, elutasitva" \
   || fail "nem letezo approval-id elutasitasat vartam, kaptam (rc=$rc): $out"
 
-out="$(printf '%s' "teszt" | python3 "$SCRIPT" --to +36301234567 --approval "nem-letezo-approval-id-xyz" --dry-run 2>&1)"; rc=$?
+out="$(printf '%s' "teszt" | sm "$SCRIPT" --to +36301234567 --approval "nem-letezo-approval-id-xyz" --dry-run 2>&1)"; rc=$?
 [ $rc -eq 1 ] && echo "$out" | grep -q "nem UUID" \
   && pass "nem UUID approval-id -> elutasitva, kerelem nelkul" \
   || fail "nem UUID approval-id elutasitasat vartam, kaptam (rc=$rc): $out"
@@ -139,7 +146,7 @@ else
   fail "a sed minta NEM talalt semmit -- a mutacio nem valtoztatott a fajlon"
 fi
 
-out="$(printf '%s' "teszt" | python3 "$MUT" --to +36301234567 --dry-run 2>&1)"; rc=$?
+out="$(printf '%s' "teszt" | sm "$MUT" --to +36301234567 --dry-run 2>&1)"; rc=$?
 if [ $rc -eq 0 ]; then
   pass "MUTALT valtozat: a kapu-ag kivetelevel a KULSo szam approval NELKuL is atmegy -- a kontroll TUD bukni"
 else
