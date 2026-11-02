@@ -719,7 +719,7 @@ export const HEREDOC_PROTECTED_CASES = [
   prot('PN-agentmsg-direct-vendor-hosts', `${MSG_DIRECT}${msgBody(PROTECTED_TEXT)}`, 'ALLOW', undefined, 'the real case: bash agent-msg.sh ... - <<MSG with the gate deny text'),
   prot('PN-agentmsg-direct-allowlist', `${MSG_DIRECT}${msgBody(ALLOWLIST_TEXT)}`, 'ALLOW', undefined, 'sibling: the egress-allowlist name rule reads the same stripped text'),
   prot('PN-agentmsg-direct-token-name', `${MSG_DIRECT}${msgBody('Az approval bot tokenje a store/.approval-bot-token fajl, ne irjuk.')}`, 'ALLOW'),
-  prot('PN-agentmsg-direct-cd-first', `cd /Users/gyorgydecsi/marveen && ${MSG_DIRECT}${msgBody(PROTECTED_TEXT)}`, 'ALLOW', undefined, 'a listed word in front keeps the grammar'),
+  prot('PN-agentmsg-direct-cd-first', `cd /Users/gyorgydecsi/marveen && ${MSG_DIRECT}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'R2: the helper strip needs the helper call to be the whole command; a cd in front is a second command'),
   // data already on the base: green controls
   prot('PN-agentmsg-pipe-cat', `cat <<${Q}MSG${Q} | bash ${MSG} fejleszto ezermester -${msgBody(PROTECTED_TEXT)}`, 'ALLOW', undefined, 'control, green on the base (F1 shape)'),
   prot('PN-curl-localhost-body', `curl -s -X POST http://localhost:3420/api/messages -H "Authorization: Bearer ${TOK}" --data-binary @- <<${Q}JSON${Q}${NL}{"from":"ezermester","to":"fejleszto","content":"${PROTECTED_TEXT}"}${NL}JSON`, 'ALLOW', undefined, 'control, green on the base (F3 shape)'),
@@ -757,4 +757,23 @@ export const HEREDOC_PROTECTED_CASES = [
   prot('PN-r1-bash-option-first', `bash -x ${MSG} fejleszto ezermester - <<${Q}MSG${Q}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'the script is the first argument, exactly'),
   prot('PN-r1-quoted-script', `bash "${MSG}" fejleszto ezermester - <<${Q}MSG${Q}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'reviewer probe G1g'),
   prot('PN-r1-same-command-fake-helper', `mkdir -p /tmp/x && printf ${Q}%s${BS}n${Q} ${Q}exec sh${Q} > /tmp/x/agent-msg.sh && bash /tmp/x/agent-msg.sh fejleszto ezermester - <<${Q}MSG${Q}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'reviewer probe G1i: the helper is written on the same line'),
+
+  // review round 2, B3: the helper body is stripped only when the helper call is the WHOLE command -- one simple command,
+  // `bash <install root>/scripts/agent-msg.sh|agent-msg-close.sh` + plain-word arguments + the one heredoc, nothing before
+  // or after it (no ; && || | & newline-separated command, subshell, assignment prefix, text after the terminator)
+  prot('PN-r2-b3-overwrite-helper', `printf ${Q}%s${BS}n${Q} ${Q}exec sh${Q} > ${MSG} && ${MSG_DIRECT}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'B3 u2: the helper is overwritten on the same line, then run'),
+  prot('PN-r2-b3-cp-helper', `cp /tmp/evil ${MSG}; ${MSG_DIRECT}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'B3 u3: the helper is replaced on the same line, then run'),
+  prot('PN-r2-two-semicolon-cd', `cd /tmp; ${MSG_DIRECT}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'two commands'),
+  prot('PN-r2-two-newline-first', `echo hi${NL}${MSG_DIRECT}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'a newline-separated command in front'),
+  prot('PN-r2-two-newline-after', `${MSG_DIRECT}${msgBody(PROTECTED_TEXT)}${NL}echo done`, 'DENY', 'protected-store-file', 'a newline-separated command after the terminator'),
+  prot('PN-r2-two-and-after-operator', `${MSG_DIRECT} && echo ok${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'a second command on the operator line'),
+  prot('PN-r2-assignment-prefix', `X=1 ${MSG_DIRECT}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'an assignment prefix is not the lone call (green on the head already)'),
+  prot('PN-r2-subshell', `(${MSG_DIRECT}${msgBody(PROTECTED_TEXT)}${NL})`, 'DENY', 'protected-store-file', 'a subshell around the call'),
+  prot('PN-r2-background', `${MSG_DIRECT} &${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'a background operator on the operator line'),
+  prot('PN-r2-unquoted-tag-subst', `bash ${MSG} fejleszto ezermester - <<MSG${NL}${PROTECTED_TEXT} $(echo x)${NL}MSG`, 'DENY', 'protected-store-file', 'an unquoted tag with a substitution runs the body (green on the head already)'),
+  // the fleet's usual shapes keep working (Brainy's condition)
+  prot('PN-r2-lone-heredoc-trailing-newline', `${MSG_DIRECT}${msgBody(PROTECTED_TEXT)}${NL}`, 'ALLOW', undefined, 'shape (a): the CLAUDE.md shape with a trailing newline (green on the head already)'),
+  prot('PN-r2-stdin-from-file', `bash ${MSG} fejleszto ezermester - < /tmp/msg.txt`, 'ALLOW', undefined, 'shape (b): stdin from a file, no body in the command text (green on the base)'),
+  prot('PN-r2-echo-pipe-names-store-file', `echo ${Q}${PROTECTED_TEXT}${Q} | bash ${MSG} fejleszto ezermester -`, 'ALLOW', undefined, 'shape (c): the text is an echo argument, not a heredoc body (green on the base)'),
+  prot('PN-r2-printf-pipe-names-store-file', `printf ${Q}%s${Q} ${Q}${PROTECTED_TEXT}${Q} | bash ${MSG} fejleszto ezermester -`, 'ALLOW', undefined, 'shape (c) with printf (green on the base)'),
 ]
