@@ -165,13 +165,13 @@ def decide_templates(store, data, status="approved", resolved_ago=0):
 
 def catchall_templates(addrs):
     """The fixture switch for the pre-existing standing cases: a send template that fits any
-    subject line and any body of up to 50 short lines, and a forward template with a free block
+    one-line subject and any one-line body (the engine no longer has a free multi-line region:
+    card 8e800916 N8), and a forward template with a free block
     (valid far into the future), both bound to the listed addresses -- so those cases keep testing
     the list, the activation and the command grammar, not the template text."""
     line = {"slot": "l", "type": "sor", "max": 300, "min": 0}
     return tpl_file(
-        t_fixture_send=tpl_send([{"slot": "s", "type": "sor", "max": 300}],
-                                [{"rep": [dict(line), {"lit": "\n"}], "max": 50}, dict(line, slot="z")], addrs),
+        t_fixture_send=tpl_send([{"slot": "s", "type": "sor", "max": 300}], [dict(line, slot="z")], addrs),
         t_fixture_forward=tpl_forward([{"slot": "k", "type": "blokk", "max": 3000}], addrs, until="2099-12-31",
                                       recipient_domain="fireeng.hu"))
 

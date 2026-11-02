@@ -16,11 +16,22 @@ normal "no templates" state (None, None).
 Slot types (fixed in code): nev, azonosito, datum, szam, email, sor, blokk.
 
 No raw regex ever comes from the file: the pattern is built here (re.escape for literals).
-Run time is kept linear by structure rules enforced on load: a slot is followed by a literal
-whose first character the slot cannot take (so its end is forced); opt/alt/rep only at the top
-level; opt/alt branches start with a literal; alt branches start with different characters; a
-rep body holds only literals and slots and ends with an LF literal; at most 8 containers and 3
-reps; `blokk` (free multi-line text) is allowed once, last in the body, forward + valid_until only.
+Run time is kept linear by structure rules enforced on load (card 8e800916, N8: containers nest):
+- a slot is followed by a literal whose first character the slot cannot take (so its end is forced);
+- opt/alt/rep may nest up to MAX_DEPTH levels; at most MAX_CONTAINERS containers and MAX_REPS reps
+  per template, and the product of the rep maxima along any nesting chain is at most MAX_REP;
+- every opt body, alt branch and rep body STARTS with a literal (its lead literal), so no container
+  can be a free region; a rep body also ends with an LF literal;
+- determinism: at every choice (opt in or out, rep again or out, alt branch) the lead literals of
+  the alternatives are pairwise not prefixes of one another (a shared first letter is fine, a
+  literal that is a prefix of another is not), counting what can follow a nullable container up
+  to the end of the enclosing container. At any text position at most one alternative can then
+  match, so the backtracking never explores two successful paths and the cost stays linear in the
+  text (plus the bounded slot lengths);
+- a slot is not directly preceded by a nullable container (opt, rep), nor by an alt with a branch
+  that ends in one (only a literal, or an alt whose every branch ends with a literal), except the
+  block slot below, which is last;
+- `blokk` (free multi-line text) is allowed once, last in the body, forward + valid_until only.
 
 The letter text is subject + LF + body (send) or the comment (forward). One trailing LF is
 tolerated. Control (Cc), format (Cf) and line/paragraph separator characters anywhere in the
@@ -36,8 +47,9 @@ import unicodedata
 MAX_TEXT = 8000
 MAX_FILE = 200000
 MAX_REP = 50
-MAX_REPS = 3
-MAX_CONTAINERS = 8
+MAX_REPS = 8
+MAX_CONTAINERS = 40
+MAX_DEPTH = 3
 MAX_ATT = 3
 TZ_NAME = "Europe/Budapest"
 BLOKK_CAP = 3000
@@ -141,25 +153,28 @@ def _slot(p, nxt, st, top, last):
     return "(?:%s)" % build(lo, hi)
 
 
-def _container(k, p, st, nolf):
+def _container(k, p, st, nolf, depth, prod):
+    """depth = nesting level of this container (1 = top level); prod = product of the enclosing rep maxima."""
+    if depth > MAX_DEPTH:
+        _fail("containers nested too deep")
     st.containers += 1
     if st.containers > MAX_CONTAINERS:
         _fail("too many containers")
     if k == "opt" and set(p) == {"opt"}:
-        return "(?:%s)?" % _seq(p["opt"], st, False, nolf, True)
+        return "(?:%s)?" % _seq(p["opt"], st, False, nolf, True, depth, prod)
     if k == "alt" and set(p) == {"alt"}:
         br = p["alt"]
         if not isinstance(br, list) or len(br) < 2:
             _fail("alt needs 2+ branches")
-        pats = [_seq(b, st, False, nolf, True) for b in br]
-        if len(set(b[0]["lit"][0] for b in br)) != len(br):
-            _fail("alt branches must start with different characters")
-        return "(?:%s)" % "|".join(pats)
+        return "(?:%s)" % "|".join(_seq(b, st, False, nolf, True, depth, prod) for b in br)
     if k == "rep" and set(p) == {"rep", "max"}:
         st.reps += 1
         if st.reps > MAX_REPS:
             _fail("too many reps")
-        mx, pat = _int(p["max"], 1, MAX_REP), _seq(p["rep"], st, False, nolf)
+        mx = _int(p["max"], 1, MAX_REP)
+        if prod * mx > MAX_REP:
+            _fail("nested rep maxima multiply past the cap")
+        pat = _seq(p["rep"], st, False, nolf, True, depth, prod * mx)
         last = p["rep"][-1]
         if "lit" not in last or not last["lit"].endswith("\n"):
             _fail("rep must end with an LF literal")
@@ -167,7 +182,8 @@ def _container(k, p, st, nolf):
     return _fail("bad container")
 
 
-def _seq(parts, st, top, nolf, start_lit=False):
+def _seq(parts, st, top, nolf, start_lit=False, depth=0, prod=1):
+    """Build the pattern of a part list. A container's own sequences (depth + 1) must start with a literal."""
     if not isinstance(parts, list) or not parts:
         _fail("part list is empty or not a list")
     out = []
@@ -182,11 +198,65 @@ def _seq(parts, st, top, nolf, start_lit=False):
             out.append(_lit(p, nolf))
         elif k == "slot":
             out.append(_slot(p, nxt, st, top, nxt is None))
-        elif not top:
-            _fail("opt/alt/rep only at the top level")
         else:
-            out.append(_container(k, p, st, nolf))
+            if isinstance(nxt, dict) and "slot" in nxt and nxt.get("type") != "blokk" and not (k == "alt" and _ends_lit(p)):
+                _fail("a slot may follow only a literal or an alt whose every branch ends with a literal")
+            out.append(_container(k, p, st, nolf, depth + 1, prod))
     return "".join(out)
+
+
+def _ends_lit(p):
+    """True when the part always ends with a literal (a literal, or an alt whose every branch does):
+    only then a slot right after it has no optional part in front of it that could swallow its first text."""
+    if not isinstance(p, dict):
+        return False
+    if "lit" in p:
+        return True
+    return isinstance(p.get("alt"), list) and all(isinstance(b, list) and b and _ends_lit(b[-1]) for b in p["alt"])
+
+
+def _clash(a, b):
+    """Two lead literals cannot tell the choices apart when one is a prefix of the other."""
+    return a.startswith(b) or b.startswith(a)
+
+
+def _firsts(parts, i, follow):
+    """Lead literals of what can come at parts[i:]: skip nullable containers, stop at a literal or an alt,
+    fall through to `follow` (what comes after the enclosing container) when everything is nullable.
+    A slot (only the last block slot can follow a container, see _seq) ends the list."""
+    out = []
+    for p in parts[i:]:
+        if "lit" in p:
+            out.append(p["lit"])
+            return out
+        if "alt" in p:
+            out.extend(b[0]["lit"] for b in p["alt"])
+            return out
+        if "slot" in p:
+            return out
+        out.append((p["opt"] if "opt" in p else p["rep"])[0]["lit"])
+    out.extend(follow)
+    return out
+
+
+def _det(parts, follow):
+    """Determinism check on a part list already accepted by _seq: no choice has two alternatives that
+    can both match at one text position (see the module docstring)."""
+    for i, p in enumerate(parts):
+        if "slot" in p or "lit" in p:
+            continue
+        after = _firsts(parts, i + 1, follow)
+        if "alt" in p:
+            leads = [b[0]["lit"] for b in p["alt"]]
+            if any(_clash(leads[a], leads[b]) for a in range(len(leads)) for b in range(a)):
+                _fail("alt branch lead literals must not be prefixes of each other")
+            for b in p["alt"]:
+                _det(b, after)
+            continue
+        body = p["opt"] if "opt" in p else p["rep"]
+        if any(_clash(body[0]["lit"], f) for f in after):
+            _fail("a container's lead literal must not be a prefix of (or have as prefix) what can follow it")
+        _det(body, after + ([body[0]["lit"]] if "rep" in p else []))
 
 
 def _att(a):
@@ -219,6 +289,9 @@ def _template(t):
         _fail("subject belongs to send templates only")
     subj = _seq(t["subject"], st, True, True) + re.escape("\n") if t["kind"] == "send" else ""
     pattern = subj + _seq(t.get("body"), st, True, False)
+    if t["kind"] == "send":
+        _det(t["subject"], ["\n"])
+    _det(t["body"], [])
     return {"kind": t["kind"], "until": until, "domain": dom.lower() if dom else None, "att": _att(t.get("attachments", {"max": 0})),
             "recipients": set(r.strip().lower() for r in rec), "blokk": st.blokk > 0, "rx": re.compile(pattern)}
 

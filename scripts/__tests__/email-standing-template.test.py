@@ -5,7 +5,8 @@ scripts/hooks/standing_templates.py.
 The engine decides whether an outgoing letter's text is a FIXED template plus bounded
 slots (never a prefix match). Covered: byte-exact literals, the one-trailing-LF rule,
 CR anywhere, every slot type at its min/max (+-1), forbidden characters inside a free
-`sor` slot, opt / rep / alt, kind and HTML and attachment refusals, valid_until in
+`sor` slot, opt / rep / alt, nested containers (depth 3, rep product, lead-literal
+determinism, no free region; card 8e800916 N8), kind and HTML and attachment refusals, valid_until in
 Europe/Budapest, the 8000 character ceiling, fail-closed loading (a missing file is
 "no templates" without a note, a broken one is None plus a note), the digest, the
 worst-case run time, and the (swappable) per-recipient binding.
@@ -549,7 +550,13 @@ bad_tpl("(engine rule) a rep whose lead is a prefix of the next literal", [R(3, 
 bad_tpl("(engine rule) a nested opt clashing with what follows its parent", [O(L("a\n"), O(L("b\n"))), L("b\nZ")])
 bad_tpl("(engine rule) alt branches where one lead is the whole other", [A([L("Ig\n")], [L("Ig\nx")])])
 bad_tpl("(engine rule) a nullable container followed by a slot", [L("a"), O(L("b")), S("sor", max=5), L("\n")])
-bad_tpl("(engine rule) a rep followed by a slot", [R(2, L("- "), S("sor", max=5), L("\n")), S("sor", max=5), L("\n")])
+bad_tpl("(engine rule) an alt with a branch ending in an optional part, followed by a slot",
+        [L("a\n"), A([L("x"), O(L("y"))], [L("z")]), S("sor", max=5), L("\n")])
+bad_tpl("(engine rule) an alt whose nested alt ends in an optional part, followed by a slot",
+        [L("a\n"), A([L("x"), A([L("p"), O(L("q"))], [L("r")])], [L("z")]), S("sor", max=5), L("\n")])
+check("an alt whose every branch ends with a literal may be followed by a slot",
+      mk({"t": tpl([L("a\n"), A([L("x"), A([L("p")], [L("r")])], [L("z")]), S("sor", max=5), L("\n")])})[0] is not None)
+bad_tpl("(engine rule) a rep followed by a slot",[R(2, L("- "), S("sor", max=5), L("\n")), S("sor", max=5), L("\n")])
 # leads that share a first character but differ later are fine (the real notifier needs it)
 t_sh = loaded([L("A\n"), O(L("Forrás: "), S("sor", max=10), L("\n")), O(L("Fx"), S("szam", max=2), L("\n")), L("Feltétel\n")])
 check("shared first letter: opt, opt, literal all present", matches(t_sh, "T\nA\nForrás: x\nFx12\nFeltétel\n"))
@@ -625,8 +632,8 @@ if t_nest is not None:
     timed("nested: every group but the last is fine, the last lacks its end line", "T\nH\n" + big_grp * 3 + big_grp[:-2], None, t_nest)
     timed("nested: 1100 inner rows (inner max 5)", ("T\nH\n# Ab, x\n" + "- a: b\n" * 1100)[:7990], None, t_nest)
     sep_grp = "# Ab, " + ": " * 147 + "\n" + "- Cd: " + ": , " * 70 + "\n" + "e\n"
-    timed("nested: rows full of separators", "T\nH\n" + sep_grp * 12, "t", t_nest)
-    timed("nested: rows full of separators, the end line broken", "T\nH\n" + sep_grp * 11 + "# Ab, x\n- Cd: y\nE\n", None, t_nest)
+    timed("nested: rows full of separators (ten groups, about 5900 characters)", "T\nH\n" + sep_grp * 10, "t", t_nest)
+    timed("nested: rows full of separators, the end line of the last group broken", "T\nH\n" + sep_grp * 9 + sep_grp[:-2] + "E\n", None, t_nest)
     timed("nested: a long url-like run ending in www.", "T\nH\n# Ab, x\n- Cd: " + "www" * 90 + "www.x\ne\n", None, t_nest)
 t_nalt = mk({"t": tpl([L("H\n"), R(30, L("- "), A([L("K"), A([L("on: ")], [L("iv: ")])], [L("E: ")], [L("T: ")]), S("sor", max=60), L("\n")),
                        O(L("Forrás: "), S("sor", max=200), L("\n")), O(L("A mell: "), S("sor", max=200), L("\n")), L("Feltétel: "), S("sor", max=200), L("\n")])})[0]
