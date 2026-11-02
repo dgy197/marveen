@@ -116,7 +116,76 @@ def bash(cmd):
     return {"tool_name": "Bash", "tool_input": {"command": cmd}}
 
 
-def make_store(name, level=2, standing=(), live=()):
+# --- card 8e800916 (N3b): the standing route needs a bound, owner-approved template.
+# The fake templates only resemble the real ones in shape (fixed literals + bounded slots).
+def tpl_send(subject, body, recipients, until=None, **extra):
+    t = {"kind": "send", "valid_until": until, "recipients": [a.lower() for a in recipients],
+         "subject": subject, "body": body, "attachments": {"max": 0}}
+    t.update(extra)
+    return t
+
+
+def tpl_forward(body, recipients, until=None, **extra):
+    t = {"kind": "forward", "valid_until": until, "recipients": [a.lower() for a in recipients],
+         "body": body, "attachments": {"max": 0}}
+    t.update(extra)
+    return t
+
+
+def tpl_file(**templates):
+    return {"version": 1, "templates": {k.replace("_", "-"): v for k, v in templates.items()}}
+
+
+def templates_digest(data):
+    """The canonical digest the owner approves: the WHOLE templates file."""
+    return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False,
+                                     separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def write_templates(store, data):
+    with open(os.path.join(store, "email-standing-templates.json"), "w", encoding="utf-8") as fh:
+        if isinstance(data, str):
+            fh.write(data)
+        else:
+            json.dump(data, fh, ensure_ascii=False)
+
+
+def decide_templates(store, data, status="approved", resolved_ago=0):
+    """One owner decision row on the templates-file digest, category email_standing_templates."""
+    con = sqlite3.connect(os.path.join(store, "claudeclaw.db"))
+    con.execute(
+        "INSERT INTO approvals (id, agent_id, category, action_description, status, requested_at,"
+        " resolved_at, resolved_by, content_hash, consumed_at) VALUES (hex(randomblob(6)), 'marveen',"
+        f" 'email_standing_templates', 'sablonfajl', ?, {NOW_S}-?-60,"
+        f" CASE WHEN ?='pending' THEN NULL ELSE {NOW_S}-? END, 'gazda', ?, NULL)",
+        (status, resolved_ago, status, resolved_ago, templates_digest(data)))
+    con.commit()
+    con.close()
+
+
+def catchall_templates(addrs):
+    """The fixture switch for the pre-existing standing cases: a send template that fits any
+    subject line and any body of up to 50 short lines, and a forward template with a free block
+    (valid far into the future), both bound to the listed addresses -- so those cases keep testing
+    the list, the activation and the command grammar, not the template text."""
+    line = {"slot": "l", "type": "sor", "max": 300, "min": 0}
+    return tpl_file(
+        t_fixture_send=tpl_send([{"slot": "s", "type": "sor", "max": 300}],
+                                [{"rep": [dict(line), {"lit": "\n"}], "max": 50}, dict(line, slot="z")], addrs),
+        t_fixture_forward=tpl_forward([{"slot": "k", "type": "blokk", "max": 3000}], addrs, until="2099-12-31",
+                                      recipient_domain="fireeng.hu"))
+
+
+def bind_templates(store, data, state="approved"):
+    write_templates(store, data)
+    if state != "none":
+        decide_templates(store, data, state)
+    return data
+
+
+def make_store(name, level=2, standing=(), live=(), templates="default"):
+    """templates="default": a bound, owner-approved catch-all fake template for the standing list
+    (None: no templates file; a dict or str: that file, approved)."""
     store = os.path.join(TD, "stores", name)
     os.makedirs(store)
     with open(os.path.join(store, "autonomy-config.json"), "w", encoding="utf-8") as fh:
@@ -142,6 +211,10 @@ def make_store(name, level=2, standing=(), live=()):
     if standing:
         with open(os.path.join(store, "email-standing-recipients.json"), "w", encoding="utf-8") as fh:
             json.dump({"recipients": list(standing)}, fh)
+        if templates == "default":
+            bind_templates(store, catchall_templates(standing))
+    if templates not in (None, "default"):
+        bind_templates(store, templates)
     return store
 
 
@@ -904,6 +977,165 @@ lf_file = os.path.join(ROOT, "lf-comment.txt")
 lf_sha = write(lf_file, "Szia Andi!\nMasik sor.\n".encode("utf-8"))
 check("a MULTI-LINE comment FILE is still fine (the LF is in the file, not in the command)",
       EX.classify_graph_mail(fwd_cmd(cfile=lf_file, sha=lf_sha))[0] == "forward")
+
+print("N3b: the standing route for a forward and for a graph-mail send needs a bound, owner-approved template (card 8e800916)")
+MISMATCH = "standing_template_mismatch"
+ST = load("standing_templates_n3b", os.path.join(HOOKS, "standing_templates.py"))
+KOV = "kovacs@fireeng.hu"
+N_COMMENT = "Szia! Kérlek, nézd meg."
+SEND_CMD = f"npx tsx {CLI} send --to {KOV} --subject Teszt --body '{N_COMMENT}'"
+FREE_COMMENT = "Szia! Gyuri kérésére hozzáférést kaptál a Fireeng RAG tudásbázishoz."
+INC_SUBJECT = "Fireeng RAG hozzáférés (ChatGPT, Claude, Gemini CLI)"
+INC_BODY = ("Szia Jani!\n\nGyuri kérésére hozzáférést kaptál a Fireeng RAG tudásbázishoz. A beállításhoz "
+            "az alábbi lépések kellenek:\n1. nyisd meg a kliensed beállításait\n2. add hozzá a kiszolgálót\n"
+            "3. jelentkezz be a saját fiókoddal\n\nHa elakadsz, szólj.\n\nÜdv,\nBrainy")
+try:
+    import datetime
+    from zoneinfo import ZoneInfo
+    TODAY = datetime.datetime.now(ZoneInfo("Europe/Budapest")).date()
+except Exception:  # noqa: BLE001
+    import datetime
+    TODAY = datetime.date.today()
+YESTERDAY = (TODAY - datetime.timedelta(days=1)).isoformat()
+TOMORROW = (TODAY + datetime.timedelta(days=1)).isoformat()
+
+fwd_narrow = tpl_forward([{"lit": N_COMMENT}], [KOV])
+send_narrow = tpl_send([{"lit": "Teszt"}], [{"lit": N_COMMENT}], [KOV])
+narrow = tpl_file(t_tovabbit=fwd_narrow, t_kuldes=send_narrow)
+inc_templates = tpl_file(
+    t_tarhely=tpl_send([{"lit": "Tárhely értesítő: "}, {"slot": "cim", "type": "sor", "max": 80}],
+                       [{"lit": "Szia!\n\nÚj irat érkezett a tárhelyre: "}, {"slot": "irat", "type": "azonosito", "max": 40},
+                        {"lit": "\n\nÜdv,\nBrainy"}], [KOV]),
+    t_ajanlat=tpl_send([{"lit": "Új ajánlatkérés: "}, {"slot": "nev", "type": "sor", "max": 120}],
+                       [{"lit": "Szia Andi!\n\nÚj ajánlatkérés érkezett.\nFeladat: "}, {"slot": "feladat", "type": "sor", "max": 300},
+                        {"lit": "\nTervfázisok: "}, {"slot": "fazis", "type": "sor", "max": 300}, {"lit": "\n\nBrainy"}], [KOV]),
+    t_tovabbit=fwd_narrow)
+
+
+def n3b_store(name, templates=narrow, state="approved", live=True):
+    st = make_store(name, level=2, standing=(KOV,), live=(KOV,) if live else (), templates=None)
+    if templates is not None:
+        bind_templates(st, templates, state)
+    return st
+
+
+def refused_as_mismatch(label, st, cmd):
+    """exit 2, the new reason named, the anchor printed, and nothing that says it may go without approval."""
+    code, out, err = gate(st, cmd)
+    check(f"N3b {label}: DENIED with {MISMATCH} and the content anchor",
+          code == 2 and MISMATCH in err and anchor_of(err) is not None, f"exit={code} err={err[:300]!r}")
+    check(f"N3b {label}: no systemMessage or text says the letter may go without approval",
+          "jovahagyas nelkul" not in out and "jovahagyas nelkul mehet" not in err, f"out={out[:200]!r} err={err[:200]!r}")
+    return err
+
+
+# fixture sanity (engine, not the gate)
+for label, tf in (("narrow", narrow), ("incident-replay", inc_templates), ("catch-all", catchall_templates(list(STAND)))):
+    wd = os.path.join(TD, "n3b-fix-" + label)
+    os.makedirs(wd)
+    write_templates(wd, tf)
+    tset, tnote = ST.load(os.path.join(wd, "email-standing-templates.json"))
+    check(f"fixture: the {label} fake templates load and their digest is the approved digest",
+          tset is not None and tnote is None and tset.digest == templates_digest(tf), tnote)
+_ts, _ = ST.load(os.path.join(TD, "n3b-fix-narrow", "email-standing-templates.json"))
+_fenv = lambda t, kind: {"to": [KOV], "cc": [], "bcc": [], "text": t}  # noqa: E731
+check("fixture: the narrow templates fit the control forward and send, and not the free-form ones",
+      ST.match(_ts, _fenv(N_COMMENT, "forward"), KOV, "forward", [], None)[0] == "t-tovabbit"
+      and ST.match(_ts, _fenv("Teszt\n" + N_COMMENT, "send"), KOV, "send", [], None)[0] == "t-kuldes"
+      and ST.match(_ts, _fenv(FREE_COMMENT, "forward"), KOV, "forward", [], None)[0] is None
+      and ST.match(_ts, _fenv("Teszt\n" + FREE_COMMENT, "send"), KOV, "send", [], None)[0] is None)
+_cs, _ = ST.load(os.path.join(TD, "n3b-fix-catch-all", "email-standing-templates.json"))
+_misfit = []
+for sec, c in vectors:
+    if c["expect"] != "rules-ok":
+        continue
+    venv = EX.collect_email_envelope("Bash", {"command": c["cmd"].replace("{ROOT}", ROOT)})
+    if not venv.get("forward") or ST.match(_cs, venv, venv["to"][0], "forward", [], None)[0] is None:
+        _misfit.append(c["name"])
+check("fixture: every forward vector the old tests let through at level 2 fits the catch-all fake template",
+      _misfit == [], _misfit[:5])
+inc_file = os.path.join(ROOT, "n3b-inc.txt")
+inc_sha = write(inc_file, INC_BODY.encode("utf-8"))
+INC_CMD = f"npx tsx {CLI} send --to {KOV} --subject '{INC_SUBJECT}' --body-file {inc_file} --body-sha256 {inc_sha}"
+inc_env = EX.collect_email_envelope("Bash", {"command": INC_CMD})
+check("fixture: the incident send is a readable graph-mail send whose text is the subject, LF, the body",
+      EX.classify_graph_mail(INC_CMD)[0] == "send" and not inc_env.get("unreadable_reason")
+      and inc_env["text"] == INC_SUBJECT + "\n" + INC_BODY and inc_env["to"] == [KOV], repr(inc_env)[:300])
+
+# a fitting forward and a fitting send keep the standing right (controls)
+st = n3b_store("n3b-ok")
+code, out, err = gate(st, fwd_cmd(comment=N_COMMENT))
+check("N3b a forward whose comment fits the bound template passes on the standing route (control)",
+      code == 0 and "tovabbitas jovahagyas nelkul" in out, f"exit={code} out={out[:160]!r} err={err[:160]!r}")
+code, out, err = gate(st, SEND_CMD)
+check("N3b a graph-mail send that fits the bound template passes on the standing route (control)",
+      code == 0 and "a kuldes jovahagyas nelkul" in out, f"exit={code} out={out[:160]!r} err={err[:160]!r}")
+
+# a free-form forward comment, inline and from a file
+st = n3b_store("n3b-free-fwd")
+err = refused_as_mismatch("free-form forward comment (inline)", st, fwd_cmd(comment=FREE_COMMENT))
+approve(st, anchor_of(err))
+code, out, err2 = gate(st, fwd_cmd(comment=FREE_COMMENT))
+check("N3b ... with the owner's per-letter approval it goes through the hash route (peek, nothing consumed)",
+      code == 0 and "megvan" in out and "jovahagyas nelkul" not in out and consumed_state(st) == [None],
+      f"exit={code} out={out[:200]!r} err={err2[:160]!r}")
+st = n3b_store("n3b-free-fwd-file")
+free_file = os.path.join(ROOT, "n3b-free.txt")
+free_sha = write(free_file, (INC_BODY + "\n").encode("utf-8"))
+refused_as_mismatch("free-form multi-line forward comment (file)", st, fwd_cmd(cfile=free_file, sha=free_sha))
+
+# a free-form graph-mail send, and the incident replay (AC13) through the hook's send path
+st = n3b_store("n3b-free-send")
+refused_as_mismatch("free-form graph-mail send (inline body)", st,
+                    f"npx tsx {CLI} send --to {KOV} --subject Teszt --body '{FREE_COMMENT}'")
+st = n3b_store("n3b-inc", templates=inc_templates)
+err = refused_as_mismatch("incident replay (AC13): the free-form RAG-access letter to a live, bound recipient", st, INC_CMD)
+approve(st, anchor_of(err))
+code, out, err2 = gate(st, INC_CMD)
+check("N3b incident replay with the owner's per-letter approval: the hash route lets it through (peek)",
+      code == 0 and "megvan" in out and "jovahagyas nelkul" not in out, f"exit={code} out={out[:200]!r} err={err2[:160]!r}")
+st = n3b_store("n3b-inc-fwd", templates=inc_templates)
+refused_as_mismatch("incident replay as a forward comment file", st, fwd_cmd(cfile=inc_file, sha=inc_sha))
+
+# kind crossing: a send template does not cover a forward and the other way round
+st = n3b_store("n3b-kind-send-only", templates=tpl_file(t_kuldes=send_narrow))
+refused_as_mismatch("only a send template is bound: the forward with the same text", st, fwd_cmd(comment=N_COMMENT))
+st = n3b_store("n3b-kind-fwd-only", templates=tpl_file(t_tovabbit=fwd_narrow))
+refused_as_mismatch("only a forward template is bound: the send with the same text", st, SEND_CMD)
+
+# binding, the file, the owner's approval of the whole file, expiry
+st = n3b_store("n3b-unbound", templates=tpl_file(t_tovabbit=tpl_forward([{"lit": N_COMMENT}], ["masik@fireeng.hu"])))
+refused_as_mismatch("a forward template bound to another address", st, fwd_cmd(comment=N_COMMENT))
+st = n3b_store("n3b-nofile", templates=None)
+refused_as_mismatch("no templates file: the standing list alone grants nothing", st, fwd_cmd(comment=N_COMMENT))
+st = n3b_store("n3b-broken", templates="{broken")
+refused_as_mismatch("a broken templates file", st, fwd_cmd(comment=N_COMMENT))
+for label, state in (("never approved by the owner", "none"), ("rejected by the owner", "rejected"), ("still pending", "pending")):
+    st = n3b_store("n3b-digest-" + state, state=state)
+    refused_as_mismatch(f"the templates file is {label}", st, fwd_cmd(comment=N_COMMENT))
+st = n3b_store("n3b-edited")
+edited = json.loads(json.dumps(narrow))
+edited["templates"]["t-uj"] = tpl_forward([{"lit": "Mas."}], [KOV])
+write_templates(st, edited)
+refused_as_mismatch("the file was edited after the approval (digest differs) although the comment still fits", st,
+                    fwd_cmd(comment=N_COMMENT))
+st = n3b_store("n3b-expired", templates=tpl_file(t_tovabbit=tpl_forward([{"lit": N_COMMENT}], [KOV], until=YESTERDAY)))
+refused_as_mismatch("an expired forward template (valid_until yesterday)", st, fwd_cmd(comment=N_COMMENT))
+st = n3b_store("n3b-valid", templates=tpl_file(t_tovabbit=tpl_forward([{"lit": N_COMMENT}], [KOV], until=TOMORROW)))
+code, out, _ = gate(st, fwd_cmd(comment=N_COMMENT))
+check("N3b a forward template valid until tomorrow still covers the comment (control)",
+      code == 0 and "tovabbitas jovahagyas nelkul" in out, f"exit={code} out={out[:160]!r}")
+
+# a comment that only starts like the template is not the template
+st = n3b_store("n3b-prefix")
+refused_as_mismatch("a comment with an extra sentence after the template text", st, fwd_cmd(comment=N_COMMENT + " Valaszolj."))
+refused_as_mismatch("a comment that is only the first half of the template text", st, fwd_cmd(comment="Szia! Kérlek,"))
+
+# the level and the not-live refusals are unchanged by the templates
+st = n3b_store("n3b-notlive", live=False)
+code, _, err = gate(st, fwd_cmd(comment=N_COMMENT))
+check("N3b a listed but not activated recipient is still refused as not live (templates do not change that)",
+      code == 2 and "NINCS ELESITVE" in err, err[:200])
 
 print()
 print(f"{passed[0]} passed, {len(failed)} failed")

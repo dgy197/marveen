@@ -80,15 +80,74 @@ def make_store(td, level=2, max_level=None, config="ok"):
     return store
 
 
-def write_standing(store, value):
+# --- card 8e800916 (N3b): the standing route needs a bound, owner-approved template.
+# The fake templates below only resemble the real ones in shape (fixed literals + bounded slots).
+def tpl_send(subject, body, recipients, until=None, **extra):
+    t = {"kind": "send", "valid_until": until, "recipients": [a.lower() for a in recipients],
+         "subject": subject, "body": body, "attachments": {"max": 0}}
+    t.update(extra)
+    return t
+
+
+def tpl_file(**templates):
+    return {"version": 1, "templates": {k.replace("_", "-"): v for k, v in templates.items()}}
+
+
+def templates_digest(data):
+    """The canonical digest the owner approves: the WHOLE templates file (sorted keys, no spaces)."""
+    return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False,
+                                     separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def write_templates(store, data):
+    with open(os.path.join(store, "email-standing-templates.json"), "w", encoding="utf-8") as fh:
+        if isinstance(data, str):
+            fh.write(data)
+        else:
+            json.dump(data, fh, ensure_ascii=False)
+
+
+def decide_templates(store, data, status="approved", resolved_ago=0):
+    """One owner decision row on the templates-file digest, category email_standing_templates."""
+    con = sqlite3.connect(os.path.join(store, "claudeclaw.db"))
+    con.execute(
+        "INSERT INTO approvals (id, agent_id, category, action_description, status, requested_at,"
+        " resolved_at, resolved_by, content_hash, consumed_at)"
+        " VALUES (hex(randomblob(6)), 'marveen', 'email_standing_templates', 'sablonfajl', ?,"
+        f" {NOW_S}-?-60, CASE WHEN ?='pending' THEN NULL ELSE {NOW_S}-? END, 'szabi', ?, NULL)",
+        (status, resolved_ago, status, resolved_ago, templates_digest(data)))
+    con.commit()
+    con.close()
+
+
+def catchall_templates(addrs):
+    """The fixture switch for the pre-existing standing cases: one bound template that fits any
+    one-line subject and one-line body, so those cases keep testing the list and the activation."""
+    return tpl_file(t_fixture=tpl_send([{"slot": "s", "type": "sor", "max": 120}],
+                                       [{"slot": "b", "type": "sor", "max": 200}], addrs))
+
+
+def bind_templates(store, addrs, data=None, state="approved"):
+    data = data if data is not None else catchall_templates(addrs)
+    write_templates(store, data)
+    if state != "none":
+        decide_templates(store, data, state)
+    return data
+
+
+def write_standing(store, value, templates="default"):
     """value: a Python object dumped as JSON, or a raw string written verbatim
-    (for the corrupt-file case)."""
+    (for the corrupt-file case). templates="default": also write a bound, owner-approved
+    catch-all fake template for the listed addresses (None: no templates file at all)."""
     path = os.path.join(store, "email-standing-recipients.json")
     with open(path, "w", encoding="utf-8") as fh:
         if isinstance(value, str):
             fh.write(value)
         else:
             json.dump(value, fh)
+    if templates == "default" and isinstance(value, dict) and isinstance(value.get("recipients"), list) \
+            and all(isinstance(a, str) for a in value["recipients"]):
+        bind_templates(store, value["recipients"])
     return path
 
 
@@ -828,6 +887,219 @@ with tempfile.TemporaryDirectory() as td:
     code, out, _ = run_gate(store, mcp_send(to="dani@pelda.hu"))
     check("kontroll: a pozitiv ag ugyanabban a store-ban tovabbra is atmegy",
           code == 0, f"exit={code}")
+
+    # --- card 8e800916 (N3b): the standing route needs a bound, owner-approved template ----
+    # The hook (consume mode) must deny a letter that does not fit, with the new reason and the
+    # content anchor, and must NOT say it may go without approval. Every case is a pair: what goes
+    # through on a fitting letter must be refused on a free-form one to the same live address.
+    print("N3b: hook, standing route needs a bound, owner-approved template")
+    MISMATCH = "standing_template_mismatch"
+    _stspec = importlib.util.spec_from_file_location("standing_templates_n3b", os.path.join(HOOKS, "standing_templates.py"))
+    ST = importlib.util.module_from_spec(_stspec)
+    _stspec.loader.exec_module(ST)
+    try:
+        import datetime
+        from zoneinfo import ZoneInfo
+        TODAY = datetime.datetime.now(ZoneInfo("Europe/Budapest")).date()
+    except Exception:  # noqa: BLE001
+        import datetime
+        TODAY = datetime.date.today()
+    YESTERDAY = (TODAY - datetime.timedelta(days=1)).isoformat()
+    TOMORROW = (TODAY + datetime.timedelta(days=1)).isoformat()
+
+    A = "dani@pelda.hu"
+    N_SUBJ, N_BODY = "Értesítő", "Szia! Új irat érkezett."
+    narrow = tpl_file(t_ertesito=tpl_send([{"lit": N_SUBJ}], [{"lit": N_BODY}], [A]))
+    ok_send = mcp_send(to=A, subject=N_SUBJ, body=N_BODY)
+    free_send = mcp_send(to=A, subject=N_SUBJ, body="Szia! Ez egy teljesen más, szabad szövegű levél.")
+
+    def n3b_store(name, templates=narrow, state="approved", live=True, addrs=(A,)):
+        st = make_store(os.path.join(td, name), level=2)
+        write_standing(st, {"recipients": list(addrs)}, templates=None)
+        if live:
+            for a in addrs:
+                activate_standing(st, a)
+        if templates is not None:
+            bind_templates(st, list(addrs), templates, state)
+        return st
+
+    def deny_anchor(err):
+        m = re.search(r"Tartalom-horgony \(sha256; [^)]*\): ([0-9a-f]{64})", err)
+        return m.group(1) if m else None
+
+    def slog_lines(st):
+        p = os.path.join(st, "email-standing-sends.log")
+        return open(p, encoding="utf-8").read().strip().splitlines() if os.path.exists(p) else []
+
+    def consumed_rows(st):
+        con = sqlite3.connect(os.path.join(st, "claudeclaw.db"))
+        try:
+            return [r[0] for r in con.execute("SELECT consumed_at FROM approvals WHERE category='email_send'")]
+        finally:
+            con.close()
+
+    def refused_as_mismatch(label, st, payload, code_out_err=None):
+        """exit 2, the new reason named, the anchor printed, and no 'goes without approval' text anywhere."""
+        code, out, err = code_out_err or run_gate(st, payload)
+        check(f"N3b {label}: DENIED with {MISMATCH} and the content anchor",
+              code == 2 and MISMATCH in err and deny_anchor(err) is not None, f"exit={code} err={err[:300]!r}")
+        check(f"N3b {label}: no systemMessage or text says the letter may go without approval",
+              "jovahagyas nelkul" not in out and "jovahagyas nelkul mehet" not in err
+              and "allando cimzett, a kuldes" not in out, f"out={out[:200]!r} err={err[:200]!r}")
+        check(f"N3b {label}: no standing trace was written", slog_lines(st) == [], slog_lines(st))
+        return err
+
+    # fixture sanity (engine, not the gate): the fake files load and fit what the cases send
+    for label, tf in (("narrow", narrow), ("catch-all", catchall_templates([A]))):
+        wd = os.path.join(td, "n3b-fix-" + label)
+        os.makedirs(wd)
+        write_templates(wd, tf)
+        tset, tnote = ST.load(os.path.join(wd, "email-standing-templates.json"))
+        check(f"fixture: the {label} fake templates load and their digest is the approved digest",
+              tset is not None and tnote is None and tset.digest == templates_digest(tf), tnote)
+    _ts, _ = ST.load(os.path.join(td, "n3b-fix-narrow", "email-standing-templates.json"))
+    check("fixture: the narrow template fits the control letter and not the free-form one",
+          ST.match(_ts, {"to": [A], "cc": [], "bcc": [], "text": N_SUBJ + "\n" + N_BODY}, A, "send", [], None)[0] == "t-ertesito"
+          and ST.match(_ts, {"to": [A], "cc": [], "bcc": [], "text": N_SUBJ + "\n" + "Szia! Ez egy teljesen más, szabad szövegű levél."},
+                       A, "send", [], None)[0] is None)
+
+    # a fitting letter keeps the standing right; the trace names the template
+    st = n3b_store("n3b-ok")
+    code, out, err = run_gate(st, ok_send)
+    check("N3b a letter that fits the bound, approved template goes out without approval (control)",
+          code == 0 and "allando cimzett" in out, f"exit={code} out={out[:160]!r} err={err[:160]!r}")
+    ln = slog_lines(st)
+    check("N3b the standing log line names 'sablon=t-ertesito'", len(ln) == 1 and "sablon=t-ertesito" in ln[0], ln)
+
+    # a free-form letter to the same live, bound address: refused, the button path stays open
+    st = n3b_store("n3b-free")
+    code, out, err = run_gate(st, free_send)
+    refused_as_mismatch("free-form letter to a live, bound address", st, free_send, (code, out, err))
+    anc = deny_anchor(err)
+    approve(st, anc)
+    code, out, err = run_gate(st, free_send)
+    check("N3b the same letter with the owner's per-letter approval goes through the hash route",
+          code == 0 and "felhasznalva" in out and "allando cimzett" not in out and slog_lines(st) == [],
+          f"exit={code} out={out[:200]!r} err={err[:200]!r}")
+    check("N3b ... and the approval is spent", consumed_rows(st) != [] and all(c is not None for c in consumed_rows(st)),
+          consumed_rows(st))
+    code, out, err = run_gate(st, free_send)
+    check("N3b ... a second send of it is refused as already used (the old reason stays)",
+          code == 2 and "FEL LETT HASZNALVA" in err, f"exit={code} err={err[:200]!r}")
+    st = n3b_store("n3b-free-pending")
+    _, _, err = run_gate(st, free_send)
+    approve(st, deny_anchor(err), status="pending")
+    code, _, err = run_gate(st, free_send)
+    check("N3b a pending per-letter approval on a mismatching letter: refused, named as pending",
+          code == 2 and "FUGGOBEN" in err, f"exit={code} err={err[:200]!r}")
+
+    # binding: the templates file binds the address, nothing else does
+    st = n3b_store("n3b-unbound", templates=tpl_file(t_masik=tpl_send([{"lit": N_SUBJ}], [{"lit": N_BODY}], ["masik@pelda.hu"])))
+    refused_as_mismatch("a template bound to another address does not cover this one", st, ok_send)
+    st = n3b_store("n3b-nofile", templates=None)
+    refused_as_mismatch("no templates file: the standing list alone grants nothing", st, ok_send)
+    for label, raw in (("not JSON", "{broken"), ("unknown key", json.dumps({"version": 1, "templates": {}, "x": 1}))):
+        st = n3b_store("n3b-bad-" + label.replace(" ", "-"))
+        write_templates(st, raw)
+        refused_as_mismatch(f"a broken templates file ({label})", st, ok_send)
+
+    # the owner's approval of the WHOLE file (digest) is part of the right
+    st = n3b_store("n3b-nodigest", state="none")
+    refused_as_mismatch("templates file never approved by the owner", st, ok_send)
+    st = n3b_store("n3b-rejected", state="rejected")
+    refused_as_mismatch("owner's decision on the digest is rejected", st, ok_send)
+    st = n3b_store("n3b-pending", state="pending")
+    refused_as_mismatch("owner's decision on the digest is still pending", st, ok_send)
+    st = n3b_store("n3b-revoked", state="none")
+    decide_templates(st, narrow, "approved", resolved_ago=600)
+    code, out, _ = run_gate(st, ok_send)
+    check("N3b an earlier approval of the digest alone is a right (control)", code == 0 and "allando cimzett" in out,
+          f"exit={code} out={out[:160]!r}")
+    decide_templates(st, narrow, "rejected")
+    refused_as_mismatch("a later rejection revokes an earlier approval (the last decision wins)", st, ok_send)
+    st = n3b_store("n3b-edited")
+    edited = json.loads(json.dumps(narrow))
+    edited["templates"]["t-uj"] = tpl_send([{"lit": "Mas"}], [{"lit": "Mas torzs."}], [A])
+    write_templates(st, edited)
+    refused_as_mismatch("the file was edited after the approval (digest differs) although the letter still fits", st, ok_send)
+    decide_templates(st, edited, "approved")
+    code, out, _ = run_gate(st, ok_send)
+    check("N3b ... and the new digest approved by the owner opens it again", code == 0 and "allando cimzett" in out,
+          f"exit={code} out={out[:160]!r}")
+
+    # the template itself: kind and expiry
+    st = n3b_store("n3b-forward-kind", templates=tpl_file(
+        t_tovabbit={"kind": "forward", "valid_until": None, "recipients": [A], "body": [{"lit": N_BODY}],
+                    "attachments": {"max": 0}}))
+    refused_as_mismatch("a forward template does not cover a send", st, ok_send)
+    st = n3b_store("n3b-expired", templates=tpl_file(t_lejart=tpl_send([{"lit": N_SUBJ}], [{"lit": N_BODY}], [A], until=YESTERDAY)))
+    refused_as_mismatch("an expired template (valid_until yesterday) covers nothing", st, ok_send)
+    st = n3b_store("n3b-valid", templates=tpl_file(t_ervenyes=tpl_send([{"lit": N_SUBJ}], [{"lit": N_BODY}], [A], until=TOMORROW)))
+    code, out, _ = run_gate(st, ok_send)
+    check("N3b a template valid until tomorrow still covers the letter (control)", code == 0 and "allando cimzett" in out,
+          f"exit={code} out={out[:160]!r}")
+
+    # a text that only starts like the template is not the template
+    for idx, (label, subj, body) in enumerate((("body with an extra sentence", N_SUBJ, N_BODY + " Kerlek, valaszolj."),
+                                               ("subject with a suffix", N_SUBJ + " (sürgős)", N_BODY),
+                                               ("body only a prefix of the template", N_SUBJ, "Szia!"))):
+        st = n3b_store(f"n3b-prefix-{idx}")
+        refused_as_mismatch(f"{label} (prefix or suffix match is not enough)", st, mcp_send(to=A, subject=subj, body=body))
+
+    # the incident replay (AC13): a free-form letter to a listed, live, bound recipient
+    JANI = "jani.minta@fireeng.hu"
+    INC_SUBJECT = "Fireeng RAG hozzáférés (ChatGPT, Claude, Gemini CLI)"
+    INC_BODY = ("Szia Jani!\n\nGyuri kérésére hozzáférést kaptál a Fireeng RAG tudásbázishoz. A beállításhoz "
+                "az alábbi lépések kellenek:\n1. nyisd meg a kliensed beállításait\n2. add hozzá a kiszolgálót\n"
+                "3. jelentkezz be a saját fiókoddal\n\nHa elakadsz, szólj.\n\nÜdv,\nBrainy")
+    inc_templates = tpl_file(
+        t_tarhely=tpl_send([{"lit": "Tárhely értesítő: "}, {"slot": "cim", "type": "sor", "max": 80}],
+                           [{"lit": "Szia!\n\nÚj irat érkezett a tárhelyre: "}, {"slot": "irat", "type": "azonosito", "max": 40},
+                            {"lit": "\n\nÜdv,\nBrainy"}], [JANI]),
+        t_ajanlat=tpl_send([{"lit": "Új ajánlatkérés: "}, {"slot": "nev", "type": "sor", "max": 120}],
+                           [{"lit": "Szia Andi!\n\nÚj ajánlatkérés érkezett.\nFeladat: "}, {"slot": "feladat", "type": "sor", "max": 300},
+                            {"lit": "\nTervfázisok: "}, {"slot": "fazis", "type": "sor", "max": 300}, {"lit": "\n\nBrainy"}], [JANI]))
+    inc_ok = mcp_send(to=JANI, subject="Új ajánlatkérés: Minta Kft.",
+                      body="Szia Andi!\n\nÚj ajánlatkérés érkezett.\nFeladat: tervezés\nTervfázisok: TDD\n\nBrainy")
+    inc = mcp_send(to=JANI, subject=INC_SUBJECT, body=INC_BODY)
+    _wd = os.path.join(td, "n3b-fix-inc")
+    os.makedirs(_wd)
+    write_templates(_wd, inc_templates)
+    _is, _inote = ST.load(os.path.join(_wd, "email-standing-templates.json"))
+    _ienv = lambda t: {"to": [JANI], "cc": [], "bcc": [], "text": t}  # noqa: E731
+    check("fixture: the incident-replay templates load, the notice fits and the incident letter does not",
+          _is is not None and ST.match(_is, _ienv(inc_ok["tool_input"]["subject"] + "\n" + inc_ok["tool_input"]["body"]),
+                                       JANI, "send", [], None)[0] == "t-ajanlat"
+          and ST.match(_is, _ienv(INC_SUBJECT + "\n" + INC_BODY), JANI, "send", [], None)[0] is None, _inote)
+    st = n3b_store("n3b-inc-ok", templates=inc_templates, addrs=(JANI,))
+    code, out, _ = run_gate(st, inc_ok)
+    check("N3b incident replay control: a notice that fits a bound template goes out as standing",
+          code == 0 and "allando cimzett" in out and any("sablon=t-ajanlat" in x for x in slog_lines(st)),
+          f"exit={code} out={out[:160]!r} log={slog_lines(st)}")
+    st = n3b_store("n3b-inc", templates=inc_templates, addrs=(JANI,))
+    refused_as_mismatch("incident replay (AC13): the free-form RAG-access letter to a live, bound recipient", st, inc)
+    st = n3b_store("n3b-inc-ok2", templates=inc_templates, addrs=(JANI,))
+    _, _, err = run_gate(st, inc)
+    approve(st, deny_anchor(err))
+    code, out, _ = run_gate(st, inc)
+    check("N3b incident replay with the owner's per-letter approval: allowed through the hash route",
+          code == 0 and "felhasznalva" in out and "allando cimzett" not in out, f"exit={code} out={out[:160]!r}")
+
+    # an unrelated address and a cc stay where they were (regression)
+    st = n3b_store("n3b-regress")
+    code, _, err = run_gate(st, mcp_send(to="idegen@pelda.hu", subject=N_SUBJ, body=N_BODY))
+    check("N3b an unlisted address still needs a per-letter approval (reason none, not the template reason)",
+          code == 2 and "NINCS jovahagyas" in err and MISMATCH not in err, f"exit={code} err={err[:200]!r}")
+    code, _, err = run_gate(st, mcp_send(to=A, cc="idegen@pelda.hu", subject=N_SUBJ, body=N_BODY))
+    check("N3b a cc takes even a fitting letter off the standing path (templates do not relax it)", code == 2,
+          f"exit={code}")
+    store_l1 = n3b_store("n3b-l1")
+    cfg = os.path.join(store_l1, "autonomy-config.json")
+    with open(cfg, "w", encoding="utf-8") as fh:
+        json.dump({"version": 1, "categories": [{"key": "email_send", "label": "Email", "level": 1, "locked": False}]}, fh)
+    code, _, err = run_gate(store_l1, ok_send)
+    check("N3b level 1 stays a hard deny for a fitting letter (the template is no back door)",
+          code == 2 and "szint 1" in err, f"exit={code} err={err[:160]!r}")
 
     # SQLite-version portability, kept as a STATIC check on purpose. The
     # behavioural cases above only catch the bad call on a host whose sqlite is

@@ -105,6 +105,56 @@ def consumed(root, aid="ap-1"):
     return bool(row and row[0] is not None)
 
 
+# --- card 8e800916 (N3b): the standing route needs a bound, owner-approved template.
+# The fake templates only resemble the real ones in shape (fixed literals + bounded slots).
+def tpl_send(subject, body, recipients, until=None, **extra):
+    t = {"kind": "send", "valid_until": until, "recipients": [a.lower() for a in recipients],
+         "subject": subject, "body": body, "attachments": {"max": 0}}
+    t.update(extra)
+    return t
+
+
+def tpl_file(**templates):
+    return {"version": 1, "templates": {k.replace("_", "-"): v for k, v in templates.items()}}
+
+
+def templates_digest(data):
+    """The canonical digest the owner approves: the WHOLE templates file."""
+    return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False,
+                                     separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def write_templates(root, data):
+    with open(os.path.join(root, "store", "email-standing-templates.json"), "w", encoding="utf-8") as fh:
+        if isinstance(data, str):
+            fh.write(data)
+        else:
+            json.dump(data, fh, ensure_ascii=False)
+
+
+def decide_templates(root, data, status="approved", resolved_ago=0):
+    """One owner decision row on the templates-file digest, category email_standing_templates."""
+    con = sqlite3.connect(os.path.join(root, "store", "claudeclaw.db"))
+    con.execute("INSERT INTO approvals (id, agent_id, category, action_description, status, resolved_at,"
+                " content_hash) VALUES (hex(randomblob(6)), 'agent-a', 'email_standing_templates', 'sablonfajl', ?,"
+                f" CASE WHEN ?='pending' THEN NULL ELSE {NOW_S}-? END, ?)",
+                (status, status, resolved_ago, templates_digest(data)))
+    con.commit()
+    con.close()
+
+
+def bind_templates(root, data, state="approved"):
+    write_templates(root, data)
+    if state != "none":
+        decide_templates(root, data, state)
+    return data
+
+
+# The default fixture: ONE template that is exactly the letter SEND delivers, bound to a@example.com.
+SEND_SUBJECT, SEND_BODY = "Tárgy", "Kedves Ügyfél, ez a levél törzse."
+SEND_TEMPLATES = tpl_file(t_teszt=tpl_send([{"lit": SEND_SUBJECT}], [{"lit": SEND_BODY}], ["a@example.com"]))
+
+
 def bash(root, command, extra_env=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("SUPPORT_", "EMAIL_APPROVAL"))}
     env.update(extra_env or {})
@@ -222,6 +272,7 @@ with tempfile.TemporaryDirectory() as td:
                         env_lines=("SUPPORT_OWNER_CC=owner@example.com",))
     with open(os.path.join(root, "store", "email-standing-recipients.json"), "w") as fh:
         json.dump({"recipients": ["a@example.com"]}, fh)
+    bind_templates(root, SEND_TEMPLATES)
     r = bash(root, SEND)
     check("standing, not yet live: refused, naming the address anchor",
           refused(r) and "NINCS ELESITVE" in r[2], f"rc={r[0]} err={r[2][-200:]!r}")
@@ -258,11 +309,191 @@ with tempfile.TemporaryDirectory() as td:
         fh.write("t")
     with open(os.path.join(root, "store", "email-standing-recipients.json"), "w") as fh:
         json.dump({"recipients": ["a@example.com"]}, fh)
+    bind_templates(root, SEND_TEMPLATES)
     approve(root, hashlib.sha256(b"a@example.com").hexdigest(), aid="st-2", category="email_standing_recipient")
     r = bash(root, SEND, {"WEB_PORT": "1"})
     srv.shutdown()
     check("standing: the owner's daily-log notice uses WEB_PORT from .env, not from the environment",
           "allando cimzett" in r[2] and "/api/daily-log" in posts, f"posts={posts} err={r[2][-200:]!r}")
+
+    # --- card 8e800916 (N3b): the standing route needs a bound, owner-approved template ----
+    # sender_check must give the same answer as the hook for the same envelope, and a free-form
+    # or HTML letter to a live, bound standing address must not go out without an approval.
+    print("N3b: sender_check, standing route needs a bound, owner-approved template")
+    import importlib.util
+    import re
+    MISMATCH = "standing_template_mismatch"
+    _stspec = importlib.util.spec_from_file_location("standing_templates_n3b", os.path.join(SCRIPTS, "hooks", "standing_templates.py"))
+    ST = importlib.util.module_from_spec(_stspec)
+    _stspec.loader.exec_module(ST)
+    A, C, JANI = "a@example.com", "c@example.com", "jani.minta@example.com"
+    FREE_BODY = "Ez egy szabad szövegű levél, amit semmilyen sablon nem rögzít."
+    FREE = SEND.replace("'Kedves Ügyfél, ez a levél törzse.'", f"'{FREE_BODY}'")
+
+    def deny_anchor(err):
+        m = re.search(r"Tartalom-horgony \([^)]*\): ([0-9a-f]{64})", err)
+        return m.group(1) if m else None
+
+    def slog_lines(r_):
+        p = os.path.join(r_, "store", "email-standing-sends.log")
+        return open(p, encoding="utf-8").read().strip().splitlines() if os.path.exists(p) else []
+
+    def sproj(name, templates=SEND_TEMPLATES, state="approved", live=(A,), listed=(A,), env_lines=()):
+        r_ = make_project(os.path.join(td, name), level=2, env_lines=env_lines)
+        with open(os.path.join(r_, "store", "email-standing-recipients.json"), "w") as fh:
+            json.dump({"recipients": list(listed)}, fh)
+        for addr in live:
+            approve(r_, hashlib.sha256(addr.encode()).hexdigest(), aid="st-" + addr, category="email_standing_recipient")
+        if templates is not None:
+            bind_templates(r_, templates, state)
+        return r_
+
+    def mismatch(label, r_, res):
+        check(f"N3b {label}: refused with {MISMATCH} and the content anchor",
+              refused(res) and MISMATCH in res[2] and deny_anchor(res[2]) is not None, f"rc={res[0]} err={res[2][-300:]!r}")
+        check(f"N3b {label}: nothing says the letter goes without approval and no standing trace was written",
+              "jovahagyas nelkul mehet" not in res[2] and "allando cimzett, jovahagyas" not in res[2] and slog_lines(r_) == [],
+              f"err={res[2][-200:]!r} log={slog_lines(r_)}")
+
+    # fixture sanity (engine, not the gate)
+    _wd = os.path.join(td, "n3b-fix")
+    os.makedirs(os.path.join(_wd, "store"))
+    write_templates(_wd, SEND_TEMPLATES)
+    _ts, _tn = ST.load(os.path.join(_wd, "store", "email-standing-templates.json"))
+    check("fixture: the default fake template loads and its digest is the approved digest",
+          _ts is not None and _tn is None and _ts.digest == templates_digest(SEND_TEMPLATES), _tn)
+    check("fixture: the template fits the SEND letter and not the free-form one",
+          ST.match(_ts, {"to": [A], "cc": [], "bcc": [], "text": SEND_SUBJECT + "\n" + SEND_BODY}, A, "send", [], None)[0] == "t-teszt"
+          and ST.match(_ts, {"to": [A], "cc": [], "bcc": [], "text": SEND_SUBJECT + "\n" + FREE_BODY}, A, "send", [], None)[0] is None)
+
+    # a fitting plain letter keeps the standing right; the trace names the template
+    root = sproj("n3b-ok")
+    r = bash(root, SEND)
+    check("N3b a letter that fits the bound, approved template goes out on the standing route (control)",
+          passed(r) and "allando cimzett" in r[2], f"rc={r[0]} err={r[2][-200:]!r}")
+    ln = slog_lines(root)
+    check("N3b the standing log line names 'sablon=t-teszt'", len(ln) == 1 and "sablon=t-teszt" in ln[0], ln)
+
+    # a free-form letter to the same live, bound address
+    root = sproj("n3b-free")
+    r = bash(root, FREE)
+    mismatch("free-form letter", root, r)
+    anc = deny_anchor(r[2])
+    approve(root, anc, aid="ap-free")
+    r = bash(root, FREE)
+    check("N3b the same free-form letter with the owner's per-letter approval goes through the hash route",
+          passed(r) and "felhasznalva" in r[2] and "allando cimzett" not in r[2] and slog_lines(root) == [] and consumed(root, "ap-free"),
+          f"rc={r[0]} err={r[2][-200:]!r}")
+
+    # the render mode: an approved plain text is not an HTML letter
+    for flag in ("--html", "--html-wrap"):
+        root = sproj("n3b-render" + flag.replace("-", ""))
+        r = bash(root, SEND + " " + flag)
+        mismatch(f"the fitting text with {flag} (HTML never fits a template)", root, r)
+    # the default CC the sender adds from its own config does not hide a mismatch
+    root = sproj("n3b-defcc-free", env_lines=("SUPPORT_OWNER_CC=owner@example.com",))
+    mismatch("free-form letter with the sender's default CC", root, bash(root, FREE))
+    root = sproj("n3b-defcc-ok", env_lines=("SUPPORT_OWNER_CC=owner@example.com",))
+    r = bash(root, SEND)
+    check("N3b the default CC case is unchanged for a fitting letter: standing, owner CC not in the view",
+          passed(r) and "allando cimzett" in r[2], f"rc={r[0]} err={r[2][-200:]!r}")
+    root = sproj("n3b-explicit-cc")
+    check("N3b an explicit --cc still takes even a fitting letter off the standing path",
+          refused(bash(root, SEND + " --cc c@example.com")))
+
+    # binding and the owner's approval of the whole file
+    root = sproj("n3b-unbound", templates=tpl_file(t_masik=tpl_send([{"lit": SEND_SUBJECT}], [{"lit": SEND_BODY}], [C])))
+    mismatch("a template bound to another address does not cover this one", root, bash(root, SEND))
+    root = sproj("n3b-nofile", templates=None)
+    mismatch("no templates file: the standing list alone grants nothing", root, bash(root, SEND))
+    root = sproj("n3b-broken", templates="{broken")
+    mismatch("a broken templates file", root, bash(root, SEND))
+    for label, state in (("never approved by the owner", "none"), ("rejected by the owner", "rejected"),
+                         ("still pending", "pending")):
+        root = sproj("n3b-digest-" + state, state=state)
+        mismatch(f"the templates file is {label}", root, bash(root, SEND))
+    root = sproj("n3b-edited")
+    edited = json.loads(json.dumps(SEND_TEMPLATES))
+    edited["templates"]["t-uj"] = tpl_send([{"lit": "Mas"}], [{"lit": "Mas torzs."}], [A])
+    write_templates(root, edited)
+    mismatch("the file was edited after the approval (digest differs) although the letter still fits", root, bash(root, SEND))
+    decide_templates(root, edited, "approved")
+    r = bash(root, SEND)
+    check("N3b ... and the owner's approval of the new digest opens it again", passed(r) and "allando cimzett" in r[2],
+          f"rc={r[0]} err={r[2][-200:]!r}")
+    root = sproj("n3b-revoked", state="none")
+    decide_templates(root, SEND_TEMPLATES, "approved", resolved_ago=600)
+    decide_templates(root, SEND_TEMPLATES, "rejected")
+    mismatch("a later rejection revokes the earlier approval (the last decision wins)", root, bash(root, SEND))
+
+    # the incident replay (AC13), through the real send.py in-process
+    INC_SUBJECT = "Fireeng RAG hozzáférés (ChatGPT, Claude, Gemini CLI)"
+    INC_BODY = ("Szia Jani!\n\nGyuri kérésére hozzáférést kaptál a Fireeng RAG tudásbázishoz. A beállításhoz "
+                "az alábbi lépések kellenek:\n1. nyisd meg a kliensed beállításait\n2. add hozzá a kiszolgálót\n"
+                "3. jelentkezz be a saját fiókoddal\n\nHa elakadsz, szólj.\n\nÜdv,\nBrainy")
+    inc_templates = tpl_file(
+        t_tarhely=tpl_send([{"lit": "Tárhely értesítő: "}, {"slot": "cim", "type": "sor", "max": 80}],
+                           [{"lit": "Szia!\n\nÚj irat érkezett a tárhelyre: "}, {"slot": "irat", "type": "azonosito", "max": 40},
+                            {"lit": "\n\nÜdv,\nBrainy"}], [JANI]),
+        t_ajanlat=tpl_send([{"lit": "Új ajánlatkérés: "}, {"slot": "nev", "type": "sor", "max": 120}],
+                           [{"lit": "Szia Andi!\n\nÚj ajánlatkérés érkezett.\nFeladat: "}, {"slot": "feladat", "type": "sor", "max": 300},
+                            {"lit": "\nTervfázisok: "}, {"slot": "fazis", "type": "sor", "max": 300}, {"lit": "\n\nBrainy"}], [JANI]))
+    INC_OK_SUBJECT = "Új ajánlatkérés: Minta Kft."
+    INC_OK_BODY = "Szia Andi!\n\nÚj ajánlatkérés érkezett.\nFeladat: tervezés\nTervfázisok: TDD\n\nBrainy"
+    _wd2 = os.path.join(td, "n3b-fix-inc")
+    os.makedirs(os.path.join(_wd2, "store"))
+    write_templates(_wd2, inc_templates)
+    _is, _in = ST.load(os.path.join(_wd2, "store", "email-standing-templates.json"))
+    check("fixture: the incident-replay templates load, the notice fits and the incident letter does not",
+          _is is not None
+          and ST.match(_is, {"to": [JANI], "cc": [], "bcc": [], "text": INC_OK_SUBJECT + "\n" + INC_OK_BODY}, JANI, "send", [], None)[0] == "t-ajanlat"
+          and ST.match(_is, {"to": [JANI], "cc": [], "bcc": [], "text": INC_SUBJECT + "\n" + INC_BODY}, JANI, "send", [], None)[0] is None, _in)
+    root = sproj("n3b-inc-ok", templates=inc_templates, live=(JANI,), listed=(JANI,))
+    res, err = inproc(root, ["--to", JANI, "--subject", INC_OK_SUBJECT, "--body", INC_OK_BODY])
+    check("N3b incident replay control: a notice that fits a bound template is delivered on the standing route",
+          res["sent"].get("rcpt") == [JANI] and "allando cimzett" in err and any("sablon=t-ajanlat" in x for x in slog_lines(root)),
+          f"res={res} err={err[-200:]!r} log={slog_lines(root)}")
+    root = sproj("n3b-inc", templates=inc_templates, live=(JANI,), listed=(JANI,))
+    res, err = inproc(root, ["--to", JANI, "--subject", INC_SUBJECT, "--body", INC_BODY])
+    check(f"N3b incident replay (AC13): the free-form RAG-access letter to a live, bound recipient is refused ({MISMATCH}, anchor)",
+          res["exit"] == 3 and not res["sent"] and MISMATCH in err and deny_anchor(err) is not None,
+          f"res={res} err={err[-300:]!r}")
+    check("N3b incident replay: no standing trace was written", slog_lines(root) == [], slog_lines(root))
+
+    # parity: the main agent's hook and the sender decide the same envelope the same way
+    HOOK = os.path.join("scripts", "hooks", "email-approval-gate.py")
+
+    def hook_verdict(r_, to, subject, body):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("SUPPORT_", "EMAIL_APPROVAL"))}
+        env.update({"EMAIL_APPROVAL_GATE_STORE": os.path.join(r_, "store"), "EMAIL_APPROVAL_WINDOW_S": "1800",
+                    "OUTGOING_COPY_GATE_RULES": os.path.join(r_, "store", "no-rules.json"), "WEB_PORT": "1"})
+        payload = {"tool_name": "mcp__server-gmail-autoauth-mcp__send_email",
+                   "tool_input": {"to": [to], "subject": subject, "body": body}}
+        p = subprocess.run([sys.executable, "-I", os.path.join(r_, HOOK)], input=json.dumps(payload).encode("utf-8"),
+                           capture_output=True, env=env, cwd=r_, timeout=60)
+        return p.returncode == 0, MISMATCH in p.stderr.decode("utf-8", "replace")
+
+    def sender_verdict(r_, to, subject, body):
+        res, err = inproc(r_, ["--to", to, "--subject", subject, "--body", body])
+        return bool(res["sent"].get("rcpt")) and res["exit"] != 3, MISMATCH in err
+
+    par_templates = tpl_file(
+        t_teszt=tpl_send([{"lit": SEND_SUBJECT}], [{"lit": SEND_BODY}], [A]),
+        t_ajanlat=inc_templates["templates"]["t-ajanlat"])
+    for label, to, subj, body, want_allowed in (
+            ("a fitting letter", A, SEND_SUBJECT, SEND_BODY, True),
+            ("a free-form letter to a bound address", A, SEND_SUBJECT, FREE_BODY, False),
+            ("a fitting text to a listed, live address no template is bound to", C, SEND_SUBJECT, SEND_BODY, False),
+            ("the fitting notice to the second bound address", JANI, INC_OK_SUBJECT, INC_OK_BODY, True),
+            ("the incident letter", JANI, INC_SUBJECT, INC_BODY, False)):
+        root = sproj("n3b-parity-" + re.sub(r"[^a-z]+", "-", label.lower()), templates=par_templates,
+                     live=(A, C, JANI), listed=(A, C, JANI))
+        h_allowed, h_mm = hook_verdict(root, to, subj, body)
+        s_allowed, s_mm = sender_verdict(root, to, subj, body)
+        check(f"N3b parity ({label}): the hook and the sender decide the same ({'allow' if want_allowed else 'refuse'})",
+              h_allowed == s_allowed == want_allowed, f"hook allowed={h_allowed} sender allowed={s_allowed}")
+        check(f"N3b parity ({label}): both name {MISMATCH} or neither does",
+              h_mm == s_mm == (not want_allowed), f"hook={h_mm} sender={s_mm}")
 
     # --- level 3 / missing config ---------------------------------------------
     root = make_project(os.path.join(td, "l3"), level=3)
