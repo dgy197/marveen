@@ -1076,11 +1076,81 @@ def ledger_gate(kind: str, tool_input: dict, cmd: str, tool: str = "") -> None:
         deny("A Bash-kuldesbol nem nyerheto ki cimzett, igy a cimzett-ledger nem "
              "ellenorizheti (pozicionalis cim vagy fajlban levo To: fejlec).\n"
              "Fail-closed: hasznalj explicit --to (es --cc/--bcc) flaget, aztan kuldd ujra.")
-    if not addresses:
+    known = None
+    if addresses:
+        known = _ledger_known(rl)
+        _deny_unverified(rl, known, addresses)
+    if kind == "bash":
         return
+    # card e057e7bf: the attendee and forward / redirect recipients, after the flat fields, in the order of
+    # the JS gate (gateDecision -> extendedRecipientDecision): the walk limits or a value that is not an
+    # address deny as unparseable, an address the ledger does not know as unverified. No such address, no
+    # ledger file read.
+    extended = _extended_recipients(rl, tool_input)
+    if extended:
+        _deny_unverified(rl, known if known is not None else _ledger_known(rl), extended)
+
+
+# card e057e7bf: the shown wording of the JS twin (EXTENDED_OVER_LIMIT, EXTENDED_UNPARSEABLE_SHOWN in
+# scripts/email-send-gate.mjs).
+EXTENDED_OVER_LIMIT = "a resztvevo / tovabbito mezok tul melyek, tul sokak vagy tul hosszuak (bejarasi korlat)"
+EXTENDED_UNPARSEABLE_SHOWN = 20
+# Only when the extractor does not load (HOOKDEPLOAD1008): could the input carry an attendee or forward /
+# redirect key at all? A coarse text test on the serialized input, deliberately wider than the collector's
+# keys: any of the words in any case, and any backslash-u escape (a key hidden in a JSON string, such as
+# "forwardTo" with its "f" written as backslash-u0066). A hit is a deny naming the module; no hit is a call
+# that needs only the flat read, decided as before.
+_EXTENDED_KEY_HINT = re.compile(r"attendee|invitee|guest|forward|redirect|\\u", re.IGNORECASE)
+
+
+def _may_carry_extended_recipients(tool_input) -> bool:
+    try:
+        text = json.dumps(tool_input, ensure_ascii=False)
+    except Exception:  # noqa: BLE001 -- cannot serialize = cannot rule it out
+        return True
+    return bool(_EXTENDED_KEY_HINT.search(text))
+
+
+def _extended_recipients(rl, tool_input) -> list:
+    """The attendee and forward / redirect addresses of an MCP call (email_extract.extended_recipient_values,
+    read with the gate's own checked parse_addresses), deduplicated; deny on the walk limits or on a value
+    that is not exactly one address. The extractor is loaded here; when it does not load (or predates the
+    function), a call whose input cannot carry such a key is decided by its flat read as before, any other
+    is denied naming the module (fail-closed, HOOKDEPLOAD1008)."""
+    try:
+        sys.path.insert(0, _HERE)
+        import email_extract
+        collect = email_extract.extended_recipient_values
+        if not callable(collect):
+            raise TypeError("extended_recipient_values is not callable")
+    except Exception as exc:  # noqa: BLE001 -- SyntaxError, ImportError, a stub: anything
+        if not _may_carry_extended_recipients(tool_input):
+            return []
+        deny(f"A kapu fuggosege (scripts/hooks/email_extract.py) nem toltheto be ({exc!r}) "
+             "-- fail-closed: a resztvevo / tovabbito cimzett nem ellenorizheto, ezert a hivas "
+             "nem mehet at.")
+    addresses, unparseable, over_limit = collect(tool_input, rl.parse_addresses)
+    if over_limit or unparseable:
+        if over_limit:
+            shown = [EXTENDED_OVER_LIMIT]
+        else:
+            pieces = list(dict.fromkeys(unparseable))
+            shown = pieces[:EXTENDED_UNPARSEABLE_SHOWN]
+            if len(pieces) > len(shown):
+                shown.append(f"... (+{len(pieces) - len(shown)})")
+        deny(f"Nem ertelmezheto cimzett: {' | '.join(shown)}.\n"
+             "A resztvevo- es tovabbito-mezok (attendees, requiredAttendees, forwardTo, redirectTo ...) "
+             "minden eleme pontosan EGY cim legyen: \"cim@pelda.hu\", \"Nev <cim@pelda.hu>\" vagy "
+             "{\"email\": \"cim@pelda.hu\"}. Nev cim nelkul, szam, ket cim egy elemben vagy cim-mezo "
+             "nelkuli objektum nem ellenorizheto a cimzett-ledgerrel (fail-closed).")
+    return list(dict.fromkeys(addresses))
+
+
+def _ledger_known(rl):
+    """The recipients mapping of the ledger; deny when it is missing or unusable (fail-closed)."""
     cli = os.path.join(_ROOT, "scripts", "recipient-ledger.mjs")
     try:
-        known = rl.load_ledger(os.path.join(STORE_DIR, "verified-recipients.json"))
+        return rl.load_ledger(os.path.join(STORE_DIR, "verified-recipients.json"))
     except rl.LedgerUnreadable as exc:
         if exc.missing:
             fix = (f"Az elso igazolt cim felvetele letrehozza:\n  node {cli} add <cim> --source <forras> "
@@ -1090,6 +1160,11 @@ def ledger_gate(kind: str, tool_input: dict, cmd: str, tool: str = "") -> None:
                    "recipient-ledger.mjs `add` parancsa megtagadja az irast.")
         deny(f"A cimzett-ledger nem hasznalhato: {exc}. Fail-closed: olvashatatlan "
              "bizonyitek-tar mellett egy cim sem igazolt.\n" + fix)
+
+
+def _deny_unverified(rl, known, addresses) -> None:
+    """Deny when an address is not in the ledger (`known`, from _ledger_known)."""
+    cli = os.path.join(_ROOT, "scripts", "recipient-ledger.mjs")
     bad = [a for a in addresses if rl.normalize_address(a) not in known]
     if bad:
         deny(f"Nem igazolt cimzett: {', '.join(bad)}.\n"

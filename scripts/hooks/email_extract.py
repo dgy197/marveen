@@ -668,6 +668,284 @@ def _has_forward_key(value) -> bool:
     return False
 
 
+# The recipients a draft- or send-class call carries beyond the flat RECIPIENT_FIELDS (card e057e7bf):
+# the values of an attendee key (the closed list below, key case ignored) and of every key containing
+# forward / redirect, at any depth, JSON strings walked like _has_forward_key. Twin of
+# extendedRecipientValues in scripts/email-send-gate.mjs; every rule is documented there and copied here
+# exactly, the shared vectors are the `ledger_recipients` block of mail-tool-action-cases.json.
+_ATTENDEE_KEYS = frozenset({"attendees", "requiredattendees", "optionalattendees", "required_attendees",
+                            "optional_attendees", "invitees", "guests"})
+_ADDRESS_FIELD_KEYS = frozenset({"email", "address", "emailaddress"})
+# The piece split of recipient_ledger.parse_addresses (_ADDR_SEPARATOR, _ADDR_TRIM), for the K3 name check.
+_RECIPIENT_PIECE_SEPARATOR = re.compile(r"[,;]")
+_RECIPIENT_PIECE_WS = " \t\r\n\f\v"
+_UNPARSEABLE_SHOWN_MAX = 200
+_WALK_NEUTRAL, _WALK_ATTENDEE, _WALK_FORWARD = 0, 1, 2
+_recipient_ledger_parse_cache = []
+
+
+def _recipient_ledger_parse():
+    """parse_addresses of the sibling scripts/hooks/recipient_ledger.py, loaded by path on first use: this
+    module is itself loaded by path from several places (the hooks directory need not be on sys.path), and
+    a call that reads no recipient never loads it. A load failure raises; the approval gate passes its own,
+    already checked parse_addresses instead."""
+    if not _recipient_ledger_parse_cache:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "recipient_ledger.py")
+        spec = importlib.util.spec_from_file_location("_email_extract_recipient_ledger", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _recipient_ledger_parse_cache.append(mod.parse_addresses)
+    return _recipient_ledger_parse_cache[0]
+
+
+def _js_length_over(s: str, limit: int) -> bool:
+    """len(s) > limit counted as JS counts a string (UTF-16 code units), so a JSON-looking string with
+    characters outside the BMP hits the walk limit at the same length in both twins."""
+    if len(s) > limit:
+        return True
+    if 2 * len(s) <= limit:
+        return False
+    return len(s.encode("utf-16-le", "surrogatepass")) // 2 > limit
+
+
+def _js_scalar(v) -> str:
+    """String(v) of a JSON scalar, for the shown unparseable piece only (a float 5.0 reads "5" as in JS)."""
+    if v is True:
+        return "true"
+    if v is False:
+        return "false"
+    if isinstance(v, float):
+        if v != v:
+            return "NaN"
+        if v in (float("inf"), float("-inf")):
+            return "Infinity" if v > 0 else "-Infinity"
+        if v.is_integer() and abs(v) < 1e21:
+            return str(int(v))
+    return str(v)
+
+
+def _shown_recipient_value(v) -> str:
+    if isinstance(v, str):
+        s = v
+    elif isinstance(v, (dict, list, tuple)):
+        try:
+            s = json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+        except Exception:  # noqa: BLE001 -- a cycle or a blown stack: shown, not walked
+            s = "[object]"
+    else:
+        s = _js_scalar(v)
+    return s[:_UNPARSEABLE_SHOWN_MAX] + "..." if len(s) > _UNPARSEABLE_SHOWN_MAX else s
+
+
+# Would _walker_json_loads(text) parse, Python's recursion aside? An iterative check of the same language
+# (JSON, plus the bare NaN / Infinity / -Infinity values). Only asked after a RecursionError: V8's JSON.parse
+# does not recurse, so in the JS twin a nested-deep string that is valid parses (and the walk stops on its
+# depth), one that is not is a SyntaxError and is read as text; this tells the two apart the same way.
+_WJ_WS = re.compile(r"[ \t\n\r]*")
+_WJ_SCALAR = re.compile(r"null|true|false|NaN|Infinity|-Infinity|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?")
+_WJ_STRING_RUN = re.compile(r'[^"\\\x00-\x1f]*')
+_WJ_ESCAPE = re.compile(r'\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})')
+
+
+def _wj_string_end(s: str, i: int) -> int:
+    """The index after the JSON string starting at s[i] ('"'), or -1."""
+    i += 1
+    while True:
+        i = _WJ_STRING_RUN.match(s, i).end()
+        if i >= len(s):
+            return -1
+        if s[i] == '"':
+            return i + 1
+        m = _WJ_ESCAPE.match(s, i) if s[i] == "\\" else None
+        if not m:
+            return -1  # a bad escape or a control character
+        i = m.end()
+
+
+def _wj_member_value(s: str, i: int) -> int:
+    """At s[i] an object key is expected: the index of its value after `"key" :`, or -1."""
+    if i >= len(s) or s[i] != '"':
+        return -1
+    i = _wj_string_end(s, i)
+    if i < 0:
+        return -1
+    i = _WJ_WS.match(s, i).end()
+    if i >= len(s) or s[i] != ":":
+        return -1
+    return _WJ_WS.match(s, i + 1).end()
+
+
+def _walker_json_valid(s: str) -> bool:
+    n = len(s)
+    i = _WJ_WS.match(s, 0).end()
+    closers = []
+    while True:
+        # a value is expected at i
+        if i >= n:
+            return False
+        c = s[i]
+        if c in "[{":
+            i = _WJ_WS.match(s, i + 1).end()
+            if i < n and s[i] == ("]" if c == "[" else "}"):
+                i += 1
+            else:
+                if c == "{":
+                    i = _wj_member_value(s, i)
+                    if i < 0:
+                        return False
+                closers.append("]" if c == "[" else "}")
+                continue
+        elif c == '"':
+            i = _wj_string_end(s, i)
+            if i < 0:
+                return False
+        else:
+            m = _WJ_SCALAR.match(s, i)
+            if not m:
+                return False
+            i = m.end()
+        # after a value: close containers, or a comma and the next value
+        while True:
+            i = _WJ_WS.match(s, i).end()
+            if not closers:
+                return i == n
+            if i >= n:
+                return False
+            if s[i] == closers[-1]:
+                closers.pop()
+                i += 1
+                continue
+            if s[i] != ",":
+                return False
+            i = _WJ_WS.match(s, i + 1).end()
+            if closers[-1] == "}":
+                i = _wj_member_value(s, i)
+                if i < 0:
+                    return False
+            break
+
+
+def _name_pieces(s: str):
+    """The non-empty pieces of a recipient string that hold no "@" (parse_addresses steps over them)."""
+    return [p for p in (raw.strip(_RECIPIENT_PIECE_WS) for raw in _RECIPIENT_PIECE_SEPARATOR.split(s))
+            if p and "@" not in p]
+
+
+def extended_recipient_values(tool_input, parse_addresses=None):
+    """(addresses, unparseable, over_limit) of the attendee and forward / redirect keys of a tool input --
+    extendedRecipientValues in scripts/email-send-gate.mjs, rule for rule. A string under such a key is the
+    parse_addresses reading plus its name pieces (a non-empty piece without "@") as unparseable; a
+    JSON-looking string is parsed and read the same way (if it does not parse, as an address string); a
+    list item by item; an object must carry email / address / emailAddress holding exactly one address (or
+    a Graph {address} object), its other keys walked like any key. Decision K3: a number or bool under an
+    attendee key is unparseable, under a forward key it is skipped; null and "" are nothing. The flat
+    RECIPIENT_FIELDS at the top are not collected (their own path measures them). The walk has the
+    _has_forward_key bounds: past the depth, the node count, a JSON-looking string too long to parse, or a
+    parse that blows the stack -> ([], [], True). Addresses come lowercased and may repeat.
+    parse_addresses: recipient_ledger.parse_addresses (the approval gate passes its checked copy); loaded
+    from the sibling file on first need when omitted."""
+    addresses, unparseable = [], []
+    over = ([], [], True)
+    if tool_input is None:
+        return addresses, unparseable, False
+    parse = parse_addresses
+    nodes = 0
+    stack = [(tool_input, 0, _WALK_NEUTRAL)]
+
+    def push_entry(key, x, depth):
+        # an entry of an object read as a plain object: the key decides the mode of its value
+        if key in _ATTENDEE_KEYS:
+            stack.append((x, depth + 1, _WALK_ATTENDEE))
+        elif "forward" in key or "redirect" in key:
+            stack.append((x, depth + 1, _WALK_FORWARD))
+        elif isinstance(x, (str, dict, list, tuple)):
+            stack.append((x, depth + 1, _WALK_NEUTRAL))
+
+    while stack:
+        v, depth, mode = stack.pop()
+        if depth > _FORWARD_WALK_MAX_DEPTH:
+            return over
+        if v is None:
+            continue
+        if isinstance(v, str):
+            if _FORWARD_JSON_START.match(v):
+                if _js_length_over(v, _FORWARD_JSON_MAX_CHARS):
+                    return over
+                ok = True
+                try:
+                    parsed = _walker_json_loads(v)
+                except ValueError:  # the JS twin's SyntaxError: not JSON, read as text
+                    ok = False
+                except RecursionError:
+                    # nested too deep for json.loads: valid -> the JS twin parses it and stops on the depth
+                    # (over); not valid -> a SyntaxError there, read as text here too
+                    if _walker_json_valid(v):
+                        return over
+                    ok = False
+                except Exception:  # noqa: BLE001 -- the JS twin's other errors
+                    return over
+                if ok and isinstance(parsed, (dict, list, str)):
+                    stack.append((parsed, depth + 1, mode))
+                    continue
+            if mode == _WALK_NEUTRAL:
+                continue
+            if parse is None:
+                parse = _recipient_ledger_parse()
+            a, u = parse(v)
+            addresses.extend(a)
+            unparseable.extend(_shown_recipient_value(p) for p in _name_pieces(v))
+            unparseable.extend(_shown_recipient_value(p) for p in u)
+            continue
+        if not isinstance(v, (dict, list, tuple)):
+            if mode == _WALK_ATTENDEE:
+                unparseable.append(_js_scalar(v))
+            continue
+        if not isinstance(v, dict):
+            for x in v:
+                nodes += 1
+                if nodes > _FORWARD_WALK_MAX_NODES:
+                    return over
+                if mode != _WALK_NEUTRAL or isinstance(x, (str, dict, list, tuple)):
+                    stack.append((x, depth + 1, mode))
+            continue
+        if mode == _WALK_NEUTRAL:
+            for k, x in v.items():
+                nodes += 1
+                if nodes > _FORWARD_WALK_MAX_NODES:
+                    return over
+                push_entry((k if isinstance(k, str) else str(k)).lower(), x, depth)
+            continue
+        # an object under an attendee / forward key: one recipient, read from its address field(s)
+        found = False
+        bad = False
+        for k, x in v.items():
+            nodes += 1
+            if nodes > _FORWARD_WALK_MAX_NODES:
+                return over
+            key = (k if isinstance(k, str) else str(k)).lower()
+            if key not in _ADDRESS_FIELD_KEYS:
+                push_entry(key, x, depth)
+                continue
+            found = True
+            if isinstance(x, dict):
+                stack.append((x, depth + 1, mode))
+                continue
+            # an address field holds exactly ONE address: not empty, not two, no name piece beside it
+            r = None
+            if isinstance(x, str):
+                if parse is None:
+                    parse = _recipient_ledger_parse()
+                r = parse(x)
+            if r is not None and len(r[0]) == 1 and not r[1] and not _name_pieces(x):
+                addresses.append(r[0][0])
+            else:
+                bad = True
+        if not found or bad:
+            unparseable.append(_shown_recipient_value(v))
+    return addresses, unparseable, False
+
+
 def _action_words(segment: str):
     """The words of one action segment, leading version words dropped."""
     s = re.sub(r"[^\x00-\x7f]", "_", segment)  # ASCII only: same lowercasing in python and JS

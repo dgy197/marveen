@@ -1347,6 +1347,70 @@ for row in LR["gatherer"]:
     want = [row["addresses"], row["unparseable"], row["over_limit"]]
     check(name, got == want, f"got={got!r} want={want!r}")
 
+# card e057e7bf N3: the iterative validity check behind the RecursionError branch accepts exactly what
+# _walker_json_loads accepts (json.loads + bare NaN / Infinity / -Infinity), shallow and deep.
+for text in ('[1,]', '{"a":1,}', '[01]', '[1.]', '[1e+5]', '[-]', '["\\u004"]', '["\\ud800"]', '["a\u0001"]', '[NaN, -Infinity]',
+             '[-NaN]', '[Infinity1]', '{NaN: 1}', '{"a" 1}', '[1 2]', '  [ {"a": [true, null, "x@y"]} ]  ', '[]x', '"abc', '{}'):
+    try:
+        _ee._walker_json_loads(text)
+        truth = True
+    except ValueError:
+        truth = False
+    check(f"ledger e057e7bf N3: _walker_json_valid({text!r}) is json.loads' verdict ({truth})",
+          _ee._walker_json_valid(text) is truth)
+check("ledger e057e7bf N3: a 1200-deep valid JSON string is valid without recursing",
+      _ee._walker_json_valid("[" * 1200 + "]" * 1200) is True)
+check("ledger e057e7bf N3: a 1200-deep string with a bad tail is not valid",
+      _ee._walker_json_valid("[" * 1200 + "]" * 1199 + ",]") is False)
+
+# card e057e7bf N3: the hook's own order and its degraded mode. The flat fields are decided first, as in the
+# JS gate (an unknown flat address wins over an unparseable attendee); the walk limit is an unparseable deny.
+# With an extractor that does not load (or predates the collector), a call whose input cannot carry an
+# attendee / forward key is decided by its flat read as before, any other is denied naming the module.
+with tempfile.TemporaryDirectory() as td:
+    st = ledger_store(td, "lr-n3", 3, True, ["known@example.com"])
+    draft = lambda **ti: {"tool_name": "mcp__gmail__draft_email", "tool_input": {"subject": "T", "body": "B", **ti}}
+    code, _, err = run_gate(st, draft(to=["invented@example.org"], attendees=[5]))
+    check("ledger e057e7bf N3: an unknown flat address is named before an unparseable attendee",
+          code == 2 and "Nem igazolt cimzett: invented@example.org" in err, f"exit={code} err={err[:200]!r}")
+    code, _, err = run_gate(st, draft(to=["known@example.com"], attendees=["known@example.com"] * 5001))
+    check("ledger e057e7bf N3: 5001 attendees -> the walk-limit deny, as unparseable",
+          code == 2 and "Nem ertelmezheto cimzett" in err and "bejarasi korlat" in err, f"exit={code} err={err[:200]!r}")
+    code, _, err = run_gate(st, draft(to=["known@example.com"], body="Please forward this to the team."))
+    check("ledger e057e7bf N3: the word forward in the text is no key, the draft passes",
+          code == 0, f"exit={code} err={err[:200]!r}")
+    code, _, err = run_gate(st, mcp_send(to="known@example.com"))
+    check("ledger e057e7bf N3: a send to a known address with no attendee passes at level 3",
+          code == 0, f"exit={code} err={err[:200]!r}")
+    send_att = mcp_send(to="known@example.com")
+    send_att["tool_input"]["attendees"] = ["invented@example.org"]
+    code, _, err = run_gate(st, send_att)
+    check("ledger e057e7bf N3: a send carries an unknown attendee -> denied, named",
+          code == 2 and "Nem igazolt cimzett: invented@example.org" in err, f"exit={code} err={err[:200]!r}")
+
+    broken = copy_hook_tree(os.path.join(td, "lr-broken"))
+    break_module(broken, "email_extract.py")
+    stale = copy_hook_tree(os.path.join(td, "lr-stale"))
+    stale_path = os.path.join(os.path.dirname(stale), "email_extract.py")
+    with open(stale_path, encoding="utf-8") as fh:
+        src = fh.read()
+    with open(stale_path, "w", encoding="utf-8") as fh:
+        fh.write(src.replace("def extended_recipient_values(", "def extended_recipient_values_renamed("))
+    for label, gate_copy in (("broken", broken), ("without the collector", stale)):
+        code, _, err = run_gate(st, mcp_send(to="known@example.com"), gate=gate_copy)
+        check(f"ledger e057e7bf N3: {label} extractor -> a flat-only send to a known address passes as before",
+              code == 0, f"exit={code} err={err[:200]!r}")
+        code, _, err = run_gate(st, mcp_send(to="invented@example.org"), gate=gate_copy)
+        check(f"ledger e057e7bf N3: {label} extractor -> the flat ledger check still denies an unknown address",
+              code == 2 and "Nem igazolt cimzett" in err, f"exit={code} err={err[:200]!r}")
+        for key in ("attendees", "forwardTo", "payload"):
+            att = mcp_send(to="known@example.com")
+            att["tool_input"][key] = (["known@example.com"] if key == "attendees" else "known@example.com"
+                                      if key == "forwardTo" else '{"\\u0066orwardTo": "x@y.hu"}')
+            code, _, err = run_gate(st, att, gate=gate_copy)
+            check(f"ledger e057e7bf N3: {label} extractor -> a call that may carry {key} is DENIED, naming the module",
+                  code == 2 and "email_extract.py" in err and "nem toltheto be" in err, f"exit={code} err={err[:200]!r}")
+
 # --- harder-mail (HARDERMAILGATES1019): only the SEND asks for approval ---------
 def hm(tool, **fields):
     ti = {"account": "ceges", "subject": "Teszt tárgy", "body": "Kedves Ügyfelünk! Törzs."}
