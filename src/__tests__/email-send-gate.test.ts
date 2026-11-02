@@ -454,11 +454,21 @@ describe('injectEmailSendGate', () => {
     // Pinned independently of the constant, so dropping an alternative goes red:
     // 36 name-keyed alternatives + the 5 verb alternatives (reply, fwd, forward, send, draft)
     // + the 14 mail-server word alternatives of card 3d6e5181 (every tool of a mail-like server)
-    // + 1 mail-word-in-the-tool-name alternative (3d6e5181 N4 B1: google_workspace, gws, zoho).
+    // + 1 mail-word-in-the-tool-name alternative (3d6e5181 N4 B1: google_workspace, gws, zoho)
+    // + 1 `calendar` server-word alternative and 5 calendar / rule tool-name alternatives
+    // (event, invite, meeting, filter, rule; card e057e7bf K1, AC12).
     const alts = matcher.split('|')
-    expect(alts).toHaveLength(56)
-    for (const w of ['mail', 'outlook', 'exchange', 'ms365', 'm365', 'office365', 'o365', 'imap', 'smtp', 'jmap', 'sieve', 'proton', 'msgraph', 'microsoft']) {
+    expect(alts).toHaveLength(62)
+    for (const w of ['mail', 'outlook', 'exchange', 'ms365', 'm365', 'office365', 'o365', 'imap', 'smtp', 'jmap', 'sieve', 'proton', 'msgraph', 'microsoft', 'calendar']) {
       expect(new RegExp(`^(?:${matcher})$`).test(`mcp__${w}__create_rule`), `mail-server alternative for ${w}`).toBe(true)
+    }
+    for (const w of ['event', 'invite', 'meeting', 'filter', 'rule']) {
+      const noun = `${w.split('').map((c) => `[${c.toUpperCase()}${c.toLowerCase()}]`).join('')}.*`
+      expect(alts.filter((a) => a.endsWith(`__.*${noun}`)), `calendar tool alternative for ${w}`).toHaveLength(1)
+    }
+    // the channel plugins stay out even with a calendar-looking tool name
+    for (const t of ['mcp__plugin_telegram_telegram__create_event', 'mcp__plugin_discord_discord__create_meeting', 'mcp__plugin_slack_slack__create_invite']) {
+      expect(new RegExp(`^(?:${matcher})$`).test(t), `channel plugin ${t}`).toBe(false)
     }
     for (const w of ['reply', 'fwd', 'forward', 'send', 'draft']) {
       const verb = `${w.split('').map((c) => `[${c.toUpperCase()}${c.toLowerCase()}]`).join('')}.*`
