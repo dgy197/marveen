@@ -36,13 +36,22 @@ Run time is kept linear by structure rules enforced on load (card 8e800916, N8: 
   maxima, a date counting 20, the `blokk` not counted) is at most MAX_FREE: a template cannot carry a
   long free text through many slots (card 8e800916, R1 S2).
 
-Free-text slots (sor, blokk, nev, azonosito) refuse a link in any spelling (R1 S1): `://`, `www.`,
-`mailto:`, an at sign (an address goes only through the `email` slot), and a bare domain, that is a
-`label.tld` (two or more letters) followed by `/`, `?` or the end of the token. A token that ends in a
-common document extension (`rajz.dwg`, `irat.pdf`) is a file name, not a domain, unless a `/` or `?`
-follows. The letter text must be NFKC-stable (fullwidth, ligature, no-break forms are refused), so the
-checks above see the characters they name; literals must be NFKC-stable too. The one exception is the
-superscript two and three (m2, m3 in an area): NFKC turns them into the plain digits, nothing else.
+Free-text slots (sor, blokk, nev, azonosito) refuse a link in any spelling (R1 S1, R2-1): `://`, `www.`,
+`mailto:`, an at sign (an address goes only through the `email` slot), a dotted quad (`1.2.3.4`), a
+bracketed IPv6 literal, and every full-stop-like code point that is not the ASCII dot (U+3002, U+0701,
+...: DOT_LIKE_CPS). A list of link shapes never converged (a bare domain, a punycode top-level domain,
+an address in digits), so since R2 the ASCII dot itself is allow-listed: a `.` is allowed only
+ (1) between two digits (`3.5`, `2026.11.02.`),
+ (2) directly before a closed document extension (_EXT) that is not followed by a word character, `-`, `/`
+     or `?` (`rajz.dwg`, `(.dwg fajl)`, `irat.PDF`),
+ (3) before a space or a line break, or at the end of the slot value: the next literal of the template
+     decides (_END_OK: a space, a line break or a closing mark; a letter, a digit, `:` or `/` is no word end);
+ (3b) before a closing mark `) , ; ! ? " ' ’ ”` that is not followed by a word character, a dot or one of
+     `@ / : % -` (_DOT_CLOSERS: `(Teszt Kft.)`, `Kft., `; a closing mark ends any host name).
+Anything else (`a.b`, `evil.com`, `nov.15`, `evil[.]com`, `x.,y`, `...`) is a mismatch: the letter goes the
+per-letter button route. The letter text must be NFKC-stable (fullwidth, ligature, no-break forms are
+refused), so the checks above see the characters they name; literals must be NFKC-stable too. The one
+exception is the superscript two and three (m2, m3 in an area): NFKC turns them into the plain digits.
 
 The letter text is subject + LF + body (send) or the comment (forward). One trailing LF is
 tolerated. Control (Cc), format (Cf), private-use (Co), unassigned (Cn), surrogate (Cs) and
@@ -72,16 +81,63 @@ BLOKK_CAP = 3000
 MAX_FREE = 2000
 DATE_LEN = 20
 
-# A file name at the end of a token is not a domain (the notifiers print attachment names). The list is
-# fixed here; a `/` or `?` after the extension still makes it a link. `zip` is NOT on it: it is a real
-# top-level domain (`evil.zip` is a link). Labels are bounded (63 characters, 8 labels) so the scan at
-# every position of a long token stays cheap.
-_EXT = "pdf|docx?|xlsx?|xlsm|pptx?|odt|ods|odp|rtf|txt|csv|dwg|dxf|ifc|rvt|skp|rar|jpe?g|png|gif|tiff?|bmp|heic|msg|eml|xml|json|html?"
-_BARE = (r"(?:[\w-]{1,63}\.){1,8}(?:[^\W\d_]{2,}(?=[/?])"
-         r"|(?!(?i:(?:" + _EXT + r")(?![\w-]|\.\w)))[^\W\d_]{2,}(?![\w-]|\.\w))")
-_BAN = r"(?:://|(?i:www\.|mailto:)|@|" + _BARE + ")"
-_ONE = r"(?:(?!" + _BAN + r")[^\n\r])"
-_MULTI = r"(?:(?!" + _BAN + r")[\s\S])"
+# The closed list of document extensions a dot may stand before (rule 2 of the dot allow-list). It comes from
+# the real samples of the generating code: pdf and txt (the readable attachments, ajanlat_kor.ATT_EXT), dwg,
+# docx, xlsx, rar (the "nem olvastam" lines of the offer notifier), png/jpg/jpeg/gif/bmp (the inline images
+# melleklet_mentes keeps), eml (item attachments), tif/tiff, dxf, doc/xls/pptx, csv (office and plotter files
+# a customer sends). None of them is a delegated top-level domain. `zip` is NOT on it (a real TLD: `evil.zip`
+# is a link), nor is `mov`, `sh` or any other extension that is also a TLD.
+_EXT = "pdf|docx?|xlsx?|pptx?|dwg|dxf|jpe?g|png|gif|bmp|tiff?|txt|csv|eml|rar"
+# Code points that are not the ASCII dot but read as a full stop: every character whose NFKC is "." and every
+# name with FULL STOP or DOT LEADER (Unicode 13.0 scan; the engine test re-scans the running Python's data and
+# fails when a code point is missing here). The NFKC-stability check refuses most of them anyway.
+DOT_LIKE_CPS = (0x589, 0x6D4, 0x701, 0x702, 0x1362, 0x166E, 0x1803, 0x1809, 0x2024, 0x2025, 0x2488, 0x2489, 0x248A,
+                0x248B, 0x248C, 0x248D, 0x248E, 0x248F, 0x2490, 0x2491, 0x2492, 0x2493, 0x2494, 0x2495, 0x2496,
+                0x2497, 0x2498, 0x2499, 0x249A, 0x249B, 0x2CF9, 0x2CFE, 0x2E3C, 0x3002, 0xA4FF, 0xA60E, 0xA6F3,
+                0xFE12, 0xFE30, 0xFE52, 0xFF0E, 0xFF61, 0x16AF5, 0x16E98, 0x1BC9F, 0x1DA88, 0x1F100, 0xE002E)
+_DOT_LIKE = "[" + "".join("\\U%08x" % cp for cp in DOT_LIKE_CPS) + "]"
+# A dotted quad (an IPv4 literal; groups bounded so the scan at every position stays cheap) and a bracketed IPv6 literal.
+_QUAD = r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}"
+_V6 = r"\[[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*\]"
+# What the first character of the literal after a slot may be for a trailing dot to count as the end of a word:
+# a white space or a closing mark. A letter, a digit, a colon or a slash there would join the dot to the literal.
+_END_OK = ",;!?()\"'’”“„»«–—"
+# Rule 3b: a dot directly before a closing mark is a word end as well, when the mark itself is not followed by a
+# word character, a dot or one of @ / : % - (so "Teszt Kft.)" and "Kft., " pass, "a.)b" and "x.,y" do not). A
+# closing mark ends any host name; without this every company name in brackets ("(Teszt Kft.)", the form the
+# offer notifier prints) would go the button route. An empty string here gives the strict three-rule form.
+_DOT_CLOSERS = ")" + ",;!?\"'’”"
+
+
+def _end_alt(nxt):
+    """Regex alternative for "the slot value ends here" when a dot stands at the end of the slot (rule 3): the
+    next literal's first character, if that is a word end; at the end of the subject or of the text, a line
+    break or the end. Empty (no such alternative) when the next literal would continue a word."""
+    if nxt is None:
+        return r"\n|\Z"
+    c = nxt["lit"][0]
+    return re.escape(c) if c.isspace() or c in _END_OK else ""
+
+
+def _ban(end):
+    """The pattern a free-text slot refuses at any position (it sits in a negative lookahead in front of each
+    character): link markers, an address, IP literals, full-stop look-alikes and every ASCII dot that is not
+    (1) between two digits, (2) before a closed document extension, or (3) before a space, a line break or the slot end."""
+    stop = r"[ \n\r]" + (("|" + end) if end else "")
+    if _DOT_CLOSERS:
+        stop += "|[" + re.escape(_DOT_CLOSERS) + r"](?![\w.@/:%-])"
+    return (r"(?:://|(?i:www\.|mailto:)|@|" + _QUAD + "|" + _V6 + "|" + _DOT_LIKE
+            + r"|\.(?!(?<=[0-9]\.)[0-9]|(?ai:" + _EXT + r")(?![\w/?-])|" + stop + r"))")
+
+
+def _one(end):
+    return r"(?:(?!" + _ban(end) + r")[^\n\r])"
+
+
+def _multi(end):
+    return r"(?:(?!" + _ban(end) + r")[\s\S])"
+
+
 _WORD = r"[^\W\d_]"
 _NAME_CH = r"(?:" + _WORD + r"|[ .'’-])"
 _ID_CH = r"[A-Za-z0-9/._-]"
@@ -104,21 +160,19 @@ _DATE = (r"(?:" + _cal(".") + r"\.(?: (?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0
          r"|" + _cal("-") + ")")
 
 
-def _rng(cls):
-    return lambda lo, hi: "%s{%d,%d}" % (cls, lo, hi)
-
-
-# type -> (keys allowed besides slot/type, cap, max required, one-character class, builder)
+# type -> (keys allowed besides slot/type, cap, max required, one-character class, builder(lo, hi, end));
+# end = the regex alternative _end_alt() gives for a dot at the end of the slot value (free-text slots only)
 SLOTS = {
     "nev": (("min", "max"), 40, False, _NAME_CH,
-            lambda lo, hi: "(?=%s)(?:(?!%s)%s){%d,%d}" % (_WORD, _BAN, _NAME_CH, lo, hi)),
-    "azonosito": (("min", "max"), 60, False, _ID_CH, lambda lo, hi: "(?:(?!%s)%s){%d,%d}" % (_BAN, _ID_CH, lo, hi)),
-    "datum": ((), 0, False, r"[0-9.: -]", lambda lo, hi: _DATE),
-    "szam": (("min", "max"), 6, False, r"[0-9]", _rng(r"[0-9]")),
+            lambda lo, hi, end: "(?=" + _WORD + ")(?:(?!" + _ban(end) + ")" + _NAME_CH + "){%d,%d}" % (lo, hi)),
+    "azonosito": (("min", "max"), 60, False, _ID_CH,
+                  lambda lo, hi, end: "(?:(?!" + _ban(end) + ")" + _ID_CH + "){%d,%d}" % (lo, hi)),
+    "datum": ((), 0, False, r"[0-9.: -]", lambda lo, hi, end: _DATE),
+    "szam": (("min", "max"), 6, False, r"[0-9]", lambda lo, hi, end: "[0-9]{%d,%d}" % (lo, hi)),
     "email": (("max",), 254, False, _EMAIL_CH,
-              lambda lo, hi: "(?=" + _EMAIL_CH + "{1,%d}(?!" % hi + _EMAIL_CH + r"))[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"),
-    "sor": (("min", "max"), 300, True, r"[^\n\r]", _rng(_ONE)),
-    "blokk": (("min", "max"), BLOKK_CAP, True, r"[\s\S]", _rng(_MULTI)),
+              lambda lo, hi, end: "(?=" + _EMAIL_CH + "{1,%d}(?!" % hi + _EMAIL_CH + r"))[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"),
+    "sor": (("min", "max"), 300, True, r"[^\n\r]", lambda lo, hi, end: _one(end) + "{%d,%d}" % (lo, hi)),
+    "blokk": (("min", "max"), BLOKK_CAP, True, r"[\s\S]", lambda lo, hi, end: _multi(end) + "{%d,%d}" % (lo, hi)),
 }
 
 
@@ -172,20 +226,24 @@ def _slot(p, nxt, st, top, last, prod):
     lo = _int(p.get("min", 1), 1 if typ == "nev" else 0, hi) if "min" in keys else 1
     if typ != "blokk":
         st.cap += (hi or DATE_LEN) * prod
+    end = ""
     if typ == "blokk":
         if st.kind != "forward" or not st.has_until:
             _fail("blokk needs a forward template with valid_until")
         st.blokk += 1
         if st.blokk > 1 or not (top and last):
             _fail("one blokk, last in the body")
+        end = _end_alt(None)
     elif nxt is None:
         if not top:
             _fail("a slot cannot end a container")
+        end = _end_alt(None)
     else:
         lit = nxt.get("lit") if isinstance(nxt, dict) else None
         if not isinstance(lit, str) or not lit or re.fullmatch(chars, lit[0]):
             _fail("a slot must be followed by a literal it cannot take")
-    return "(?:%s)" % build(lo, hi)
+        end = _end_alt(nxt)
+    return "(?:%s)" % build(lo, hi, end)
 
 
 def _container(k, p, st, nolf, depth, prod):

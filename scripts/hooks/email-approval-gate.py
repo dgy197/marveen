@@ -907,6 +907,13 @@ def standing_template_check(env: dict, addr: str, paths=None, now=None):
     if env.get("body_format"):
         # harder-mail: a markdown or HTML body renders the same text differently
         return None, "nem sima szoveges torzs (body_format) nem illeszkedhet sablonra"
+    if env.get("account"):
+        # R2-3: a harder-mail letter names the mailbox it is sent from; a template carries no account
+        return None, "fiok (account) megadasa nem illeszkedhet sablonra"
+    if env.get("attach_flag"):
+        # R2-2: the Bash command names --attach in some form. The extractor lists the attachments it could
+        # read, but whatever it did not see must not default to "none": the button route decides.
+        return None, "csatolmany (--attach) nem illeszkedhet sablonra"
     if "template_text" in env:
         # The hook's MCP view (standing_template_text): None fits nothing. The view exists only for a call
         # whose keys are all in _MCP_TEMPLATE_KEYS, which carries no attachment: that is what this empty
@@ -943,11 +950,22 @@ _FLAT_TEXT_FIELDS = ("body", "text", "html", "htmlBody", "message", "subject", "
 
 
 # The only keys of an MCP send that may take the standing-template route (R1 W1): the call's recipient,
-# subject and body, and the harder-mail tools' required `account` (the mailbox name, a plain string; every
-# harder-mail call carries it). Any other key (attachments, isHtml, from, replyTo, cc, bcc, ...) is
-# something the MCP view cannot see through, so such a call fits no template, whatever its value (even
-# an empty list).
-_MCP_TEMPLATE_KEYS = frozenset({"to", "subject", "body", "account"})
+# subject and body. Any other key (attachments, isHtml, from, replyTo, cc, bcc, ...) is something the MCP
+# view cannot see through, so such a call fits no template, whatever its value (even an empty list).
+# R2-3: the harder-mail `account` is no exception any more. It names the mailbox the letter is sent FROM
+# (email_extract._harder_send_envelope puts it into the content anchor for that reason), the schema of the
+# harder-mail MCP is not available here to prove a default, and a template carries no account: a call that
+# names one goes the per-letter button route, whose anchor covers the account.
+_MCP_TEMPLATE_KEYS = frozenset({"to", "subject", "body"})
+
+
+def bash_names_attach(cmd: str) -> bool:
+    """R2-2: True when the command text names an attachment flag in any form: quotes and backslashes are
+    stripped first (so '--attach', "--att"ach, --att\\ach read as the flag), the match is case-insensitive
+    and any prefix of --attach from --at on counts (the extractor accepts --att, --atta, --attac). It may
+    over-match (--attr, --atomic): the only effect is the button route for that letter."""
+    flat = re.sub(r"[\"'\\]", "", str(cmd or "")).lower()
+    return re.search(r"(?:^|[\s=;&|(])--at", flat) is not None
 
 
 def standing_template_text(tool_input: dict, env: dict):
@@ -957,10 +975,8 @@ def standing_template_text(tool_input: dict, env: dict):
     rebuilt: a one-line string subject and a string body as the ONLY text fields, with the
     extractor's text exactly body + LF + subject. Anything else -> None, which fits no
     template (the per-letter approval decides). A call with ANY key besides to / subject / body
-    (R1 W1) is not the plain shape either (the one exception, `account`, is named at _MCP_TEMPLATE_KEYS)."""
+    (R1 W1, R2-3: the harder-mail `account` included) is not the plain shape either."""
     if not isinstance(tool_input, dict) or set(tool_input) - _MCP_TEMPLATE_KEYS:
-        return None
-    if "account" in tool_input and not isinstance(tool_input["account"], str):
         return None
     present = sorted(f for f in _FLAT_TEXT_FIELDS if tool_input.get(f))
     subject, body = tool_input.get("subject"), tool_input.get("body")
@@ -2041,6 +2057,10 @@ def main():
         # Card 8e800916: an MCP send's standing-template view (subject + LF + body, or
         # None). Not part of the content anchor, which keeps reading env["text"].
         env["template_text"] = standing_template_text(tool_input, env)
+    if tool == "Bash":
+        # Card 8e800916 R2-2: the command names an attachment flag in ANY form (quoted, glued with =,
+        # an abbreviation, upper case): then no template can match, whatever the extractor listed.
+        env["attach_flag"] = bash_names_attach(cmd)
 
     # The decision itself (standing list, anchor, consumption) is authorize(): the
     # same function the Graph CLI's authorizer runs. A graph-mail command is only

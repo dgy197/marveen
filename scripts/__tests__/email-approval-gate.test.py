@@ -2031,8 +2031,10 @@ with tempfile.TemporaryDirectory() as td:
     write_standing(store, {"recipients": ["dani@pelda.hu"]})
     activate_standing(store, "dani@pelda.hu")
     code, out, err = run_gate(store, hm("send_mail", to=["dani@pelda.hu"]))
-    check("harder-mail standing: a new-thread send to the listed address goes out (control)",
-          code == 0 and "allando cimzett" in out, f"exit={code} out={out[:120]!r} err={err[:120]!r}")
+    # R2-3: the call names an `account` (the From mailbox); a template carries none, so it takes the per-letter route
+    check("harder-mail standing: a new-thread send to the listed address names an account -> no template, the button route (R2-3)",
+          code == 2 and "standing_template_mismatch" in err and anchor_from_stderr(err) is not None and "allando cimzett" not in out,
+          f"exit={code} out={out[:120]!r} err={err[:200]!r}")
     for uid, folder in (("dani@pelda.hu", ""), (7, "dani@pelda.hu"), ("Dani <dani@pelda.hu>", "")):
         code, out, err = run_gate(store, hm("send_mail", reply_to_uid=uid, reply_folder=folder))
         check(f"harder-mail standing: a reply with the address in uid={uid!r} folder={folder!r} still needs approval",

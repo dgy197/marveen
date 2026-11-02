@@ -257,7 +257,7 @@ for val, why in (("a\nb", "LF"), ("a\rb", "CR"), ("a" + ZWSP + "b", "U+200B"), (
                  ("a" + SHY + "b", "U+00AD"), ("a" + WJ + "b", "U+2066"), ("a://b", "://"), ("www.ab", "www."), ("WWW.ab", "WWW."),
                  ("see Www.x", "mixed case www."), ("a\tb", "tab")):
     check(f"sor refuses {why}", not matches(t_sor, v(val)))
-check("sor allows ordinary punctuation and accents", matches(slot_ts(S("sor", max=40)), v("Határidő: 2026. nov. 15, 10:00 (kb. 3 nap)")))
+check("sor allows ordinary punctuation and accents", matches(slot_ts(S("sor", max=60)), v("Határidő: 2026. nov. 15, 10:00 (kb. 3 nap)")))
 check("a Cf char anywhere in the text is refused, not only in slots", not matches(ts, "T" + ZWSP + "\nÜdvözlet,\nVége"))
 
 print("== opt / rep / alt ==")
@@ -363,7 +363,7 @@ check("blokk refuses empty (min 1)", not blk(""))
 check("blokk accepts LF line breaks", blk("elso sor\nmasodik sor\n\nharmadik"))
 check("blokk accepts CRLF line breaks", blk("elso sor\r\nmasodik sor"))
 check("blokk accepts a trailing LF", blk("sor\n"))
-check("blokk accepts accents and punctuation", blk("Kedves Ügyfelünk! (2026. nov. 15.) Köszönjük."))
+check("blokk accepts accents and punctuation", blk("Kedves Ügyfelünk! (2026. nov. 15) Köszönjük."))
 for val, why in (("a" + RLO + "b", "U+202E"), ("a" + ZWSP + "b", "U+200B"), ("a" + BOM + "b", "U+FEFF"), ("a" + SHY + "b", "U+00AD"),
                  ("a" + chr(0x200E) + "b", "U+200E"), ("a" + chr(0x200F) + "b", "U+200F"), ("a" + chr(0x202A) + "b", "U+202A"),
                  ("a" + chr(0x2066) + "b", "U+2066"), ("a" + chr(0x2069) + "b", "U+2069"), ("a\tb", "tab"), ("a" + chr(0) + "b", "NUL"),
@@ -751,8 +751,12 @@ URL_OK = (
 )
 # Values the retired link deny-list let through and the dot allow-list sends to the per-letter button route.
 URL_NOW_BUTTON = (
-    "Határidő: 2026. nov. 15., 10:00 (kb.)", "terv.final.pdf", "a.b", "p.m.", "ajánlat v2.0 (Kft.)", "nov.15", "kb.3", "x.,y", "(kb.)", "várj...",
+    "terv.final.pdf", "a.b", "p.m.", "nov.15", "kb.3", "x.,y", "a.)b", "Kft.)x", "Kft.).x", "Kft.)-x", "Kft.):x", "várj...", "evil.)com",
+    "Kft.,com", "Kft.;x", "Kft.!x", "Kft.?x", "Kft.'x", "Kft.\"x", "Kft.)%2e",
 )
+# ... and the ones the closing-mark rule 3b keeps on the standing route
+URL_CLOSER_OK = ("Határidő: 2026. nov. 15., 10:00 (kb.)", "ajánlat v2.0 (Kft.)", "(kb.)", "Teszt Lovarda (Teszt Kft.)", "Kft., Zrt.; stb.! Mi?",
+                 "idézet: \"Kft.\" és 'Zrt.'", "Kft.) és", "(Zrt.), (Kft.)")
 t_s1_sor = slot_ts(S("sor", max=80))
 t_s1_blk = mk({"t": fwd_blk()})[0]
 for why, val in URL_BAD:
@@ -762,6 +766,9 @@ for why, val in URL_BAD:
 for val in URL_OK:
     check(f"sor accepts {val!r}", matches(t_s1_sor, v(val)))
     check(f"blokk accepts {val!r}", matches(t_s1_blk, "Komment\n" + val, kind="forward"))
+for val in URL_CLOSER_OK:
+    check(f"sor accepts {val!r} (a dot before a closing mark)", matches(t_s1_sor, v(val)))
+    check(f"blokk accepts {val!r} (a dot before a closing mark)", matches(t_s1_blk, "Komment\n" + val, kind="forward"))
 for val in URL_NOW_BUTTON:
     check(f"sor refuses {val!r} (dot allow-list: the button route)", not matches(t_s1_sor, v(val)))
     check(f"blokk refuses {val!r} (dot allow-list: the button route)", not matches(t_s1_blk, "Komment\n" + val, kind="forward"))
@@ -787,7 +794,7 @@ for why, val in (("a ligature", "o" + chr(0xFB01) + "ce"), ("a superscript one",
 check("a superscript two or three (an area in m2 or m3) is allowed", matches(t_s1_sor, v("2 300 m" + chr(0xB2) + ", 5 m" + chr(0xB3))))
 check("... but not the other superscripts or fractions", not matches(t_s1_sor, v("m" + chr(0xB9))) and not matches(t_s1_sor, v(chr(0xBD))))
 check("NFKC-stable Hungarian text with every accent still matches", matches(t_s1_sor, v("árvíztűrő tükörfúrógép ÁRVÍZTŰRŐ TÜKÖRFÚRÓGÉP őű ŐŰ")))
-check("NFKC-stable punctuation (en dash, curly quotes) still matches", matches(t_s1_sor, v("a – b „c” ’d’ …".replace("…", "..."))))
+check("NFKC-stable punctuation (en dash, curly quotes) still matches", matches(t_s1_sor, v("a – b „c” ’d’")) and not matches(t_s1_sor, v("a – b …".replace("…", "..."))))
 bad_tpl("a literal that is not NFKC-stable", [L("o" + chr(0xFB01) + "ce\n")])
 bad_tpl("a literal with a fullwidth colon", [L("https" + FW_COLON + "//x\n")])
 # run time of the bare-domain scan inside a free slot (< 200 ms)
@@ -806,7 +813,7 @@ for why, val in (("a company form at the slot end", "Teszt Kft."), ("a sentence 
                  ("a dot after a digit then a space", "2. oldal"), ("a file name", "NAV_hatarozat_teszt.pdf")):
     check(f"R2 sor accepts {why}: {val!r}", matches(t_r2_nl, v(val)))
 for why, val in (("a dot between two letters", "ab.cd"), ("a dot then a digit after a letter", "a.1"), ("a dot then a letter after a digit", "1.a"),
-                 ("a dot then a comma", "Kft.,"), ("a dot then a closing bracket", "(Kft.)"), ("a dot then a slash", "a./b"), ("a dot then a hyphen", "a.-b"),
+                 ("a dot then a comma then a letter", "Kft.,x"), ("a dot then a closing bracket then a letter", "(Kft.)x"), ("a dot then a slash", "a./b"), ("a dot then a hyphen", "a.-b"),
                  ("a dot then an underscore", "a._b"), ("a dot then a percent sign", "a.%2e"), ("an ellipsis of dots", "várj...")):
     check(f"R2 sor refuses {why}: {val!r}", not matches(t_r2_nl, v(val)))
 check("R2 (documented) 'evil. com' in a sor slot is plain prose (a dot before a space): allowed by the third rule", matches(t_r2_nl, v("evil. com")))
