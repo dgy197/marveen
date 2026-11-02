@@ -3363,6 +3363,11 @@ function extendedRecipientDecision(toolInput, verify) {
     if (pieces.length > shown.length) shown.push(`... (+${pieces.length - shown.length})`)
     return { deny: true, kind: 'unparseable-recipient', addresses: shown }
   }
+  // HOOKDEPLOAD1008: no attendee / forward address, no ledger. unverifiedRecipients reads an empty list
+  // through parseAddresses too, which throws when the ledger module did not load, so a call that carries
+  // no recipient at all (a manage_email reply by messageId, a draft without an address) would fail closed
+  // at the entrypoint instead of being decided as before.
+  if (!ext.addresses.length) return null
   const bad = unverifiedRecipients({ to: ext.addresses }, verify)
   if (bad.length) return { deny: true, kind: 'unverified-recipient', addresses: bad }
   return null
