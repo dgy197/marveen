@@ -8457,12 +8457,13 @@ export const SERVER_CONSUMED_CATEGORIES: readonly string[] = ['email_send', 'dat
 
 // Categories that are a STANDING decision, not a one-off permission: the owner's
 // LAST resolved decision on the anchor wins, and a later rejection revokes it
-// (email_standing_recipient: scripts/hooks/email-approval-gate.py; credential_alias:
+// (email_standing_recipient and email_standing_templates, the digest of the standing
+// template file: scripts/hooks/email-approval-gate.py; credential_alias:
 // scripts/hooks/credential-gate.py). Their readers never look at consumed_at, so a
 // generic consume of such a row would change nothing they do, but it would mark a
 // standing decision "used" in the audit trail. Refused as wrong_category
 // (APPROVALCONSUME1022), like the server-consumed ones.
-export const STANDING_DECISION_CATEGORIES: readonly string[] = ['email_standing_recipient', 'credential_alias']
+export const STANDING_DECISION_CATEGORIES: readonly string[] = ['email_standing_recipient', 'email_standing_templates', 'credential_alias']
 
 // Every category the generic consume below refuses. The credit-gate requests
 // (fec6335f N2c) are consumed only by consumeCreditGateApproval, which needs the

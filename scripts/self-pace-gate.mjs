@@ -186,6 +186,8 @@ export function allowlistBashSegmentAllowed(seg) {
 //   bash-sandbox-write-paths.json  -- where a sandboxed agent may write (#2149)
 //   email-standing-recipients.json -- an address on it (once activated) takes letters with
 //                                     no per-letter approval (email-approval-gate.py)
+//   email-standing-templates.json  -- the fixed letter texts (and their recipient binding) that such
+//                                     an address may take on that route (card 8e800916)
 //   .approval-bot-token, .approval-bot-key -- the owner's approval bot and the key its button data is
 //                                     signed with (src/approval-bot.ts, #2160)
 //   seeme-internal-numbers.json    -- numbers an SMS goes to without approval (scripts/sms/seeme-send.py,
@@ -200,6 +202,7 @@ export const PROTECTED_STORE_FILES = new Set([
   'bash-sandbox-write-paths.json',
   'bash-sandbox-hosts.json',
   'email-standing-recipients.json',
+  'email-standing-templates.json',
   '.approval-bot-token',
   '.approval-bot-key',
   'seeme-internal-numbers.json',
@@ -209,7 +212,7 @@ export const PROTECTED_STORE_FILES = new Set([
 // approval-bot files need their leading dot, so a source or doc named approval-bot-key-*.md or a
 // glob over src/approval-bot* stays out too.
 const PROTECTED_MENTION_RX =
-  /(?:egress[-_]?vendor[-_]?hosts|config[-_]?overrides|bash[-_]?sandbox[-_]?write[-_]?paths|bash[-_]?sandbox[-_]?hosts|email[-_]?standing[-_]?recipients|seeme[-_]?internal[-_]?numbers)\.json|\.approval[-_]?bot[-_]?(?:token|key)\b|(?:egress[-_]?vendor|config[-_]?overrid|bash[-_]?sandbox[-_]?write|bash[-_]?sandbox[-_]?h|email[-_]?standing|seeme[-_]?internal|\.approval[-_]?bot)[\w.-]*[*?[]/i
+  /(?:egress[-_]?vendor[-_]?hosts|config[-_]?overrides|bash[-_]?sandbox[-_]?write[-_]?paths|bash[-_]?sandbox[-_]?hosts|email[-_]?standing[-_]?(?:recipients|templates)|seeme[-_]?internal[-_]?numbers)\.json|\.approval[-_]?bot[-_]?(?:token|key)\b|(?:egress[-_]?vendor|config[-_]?overrid|bash[-_]?sandbox[-_]?write|bash[-_]?sandbox[-_]?h|email[-_]?standing|seeme[-_]?internal|\.approval[-_]?bot)[\w.-]*[*?[]/i
 
 // One rule for every protected store object: a segment that mentions it may only be a plain
 // READ, and no output redirect in it may point at it (or at a target built at runtime).
@@ -3133,7 +3136,7 @@ const ALLOWLIST_GATE_MSG =
 const PROTECTED_STORE_GATE_MSG =
   'Vedett store-fajl TILTOTT (governance hard-gate). Sub-agentkent NEM irhatod a ' +
   'store/egress-vendor-hosts.json, store/config-overrides.json, store/bash-sandbox-write-paths.json, store/bash-sandbox-hosts.json, ' +
-  'store/email-standing-recipients.json, store/seeme-internal-numbers.json, store/.approval-bot-token es store/.approval-bot-key ' +
+  'store/email-standing-recipients.json, store/email-standing-templates.json, store/seeme-internal-numbers.json, store/.approval-bot-token es store/.approval-bot-key ' +
   'fajlt: mindegyik RAD vonatkozo kapu beallitasa. ' +
   'Ha valtoztatas kell, kerd a fo agenst (inter-agent uzenet: mit es miert); o a gazda ' +
   'jovahagyasaval irja. Olvasni szabad: cat / grep / jq a fajlra (ertelmezo -- python, node -- nem).'
