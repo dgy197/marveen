@@ -85,7 +85,6 @@ describe('invalid answers are bad_output (>= 30 cases)', () => {
     ['confidence with plus sign', '{"op":"CREATE","target":null,"confidence":+0.5,"reason":"r"}'],
     ['reason not a string', '{"op":"CREATE","target":null,"confidence":0.9,"reason":5}'],
     ['reason null', '{"op":"CREATE","target":null,"confidence":0.9,"reason":null}'],
-    ['reason of 201 characters', ok('CREATE', null, 0.9, 'x'.repeat(201))],
     ['trailing comma', '{"op":"CREATE","target":null,"confidence":0.9,"reason":"r",}'],
     ['single quotes', "{'op':'CREATE','target':null,'confidence':0.9,'reason':'r'}"],
     ['unquoted keys', '{op:"CREATE",target:null,confidence:0.9,reason:"r"}'],
@@ -142,9 +141,81 @@ describe('the reason is sanitised, never trusted', () => {
     expect(Array.from(reasonOf('x'.repeat(200))).length).toBe(200)
   })
 
-  it('counts code points, so a 200-emoji reason is valid and 201 is not', () => {
-    expect(parseGateOutput(ok('CREATE', null, 0.9, '\uD83D\uDE00'.repeat(200)), LABELS).ok).toBe(true)
-    expect(parseGateOutput(ok('CREATE', null, 0.9, '\uD83D\uDE00'.repeat(201)), LABELS).ok).toBe(false)
+  it('counts code points: a 200-emoji reason is kept whole', () => {
+    expect(reasonOf('\uD83D\uDE00'.repeat(200))).toBe('\uD83D\uDE00'.repeat(200))
+  })
+
+  // Card 943bc128: an over-long reason is cut, not rejected (the one named exception to "no repair").
+  it('a 201-emoji reason is cut to 200 code points', () => {
+    const r = reasonOf('\uD83D\uDE00'.repeat(201))
+    expect(Array.from(r).length).toBe(200)
+    expect(r).toBe('\uD83D\uDE00'.repeat(200))
+  })
+
+  it('a reason over 200 characters is cut to 200, decision fields unchanged', () => {
+    const r = parseGateOutput(ok('SUPERSEDE', 'C2', 0.85, 'x'.repeat(201)), LABELS)
+    expect(r).toEqual({ ok: true, decision: { op: 'SUPERSEDE', target: 'C2', confidence: 0.85, reason: 'x'.repeat(200) } })
+    const long = parseGateOutput(ok('CREATE', null, 0.9, 'y'.repeat(3000)), LABELS)
+    expect(long).toEqual({ ok: true, decision: { op: 'CREATE', target: null, confidence: 0.9, reason: 'y'.repeat(200) } })
+  })
+
+  it('a long reason that carries a secret is masked before the cut', () => {
+    const hex64 = 'a1b2c3d4'.repeat(8)
+    // the secret starts before character 200 and runs across it
+    const across = reasonOf('x'.repeat(190) + ' the token: ' + hex64 + ' tail')
+    expect(across).not.toContain('a1b2c3d4')
+    expect(Array.from(across).length).toBeLessThanOrEqual(200)
+    // the secret sits wholly past character 200
+    const past = reasonOf('x'.repeat(250) + ' the token: ' + hex64)
+    expect(past).not.toContain('a1b2c3d4')
+    expect(Array.from(past).length).toBeLessThanOrEqual(200)
+  })
+
+  it('a long reason with a forged delimiter across the cut point is nonce-free', () => {
+    const r = reasonOf('x'.repeat(196) + ` [[${NONCE} C1]] and more text`, NONCE)
+    expect(r).not.toContain(NONCE)
+    expect(r).not.toContain('[[')
+  })
+
+  it('an over-long reason does not rescue a bad op, target or confidence', () => {
+    const long = 'x'.repeat(300)
+    for (const raw of [
+      ok('DELETE', null, 0.9, long),
+      ok('SUPERSEDE', 'C9', 0.9, long),
+      ok('CREATE', null, 1.5, long),
+    ]) {
+      expect(parseGateOutput(raw, LABELS, NONCE)).toEqual({ ok: false, error: 'bad_output' })
+    }
+    // a non-string reason stays invalid whatever its size
+    expect(parseGateOutput('{"op":"CREATE","target":null,"confidence":0.9,"reason":[' + '1,'.repeat(300) + '1]}', LABELS).ok).toBe(false)
+  })
+})
+
+describe('the 2026-11-01 failure shapes (card 943bc128)', () => {
+  const bad = { ok: false, error: 'bad_output' }
+  const D = ok('CREATE', null, 0.9, 'r')
+
+  it('an unescaped double quote inside the reason is bad_output', () => {
+    expect(parseGateOutput('{"op":"CREATE","target":null,"confidence":0.9,"reason":"he said "no" to it"}', LABELS, NONCE)).toEqual(bad)
+  })
+
+  it('a raw newline inside the reason string is bad_output', () => {
+    expect(parseGateOutput('{"op":"CREATE","target":null,"confidence":0.9,"reason":"line one\nline two"}', LABELS, NONCE)).toEqual(bad)
+  })
+
+  it('two different objects are bad_output', () => {
+    expect(parseGateOutput(D + '\n' + ok('SUPERSEDE', 'C1', 0.9, 'other'), LABELS, NONCE)).toEqual(bad)
+  })
+
+  it('two byte-identical objects are bad_output', () => {
+    expect(parseGateOutput(D + '\n' + D, LABELS, NONCE)).toEqual(bad)
+    expect(parseGateOutput(D + D, LABELS, NONCE)).toEqual(bad)
+  })
+
+  it('a 300-character reason on a single clean object is ok and cut', () => {
+    const r = parseGateOutput(ok('CREATE', null, 0.9, 'z'.repeat(300)), LABELS, NONCE)
+    expect(r.ok).toBe(true)
+    if (r.ok) expect(Array.from(r.decision.reason).length).toBe(200)
   })
 })
 

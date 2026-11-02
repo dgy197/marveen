@@ -16,8 +16,9 @@ const ans = (op: string, target: string | null, confidence: number, reason: stri
 
 describe('g2 rubric text', () => {
   const sys = buildSystem(NONCE)
-  it('is rubric g2', () => {
-    expect(RUBRIC).toBe('g2')
+  // g3 (card 943bc128) only changed the answer-format lines; the g2 wording below is still in the prompt.
+  it('is rubric g3', () => {
+    expect(RUBRIC).toBe('g3')
   })
   it('says a related entry is a CREATE, not a link', () => {
     expect(sys).toMatch(/related is not the same/i)
