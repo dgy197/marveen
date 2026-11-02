@@ -1162,7 +1162,7 @@ print(json.dumps([[_NAME_SHAPE.fullmatch(v) is not None, _FILE_SHAPE.fullmatch(v
 // its own message instead of the whole file failing to load.
 describe('recipient-ledger collector twins agree on the ledger_recipients vectors (card e057e7bf)', () => {
   type Out = [string[], boolean, boolean]
-  let pyOut: Out[] = []
+  let pyOut: Array<[...Out, string[]]> = []
   let pyErr = ''
   try {
     pyOut = JSON.parse(execFileSync('python3', ['-I', '-c', `
@@ -1172,9 +1172,9 @@ import email_extract as ee
 res = []
 for inp in json.load(sys.stdin):
     a, u, o = ee.extended_recipient_values(inp)
-    res.append([sorted(set(a)), len(u) > 0, bool(o)])
+    res.append([sorted(set(a)), len(u) > 0, bool(o), list(u)])
 print(json.dumps(res))
-`], { encoding: 'utf-8', input: JSON.stringify(LR.gatherer.map((r) => ledgerInput(r))), stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }).trim()) as Out[]
+`], { encoding: 'utf-8', input: JSON.stringify(LR.gatherer.map((r) => ledgerInput(r))), stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }).trim()) as Array<[...Out, string[]]>
   } catch (e) {
     pyErr = String((e as { stderr?: string }).stderr || e).split('\n').filter((l) => l.trim()).slice(-2).join(' | ')
   }
@@ -1191,8 +1191,33 @@ print(json.dumps(res))
       const js = gateNs.extendedRecipientValues(ledgerInput(row)) as { addresses: string[]; unparseable: string[]; overLimit: boolean }
       expect([[...new Set(js.addresses)].sort(), js.unparseable.length > 0, js.overLimit], 'JS').toEqual(want)
       expect(pyErr, 'python').toBe('')
-      expect(pyOut[i], 'python').toEqual(want)
+      expect(pyOut[i]?.slice(0, 3), 'python').toEqual(want)
+      // card e057e7bf R1 (be-review L3): a row may pin the displayed unparseable pieces, equal in both twins
+      if (row.shown) {
+        expect(js.unparseable, 'JS shown').toEqual(row.shown)
+        expect(pyOut[i]?.[3], 'python shown').toEqual(row.shown)
+      }
     })
+  })
+
+  // card e057e7bf R1 (be-review L1): the calendar-writer predicate, name only, in both twins
+  it('calendarWriterTool (JS) and calendar_writer_tool (python) agree on every calendar_tools row', () => {
+    let py: boolean[] = []
+    let err = ''
+    try {
+      py = JSON.parse(execFileSync('python3', ['-I', '-c', `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(EXTRACT_DIR)})
+import email_extract as ee
+print(json.dumps([ee.calendar_writer_tool(t) for t in json.load(sys.stdin)]))
+`], { encoding: 'utf-8', input: JSON.stringify(LR.calendar_tools.map((r) => r.tool)), stdio: ['pipe', 'pipe', 'pipe'] }).trim()) as boolean[]
+    } catch (e) {
+      err = String((e as { stderr?: string }).stderr || e).split('\n').filter((l) => l.trim()).slice(-2).join(' | ')
+    }
+    expect(err, 'python calendar_writer_tool').toBe('')
+    const want = LR.calendar_tools.map((r) => r.writer)
+    expect(LR.calendar_tools.map((r) => gateNs.calendarWriterTool(r.tool)), 'JS').toEqual(want)
+    expect(py, 'python').toEqual(want)
   })
 
   // a shared limit: the collector walks with the hasForwardKey bounds (R5), so the boundary rows below

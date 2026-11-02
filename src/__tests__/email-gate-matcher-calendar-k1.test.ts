@@ -10,7 +10,9 @@ import { EMAIL_GATE_MATCHER } from '../web/agent-scaffold.js'
 // of an INSTALLED agent is rewritten only when the dashboard restarts (Brainy GO, spec R4).
 //
 // AC12 wording: a `mcp__<server>__<tool>` name matches when the server or tool segment contains `calendar`
-// (any case), or the tool segment holds `event` / `invite` / `meeting` plus a write verb. The Telegram /
+// (any case), or the tool segment holds `event` / `invite` / `meeting` / `attendee` / `guest` / `appointment`
+// plus a write verb (review round 1, L2: the nouns attendee / guest / appointment and the word calendar in
+// the tool name were added; the matcher routes on the noun alone, the hook tells a reader from a writer). The Telegram /
 // Discord / Slack channel tools stay out. Over-routing is harmless: the hook decides, and a reader passes.
 // Counterpart rows for the decision itself live in email-send-gate.test.ts (ledger_recipients block).
 const full = new RegExp(`^(${EMAIL_GATE_MATCHER})$`)
@@ -31,6 +33,16 @@ describe('EMAIL_GATE_MATCHER reaches the calendar tools (card e057e7bf, K1, AC12
     'mcp__GoogleCalendar__update_event',
     'mcp__workspace__create_meeting',
     'mcp__workspace__send_invite',
+    // review round 1 (L2): the calendar / attendee / guest / appointment word in the TOOL name routes, on a
+    // server whose own name carries no calendar word
+    'mcp__x__create_calendar_entry',
+    'mcp__x__calendar_create',
+    'mcp__workspace__add_attendees',
+    'mcp__workspace__schedule_appointment',
+    'mcp__workspace__create_appointment',
+    'mcp__workspace__share_calendar',
+    'mcp__x__add-guest',
+    'mcp__google-workspace__manage_calendar',
   ]
   for (const tool of MUST_MATCH) {
     it(`fires for ${tool}`, () => {
@@ -46,6 +58,8 @@ describe('EMAIL_GATE_MATCHER reaches the calendar tools (card e057e7bf, K1, AC12
     'mcp__plugin_telegram_telegram__create_event',
     'mcp__plugin_discord_discord__create_meeting',
     'mcp__plugin_slack_slack__create_invite',
+    'mcp__plugin_telegram_telegram__create_appointment',
+    'mcp__plugin_slack_slack__add_guest',
   ]
   for (const tool of MUST_NOT_MATCH) {
     it(`stays out for ${tool}`, () => {

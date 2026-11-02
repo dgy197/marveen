@@ -31,13 +31,25 @@ export type LedgerSingleRow = {
   addresses?: string[]
   action?: 'send' | 'draft' | null
 }
-export type LedgerGathererRow = Built & { label: string; addresses: string[]; unparseable: boolean; over_limit: boolean }
+// `shown` (card e057e7bf R1): the displayed unparseable pieces, in order, when the row pins the display
+// (a NaN / Infinity / number inside an object reads the same in both twins)
+export type LedgerGathererRow = Built & {
+  label: string
+  addresses: string[]
+  unparseable: boolean
+  over_limit: boolean
+  shown?: string[]
+}
+// card e057e7bf R1: a tool name and whether the calendar-writer predicate (calendarWriterTool /
+// calendar_writer_tool) says the attendee measurement runs on it
+export type CalendarToolRow = { tool: string; writer: boolean }
 export type LedgerVectors = {
   known: string[]
   tools: Record<LedgerGroup, { name: string; base: Record<string, unknown> }>
   decisions: LedgerDecisionRow[]
   singles: LedgerSingleRow[]
   gatherer: LedgerGathererRow[]
+  calendar_tools: CalendarToolRow[]
 }
 
 export const EXTRACT_DIR = join(__dirname, '..', '..', 'scripts', 'hooks')

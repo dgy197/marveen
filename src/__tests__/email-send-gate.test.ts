@@ -252,8 +252,26 @@ describe('attendee and nested forward addresses are measured against the recipie
       expect([...new Set(r.addresses)].sort()).toEqual(row.addresses)
       expect(r.unparseable.length > 0, 'unparseable').toBe(row.unparseable)
       expect(r.overLimit, 'overLimit').toBe(row.over_limit)
+      if (row.shown) expect(r.unparseable, 'shown').toEqual(row.shown)
     })
   }
+
+  // card e057e7bf R1 (be-review L1): the attendee measurement runs on every calendar / invite-like tool the
+  // matcher routes here, whatever its verb; only a closed reader-verb list is exempt (AC11). Pure name test.
+  it('exports the calendar-writer predicate', () => {
+    expect(typeof gateModule.calendarWriterTool).toBe('function')
+  })
+  for (const row of LR.calendar_tools) {
+    it(`calendarWriterTool(${JSON.stringify(row.tool)}) -> ${row.writer}`, () => {
+      expect(gateModule.calendarWriterTool(row.tool)).toBe(row.writer)
+    })
+  }
+  it('the calendar rows are non-trivial: writers, readers, excluded servers', () => {
+    expect(LR.calendar_tools.filter((r) => r.writer).length).toBeGreaterThanOrEqual(30)
+    expect(LR.calendar_tools.filter((r) => !r.writer).length).toBeGreaterThanOrEqual(20)
+    expect(gateModule.calendarWriterTool(undefined)).toBe(false)
+    expect(gateModule.calendarWriterTool(42)).toBe(false)
+  })
 
   it('the deny message names a deep attendee address and the fix, and nothing else of the call', () => {
     const t = LR.tools.flat
@@ -455,14 +473,15 @@ describe('injectEmailSendGate', () => {
     // 36 name-keyed alternatives + the 5 verb alternatives (reply, fwd, forward, send, draft)
     // + the 14 mail-server word alternatives of card 3d6e5181 (every tool of a mail-like server)
     // + 1 mail-word-in-the-tool-name alternative (3d6e5181 N4 B1: google_workspace, gws, zoho)
-    // + 1 `calendar` server-word alternative and 5 calendar / rule tool-name alternatives
-    // (event, invite, meeting, filter, rule; card e057e7bf K1, AC12).
+    // + 1 `calendar` server-word alternative and 9 calendar / rule tool-name alternatives
+    // (event, invite, meeting, filter, rule; card e057e7bf K1, AC12; calendar, attendee, guest,
+    // appointment: review round 1, L2, the word in the TOOL name counts too).
     const alts = matcher.split('|')
-    expect(alts).toHaveLength(62)
+    expect(alts).toHaveLength(66)
     for (const w of ['mail', 'outlook', 'exchange', 'ms365', 'm365', 'office365', 'o365', 'imap', 'smtp', 'jmap', 'sieve', 'proton', 'msgraph', 'microsoft', 'calendar']) {
       expect(new RegExp(`^(?:${matcher})$`).test(`mcp__${w}__create_rule`), `mail-server alternative for ${w}`).toBe(true)
     }
-    for (const w of ['event', 'invite', 'meeting', 'filter', 'rule']) {
+    for (const w of ['event', 'invite', 'meeting', 'filter', 'rule', 'calendar', 'attendee', 'guest', 'appointment']) {
       const noun = `${w.split('').map((c) => `[${c.toUpperCase()}${c.toLowerCase()}]`).join('')}.*`
       expect(alts.filter((a) => a.endsWith(`__.*${noun}`)), `calendar tool alternative for ${w}`).toHaveLength(1)
     }

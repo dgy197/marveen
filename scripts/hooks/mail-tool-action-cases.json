@@ -3659,7 +3659,7 @@
     }
   },
   "ledger_recipients": {
-    "_comment": "card e057e7bf N1 (RED first): the recipient ledger measures what a mail-class draft sends to beyond the flat to/cc/bcc/recipients fields: the attendee keys (attendees, requiredattendees, optionalattendees, required_attendees, optional_attendees, invitees, guests; key case ignored) and every key holding forward / redirect (forwardTo, redirectTo, forwardAsAttachmentTo ...), at any depth, JSON strings included. Decision K3: under an attendee key every non-empty element must be exactly one address or address object (a number, a bool, a name without \"@\", an object without an address field, {email: \"\"} deny as unparseable); under a forward key a bool / number / null is skipped, a string must be an address. All addresses are fake (example.com / .org). `known` is the ledger; `groups` name the tools a row runs on (`tools`); `js` is the gateDecision kind (null = allow); `py` the python main-agent hook verdict (default: same as js; \"deny\" = exit 2, any text), only for the groups flat and manage (the python hook never reaches a calendar tool). `gen` rows are built by the tests (nest / wide / long_json). `gatherer` rows pin the collector twins: extendedRecipientValues (JS, scripts/email-send-gate.mjs) and extended_recipient_values (python, scripts/hooks/email_extract.py), returning addresses / unparseable / overLimit (python: a tuple in that order); addresses compare as a sorted set. Read by src/__tests__/mail-tool-action-conformance.test.ts, src/__tests__/email-send-gate.test.ts and scripts/__tests__/email-approval-gate.test.py.",
+    "_comment": "card e057e7bf N1 (RED first): the recipient ledger measures what a mail-class draft sends to beyond the flat to/cc/bcc/recipients fields: the attendee keys (attendees, requiredattendees, optionalattendees, required_attendees, optional_attendees, invitees, guests; key case ignored) and every key holding forward / redirect (forwardTo, redirectTo, forwardAsAttachmentTo ...), at any depth, JSON strings included. Decision K3: under an attendee key every non-empty element must be exactly one address or address object (a number, a bool, a name without \"@\", an object without an address field, {email: \"\"} deny as unparseable); under a forward key a bool / number / null is skipped, a string must be an address. All addresses are fake (example.com / .org). `known` is the ledger; `groups` name the tools a row runs on (`tools`); `js` is the gateDecision kind (null = allow); `py` the python main-agent hook verdict (default: same as js; \"deny\" = exit 2, any text), only for the groups flat and manage (the python hook never reaches a calendar tool). `gen` rows are built by the tests (nest / wide / long_json). `gatherer` rows pin the collector twins: extendedRecipientValues (JS, scripts/email-send-gate.mjs) and extended_recipient_values (python, scripts/hooks/email_extract.py), returning addresses / unparseable / overLimit (python: a tuple in that order); addresses compare as a sorted set. Read by src/__tests__/mail-tool-action-conformance.test.ts, src/__tests__/email-send-gate.test.ts and scripts/__tests__/email-approval-gate.test.py. R1 (card e057e7bf review round 1): the attendee key list also holds attendee, participants, attendeeEmails, attendee_emails, emailAddresses, organizer, required-attendees and optional-attendees, and to / cc / bcc under an `event` / `events` object are recipients too. `calendar_tools` pins calendarWriterTool (JS) and calendar_writer_tool (python): a tool the matcher routes that has a calendar / invite word in the server or tool name and is not a closed-list reader (get, list, search, find, query, read, watch) gets the attendee measurement whatever its verb. A gatherer row may carry `shown`: the displayed unparseable pieces, equal in both twins.",
     "known": [
       "ok@example.com",
       "also@example.com"
@@ -4491,7 +4491,7 @@
         "js": null
       },
       {
-        "label": "allow (scope boundary): a flat-field name deeper than the top level is out of scope",
+        "label": "R1: event.to under an event object is measured (was: a flat-field name deeper than the top level is out of scope)",
         "groups": [
           "flat",
           "fallback",
@@ -4507,8 +4507,10 @@
             ]
           }
         },
-        "js": null,
-        "note": "spec Hatokor: the deep to/cc/bcc is not measured"
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
       },
       {
         "label": "forwardTo: unknown address",
@@ -4793,6 +4795,344 @@
         "addresses": [
           "invented@example.com"
         ]
+      },
+      {
+        "label": "R1: attendee (singular key)",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendee": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: participants: [{email}]",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "participants": [
+            {
+              "email": "invented@example.com"
+            }
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: attendeeEmails",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendeeEmails": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: attendee_emails as one string",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendee_emails": "ok@example.com, invented@example.com"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: emailAddresses",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "emailAddresses": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: organizer: {email, displayName}",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "organizer": {
+            "email": "invented@example.com",
+            "displayName": "O"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: required-attendees known + optional-attendees unknown (hyphen keys)",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "required-attendees": [
+            "ok@example.com"
+          ],
+          "optional-attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: event.to",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "event": {
+            "summary": "s",
+            "to": [
+              "invented@example.com"
+            ]
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: event.cc as a string",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "event": {
+            "cc": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: event.bcc",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "event": {
+            "bcc": [
+              {
+                "email": "invented@example.com"
+              }
+            ]
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: events[].bcc (a list of event objects)",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "events": [
+            {
+              "to": [
+                "ok@example.com"
+              ]
+            },
+            {
+              "bcc": [
+                "invented@example.com"
+              ]
+            }
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: event.to inside a JSON string",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "event": "{\"to\": [\"invented@example.com\"]}"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: participants unparseable: a name without @",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "participants": [
+            "Bob"
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R1: organizer unparseable: a name string",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "organizer": "Bob"
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R1: event.to unparseable: a name string",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "event": {
+            "to": "Team room"
+          }
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R1: allow: known participants, organizer and event.to / cc",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "participants": [
+            "ok@example.com"
+          ],
+          "organizer": {
+            "email": "also@example.com"
+          },
+          "event": {
+            "to": [
+              "ok@example.com"
+            ],
+            "cc": "also@example.com"
+          }
+        },
+        "js": null
+      },
+      {
+        "label": "R1: allow: more look-alike keys are not on the closed list",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "to": [
+            "ok@example.com"
+          ],
+          "participantCount": 3,
+          "organizerName": "Bob",
+          "emailAddressesNote": "x",
+          "attendeeList": "x",
+          "eventTo": "Bob"
+        },
+        "js": null
+      },
+      {
+        "label": "R1: allow: an event object with no recipient key",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "event": {
+            "summary": "s",
+            "start": "2026-01-01"
+          }
+        },
+        "js": null
+      },
+      {
+        "label": "R1: allow (scope boundary): to under a non-event parent is still out of scope",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "to": [
+            "ok@example.com"
+          ],
+          "options": {
+            "to": [
+              "invented@example.com"
+            ]
+          }
+        },
+        "js": null
       }
     ],
     "singles": [
@@ -4957,6 +5297,819 @@
         "tool": "mcp__google-workspace__manage_email",
         "input": {
           "operation": "search",
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R1: calendar writer modify_event with an unknown attendee",
+        "tool": "mcp__google-workspace__modify_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: calendar writer modify_event with an unparseable attendee",
+        "tool": "mcp__google-workspace__modify_event",
+        "input": {
+          "attendees": [
+            5
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R1: calendar writer patch_event with an unknown attendee",
+        "tool": "mcp__google-calendar__patch_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: calendar writer patch_event with an unparseable attendee",
+        "tool": "mcp__google-calendar__patch_event",
+        "input": {
+          "attendees": [
+            5
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R1: calendar writer insert_event with an unknown attendee",
+        "tool": "mcp__google-calendar__insert_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: calendar writer insert_event with an unparseable attendee",
+        "tool": "mcp__google-calendar__insert_event",
+        "input": {
+          "attendees": [
+            5
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R1: calendar writer import_event with an unknown attendee",
+        "tool": "mcp__google-calendar__import_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: calendar writer import_event with an unparseable attendee",
+        "tool": "mcp__google-calendar__import_event",
+        "input": {
+          "attendees": [
+            5
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R1: calendar writer add_event with an unknown attendee",
+        "tool": "mcp__google-calendar__add_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: calendar writer add_event with an unparseable attendee",
+        "tool": "mcp__google-calendar__add_event",
+        "input": {
+          "attendees": [
+            5
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R1: calendar writer schedule_event with an unknown attendee",
+        "tool": "mcp__google-calendar__schedule_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: calendar writer schedule_event with an unparseable attendee",
+        "tool": "mcp__google-calendar__schedule_event",
+        "input": {
+          "attendees": [
+            5
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R1: calendar writer upsert_event with an unknown attendee",
+        "tool": "mcp__google-calendar__upsert_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: calendar writer upsert_event with an unparseable attendee",
+        "tool": "mcp__google-calendar__upsert_event",
+        "input": {
+          "attendees": [
+            5
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R1: calendar writer invite_attendees with an unknown attendee",
+        "tool": "mcp__google-calendar__invite_attendees",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: calendar writer invite_attendees with an unparseable attendee",
+        "tool": "mcp__google-calendar__invite_attendees",
+        "input": {
+          "attendees": [
+            5
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R1: calendar writer add_attendees with an unknown attendee",
+        "tool": "mcp__google-calendar__add_attendees",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: calendar writer add_attendees with an unparseable attendee",
+        "tool": "mcp__google-calendar__add_attendees",
+        "input": {
+          "attendees": [
+            5
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R1: calendar writer patch-calendar-event with an unknown attendee",
+        "tool": "mcp__ms365__patch-calendar-event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: calendar writer patch-calendar-event with an unparseable attendee",
+        "tool": "mcp__ms365__patch-calendar-event",
+        "input": {
+          "attendees": [
+            5
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R1: calendar writer create_calendar_entry with an unknown attendee",
+        "tool": "mcp__x__create_calendar_entry",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: calendar writer create_calendar_entry with an unparseable attendee",
+        "tool": "mcp__x__create_calendar_entry",
+        "input": {
+          "attendees": [
+            5
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R1: calendar writer calendar_create with an unknown attendee",
+        "tool": "mcp__x__calendar_create",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: calendar writer calendar_create with an unparseable attendee",
+        "tool": "mcp__x__calendar_create",
+        "input": {
+          "attendees": [
+            5
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R1: calendar writer add_attendees with an unknown attendee",
+        "tool": "mcp__workspace__add_attendees",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: calendar writer add_attendees with an unparseable attendee",
+        "tool": "mcp__workspace__add_attendees",
+        "input": {
+          "attendees": [
+            5
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R1: calendar writer schedule_appointment with an unknown attendee",
+        "tool": "mcp__workspace__schedule_appointment",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: calendar writer schedule_appointment with an unparseable attendee",
+        "tool": "mcp__workspace__schedule_appointment",
+        "input": {
+          "attendees": [
+            5
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R1: calendar writer create_appointment with an unknown attendee",
+        "tool": "mcp__workspace__create_appointment",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: calendar writer create_appointment with an unparseable attendee",
+        "tool": "mcp__workspace__create_appointment",
+        "input": {
+          "attendees": [
+            5
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R1: calendar writer share_calendar with an unknown attendee",
+        "tool": "mcp__workspace__share_calendar",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: calendar writer share_calendar with an unparseable attendee",
+        "tool": "mcp__workspace__share_calendar",
+        "input": {
+          "attendees": [
+            5
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R1: calendar writer add-guest with an unknown attendee",
+        "tool": "mcp__x__add-guest",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: calendar writer add-guest with an unparseable attendee",
+        "tool": "mcp__x__add-guest",
+        "input": {
+          "attendees": [
+            5
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R1: calendar writer manage_calendar with an unknown attendee",
+        "tool": "mcp__google-workspace__manage_calendar",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: calendar writer manage_calendar with an unparseable attendee",
+        "tool": "mcp__google-workspace__manage_calendar",
+        "input": {
+          "attendees": [
+            5
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R1: calendar writer quick_add_event with an unknown attendee",
+        "tool": "mcp__google-calendar__quick_add_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: calendar writer quick_add_event with an unparseable attendee",
+        "tool": "mcp__google-calendar__quick_add_event",
+        "input": {
+          "attendees": [
+            5
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R1: calendar writer events_insert with an unknown attendee",
+        "tool": "mcp__google-calendar__events_insert",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: calendar writer events_insert with an unparseable attendee",
+        "tool": "mcp__google-calendar__events_insert",
+        "input": {
+          "attendees": [
+            5
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R1: calendar writer get_or_create_event with an unknown attendee",
+        "tool": "mcp__google-calendar__get_or_create_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: calendar writer get_or_create_event with an unparseable attendee",
+        "tool": "mcp__google-calendar__get_or_create_event",
+        "input": {
+          "attendees": [
+            5
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R1: calendar writer list_and_invite with an unknown attendee",
+        "tool": "mcp__google-calendar__list_and_invite",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: calendar writer list_and_invite with an unparseable attendee",
+        "tool": "mcp__google-calendar__list_and_invite",
+        "input": {
+          "attendees": [
+            5
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R1: calendar writer colors with an unknown attendee",
+        "tool": "mcp__google-calendar__colors",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R1: calendar writer colors with an unparseable attendee",
+        "tool": "mcp__google-calendar__colors",
+        "input": {
+          "attendees": [
+            5
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R1: calendar writer modify_event with a known attendee passes",
+        "tool": "mcp__google-workspace__modify_event",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R1: calendar writer modify_event with no recipient at all passes",
+        "tool": "mcp__google-workspace__modify_event",
+        "input": {
+          "summary": "s",
+          "start": "2026-01-01"
+        },
+        "js": null
+      },
+      {
+        "label": "R1: calendar writer patch_event with a known attendee passes",
+        "tool": "mcp__google-calendar__patch_event",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R1: calendar writer patch_event with no recipient at all passes",
+        "tool": "mcp__google-calendar__patch_event",
+        "input": {
+          "summary": "s",
+          "start": "2026-01-01"
+        },
+        "js": null
+      },
+      {
+        "label": "R1: calendar writer insert_event with a known attendee passes",
+        "tool": "mcp__google-calendar__insert_event",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R1: calendar writer insert_event with no recipient at all passes",
+        "tool": "mcp__google-calendar__insert_event",
+        "input": {
+          "summary": "s",
+          "start": "2026-01-01"
+        },
+        "js": null
+      },
+      {
+        "label": "R1: calendar writer import_event with a known attendee passes",
+        "tool": "mcp__google-calendar__import_event",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R1: calendar writer import_event with no recipient at all passes",
+        "tool": "mcp__google-calendar__import_event",
+        "input": {
+          "summary": "s",
+          "start": "2026-01-01"
+        },
+        "js": null
+      },
+      {
+        "label": "R1: calendar writer add_event with a known attendee passes",
+        "tool": "mcp__google-calendar__add_event",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R1: calendar writer add_event with no recipient at all passes",
+        "tool": "mcp__google-calendar__add_event",
+        "input": {
+          "summary": "s",
+          "start": "2026-01-01"
+        },
+        "js": null
+      },
+      {
+        "label": "R1: calendar writer schedule_event with a known attendee passes",
+        "tool": "mcp__google-calendar__schedule_event",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R1: calendar writer schedule_event with no recipient at all passes",
+        "tool": "mcp__google-calendar__schedule_event",
+        "input": {
+          "summary": "s",
+          "start": "2026-01-01"
+        },
+        "js": null
+      },
+      {
+        "label": "R1: AC11 reader list_events with an unknown attendee passes",
+        "tool": "mcp__google-calendar__list_events",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R1: AC11 reader get_event with an unknown attendee passes",
+        "tool": "mcp__google-calendar__get_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R1: AC11 reader search_events with an unknown attendee passes",
+        "tool": "mcp__google-calendar__search_events",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R1: AC11 reader find_meeting_times with an unknown attendee passes",
+        "tool": "mcp__google-calendar__find_meeting_times",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R1: AC11 reader query_freebusy with an unknown attendee passes",
+        "tool": "mcp__google-calendar__query_freebusy",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R1: AC11 reader watch_events with an unknown attendee passes",
+        "tool": "mcp__google-calendar__watch_events",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R1: AC11 reader read_event with an unknown attendee passes",
+        "tool": "mcp__google-calendar__read_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R1: AC11 reader list_calendars with an unknown attendee passes",
+        "tool": "mcp__google-calendar__list_calendars",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R1: AC11 reader list-calendar-events with an unknown attendee passes",
+        "tool": "mcp__ms365__list-calendar-events",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R1: AC11 reader get-calendar-event with an unknown attendee passes",
+        "tool": "mcp__ms365__get-calendar-event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R1: AC11 reader find_appointments with an unknown attendee passes",
+        "tool": "mcp__workspace__find_appointments",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R1: AC11 reader list_attendees with an unknown attendee passes",
+        "tool": "mcp__x__list_attendees",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R1: AC11 reader getEvents with an unknown attendee passes",
+        "tool": "mcp__gcal__getEvents",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R1: AC11 reader listEvents with an unknown attendee passes",
+        "tool": "mcp__gcal__listEvents",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R1: not calendar-like / excluded server update_settings is not measured",
+        "tool": "mcp__x__update_settings",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R1: not calendar-like / excluded server create_event is not measured",
+        "tool": "mcp__plugin_telegram_telegram__create_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R1: not calendar-like / excluded server create_event is not measured",
+        "tool": "mcp__slack__create_event",
+        "input": {
           "attendees": [
             "invented@example.com"
           ]
@@ -5679,7 +6832,7 @@
         "over_limit": false
       },
       {
-        "label": "a flat-field name deeper than the top level is out of scope",
+        "label": "R1: event.to / event.cc are collected (was: a flat-field name deeper than the top level is out of scope)",
         "input": {
           "event": {
             "to": [
@@ -5690,7 +6843,9 @@
             ]
           }
         },
-        "addresses": [],
+        "addresses": [
+          "invented@example.com"
+        ],
         "unparseable": false,
         "over_limit": false
       },
@@ -5798,6 +6953,540 @@
         "addresses": [],
         "unparseable": false,
         "over_limit": true
+      },
+      {
+        "label": "R1: attendee (singular key)",
+        "input": {
+          "attendee": [
+            "invented@example.com"
+          ]
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R1: participants",
+        "input": {
+          "participants": [
+            {
+              "email": "invented@example.com"
+            },
+            "ok@example.com"
+          ]
+        },
+        "addresses": [
+          "invented@example.com",
+          "ok@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R1: attendeeEmails",
+        "input": {
+          "attendeeEmails": [
+            "invented@example.com"
+          ]
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R1: attendee_emails",
+        "input": {
+          "attendee_emails": "invented@example.com"
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R1: emailAddresses",
+        "input": {
+          "emailAddresses": [
+            "invented@example.com"
+          ]
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R1: organizer object",
+        "input": {
+          "organizer": {
+            "email": "invented@example.com"
+          }
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R1: organizer name string",
+        "input": {
+          "organizer": "Bob"
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "R1: required-attendees / optional-attendees (hyphen keys)",
+        "input": {
+          "required-attendees": [
+            "ok@example.com"
+          ],
+          "optional-attendees": [
+            "invented@example.com"
+          ]
+        },
+        "addresses": [
+          "invented@example.com",
+          "ok@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R1: event.to / cc / bcc",
+        "input": {
+          "event": {
+            "to": [
+              "ok@example.com"
+            ],
+            "cc": "invented@example.com",
+            "bcc": [
+              {
+                "email": "also@example.com"
+              }
+            ]
+          }
+        },
+        "addresses": [
+          "also@example.com",
+          "invented@example.com",
+          "ok@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R1: events[] with to",
+        "input": {
+          "events": [
+            {
+              "to": [
+                "invented@example.com"
+              ]
+            },
+            {
+              "summary": "s"
+            }
+          ]
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R1: event.to inside a JSON string",
+        "input": {
+          "event": "{\"to\": [\"invented@example.com\"]}"
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R1: event.to name string",
+        "input": {
+          "event": {
+            "to": "Team room"
+          }
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "R1: event without recipient keys",
+        "input": {
+          "event": {
+            "summary": "to: invented@example.com"
+          }
+        },
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R1: to under a non-event parent stays out of scope",
+        "input": {
+          "options": {
+            "to": [
+              "invented@example.com"
+            ],
+            "cc": [
+              "invented@example.com"
+            ]
+          }
+        },
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R1: a string under an event key that is not JSON is text, nothing read",
+        "input": {
+          "event": "invented@example.com"
+        },
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R1: shown: a bare NaN is read as Infinity (the JS parse), the object shows null",
+        "input": {
+          "attendees": "[{\"email\":NaN}]"
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false,
+        "shown": [
+          "{\"email\":null}"
+        ]
+      },
+      {
+        "label": "R1: shown: Infinity in an object shows null",
+        "input": {
+          "attendees": "[{\"email\":Infinity}]"
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false,
+        "shown": [
+          "{\"email\":null}"
+        ]
+      },
+      {
+        "label": "R1: shown: -Infinity in an object shows null",
+        "input": {
+          "attendees": "[{\"email\":-Infinity}]"
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false,
+        "shown": [
+          "{\"email\":null}"
+        ]
+      },
+      {
+        "label": "R1: shown: a bare NaN item shows Infinity",
+        "input": {
+          "attendees": "[NaN]"
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false,
+        "shown": [
+          "Infinity"
+        ]
+      },
+      {
+        "label": "R1: shown: a bare Infinity / -Infinity item",
+        "input": {
+          "attendees": "[Infinity, -Infinity]"
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false,
+        "shown": [
+          "-Infinity",
+          "Infinity"
+        ]
+      },
+      {
+        "label": "R1: shown: 5.0 in an object is 5",
+        "input": {
+          "attendees": "[{\"email\":5.0}]"
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false,
+        "shown": [
+          "{\"email\":5}"
+        ]
+      },
+      {
+        "label": "R1: shown: -0 and -0.0 are 0",
+        "input": {
+          "attendees": "[{\"email\":-0.0,\"n\":-0}]"
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false,
+        "shown": [
+          "{\"email\":0,\"n\":0}"
+        ]
+      },
+      {
+        "label": "R1: shown: 1e21 and 12345678901234567890 read as JS numbers",
+        "input": {
+          "attendees": "[{\"email\":1e21,\"n\":12345678901234567890}]"
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false,
+        "shown": [
+          "{\"email\":1e+21,\"n\":12345678901234567000}"
+        ]
+      },
+      {
+        "label": "R1: shown: small numbers read as JS numbers",
+        "input": {
+          "attendees": "[{\"email\":0.00001,\"n\":1e-7,\"m\":1.5}]"
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false,
+        "shown": [
+          "{\"email\":0.00001,\"n\":1e-7,\"m\":1.5}"
+        ]
+      }
+    ],
+    "calendar_tools": [
+      {
+        "tool": "mcp__google-workspace__modify_event",
+        "writer": true
+      },
+      {
+        "tool": "mcp__google-calendar__patch_event",
+        "writer": true
+      },
+      {
+        "tool": "mcp__google-calendar__insert_event",
+        "writer": true
+      },
+      {
+        "tool": "mcp__google-calendar__import_event",
+        "writer": true
+      },
+      {
+        "tool": "mcp__google-calendar__add_event",
+        "writer": true
+      },
+      {
+        "tool": "mcp__google-calendar__schedule_event",
+        "writer": true
+      },
+      {
+        "tool": "mcp__google-calendar__upsert_event",
+        "writer": true
+      },
+      {
+        "tool": "mcp__google-calendar__invite_attendees",
+        "writer": true
+      },
+      {
+        "tool": "mcp__google-calendar__add_attendees",
+        "writer": true
+      },
+      {
+        "tool": "mcp__ms365__patch-calendar-event",
+        "writer": true
+      },
+      {
+        "tool": "mcp__x__create_calendar_entry",
+        "writer": true
+      },
+      {
+        "tool": "mcp__x__calendar_create",
+        "writer": true
+      },
+      {
+        "tool": "mcp__workspace__add_attendees",
+        "writer": true
+      },
+      {
+        "tool": "mcp__workspace__schedule_appointment",
+        "writer": true
+      },
+      {
+        "tool": "mcp__workspace__create_appointment",
+        "writer": true
+      },
+      {
+        "tool": "mcp__workspace__share_calendar",
+        "writer": true
+      },
+      {
+        "tool": "mcp__x__add-guest",
+        "writer": true
+      },
+      {
+        "tool": "mcp__google-workspace__manage_calendar",
+        "writer": true
+      },
+      {
+        "tool": "mcp__google-calendar__quick_add_event",
+        "writer": true
+      },
+      {
+        "tool": "mcp__google-calendar__events_insert",
+        "writer": true
+      },
+      {
+        "tool": "mcp__google-calendar__get_or_create_event",
+        "writer": true
+      },
+      {
+        "tool": "mcp__google-calendar__list_and_invite",
+        "writer": true
+      },
+      {
+        "tool": "mcp__google-calendar__colors",
+        "writer": true
+      },
+      {
+        "tool": "mcp__google-calendar__list_events",
+        "writer": false
+      },
+      {
+        "tool": "mcp__google-calendar__get_event",
+        "writer": false
+      },
+      {
+        "tool": "mcp__google-calendar__search_events",
+        "writer": false
+      },
+      {
+        "tool": "mcp__google-calendar__find_meeting_times",
+        "writer": false
+      },
+      {
+        "tool": "mcp__google-calendar__query_freebusy",
+        "writer": false
+      },
+      {
+        "tool": "mcp__google-calendar__watch_events",
+        "writer": false
+      },
+      {
+        "tool": "mcp__google-calendar__read_event",
+        "writer": false
+      },
+      {
+        "tool": "mcp__google-calendar__list_calendars",
+        "writer": false
+      },
+      {
+        "tool": "mcp__ms365__list-calendar-events",
+        "writer": false
+      },
+      {
+        "tool": "mcp__ms365__get-calendar-event",
+        "writer": false
+      },
+      {
+        "tool": "mcp__workspace__find_appointments",
+        "writer": false
+      },
+      {
+        "tool": "mcp__x__list_attendees",
+        "writer": false
+      },
+      {
+        "tool": "mcp__gcal__getEvents",
+        "writer": false
+      },
+      {
+        "tool": "mcp__gcal__listEvents",
+        "writer": false
+      },
+      {
+        "tool": "mcp__x__update_settings",
+        "writer": false
+      },
+      {
+        "tool": "mcp__gmail__create_label",
+        "writer": false
+      },
+      {
+        "tool": "mcp__plugin_telegram_telegram__create_event",
+        "writer": false
+      },
+      {
+        "tool": "mcp__plugin_discord_discord__create_meeting",
+        "writer": false
+      },
+      {
+        "tool": "mcp__slack__create_event",
+        "writer": false
+      },
+      {
+        "tool": "create_event",
+        "writer": false
+      },
+      {
+        "tool": "mcp__ms365__create-chat-event",
+        "writer": false
+      },
+      {
+        "tool": "",
+        "writer": false
+      },
+      {
+        "tool": "mcp__GoogleCalendar__update_event",
+        "writer": true
+      },
+      {
+        "tool": "mcp__claude_ai_Google_Calendar__create_event",
+        "writer": true
+      },
+      {
+        "tool": "mcp__gcal__createEvent",
+        "writer": true
+      },
+      {
+        "tool": "mcp__x__createCalendarEvent",
+        "writer": true
+      },
+      {
+        "tool": "mcp__workspace__create_meeting",
+        "writer": true
+      },
+      {
+        "tool": "mcp__workspace__send_invite",
+        "writer": true
+      },
+      {
+        "tool": "mcp__workspace__rsvp_guest",
+        "writer": true
+      },
+      {
+        "tool": "MCP__Google-Calendar__Patch_Event",
+        "writer": true
+      },
+      {
+        "tool": "mcp__x__events__insert",
+        "writer": true
       }
     ]
   }

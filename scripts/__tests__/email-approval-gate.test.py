@@ -1346,6 +1346,24 @@ for row in LR["gatherer"]:
         continue
     want = [row["addresses"], row["unparseable"], row["over_limit"]]
     check(name, got == want, f"got={got!r} want={want!r}")
+    if "shown" in row:
+        # card e057e7bf R1 (be-review L3): the displayed unparseable pieces equal the JS twin's
+        check(f"{name} -- shown", list(u) == row["shown"], f"got={list(u)!r} want={row['shown']!r}")
+
+# card e057e7bf R1 (be-review L1): the calendar-writer predicate, name only; the python hook itself never
+# reaches a calendar tool, this pins the twin of calendarWriterTool (scripts/email-send-gate.mjs)
+check("ledger e057e7bf R1: email_extract.calendar_writer_tool exists", hasattr(_ee, "calendar_writer_tool"))
+for row in LR["calendar_tools"]:
+    try:
+        got = _ee.calendar_writer_tool(row["tool"])
+    except Exception as exc:  # noqa: BLE001 -- a missing function is a failed row, not a crashed suite
+        check(f"ledger e057e7bf R1: calendar_writer_tool({row['tool']!r})", False, f"{type(exc).__name__}: {exc}")
+        continue
+    check(f"ledger e057e7bf R1: calendar_writer_tool({row['tool']!r}) -> {row['writer']}", got is row["writer"],
+          f"got={got!r}")
+check("ledger e057e7bf R1: calendar_writer_tool is False for a non-string name",
+      _ee.calendar_writer_tool(None) is False and _ee.calendar_writer_tool(42) is False
+      if hasattr(_ee, "calendar_writer_tool") else False)
 
 # card e057e7bf N3: the iterative validity check behind the RecursionError branch accepts exactly what
 # _walker_json_loads accepts (json.loads + bare NaN / Infinity / -Infinity), shallow and deep.

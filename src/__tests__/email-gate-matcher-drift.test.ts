@@ -407,13 +407,21 @@ describe('main-agent email hook matchers cover the canonical EMAIL_GATE_MATCHER'
       'mcp__google-calendar__create_meeting', 'mcp__GoogleCalendar__update_event',
       'mcp__workspace__create_meeting', 'mcp__workspace__send_invite',
       'mcp__google_workspace__create_filter', 'mcp__google-workspace__create_rule',
+      // review round 1 (L2): the calendar / attendee / guest / appointment word in the TOOL name routes too,
+      // on a server whose name carries no calendar word (AC12)
+      'mcp__x__create_calendar_entry', 'mcp__x__calendar_create', 'mcp__workspace__add_attendees',
+      'mcp__workspace__schedule_appointment', 'mcp__workspace__create_appointment',
+      'mcp__workspace__share_calendar', 'mcp__x__add-guest', 'mcp__google-workspace__manage_calendar',
+      'mcp__x__createCalendarEvent', 'mcp__workspace__Invite_Guests', 'mcp__workspace__MODIFY_EVENT',
     ]
     const stays = [
       'mcp__plugin_telegram_telegram__create_event', 'mcp__plugin_discord_discord__create_meeting',
       'mcp__plugin_slack_slack__create_invite', 'mcp__plugin_slack-channel_slack__create_rule',
       'mcp__github__create_event', 'mcp__github__create_rule',
-      // the Google Drive connector and a calendar-less workspace tool are not routed
-      'mcp__claude_ai_Google_Drive__create_file', 'mcp__google-workspace__manage_calendar',
+      'mcp__plugin_telegram_telegram__create_appointment', 'mcp__plugin_slack_slack__add_guest',
+      'mcp__github__add_attendees', 'mcp__github__share_calendar',
+      // the Google Drive connector is not routed
+      'mcp__claude_ai_Google_Drive__create_file',
     ]
     const canonical = new RegExp(`^(${EMAIL_GATE_MATCHER})$`)
     const own = (script: string) => (SETTINGS.hooks?.PreToolUse ?? [])
@@ -428,7 +436,7 @@ describe('main-agent email hook matchers cover the canonical EMAIL_GATE_MATCHER'
       for (const script of EMAIL_HOOKS) expect(fired(script, tool), `${script} fires on ${tool}`).toBe(false)
     }
     // flat tokens: the drift split on '|' must keep every calendar alternative whole
-    expect(CALENDAR_TOOL_ALTERNATIVES.length).toBeGreaterThanOrEqual(5)
+    expect(CALENDAR_TOOL_ALTERNATIVES.length).toBeGreaterThanOrEqual(9)
     for (const alt of CALENDAR_TOOL_ALTERNATIVES) {
       expect(alt).not.toContain('|')
       expect(CANONICAL).toContain(alt)
