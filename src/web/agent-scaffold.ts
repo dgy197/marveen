@@ -1090,6 +1090,10 @@ const VERB_ALTERNATIVES = ['reply', 'fwd', 'forward', 'send', 'draft'].map(verbA
 const MAIL_SERVER_WORDS = [
   'mail', 'outlook', 'exchange', 'ms365', 'm365', 'office365', 'o365',
   'imap', 'smtp', 'jmap', 'sieve', 'proton', 'msgraph', 'microsoft',
+  // card e057e7bf K1 (AC12): a calendar server sends invitations (attendees get mail),
+  // so every tool of a `calendar` server reaches the gates (create_event, createInvite,
+  // list_events, ...); a read passes in the hook.
+  'calendar',
 ]
 const mailServerAlt = (w: string) => `${CI('mcp')}__${NON_MAIL_SERVERS}(?:(?!__).)*${CI(w)}(?:(?!__).)*__.*`
 export const MAIL_SERVER_ALTERNATIVES = MAIL_SERVER_WORDS.map(mailServerAlt)
@@ -1100,6 +1104,18 @@ export const MAIL_SERVER_ALTERNATIVES = MAIL_SERVER_WORDS.map(mailServerAlt)
 // ONE flat alternative with the same non-mail exclusion: `mail` also covers gmail,
 // email and mailbox. Over-routing is harmless (the hook decides).
 export const MAIL_TOOL_ALTERNATIVE = verbAlt('mail')
+// The CALENDAR / RULE tool-name alternatives (card e057e7bf K1, AC12, spec F5): a tool
+// that invites attendees or writes a standing rule on a server whose name carries no
+// mail or calendar word (mcp__workspace__create_meeting, mcp__google_workspace__create_filter,
+// create_rule) reached no gate. One flat alternative per noun, the verbAlt shape and the
+// same non-mail exclusion (github, slack, ms365 chat, the channel plugins stay out). AC12
+// asks for "noun + a writing verb", but a verb set needs an inner '|' (the drift test
+// splits on it) and a negative read-verb list would fail open on a write tool whose name
+// happens to hold "get" or "list". So the noun alone routes, fail-closed: a reader
+// (list_events, get_event) is passed by the hook, which decides (gateDecision). `event`
+// also reaches names like `prevent_x`: over-routing only costs a hook run.
+export const CALENDAR_TOOL_WORDS = ['event', 'invite', 'meeting', 'filter', 'rule']
+export const CALENDAR_TOOL_ALTERNATIVES = CALENDAR_TOOL_WORDS.map(verbAlt)
 // Binding: email-gate-matcher-drift.test.ts asserts this matcher fires for
 // every name either classifier gates, and never for the Telegram tools.
 export const EMAIL_GATE_MATCHER =
@@ -1116,6 +1132,7 @@ export const EMAIL_GATE_MATCHER =
   + '|' + VERB_ALTERNATIVES.join('|')
   + '|' + MAIL_SERVER_ALTERNATIVES.join('|')
   + '|' + MAIL_TOOL_ALTERNATIVE
+  + '|' + CALENDAR_TOOL_ALTERNATIVES.join('|')
 
 // Does an existing PreToolUse array carry an email-gate entry whose matcher is
 // NOT the current one? Pure + exported: this is the predicate that lets
