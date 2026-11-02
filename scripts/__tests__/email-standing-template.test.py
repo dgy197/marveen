@@ -401,14 +401,14 @@ bad_tpl("recipient_domain without a dot", [L("x")], recipient_domain="example")
 bad_tpl("recipient_domain with a space", [L("x")], recipient_domain="exa mple.org")
 
 print("== the 8000 character ceiling ==")
-t_big = loaded([{"rep": [S("sor", max=300), L("\n")], "max": 50}])
+t_big = loaded([{"rep": [L(">"), S("sor", max=299), L("\n")], "max": 50}])
 head = "T\n"
 
 
 def big(total):
-    lines = ["x" * 300] * 26
+    lines = [">" + "x" * 299] * 26
     used = len(head) + sum(len(x) + 1 for x in lines)
-    return head + "".join(x + "\n" for x in lines) + "y" * (total - used - 1) + "\n"
+    return head + "".join(x + "\n" for x in lines) + ">" + "y" * (total - used - 2) + "\n"
 
 
 check("fixture text is exactly 8000 characters", len(big(8000)) == 8000)
@@ -471,14 +471,99 @@ check("a load error never leaves a half-set: the note names a reason", isinstanc
 # Engine rules beyond the blueprint list (keep every match unambiguous, see the module docstring):
 bad_tpl("(engine rule) a slot followed by a literal starting with a slot character", [L("a"), S("nev", max=5), L(" x\n")])
 bad_tpl("(engine rule) a slot followed by a container", [L("a"), S("sor", max=5), {"opt": [L("\n")]}])
-bad_tpl("(engine rule) a container nested in an opt", [L("a"), {"opt": [L("b"), {"opt": [L("c")]}, L("d")]}])
-bad_tpl("(engine rule) alt branches sharing a first character", [{"alt": [[L("Igen\n")], [L("Is\n")]]}])
-bad_tpl("(engine rule) too many containers", [{"opt": [L(f"{i}\n")]} for i in range(9)])
+bad_tpl("(engine rule) alt branches where one lead literal is a prefix of the other", [{"alt": [[L("Igen\n")], [L("Igen\nx\n")]]}])
+bad_tpl("(engine rule) too many containers", [{"opt": [L(f"{i:02d}\n")]} for i in range(41)])
 too_big = write_json(None, raw=json.dumps({"version": 1, "templates": {"t": tpl([L("x" * 300000)])}}))
 check("(engine rule) an oversized file is refused", M.load(too_big)[0] is None and bool(M.load(too_big)[1]))
 
+print("== nested containers: bounded depth and product, deterministic lead literals (card 8e800916, N8) ==")
+
+
+def O(*parts):
+    return {"opt": list(parts)}
+
+
+def R(mx, *parts):
+    return {"rep": list(parts), "max": mx}
+
+
+def A(*branches):
+    return {"alt": [list(b) for b in branches]}
+
+
+# opt inside a rep
+t_or = loaded([L("H\n"), R(4, L("* "), S("szam", max=2), L(" "), O(L("kg ")), L("x\n"))])
+check("opt in rep: both shapes in one text", matches(t_or, "T\nH\n* 3 kg x\n* 12 x\n"))
+check("opt in rep: zero rows", matches(t_or, "T\nH\n"))
+check("opt in rep: max rows", matches(t_or, "T\nH\n" + "* 3 x\n" * 4))
+check("opt in rep: max+1 rows: no match", not matches(t_or, "T\nH\n" + "* 3 x\n" * 5))
+check("opt in rep: the optional part twice: no match", not matches(t_or, "T\nH\n* 3 kg kg x\n"))
+check("opt in rep: a changed literal in the optional part: no match", not matches(t_or, "T\nH\n* 3 KG x\n"))
+check("opt in rep: a slot over its max: no match", not matches(t_or, "T\nH\n* 123 x\n"))
+# rep inside an opt
+t_ro = loaded([L("A\n"), O(L("Items:\n"), R(3, L("- "), S("sor", max=20), L("\n"))), L("Z")])
+check("rep in opt: the whole opt absent", matches(t_ro, "T\nA\nZ"))
+check("rep in opt: header only", matches(t_ro, "T\nA\nItems:\nZ"))
+check("rep in opt: two rows", matches(t_ro, "T\nA\nItems:\n- a\n- b\nZ"))
+check("rep in opt: max rows", matches(t_ro, "T\nA\nItems:\n- a\n- b\n- c\nZ"))
+check("rep in opt: max+1 rows: no match", not matches(t_ro, "T\nA\nItems:\n- a\n- b\n- c\n- d\nZ"))
+check("rep in opt: rows without the opt header: no match", not matches(t_ro, "T\nA\n- a\nZ"))
+# alt inside a rep, alt inside that alt (depth 3), a slot right after a (non-nullable) alt
+t_aa = loaded([R(5, L("- "), A([L("K"), A([L("on: ")], [L("iv: ")])], [L("E: ")], [L("T: ")]), S("sor", max=20), L("\n"))])
+check("alt in alt in rep: every branch in one text", matches(t_aa, "T\n- Kon: 1 000 Ft\n- Kiv: 2\n- E: 3\n- T: 4\n"))
+check("alt in alt in rep: the shared first letter then an unknown branch: no match", not matches(t_aa, "T\n- Kx: 1\n"))
+check("alt in alt in rep: an empty slot: no match", not matches(t_aa, "T\n- Kon: \n"))
+check("alt in alt in rep: max+1 rows: no match", not matches(t_aa, "T\n" + "- E: 1\n" * 6))
+check("alt in alt in rep: max rows", matches(t_aa, "T\n" + "- E: 1\n" * 5))
+# rep inside a rep (product 12)
+t_rr = loaded([R(3, L("# "), S("nev", max=10), L("\n"), R(4, L("- "), S("sor", max=10), L("\n")), L("end\n"))])
+check("rep in rep: two groups", matches(t_rr, "T\n# Ab\n- x\n- y\nend\n# Cd\nend\n"))
+check("rep in rep: max by max", matches(t_rr, "T\n" + ("# Ab\n" + "- x\n" * 4 + "end\n") * 3))
+check("rep in rep: inner max+1: no match", not matches(t_rr, "T\n# Ab\n" + "- x\n" * 5 + "end\n"))
+check("rep in rep: outer max+1: no match", not matches(t_rr, "T\n" + "# Ab\nend\n" * 4))
+check("rep in rep: inner rows after the group's end: no match", not matches(t_rr, "T\n# Ab\n- x\nend\n- y\n"))
+# depth 3 loads, depth 4 does not
+t_d3 = loaded([R(2, L("a\n"), O(L("b\n"), O(L("c\n"))), L("z\n"))])
+check("depth 3: the innermost optional part", matches(t_d3, "T\na\nb\nc\nz\n"))
+check("depth 3: the middle optional part only", matches(t_d3, "T\na\nb\nz\n"))
+check("depth 3: neither", matches(t_d3, "T\na\nz\n"))
+check("depth 3: the innermost without the middle one: no match", not matches(t_d3, "T\na\nc\nz\n"))
+bad_tpl("(engine rule) containers nested 4 deep", [R(2, L("a\n"), O(L("b\n"), O(L("c\n"), O(L("d\n")))), L("z\n"))])
+bad_tpl("(engine rule) containers nested 4 deep, alt in the middle", [O(L("a\n"), A([L("b\n"), O(L("c\n"), A([L("d\n")], [L("e\n")]))], [L("f\n")]))])
+# the product of the rep maxima along a nesting chain is bounded (50)
+check("rep product 10 x 5 = 50 loads", mk({"t": tpl([R(10, L("a\n"), R(5, L("b\n")), L("z\n"))])})[0] is not None)
+bad_tpl("(engine rule) rep product 10 x 6 = 60", [R(10, L("a\n"), R(6, L("b\n")), L("z\n"))])
+check("(engine rule) a rep in an opt in a rep multiplies too", mk({"t": tpl([R(10, L("a\n"), O(L("o\n"), R(6, L("b\n"))), L("z\n"))])})[0] is None)
+# the container and rep caps
+check("40 containers load", mk({"t": tpl([O(L(f"{i:02d}\n")) for i in range(40)])})[0] is not None)
+check("8 reps load", mk({"t": tpl([R(2, L(f"r{i}\n")) for i in range(8)])})[0] is not None)
+bad_tpl("(engine rule) 9 reps", [R(2, L(f"r{i}\n")) for i in range(9)])
+# the old free region: a rep whose rows are a bare slot (any text, any row) is refused; a fixed prefix is required
+bad_tpl("(engine rule) the old free region: a rep body starting with a slot", [L("a\n"), R(30, S("sor", min=0, max=300), L("\n")), L("end")])
+bad_tpl("(engine rule) a rep body starting with a slot, short", [R(3, S("szam", max=3), L("\n"))])
+# lead literals must tell the choices apart: no lead may be a prefix of what can follow
+bad_tpl("(engine rule) an opt whose lead is a prefix of the next literal", [L("a\n"), O(L("ab")), L("abc\n")])
+bad_tpl("(engine rule) an opt whose lead extends the next literal", [L("a\n"), O(L("abc\n")), L("ab")])
+bad_tpl("(engine rule) an opt clashing with a literal behind a second opt", [O(L("a\n")), O(L("b\n")), L("a\nend")])
+bad_tpl("(engine rule) a rep whose lead is a prefix of the next literal", [R(3, L("- "), S("sor", max=5), L("\n")), L("- end")])
+bad_tpl("(engine rule) a nested opt clashing with what follows its parent", [O(L("a\n"), O(L("b\n"))), L("b\nZ")])
+bad_tpl("(engine rule) alt branches where one lead is the whole other", [A([L("Ig\n")], [L("Ig\nx")])])
+bad_tpl("(engine rule) a nullable container followed by a slot", [L("a"), O(L("b")), S("sor", max=5), L("\n")])
+bad_tpl("(engine rule) a rep followed by a slot", [R(2, L("- "), S("sor", max=5), L("\n")), S("sor", max=5), L("\n")])
+# leads that share a first character but differ later are fine (the real notifier needs it)
+t_sh = loaded([L("A\n"), O(L("Forrás: "), S("sor", max=10), L("\n")), O(L("Fx"), S("szam", max=2), L("\n")), L("Feltétel\n")])
+check("shared first letter: opt, opt, literal all present", matches(t_sh, "T\nA\nForrás: x\nFx12\nFeltétel\n"))
+check("shared first letter: only the literal", matches(t_sh, "T\nA\nFeltétel\n"))
+check("shared first letter: first opt only", matches(t_sh, "T\nA\nForrás: x\nFeltétel\n"))
+check("shared first letter: second opt only", matches(t_sh, "T\nA\nFx7\nFeltétel\n"))
+check("shared first letter: the opts in the wrong order: no match", not matches(t_sh, "T\nA\nFx12\nForrás: x\nFeltétel\n"))
+check("shared first letter: the literal missing: no match", not matches(t_sh, "T\nA\nForrás: x\nFx12\n"))
+t_alt2 = loaded([A([L("Igen\n")], [L("Is\n")])])
+check("alt branches sharing a first letter: both match", matches(t_alt2, "T\nIgen\n") and matches(t_alt2, "T\nIs\n"))
+check("alt branches sharing a first letter: a mix: no match", not matches(t_alt2, "T\nIgs\n") and not matches(t_alt2, "T\nIen\n"))
+
 print("== digest ==")
-data_a = {"version": 1, "templates": {"t": tpl([L("x")]), "u": tpl([L("y")])}}
+data_a ={"version": 1, "templates": {"t": tpl([L("x")]), "u": tpl([L("y")])}}
 data_b = {"templates": {"u": tpl([L("y")]), "t": tpl([L("x")])}, "version": 1}
 ts_a, _ = M.load(write_json(data_a))
 ts_b, _ = M.load(write_json(data_b))
@@ -524,6 +609,36 @@ if t_wb is not None:
     timed("blokk: broken early row, the block would be 7000+", row + "* 1bad\n" + row * 22, None, t_wb, kind="forward")
     timed("blokk: 8000 characters of separators", "* Ab, " + ", " * 3500, None, t_wb, kind="forward")
     timed("blokk: 3000 characters ending in a banned www.", "* Ab, x\n" + "a" * 2990 + "www.", None, t_wb, kind="forward")
+
+print("== worst-case run time with nested containers (< 200 ms each) ==")
+t_nest = mk({"t": tpl([L("H\n"), R(10, L("# "), S("nev", max=40), L(", "), S("sor", max=300), L("\n"),
+                                   R(5, L("- "), S("nev", max=40), L(": "), S("sor", max=300), L("\n")), L("e\n"))])})[0]
+check("nested worst-case template loads", t_nest is not None)
+if t_nest is not None:
+    grp = "# Ab, x\n" + "- Cd: y\n" * 5 + "e\n"
+    timed("nested: ten full groups", "T\nH\n" + grp * 10, "t", t_nest)
+    long_row = "- Cd: " + "y" * 294 + "\n"
+    big_grp = "# Ab, " + "x" * 294 + "\n" + long_row * 5 + "e\n"
+    timed("nested: four groups of 300 character rows (about 7200 characters)", "T\nH\n" + big_grp * 4, "t", t_nest)
+    bad_last_row = "# Ab, " + "x" * 294 + "\n" + long_row * 4 + "- 1b: " + "y" * 294 + "\ne\n"
+    timed("nested: the same, the last inner row has a bad name", "T\nH\n" + big_grp * 3 + bad_last_row, None, t_nest)
+    timed("nested: every group but the last is fine, the last lacks its end line", "T\nH\n" + big_grp * 3 + big_grp[:-2], None, t_nest)
+    timed("nested: 1100 inner rows (inner max 5)", ("T\nH\n# Ab, x\n" + "- a: b\n" * 1100)[:7990], None, t_nest)
+    sep_grp = "# Ab, " + ": " * 147 + "\n" + "- Cd: " + ": , " * 70 + "\n" + "e\n"
+    timed("nested: rows full of separators", "T\nH\n" + sep_grp * 12, "t", t_nest)
+    timed("nested: rows full of separators, the end line broken", "T\nH\n" + sep_grp * 11 + "# Ab, x\n- Cd: y\nE\n", None, t_nest)
+    timed("nested: a long url-like run ending in www.", "T\nH\n# Ab, x\n- Cd: " + "www" * 90 + "www.x\ne\n", None, t_nest)
+t_nalt = mk({"t": tpl([L("H\n"), R(30, L("- "), A([L("K"), A([L("on: ")], [L("iv: ")])], [L("E: ")], [L("T: ")]), S("sor", max=60), L("\n")),
+                       O(L("Forrás: "), S("sor", max=200), L("\n")), O(L("A mell: "), S("sor", max=200), L("\n")), L("Feltétel: "), S("sor", max=200), L("\n")])})[0]
+check("alt-heavy worst-case template loads", t_nalt is not None)
+if t_nalt is not None:
+    rows = ("- Kon: " + "1 " * 29 + "\n" + "- Kiv: x\n" + "- E: x\n" + "- T: x\n") * 7
+    timed("alt-heavy: 28 rows and the tail", "T\nH\n" + rows + "Forrás: x\nA mell: y\nFeltétel: z\n", "t", t_nalt)
+    timed("alt-heavy: 28 rows, the tail broken at its end", "T\nH\n" + rows + "Forrás: x\nA mell: y\nFeltétel: " + "z" * 201 + "\n", None, t_nalt)
+    timed("alt-heavy: 28 rows, a wrong row at the very end", "T\nH\n" + rows + "- Kxx: x\nForrás: x\nA mell: y\nFeltétel: z\n", None, t_nalt)
+    timed("alt-heavy: 31 rows (rep max 30)", "T\nH\n" + "- E: x\n" * 31 + "Feltétel: z\n", None, t_nalt)
+    timed("alt-heavy: 30 rows then a broken tail", "T\nH\n" + "- E: x\n" * 30 + "Forrás: x\nFeltétel: " + "z" * 201 + "\n", None, t_nalt)
+    timed("alt-heavy: thousands of K rows (fails on the second letter)", ("T\nH\n" + "- Ki: x\n" * 1000)[:7990], None, t_nalt)
 
 print("== per-recipient binding: variant B only, the templates file binds (Brainy D2, C1) ==")
 ts_b1 = mk({"t": tpl([L("x")], recipients=[])})[0]
