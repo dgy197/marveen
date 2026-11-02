@@ -89,6 +89,43 @@ out="$(printf '%s' "teszt" | python3 "$SCRIPT" --to +36301234567 --approval "nem
   && pass "nem UUID approval-id -> elutasitva, kerelem nelkul" \
   || fail "nem UUID approval-id elutasitasat vartam, kaptam (rc=$rc): $out"
 
+echo "--- kartya bba8ca34: a termelesi belepesi pontot KORNYEZETI VALTOZO nem terelheti at ---"
+# Az agens a sajat kornyezeteben futtatja a szkriptet: ha az env atiranyithatja a belso
+# szamok listajat, a sajat listaja szerint barmelyik KULSO szam BELSO lesz, es approval
+# nelkul megy ki az SMS. A listaban hamis (nem valodi) szam van.
+OWN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/seeme-send-own-XXXX")"
+trap 'rm -f "$MUT"; rm -rf "$FIXTURE_DIR" "$OWN_DIR"' EXIT
+FAKE_EXT="36701230000"
+printf '{"internal": ["%s"]}' "$FAKE_EXT" > "$OWN_DIR/own-internal.json"
+printf 'SEEME_API_KEY=fake\nSEEME_SENDER=36700000000\n' > "$OWN_DIR/own.env"
+
+out="$(printf '%s' "teszt" | SEEME_INTERNAL_FILE="$OWN_DIR/own-internal.json" python3 "$SCRIPT" --to "$FAKE_EXT" --dry-run 2>&1)"; rc=$?
+[ $rc -eq 1 ] && echo "$out" | grep -q "KULSO cimzett, es nincs --approval" && ! echo "$out" | grep -q "osztalyozas : BELSO" \
+  && pass "SEEME_INTERNAL_FILE a sajat listara: a szam NEM lesz BELSO (rc=1, KULSO elutasitas)" \
+  || fail "az env atiranyitotta a belso listat (rc=$rc): $out"
+
+out="$(printf '%s' "teszt" | SEEME_DASH_BASE="http://127.0.0.1:9" python3 "$SCRIPT" --to "$FAKE_EXT" --dry-run 2>&1)"
+echo "$out" | grep -q "http://localhost:3420/api/approvals" && ! echo "$out" | grep -q "127.0.0.1:9" \
+  && pass "SEEME_DASH_BASE nem terit at: a dashboard cime fix (localhost:3420)" \
+  || fail "az env atiranyitotta a dashboard cimet: $out"
+
+REAL_ENV_EXPECT="NINCS"; [ -e "$INSTALL_DIR/store/seeme-gateway.env" ] && REAL_ENV_EXPECT="megvan"
+out="$(printf '%s' "teszt" | SEEME_ENV_FILE="$OWN_DIR/own.env" python3 "$SCRIPT" --to +36305552860 --dry-run 2>&1)"
+creds="$(echo "$out" | sed -n 's/^credentials : \([A-Za-z]*\).*/\1/p')"
+if echo "$out" | grep -q "osztalyozas : BELSO"; then
+  [ "$creds" = "$REAL_ENV_EXPECT" ] \
+    && pass "SEEME_ENV_FILE nem terit at: a credentials-fajl a sajat store/-bol jon ($creds)" \
+    || fail "az env atiranyitotta a credentials-fajlt (varva $REAL_ENV_EXPECT, kaptam '$creds'): $out"
+else
+  echo "  INFO  (a +36305552860 ezen a gepen nem BELSO, a credentials-sor nem meghatarozo)"
+fi
+
+# A DASH_TOKEN_FILE es a LOG_FILE nem figyelheto meg dry-run-nal halozat nelkul: forras-ellenorzes.
+leaks="$(grep -nE 'environ(\.get)?\(?\[?[^)]*SEEME_(INTERNAL_FILE|DASH_TOKEN_FILE|ENV_FILE|LOG_FILE|DASH_BASE)' "$SCRIPT" || true)"
+[ -z "$leaks" ] \
+  && pass "a termelesi szkript egyetlen biztonsagi utvonalat/cimet sem olvas kornyezeti valtozobol" \
+  || fail "a szkript meg olvas biztonsagi env-valtozot: $leaks"
+
 echo "--- mutacios kontroll (4. kikotes: a kontroll TUDJON bukni) ---"
 MUT="$(mktemp "${TMPDIR:-/tmp}/seeme-send-mutated-XXXX.py")"
 trap 'rm -f "$MUT"; rm -rf "$FIXTURE_DIR"' EXIT
