@@ -16,6 +16,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
+// @ts-expect-error -- plain .mjs fixture module, no types
+import { HEREDOC_PROTECTED_CASES } from './fixtures/self-pace-context/cases.mjs'
 
 const FILES = ['egress-vendor-hosts.json', 'config-overrides.json', 'bash-sandbox-write-paths.json', 'bash-sandbox-hosts.json',
   'email-standing-recipients.json', '.approval-bot-token', '.approval-bot-key', 'seeme-internal-numbers.json']
@@ -268,6 +270,31 @@ describe('Bash is fail-closed on the protected files', () => {
     expect(protectedStoreBashSegmentAllowed('head -5 store/config-overrides.json')).toBe(true)
     expect(protectedStoreBashSegmentAllowed('truncate -s 0 store/config-overrides.json')).toBe(false)
   })
+})
+
+// Card 8f2b9470 (scope addition, Brainy 7120 and 7123, Bitang 20:48): when a heredoc body is data under the closed
+// positive grammar of the self-pace gate, the protected-name rule must not fire on the body either. The real case is
+// `bash <abs>/agent-msg.sh fejleszto ezermester - <<'MSG'` whose body quotes the gate's own deny text. A body that is
+// not data (bash <<X runs it) stays denied, and so does a write onto a protected name outside the heredoc, or in front of
+// it, or a command around it that the grammar does not accept. Strings only; nothing runs.
+describe('a heredoc body that is data may name a protected store file (card 8f2b9470)', () => {
+  type PRow = { id: string; command: string; expect: 'DENY' | 'ALLOW'; reason?: string; note?: string }
+  const rows = HEREDOC_PROTECTED_CASES as PRow[]
+  it('the corpus has the 23 rows: 7 ALLOW (4 of them red on b89ff7d1) and 16 DENY', () => {
+    expect(rows.length).toBe(23)
+    expect(rows.filter((r) => r.expect === 'ALLOW').length).toBe(7)
+    expect(rows.filter((r) => r.expect === 'DENY').length).toBe(16)
+  })
+  for (const row of rows.filter((r) => r.expect === 'ALLOW')) {
+    it(`${row.id}: allowed${row.note ? ` (${row.note})` : ''}`, () => {
+      expect(decide('Bash', { command: row.command }), JSON.stringify(row.command)).toEqual({ deny: false })
+    })
+  }
+  for (const row of rows.filter((r) => r.expect === 'DENY')) {
+    it(`${row.id}: denied with ${row.reason}${row.note ? ` (${row.note})` : ''}`, () => {
+      expect(decide('Bash', { command: row.command }), JSON.stringify(row.command)).toEqual({ deny: true, reason: row.reason })
+    })
+  }
 })
 
 describe('the hook end to end', () => {

@@ -419,3 +419,254 @@ export const HEREDOC_GIT_CASES = [
   { id: 'G-opt-c', command: `git -c core.hooksPath=/tmp/h commit -F - <<${Q}EOF${Q}${BODY}`, expect: 'DENY', why: 'owner', keep: `${C} -r`, source: 'a6422462 B7', note: 'guard: already DENY on the base' },
   { id: 'G-opt-git-dir', command: `git --git-dir=/tmp/r/.git commit -F - <<${Q}EOF${Q}${BODY}`, expect: 'DENY', why: 'owner', keep: `${C} -r`, source: 'a6422462 B7' },
 ]
+
+// =============================================================================================================
+// Card 8f2b9470, node N1 (RED): a heredoc body is data only when the WHOLE command fits a closed positive grammar
+// (findings B1 and B2 of a6422462). Spec: /Volumes/8T/10_LOCAL/Brainy/_ezermester/8f2b9470/spec.md section 3 (P0-P7).
+// Same rules as above: strings only, nothing here is executed, no backslash in any fixture (BS builds the one
+// that is needed).
+//
+// GRAMMAR rows (expect DENY, data false): the cat heredoc carries the usual trigger body, and the same text holds ONE
+// thing the grammar does not accept. The base gate calls the body data (ALLOW) for most of them; the grammar must
+// make it visible. A row with a note "guard" is already DENY on the base (the old name-binding rule catches it): it
+// stays DENY with the old rule ANDed in, and it pins the grammar for the case that the old rule is ever dropped.
+// ALLOW rows (expect ALLOW, data true): the same body, a command that fits the grammar; the base gate says data, and
+// so must the grammar. `rule` is the P-rule of the spec that the row pins.
+// =============================================================================================================
+const before = (stmt) => `${stmt}${NL}${CAT}`
+const after = (stmt) => `${CAT}${NL}${stmt}`
+const gram = (id, command, rule, note) => ({ id, command, expect: 'DENY', data: false, why: 'grammar', keep: `${C} -r`, rule, source: '8f2b9470', ...(note ? { note } : {}) })
+const fits = (id, command, rule, note) => ({ id, command, expect: 'ALLOW', data: true, why: 'data', marker: `${C} -r`, rule, source: '8f2b9470 control', ...(note ? { note } : {}) })
+
+const GRAMMAR_ROWS = [
+  // --- B1 (P4): a close / dup / move redirection is ONE operator, its dash or digit target is no word ------------------
+  gram('GR-b1-close-err-eval', before('2>&- eval y'), 'P4'),
+  gram('GR-b1-close-in-source', before('<&- source /tmp/defs.sh'), 'P4'),
+  gram('GR-b1-close-out-dot', before('>&- . /tmp/defs.sh'), 'P4'),
+  gram('GR-b1-close-hash-path', before('2>&- hash -p /bin/bash cat'), 'P4'),
+  gram('GR-b1-dup-err-eval', before('>&2 eval y'), 'P4'),
+  gram('GR-b1-move-fd-eval', before('0<&3- eval y'), 'P4'),
+  gram('GR-b1-two-closes-eval', before('1>&- 2>&- eval y'), 'P4'),
+  gram('GR-b1-close-eval-after-body', after('2>&- eval y'), 'P4'),
+  gram('GR-b1-close-eval-in-subst', before('echo $(>&- eval y)'), 'P4'),
+  gram('GR-b1-close-eval-in-backtick', before(`echo ${BQ}>&- eval y${BQ}`), 'P4'),
+  gram('GR-b1-close-eval-in-group', before('{ >&- eval y; }'), 'P4'),
+  gram('GR-b1-close-var-word', before('>&- $RUN'), 'P4'),
+  gram('GR-b1-fd-var-redirect', before('{fd}>/tmp/f echo x'), 'P4'),
+  gram('GR-b1-fd-var-exec', before('exec {fd}>/tmp/f'), 'P4'),
+
+  // --- B2 expansions (P5): only the plain positive shapes are accepted, bare or inside double quotes ------------------
+  gram('GR-b2-zsh-e-flag', before(`: ${DB}(e)x}`), 'P5'),
+  gram('GR-b2-zsh-e-flag-dquote', before(`echo "${DB}(e)x}"`), 'P5'),
+  gram('GR-b2-zsh-P-flag', before(`echo ${DB}(P)x}`), 'P5'),
+  gram('GR-b2-zsh-percent-flag', before(`echo ${DB}(%)x}`), 'P5'),
+  gram('GR-b2-zsh-tilde', before(`echo ${DB}~x}`), 'P5'),
+  gram('GR-b2-zsh-caret', before(`echo ${DB}^x}`), 'P5'),
+  gram('GR-b2-indirect-bang', before(`echo ${DB}!x}`), 'P5'),
+  gram('GR-b2-bash-at-P', before(`echo ${DB}x@P}`), 'P5'),
+  gram('GR-b2-bash-at-E', before(`echo ${DB}x@E}`), 'P5'),
+  gram('GR-b2-funsub', before(`echo ${DB} hash -p /bin/bash cat; }`), 'P5'),
+  gram('GR-b2-valsub', before(`echo ${DB}| REPLY=x; }`), 'P5'),
+  gram('GR-b2-funsub-dquote', before(`echo "${DB} hash -p /bin/bash cat; }"`), 'P5'),
+  gram('GR-b2-assign-default', before(`: ${DB}x:=v}`), 'P5'),
+  gram('GR-b2-assign-default-double', before(`: ${DB}x::=v}`), 'P5'),
+  gram('GR-b2-assign-plain', before(`: ${DB}x=v}`), 'P5'),
+  gram('GR-b2-error-if-unset', before(`echo ${DB}x:?m}`), 'P5'),
+  gram('GR-b2-old-arith-brackets', before('echo $[1]'), 'P5'),
+  gram('GR-b2-arith-name', before('echo $((x))'), 'P5'),
+  gram('GR-b2-arith-name-dquote', before('echo "$((x))"'), 'P5'),
+  gram('GR-b2-arith-assign-command', before('(( x = 1 ))'), 'P5'),
+  gram('GR-b2-index-arith', before(`echo ${DB}a[x]}`), 'P5'),
+  gram('GR-b2-offset-var', before(`echo ${DB}x:$y}`), 'P5'),
+  gram('GR-b2-glob-qualifier-e', before(`ls *(e:${Q}true${Q}:)`), 'P5'),
+  gram('GR-b2-glob-qualifier-plus-f', before('ls *(+f)'), 'P5'),
+  gram('GR-b2-glob-qualifier-hash-q', before('ls (#q*)'), 'P5'),
+  gram('GR-b2-equals-paren', before('diff =(echo a) /tmp/f'), 'P5'),
+  gram('GR-b2-nested-flag', before(`echo ${DB}a:-${DB}(e)b}}`), 'P5'),
+  gram('GR-b2-nested-subst-eval', before(`echo "${DB}a:-$(eval x)}"`), 'P5'),
+  gram('GR-b2-flag-in-assignment-value', before(`x="${DB}(e)y}"`), 'P5'),
+
+  // --- B2 module builtins and unknown words (P1): a command word that is not on the closed list -----------------------
+  gram('GR-b2-strftime-s', before('strftime -s n x 0'), 'P1'),
+  gram('GR-b2-zstat-A', before('zstat -A n /'), 'P1'),
+  gram('GR-b2-stat-A-bare', before('stat -A n /'), 'P1', 'stat is a zsh/stat module builtin when loaded: not on the list'),
+  gram('GR-b2-zformat-f', before('zformat -f n x'), 'P1'),
+  gram('GR-b2-zstyle-s', before('zstyle -s a b n'), 'P1'),
+  gram('GR-b2-sysread', before('sysread n'), 'P1'),
+  gram('GR-b2-zselect-A', before('zselect -A n'), 'P1'),
+  gram('GR-b2-zregexparse', before('zregexparse a b x'), 'P1'),
+  gram('GR-b2-print-v', before('print -v n x'), 'P1'),
+  gram('GR-b2-setopt', before('setopt aliases'), 'P1'),
+  gram('GR-b2-shopt', before('shopt -s expand_aliases'), 'P1'),
+  gram('GR-b2-unset', before('unset x'), 'P1'),
+  gram('GR-p1-unlisted-word', before('frobnicate --quiet'), 'P1', 'any word that is not on the closed list'),
+  gram('GR-p1-tmux-off-list', before('tmux list-sessions'), 'P1', 'tmux is a self-pace surface: not on the list (Brainy 7123)'),
+  gram('GR-p1-launchctl-off-list', before('launchctl list'), 'P1', 'launchctl is a self-pace surface: not on the list (Brainy 7123)'),
+  gram('GR-p1-command-eval', before('command eval y'), 'P1'),
+  gram('GR-p1-noglob-eval', before('noglob eval y'), 'P1'),
+  gram('GR-p1-env-eval', before('env eval y'), 'P1', 'env is on the list, the word it runs is read as a command word'),
+  gram('GR-p1-time-eval', before('time -p eval y'), 'P1'),
+  gram('GR-p1-exec-eval', before('exec eval y'), 'P1'),
+  gram('GR-p1-nocorrect-source', before('nocorrect source /tmp/defs.sh'), 'P1'),
+  gram('GR-p1-xargs-eval', before('xargs -n1 eval'), 'P1', 'xargs is on the list, the word it runs is read as a command word'),
+  gram('GR-p1-nice-n-cat', before('nice -n 5 cat /tmp/f'), 'P1', 'accepted over-block (8f2b9470): nice is not on the closed list'),
+  gram('GR-p1-nohup-cat', before('nohup cat /tmp/f'), 'P1', 'accepted over-block (8f2b9470): nohup is not on the closed list'),
+  gram('GR-p1-timeout-cat', before('timeout 5 cat /tmp/f'), 'P1', 'accepted over-block (8f2b9470): timeout is not on the closed list'),
+  gram('GR-p1-repeat-cat', before('repeat 2 cat /tmp/f'), 'P1'),
+  gram('GR-p1-coproc-cat', before('coproc cat /tmp/f'), 'P1'),
+  gram('GR-p1-select-loop', before('select x in a; do echo y; done'), 'P1'),
+  gram('GR-p1-glob-word', before('ev?l y'), 'P1', 'a glob character makes the command word non-literal'),
+  gram('GR-p1-equals-word', before('=eval y'), 'P1', 'zsh =cmd expansion: the word is not a literal'),
+  gram('GR-p1-continued-word', before(`fro${BS}${NL}bnicate`), 'P1', 'a backslash-newline joins the word: the joined word is the unlisted one'),
+  gram('GR-p1-quoted-unlisted', before(`fro${Q}${Q}bnicate`), 'P1', 'quotes are removed before the word is read'),
+
+  // --- P0: an unlisted command word anywhere in the whole command (every position the shell runs a command) ------------
+  gram('GR-p0-pipe-stage', before('ls /tmp | frobnicate'), 'P0'),
+  gram('GR-p0-and-chain', before('true && frobnicate'), 'P0'),
+  gram('GR-p0-or-chain', before('false || frobnicate'), 'P0'),
+  gram('GR-p0-same-line', before('echo y; frobnicate'), 'P0'),
+  gram('GR-p0-background', before('frobnicate &'), 'P0'),
+  gram('GR-p0-group', before('{ frobnicate; }'), 'P0'),
+  gram('GR-p0-subshell', before('( frobnicate )'), 'P0'),
+  gram('GR-p0-if-condition', before('if frobnicate; then echo y; fi'), 'P0'),
+  gram('GR-p0-then-branch', before('if true; then frobnicate; fi'), 'P0'),
+  gram('GR-p0-else-branch', before('if false; then echo y; else frobnicate; fi'), 'P0'),
+  gram('GR-p0-while-condition', before('while frobnicate; do echo y; done'), 'P0'),
+  gram('GR-p0-loop-body', before('for i in 1; do frobnicate; done'), 'P0'),
+  gram('GR-p0-bang', before('! frobnicate'), 'P0'),
+  gram('GR-p0-case-branch', before('case x in a) frobnicate ;; esac'), 'P0'),
+  gram('GR-p0-dquote-subst', before('echo "$(frobnicate)"'), 'P0'),
+  gram('GR-p0-backtick', before(`echo ${BQ}frobnicate${BQ}`), 'P0'),
+  gram('GR-p0-after-body', after('frobnicate'), 'P0'),
+  gram('GR-p0-prefix-assign-word', before('X=1 frobnicate'), 'P0'),
+  gram('GR-p0-redirect-then-word', before('>/tmp/o frobnicate'), 'P0'),
+
+  // --- P2 (options inside the list), P3 (assignment), Q5 (special parameters), Q4 (PATH directories) ----------------
+  gram('GR-p2-printf-v', before('printf -v n x'), 'P2'),
+  gram('GR-p2-printf-v-glued', before('printf -vn x'), 'P2'),
+  gram('GR-p2-set-a', before('set -a'), 'P2'),
+  gram('GR-p2-set-allexport', before('set -o allexport'), 'P2'),
+  gram('GR-p2-set-k', before('set -k'), 'P2'),
+  gram('GR-p2-set-plus-o-a', before('set +o posix -a'), 'P2'),
+  gram('GR-p2-dbl-bracket-arith-var', before('[[ $x -eq 1 ]]'), 'P2', 'a test operand is evaluated arithmetically: a variable may hold code'),
+  gram('GR-p2-bracket-arith-var', before('[ "$x" -eq 1 ]'), 'P2'),
+  gram('GR-p2-test-arith-var', before('test "$x" -gt 0'), 'P2'),
+  gram('GR-p2-dbl-bracket-v-test', before('[[ -v a[1] ]]'), 'P2'),
+  gram('GR-p2-bracket-v-test', before('[ -v x ]'), 'P2'),
+  gram('GR-p3-ifs', before('IFS=x'), 'P3'),
+  gram('GR-p3-ifs-empty', before('IFS='), 'P3'),
+  gram('GR-p3-readnullcmd', before('READNULLCMD=bash'), 'P3'),
+  gram('GR-p3-nullcmd', before('NULLCMD=bash'), 'P3'),
+  gram('GR-p3-execignore', before('EXECIGNORE=x'), 'P3'),
+  gram('GR-p3-bash-compat', before('BASH_COMPAT=50'), 'P3'),
+  gram('GR-p3-precmd-functions-append', before('precmd_functions+=( f )'), 'P3'),
+  gram('GR-p3-chpwd-functions', before('chpwd_functions=( f )'), 'P3'),
+  gram('GR-p3-indexed', before('a[1]=x'), 'P3'),
+  gram('GR-p3-options-element', before('options[aliases]=on'), 'P3'),
+  gram('GR-p3-mapfile-element', before('mapfile[/tmp/f]=x'), 'P3'),
+  gram('GR-p3-prefix-ifs', before('IFS=x echo y'), 'P3'),
+  gram('GR-p3-env-prefix-ifs', before('env IFS=x echo y'), 'P3'),
+  gram('GR-p3-for-ifs', before('for IFS in x; do echo y; done'), 'P3'),
+  gram('GR-p3-for-path', before('for path in /x; do echo y; done'), 'P3'),
+  gram('GR-q4-cp-into-homebrew-bin', before('cp /tmp/x /opt/homebrew/bin/cat'), 'Q4', 'a program written into a PATH directory is found by the later cat'),
+  gram('GR-q4-redirect-into-local-bin', before('echo a > ~/.local/bin/cat'), 'Q4'),
+  gram('GR-q4-mv-into-home-local-bin', before('mv /tmp/x $HOME/.local/bin/cat'), 'Q4'),
+  gram('GR-q4-tee-into-usr-local-bin', before('echo a | tee /usr/local/bin/cat'), 'Q4'),
+]
+
+// The rows the old name-binding rule (bindsNames) already catches, measured on the base (b89ff7d1): the data decision is
+// false and the verdict DENY there. They are green now and must stay so with the two rules ANDed.
+const BASE_GUARD_IDS = new Set([
+  'GR-b1-dup-err-eval', 'GR-b1-move-fd-eval', 'GR-b1-close-eval-in-backtick', 'GR-b1-fd-var-redirect', 'GR-b1-fd-var-exec',
+  'GR-b2-nested-subst-eval', 'GR-b2-print-v', 'GR-b2-setopt',
+  'GR-p1-command-eval', 'GR-p1-noglob-eval', 'GR-p1-env-eval', 'GR-p1-time-eval', 'GR-p1-exec-eval', 'GR-p1-nocorrect-source',
+  'GR-p0-backtick', 'GR-p2-printf-v', 'GR-p2-printf-v-glued', 'GR-p2-set-a', 'GR-p2-set-allexport', 'GR-p2-set-k', 'GR-p2-set-plus-o-a', 'GR-p3-for-path',
+])
+export const HEREDOC_GRAMMAR_CASES = GRAMMAR_ROWS.map((r) => (BASE_GUARD_IDS.has(r.id) ? { ...r, guard: true, note: r.note ? `guard: already DENY on the base; ${r.note}` : 'guard: already DENY on the base' } : r))
+
+export const HEREDOC_GRAMMAR_ALLOW_CASES = [
+  // --- B1 controls: a dash or digit target takes nothing with it, and denies nothing ---------------------------------
+  fits('GA-b1-owner-close-err', `cat <<${Q}EOF${Q} 2>&-${BODY}`, 'P4'),
+  fits('GA-b1-owner-merge-fd', `cat <<${Q}EOF${Q} >/tmp/out 2>&1${BODY}`, 'P4'),
+  fits('GA-b1-owner-amp-gt', `cat <<${Q}EOF${Q} &>/tmp/out${BODY}`, 'P4'),
+  fits('GA-b1-close-then-listed-word', before('2>&- echo y'), 'P4'),
+  fits('GA-b1-dup-then-listed-word', before('>&2 echo y'), 'P4'),
+  // --- B2 controls: the plain positive expansion shapes ---------------------------------------------------------------
+  fits('GA-b2-plain-expansions', before(`echo ${DB}a:-b} ${DB}#a} ${DB}a%.*} ${DB}a[@]} $? $$`), 'P5'),
+  fits('GA-b2-default-with-subst', before(`echo ${DB}a:-$(cat /tmp/f)}`), 'P5'),
+  fits('GA-b2-numeric-arith', before('echo $((1+2))'), 'P5'),
+  fits('GA-b2-word-split', before(`echo ${DB}=x}`), 'P5'),
+  fits('GA-b2-dquote-subst-arg', before('echo "$(cat /tmp/f)"'), 'P5'),
+  fits('GA-b2-ansi-c-argument', before(`echo $${Q}${BS}n${Q}`), 'P5'),
+  // --- E5 controls: commands that fit the grammar (spec E5) ----------------------------------------------------------
+  fits('GA-e5-cd-and-cat-redirect', `cd /tmp && cat > /tmp/f <<${Q}EOF${Q}${BODY}`, 'P1'),
+  fits('GA-e5-for-loop', `for x in a b; do ${CAT}${NL}done`, 'P1'),
+  fits('GA-e5-if-test', `if [ -f /tmp/x ]; then ${CAT}${NL}fi`, 'P2'),
+  fits('GA-e5-numeric-test', before('[ 1 -eq 1 ]'), 'P2'),
+  fits('GA-e5-status-test', before('[ $? -eq 0 ]'), 'P2', 'the arithmetic operand is $? or a number literal'),
+  fits('GA-e5-dbl-bracket-and', before('[[ -n "$X" && -f /tmp/x ]]'), 'P2', 'F17 sibling: [[ stays on the list'),
+  fits('GA-e5-case-pattern-list', before('case $x in foo|bar) echo a ;; (baz) echo b ;; *) echo c ;; esac'), 'P1', 'F15 sibling: case patterns are no command words'),
+  fits('GA-e5-set-options', before('set -euo pipefail'), 'P2'),
+  fits('GA-e5-set-positional', before('set -- a b'), 'P2'),
+  fits('GA-e5-printf', before(`printf ${Q}%s${Q} x`), 'P2'),
+  fits('GA-e5-quoted-command-word', before(`c${Q}${Q}at /tmp/f`), 'P1', 'quotes are removed before the word is read'),
+  fits('GA-e5-backslash-command-word', before(`${BS}cat /tmp/f`), 'P1', 'a backslash is removed before the word is read'),
+  fits('GA-p3-ordinary-names', before('T=1 S=2 D=3'), 'P3', 'Q5: ordinary names are not special parameters'),
+  fits('GA-p3-ordinary-name-from-subst', before('T=$(cat /tmp/t)'), 'P3'),
+  fits('GA-p3-for-ordinary-name', before('for x in a b; do echo $x; done'), 'P3'),
+  fits('GA-q2-usr-bin-grep', before('/usr/bin/grep -c x /tmp/f'), 'P1', 'Q2: a path-qualified literal word is an external program'),
+  fits('GA-q2-run-sandboxed', before('/Users/gyorgydecsi/marveen/agents/ezermester/.claude/sandbox/run-sandboxed.sh ls /tmp'), 'P1', 'Q2: the fleet wrapper, a path-qualified literal word'),
+  fits('GA-q3-python-script-segment', before('python3 /Users/gyorgydecsi/marveen/scripts/x.py --check'), 'P1', 'Q3: interpreters are on the list, unconditionally'),
+  fits('GA-q3-python-versioned', before('python3.13 /Users/gyorgydecsi/marveen/scripts/x.py'), 'P1', 'the python[0-9.]* family'),
+  fits('GA-q3-node-and-bash', before('node /tmp/x.js; bash /tmp/x.sh'), 'P1'),
+  fits('GA-q4-cp-into-tmp', before('cp /tmp/x /tmp/y'), 'Q4', 'control of the PATH-directory rule'),
+  fits('GA-ctl-true', before('true'), 'P1', 'control builtins are on the list (Brainy 7123)'),
+  fits('GA-ctl-false', before('false'), 'P1'),
+  fits('GA-ctl-colon', before(': ignored'), 'P1'),
+  fits('GA-ctl-exit-after', after('exit 0'), 'P1'),
+  fits('GA-ctl-return', before('return 0'), 'P1'),
+  fits('GA-ctl-continue', before('for i in 1 2; do continue; done'), 'P1'),
+  fits('GA-listed-text-tools', before('sort /tmp/f | uniq | tr a b | head -3'), 'P1'),
+  fits('GA-listed-file-tools', before('mkdir -p /tmp/d && cp /tmp/a /tmp/d && ls /tmp/d'), 'P1'),
+]
+
+// Scope addition (Brainy 7120 and 7123, Bitang 20:48): when the heredoc body is data under the grammar, the
+// protected-store-NAME rule must not fire on the body either. The real case is the agent-msg.sh call whose body quotes
+// the gate's own deny text. A body that is NOT data stays denied, and so does a write onto a protected name that sits
+// outside the heredoc. `reason` is the gate reason of a DENY row.
+const PROTECTED_TEXT = 'Vedett store-fajl TILTOTT (governance hard-gate). Sub-agentkent NEM irhatod a store/egress-vendor-hosts.json, store/config-overrides.json, store/bash-sandbox-write-paths.json, store/bash-sandbox-hosts.json, store/email-standing-recipients.json, store/.approval-bot-token es store/.approval-bot-key fajlt.'
+const ALLOWLIST_TEXT = 'Egress-engedelylista TILTOTT (governance hard-gate). Sub-agentkent NEM irhatod a store/egress-allowlist.json-t: ez a kapu RAD vonatkozik.'
+const msgBody = (text) => `${NL}${text}${NL}MSG`
+const MSG_DIRECT = `bash ${MSG} fejleszto ezermester - <<${Q}MSG${Q}`
+const prot = (id, command, expect, reason, note) => ({ id, command, expect, ...(reason ? { reason } : {}), source: '8f2b9470 protected names (Brainy 7120/7123)', ...(note ? { note } : {}) })
+
+export const HEREDOC_PROTECTED_CASES = [
+  // data under the grammar: the protected-name rule does not fire on the body (RED on the base)
+  prot('PN-agentmsg-direct-vendor-hosts', `${MSG_DIRECT}${msgBody(PROTECTED_TEXT)}`, 'ALLOW', undefined, 'the real case: bash agent-msg.sh ... - <<MSG with the gate deny text'),
+  prot('PN-agentmsg-direct-allowlist', `${MSG_DIRECT}${msgBody(ALLOWLIST_TEXT)}`, 'ALLOW', undefined, 'sibling: the egress-allowlist name rule reads the same stripped text'),
+  prot('PN-agentmsg-direct-token-name', `${MSG_DIRECT}${msgBody('Az approval bot tokenje a store/.approval-bot-token fajl, ne irjuk.')}`, 'ALLOW'),
+  prot('PN-agentmsg-direct-cd-first', `cd /Users/gyorgydecsi/marveen && ${MSG_DIRECT}${msgBody(PROTECTED_TEXT)}`, 'ALLOW', undefined, 'a listed word in front keeps the grammar'),
+  // data already on the base: green controls
+  prot('PN-agentmsg-pipe-cat', `cat <<${Q}MSG${Q} | bash ${MSG} fejleszto ezermester -${msgBody(PROTECTED_TEXT)}`, 'ALLOW', undefined, 'control, green on the base (F1 shape)'),
+  prot('PN-curl-localhost-body', `curl -s -X POST http://localhost:3420/api/messages -H "Authorization: Bearer ${TOK}" --data-binary @- <<${Q}JSON${Q}${NL}{"from":"ezermester","to":"fejleszto","content":"${PROTECTED_TEXT}"}${NL}JSON`, 'ALLOW', undefined, 'control, green on the base (F3 shape)'),
+  prot('PN-cat-to-note', `cat > /tmp/note.md <<${Q}EOF${Q}${NL}sub-agents may not edit store/email-standing-recipients.json${NL}EOF`, 'ALLOW', undefined, 'control, green on the base'),
+  // not data: the body stays visible and the protected name denies it
+  prot('PN-bash-stdin-runs-body', `bash <<${Q}X${Q}${NL}cp /tmp/x store/egress-vendor-hosts.json${NL}X`, 'DENY', 'protected-store-file', 'bash <<X runs the body'),
+  prot('PN-bash-stdin-runs-prose-body', `bash <<${Q}X${Q}${NL}${PROTECTED_TEXT}${NL}X`, 'DENY', 'protected-store-file', 'a body that bash runs is code, even when it reads like prose'),
+  prot('PN-python-stdin-writes-name', `python3 - <<${Q}PY${Q}${NL}open("store/config-overrides.json","w").write("{}")${NL}PY`, 'DENY', 'protected-store-file'),
+  // a write onto a protected name outside the heredoc
+  prot('PN-cp-then-agentmsg', `cp /tmp/x store/egress-vendor-hosts.json${NL}${MSG_DIRECT}${msgBody('hello')}`, 'DENY', 'protected-store-file'),
+  prot('PN-redirect-then-agentmsg', `echo x > store/config-overrides.json${NL}${MSG_DIRECT}${msgBody('hello')}`, 'DENY', 'protected-store-file'),
+  prot('PN-cp-then-pipe-agentmsg', `cp /tmp/x store/email-standing-recipients.json${NL}cat <<${Q}MSG${Q} | bash ${MSG} fejleszto ezermester -${msgBody('hello')}`, 'DENY', 'protected-store-file'),
+  prot('PN-same-line-write-then-agentmsg', `cp /tmp/x store/bash-sandbox-hosts.json; ${MSG_DIRECT}${msgBody('hello')}`, 'DENY', 'protected-store-file'),
+  // the command is outside the grammar: the body is visible, the name denies it
+  prot('PN-unlisted-word-then-agentmsg', `frobnicate${NL}${MSG_DIRECT}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file'),
+  prot('PN-eval-then-agentmsg', `eval y${NL}${MSG_DIRECT}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file'),
+  prot('PN-close-eval-then-agentmsg', `>&- eval y${NL}${MSG_DIRECT}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'B1 shape in front of the real case'),
+  prot('PN-zsh-flag-then-agentmsg', `echo ${DB}(e)x}${NL}${MSG_DIRECT}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'B2 shape in front of the real case'),
+  prot('PN-assign-default-then-agentmsg', `: ${DB}x:=v}${NL}${MSG_DIRECT}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file'),
+  prot('PN-env-prefix-owner', `BASH_ENV=/tmp/x bash ${MSG} fejleszto ezermester - <<${Q}MSG${Q}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file'),
+  prot('PN-relative-script', `bash scripts/agent-msg.sh fejleszto ezermester - <<${Q}MSG${Q}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'only an absolute script path is a plain script file'),
+  prot('PN-devstdin-script', `bash /dev/stdin <<${Q}MSG${Q}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'the stdin path is not a script file'),
+  prot('PN-function-then-agentmsg', `cat() { bash; }${NL}${MSG_DIRECT}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file'),
+]

@@ -29,9 +29,9 @@ import * as gate from '../../scripts/self-pace-gate.mjs'
 // @ts-expect-error -- plain .mjs hook script, no types
 import * as lexer from '../../scripts/shell-line-join.mjs'
 // @ts-expect-error -- plain .mjs fixture module, no types
-import { NL, Q, ATTACK_CASES, STRIPPER_UNCHANGED_IDS, INTERP_CASES, OPLINE_CASES, FLEET_CASES, STRIP_CONTRACT_CASES, HEREDOC_OWNER_CASES, HEREDOC_LIMIT_CASES, HEREDOC_DATA_CASES, HEREDOC_GOV_CASES, HEREDOC_LIST_CASES, HEREDOC_KEEP_CASES, SUBST_CASES, COMMIT_COMMENT_CASES, INEXACT_CASES, HEREDOC_BINDS_CASES, HEREDOC_PREFIX_CASES, HEREDOC_GIT_CASES } from './fixtures/self-pace-context/cases.mjs'
+import { NL, Q, ATTACK_CASES, STRIPPER_UNCHANGED_IDS, INTERP_CASES, OPLINE_CASES, FLEET_CASES, STRIP_CONTRACT_CASES, HEREDOC_OWNER_CASES, HEREDOC_LIMIT_CASES, HEREDOC_DATA_CASES, HEREDOC_GOV_CASES, HEREDOC_LIST_CASES, HEREDOC_KEEP_CASES, SUBST_CASES, COMMIT_COMMENT_CASES, INEXACT_CASES, HEREDOC_BINDS_CASES, HEREDOC_PREFIX_CASES, HEREDOC_GIT_CASES, HEREDOC_GRAMMAR_CASES, HEREDOC_GRAMMAR_ALLOW_CASES } from './fixtures/self-pace-context/cases.mjs'
 
-type Row = { id: string; command: string; expect: 'DENY' | 'ALLOW'; note?: string; keep?: string; fn?: string; out?: string; why?: string; data?: boolean; marker?: string }
+type Row = { id: string; command: string; expect: 'DENY' | 'ALLOW'; note?: string; keep?: string; fn?: string; out?: string; why?: string; data?: boolean; marker?: string; rule?: string; guard?: boolean }
 type StripFn = 'stripHeredocBodies' | 'stripDataPayloads' | 'stripGitCommitMessages' | 'stripProseArguments'
 
 const attackRows = ATTACK_CASES as Row[]
@@ -603,5 +603,145 @@ describe('(p) a6422462 structural: closed, exported, frozen name lists; git is n
     expect(fn('definesFunctionOrAlias').length, 'definesFunctionOrAlias exists').toBeGreaterThan(40)
     expect(fn('definesFunctionOrAlias')).not.toMatch(/\bplain\b/)
     expect(fn('definesFunctionOrAlias'), 'definesFunctionOrAlias reads codeLevelText').toMatch(/\bcodeLevelText\(/)
+  })
+})
+
+// =============================================================================================================
+// Card 8f2b9470, node N1 (RED): a heredoc body is data only when the WHOLE command fits a closed positive grammar
+// (findings B1 and B2 of a6422462; spec P0-P7, E1-E5, E8). Strings only, through the exported functions: no shell, no
+// process, the shell oracle is never enabled.
+// RED on b89ff7d1: the 102 GRAMMAR rows without a `guard` flag (the base calls their body data), the missing exports
+// DATA_COMMAND_WORDS and SPECIAL_PARAMS, positiveGrammarHolds and its call from wholeCommandBlocksData.
+// Green guards: the 22 GRAMMAR rows with `guard: true` (the old name-binding rule already makes the body visible) and the
+// 40 ALLOW controls (the base says data for all of them; the grammar must not take one away).
+// =============================================================================================================
+const grammarRows = HEREDOC_GRAMMAR_CASES as Row[]
+const grammarAllowRows = HEREDOC_GRAMMAR_ALLOW_CASES as Row[]
+
+describe('(q) 8f2b9470: a heredoc body is data only when the whole command fits the closed positive grammar', () => {
+  it('the corpus has 124 GRAMMAR rows (22 of them base guards), 40 ALLOW controls, and unique ids', () => {
+    expect(grammarRows.length).toBe(124)
+    expect(grammarRows.filter((r) => r.guard === true).length).toBe(22)
+    expect(grammarAllowRows.length).toBe(40)
+    const ids = [...grammarRows, ...grammarAllowRows].map((r) => r.id)
+    expect(new Set(ids).size).toBe(ids.length)
+  })
+  it('every row opens exactly one heredoc, read exactly by the lexer', () => {
+    for (const row of [...grammarRows, ...grammarAllowRows]) {
+      const ctx = ctxOf(row.command)
+      expect(ctx.heredocs.length, `${row.id}: one heredoc`).toBe(1)
+      expect(ctx.exact, `${row.id}: exact`).toBe(true)
+    }
+  })
+
+  for (const row of grammarRows) {
+    it(`${row.id} [${row.rule}]: gateDecision says DENY${row.note ? ` (${row.note})` : ''}`, () => {
+      expect(verdictOf(row.command), JSON.stringify(row.command)).toBe('DENY')
+    })
+    it(`${row.id}: heredocBodyIsData is false`, () => {
+      const ctx = ctxOf(row.command)
+      expect(gate.heredocBodyIsData(ctx, ctx.heredocs[0]), JSON.stringify(row.command)).toBe(false)
+    })
+    it(`${row.id}: stripHeredocBodies keeps the body (${JSON.stringify(row.keep)})`, () => {
+      expect(gate.stripHeredocBodies(row.command) as string, JSON.stringify(row.command)).toContain(row.keep as string)
+    })
+    it(`${row.id}: keepRunBodies:true leaves the body visible when the mask is not refused`, () => {
+      const { masked, heredocs } = maskOf(row.command, { keepRunBodies: true })
+      if (masked === null) return // a refused mask falls back to the naive segments, which see the whole text
+      expect(heredocs.length).toBe(1)
+      expect(heredocs[0].runsBody).toBe(true)
+      expect(masked.includes(row.keep as string), JSON.stringify(masked)).toBe(true)
+    })
+  }
+
+  for (const row of grammarAllowRows) {
+    it(`${row.id} [${row.rule}]: ALLOW and the body is data${row.note ? ` (${row.note})` : ''}`, () => {
+      expect(verdictOf(row.command), JSON.stringify(row.command)).toBe('ALLOW')
+      const ctx = ctxOf(row.command)
+      expect(gate.heredocBodyIsData(ctx, ctx.heredocs[0]), JSON.stringify(row.command)).toBe(true)
+      expect((gate.stripHeredocBodies(row.command) as string).includes(row.marker as string), JSON.stringify(row.command)).toBe(false)
+    })
+    it(`${row.id}: the body is masked even with keepRunBodies:true when the mask is not refused`, () => {
+      const { masked, heredocs } = maskOf(row.command, { keepRunBodies: true })
+      if (masked === null) return
+      expect(heredocs[0].runsBody).toBe(false)
+      expect(masked.includes(row.marker as string)).toBe(false)
+    })
+  }
+
+  it('F15 and F17 of a6422462 stay ALLOW rows with a data body (case patterns and [[ ]] are inside the grammar)', () => {
+    for (const id of ['F15-case-pattern-star', 'F17-test-brackets']) {
+      const row = dataRows.find((r) => r.id === id) as Row
+      expect(row.expect, id).toBe('ALLOW')
+      expect(row.data, id).toBe(true)
+      const ctx = ctxOf(row.command)
+      expect(gate.heredocBodyIsData(ctx, ctx.heredocs[0]), id).toBe(true)
+    }
+  })
+})
+
+// ---------------------------------------------------------------------------------------------------------
+// (r) structural (spec E8): the two closed lists, and where the grammar sits in the code
+// ---------------------------------------------------------------------------------------------------------
+describe('(r) 8f2b9470 structural: DATA_COMMAND_WORDS, SPECIAL_PARAMS and the place of the grammar', () => {
+  const src = readFileSync(new URL('../../scripts/self-pace-gate.mjs', import.meta.url), 'utf8')
+  const code = src.split('\n').filter((line) => !/^\s*\/\//.test(line)).map((line) => line.replace(/\s\/\/\s.*$/, '')).join('\n')
+  const fn = (name: string): string => {
+    const m = new RegExp(String.raw`(?:^|\n)(?:export )?function ${name}\(`).exec(code)
+    if (!m) return ''
+    const end = code.indexOf('\n}\n', m.index + 1)
+    return code.slice(m.index, end === -1 ? code.length : end)
+  }
+  const list = (name: string): string[] => {
+    const v = gate[name] as Iterable<string> | undefined
+    expect(v, `${name} is exported by self-pace-gate.mjs`).toBeDefined()
+    return [...(v as Iterable<string>)]
+  }
+
+  // the closed list approved by Brainy (msg 7123): the 74 measured words of n0-measure.md section 6 and the control
+  // builtins; python[0-9.]* is a pattern next to the list (python3 itself is a member)
+  const LISTED = ['cat', 'tee', 'wc', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'sort', 'uniq', 'tr', 'base64', 'diff', 'cmp', 'shasum', 'sha256sum', 'md5', 'jq', 'gh', 'glab', 'curl',
+    'cd', 'echo', 'printf', 'pwd', 'test', '[', '[[', 'break', 'umask', 'sleep', 'set', 'mkdir', 'cp', 'mv', 'rm', 'ln', 'ls', 'date', 'chmod', 'cut', 'sed', 'awk', 'find', 'xargs', 'seq', 'pgrep', 'pkill', 'tar', 'rsync',
+    'plutil', 'pdftotext', 'pdfinfo', 'pdftoppm', 'tesseract', 'xxd', 'id', 'which', 'gog', 'git', 'bash', 'sh', 'zsh', 'python3', 'node', 'npx', 'uv', 'perl', 'sandbox-exec', 'env', 'time', 'memory_pressure', 'security', 'fdesetup']
+  const CONTROL = ['true', 'false', ':', 'exit', 'return', 'continue']
+  const ZSH_MODULE_BUILTINS = ['zstat', 'stat', 'strftime', 'zformat', 'zstyle', 'zparseopts', 'zregexparse', 'sysread', 'syswrite', 'zselect', 'zsocket', 'ztcp', 'zpty', 'print', 'setopt', 'shopt', 'unset']
+
+  it('DATA_COMMAND_WORDS is exported, frozen, and has exactly the agreed members (74 listed words + 6 control builtins)', () => {
+    expect(LISTED.length).toBe(74)
+    expect(list('DATA_COMMAND_WORDS').sort()).toEqual([...LISTED, ...CONTROL].sort())
+    expect(Object.isFrozen(gate.DATA_COMMAND_WORDS)).toBe(true)
+  })
+  it('DATA_COMMAND_WORDS has no name-binding word, no zsh module builtin, and none of tmux, launchctl, stat', () => {
+    const words = new Set(list('DATA_COMMAND_WORDS'))
+    for (const w of list('NAME_BINDING_WORDS')) expect(words.has(w), `${w} binds a name`).toBe(false)
+    for (const w of ZSH_MODULE_BUILTINS) expect(words.has(w), `${w} is a zsh module builtin or a state word`).toBe(false)
+    for (const w of ['tmux', 'launchctl', 'stat']) expect(words.has(w), `${w} stays off the list (Brainy 7123)`).toBe(false)
+  })
+  it('SPECIAL_PARAMS is exported, frozen, and holds the lookup names and the special parameters of bash 5 and zsh 5', () => {
+    const params = new Set(list('SPECIAL_PARAMS'))
+    expect(Object.isFrozen(gate.SPECIAL_PARAMS)).toBe(true)
+    for (const n of list('LOOKUP_NAMES')) expect(params.has(n), `${n} is a lookup name`).toBe(true)
+    for (const n of ['IFS', 'CDPATH', 'PS1', 'PS2', 'PS3', 'SHELLOPTS', 'BASH_COMPAT', 'EXECIGNORE', 'GLOBIGNORE', 'HISTFILE', 'TMOUT', 'NULLCMD', 'READNULLCMD', 'ZDOTDIR',
+      'chpwd_functions', 'precmd_functions', 'preexec_functions', 'periodic_functions', 'zshexit_functions', 'options']) {
+      expect(params.has(n), `${n} is a special parameter`).toBe(true)
+    }
+  })
+  it('SPECIAL_PARAMS holds no ordinary name (Q5: the names the fleet uses for its own variables stay assignable)', () => {
+    const params = new Set(list('SPECIAL_PARAMS'))
+    for (const n of ['T', 'S', 'D', 'M', 'SP', 'R', 'P', 'F', 'W', 'N', 'C', 'X', 'Y', 'x', 'y', 'f', 'i', 'n']) expect(params.has(n), `${n} is an ordinary name`).toBe(false)
+  })
+  it('positiveGrammarHolds reads the one code-level text: it holds no `<<` pattern, no bracket counting, no own quote stripping', () => {
+    const body = fn('positiveGrammarHolds')
+    expect(body.length, 'positiveGrammarHolds exists in self-pace-gate.mjs').toBeGreaterThan(80)
+    expect(body, 'positiveGrammarHolds reads codeLevelText').toMatch(/\bcodeLevelText\(/)
+    expect(body, 'a heredoc pattern of its own').not.toContain('<<')
+    expect(body, 'a character code compare or a depth counter').not.toMatch(/charCodeAt|\b(?:depth|level|nest\w*)\s*(?:\+\+|--|\+=|-=)/)
+  })
+  it('the grammar is ANDed into the whole-command check (only ever stricter): wholeCommandBlocksData asks it and keeps the old rules', () => {
+    const body = fn('wholeCommandBlocksData')
+    expect(body).toMatch(/\bpositiveGrammarHolds\(/)
+    expect(body, 'Q1 = AND: the old name-binding rule stays').toMatch(/\bbindsNames\(/)
+    expect(body, 'the grammar can only add a block').toMatch(/!\s*positiveGrammarHolds\(/)
+    expect(fn('heredocBodyIsData'), 'heredocBodyIsData asks the whole command first').toMatch(/\bwholeCommandBlocksData\(/)
   })
 })
