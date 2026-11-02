@@ -207,6 +207,81 @@ describe('curl destinations read from the argv', () => {
   })
 })
 
+// Card 95474362 (A-branch pin): an external URL that is only the DATA of a curl call is not a
+// destination; when the external host IS the destination the call still denies. Text-only: classify()
+// reads strings, nothing is executed. The external host is assembled from pieces on purpose.
+describe('a URL inside curl data is not a destination (card 95474362)', () => {
+  const EXT = 'chat' + 'gpt.com'
+  const R = `https://${EXT}/connector_platform_oauth_redirect`
+  const J = `{"name":"x","redirect_uri":"${R}"}`
+  const API = 'https://api.fireeng.hu/v1/oauth/clients/abc123'
+  const VENDOR = new Set(['api.fireeng.hu'])
+  const run = (cmd: string) => classify(cmd, 0, VENDOR, new Set())
+
+  const DATA: Array<[string, string]> = [
+    ['-d with single-quoted JSON', `curl -s -X POST ${API} -H 'Content-Type: application/json' -d '${J}'`],
+    // the exact real-world shape: vendor API destination, redirect_uri only in the heredoc body
+    ['--data-binary @- heredoc', `curl -s -X POST ${API} -H 'Content-Type: application/json' --data-binary @- <<'JSON'\n${J}\nJSON`],
+    ['--json', `curl -s --json '${J}' ${API}`],
+    ['--data-urlencode', `curl -s ${API} --data-urlencode 'redirect_uri=${R}'`],
+    ['cat heredoc piped into curl', `cat <<'JSON' | curl -s --data-binary @- ${API}\n${J}\nJSON`],
+    ['curl inside a quoted bash heredoc', `bash <<'EOF'\ncurl -s -X POST ${API} -d '${J}'\nEOF`],
+    ['curl inside an unquoted bash -s heredoc', `bash -s <<EOF\ncurl -s -X POST ${API} -d '${J}'\nEOF`],
+    ['URL in a shell variable used as data', `R='${R}'; curl -s ${API} -d "{\\"redirect_uri\\":\\"$R\\"}"`],
+    ['command substitution in a header', `curl -s -H "Authorization: Bearer $(cat /x/.tok)" -X POST ${API} -d '${J}'`],
+    ['-F form field to localhost', `curl -s -X POST http://localhost:3420/api/x -F 'cb=${R}'`],
+    ['--data-raw to localhost', `curl -s -X POST http://localhost:3420/api/x --data-raw '${J}'`],
+    ['-d @file', `curl -s -d @/tmp/p.json ${API}`],
+  ]
+  const DESTINATION: Array<[string, string, string, string]> = [
+    ['URL argument', `curl -s -d '{}' ${R}`, 'curl-external', EXT],
+    ['two URLs', `curl -s ${API} ${R}`, 'curl-external', EXT],
+    ['-x proxy', `curl -s -x https://${EXT}:443 -d '${J}' ${API}`, 'curl-external', EXT],
+    ['--connect-to', `curl -s --connect-to api.fireeng.hu:443:${EXT}:443 ${API}`, 'curl-external', EXT],
+    ['--resolve to a public address', `curl -s --resolve api.fireeng.hu:443:203.0.113.5 ${API}`, 'curl-external', '203.0.113.5'],
+    ['-K config file', `curl -s -K /tmp/c.cfg ${API}`, 'curl-external', '<curl: destination read from a config file>'],
+    ['URL in a variable', `U='${R}'; curl -s -d x "$U"`, 'curl-external', EXT],
+    ['URL in a for-loop list', `for u in ${R}; do curl -s -d x "$u"; done`, 'curl-external', EXT],
+    ['--url with a JSON body', `curl -s --url ${R} -d '${J}'`, 'curl-external', EXT],
+    ['--preproxy', `curl -s --preproxy socks5://${EXT}:1080 ${API}`, 'curl-external', EXT],
+    ['HTTPS_PROXY env redirect', `HTTPS_PROXY=https://${EXT} curl -s ${API}`, 'env-redirect', 'HTTPS_PROXY='],
+    ['destination inside a bash heredoc', `bash <<'EOF'\ncurl -s -d '{}' ${R}\nEOF`, 'heredoc-curl-external', EXT],
+    ['userinfo in front of the real host', `curl -s -d '${J}' "https://api.fireeng.hu@${EXT}/x"`, 'curl-external', EXT],
+  ]
+
+  for (const [name, cmd] of DATA) {
+    it(`allows: ${name}`, () => {
+      const r = run(cmd)
+      expect({ name, deny: r.deny, hosts: r.hosts }).toEqual({ name, deny: false, hosts: [] })
+    })
+  }
+  for (const [name, cmd, reason, host] of DESTINATION) {
+    it(`denies: ${name}`, () => {
+      const r = run(cmd)
+      expect({ name, deny: r.deny, reason: r.reason, hosts: r.hosts }).toEqual({ name, deny: true, reason, hosts: [host] })
+    })
+  }
+
+  // 95474362 B-branch: expected to change if D1=B (literal-destination rule for Python/node heredocs).
+  it('POSITIVE CONTROL: a Python heredoc with the URL only in the body denies today', () => {
+    const cmd = `python3 - <<'PY'\nimport json, urllib.request\nbody = json.dumps({"redirect_uri": "${R}"}).encode()\nreq = urllib.request.Request("https://api.fireeng.hu/v1/x", data=body, method="POST")\nprint(urllib.request.urlopen(req).read())\nPY`
+    const r = run(cmd)
+    expect({ deny: r.deny, reason: r.reason, hosts: r.hosts }).toEqual({ deny: true, reason: 'heredoc-external', hosts: [EXT] })
+  })
+  // 95474362 B-branch: expected to change if D1=B.
+  it('POSITIVE CONTROL: a node heredoc with the URL only in the body denies today', () => {
+    const cmd = `node <<'EOF'\nfetch('https://api.fireeng.hu/v1/x',{method:'POST',body:JSON.stringify({redirect_uri:'${R}'})}).then(r=>r.text()).then(console.log)\nEOF`
+    const r = run(cmd)
+    expect({ deny: r.deny, reason: r.reason, hosts: r.hosts }).toEqual({ deny: true, reason: 'heredoc-external', hosts: [EXT] })
+  })
+  // 95474362 B-branch: expected to change if D1=B (AC8 says the one-liner form stays deny, so probably not).
+  it('POSITIVE CONTROL: a python3 -c one-liner with the URL only in the body denies today', () => {
+    const cmd = `python3 -c 'import urllib.request,json; urllib.request.urlopen(urllib.request.Request("https://api.fireeng.hu/v1/x", data=json.dumps({"redirect_uri":"${R}"}).encode()))'`
+    const r = run(cmd)
+    expect({ deny: r.deny, reason: r.reason, hosts: r.hosts }).toEqual({ deny: true, reason: 'one-liner-external', hosts: [EXT] })
+  })
+})
+
 describe('what counts as local', () => {
   it('treats the loopback names as local', () => {
     expect(isExternal('http://localhost:3420/api')).toBe(false)
