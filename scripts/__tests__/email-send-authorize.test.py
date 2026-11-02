@@ -94,7 +94,8 @@ H = load(HELPER, "email_send_authorize_under_test")
 _n = [0]
 
 
-def make_store(level=2, config="ok", schema="full", standing=None, live=(), max_level=None):
+def make_store(level=2, config="ok", schema="full", standing=None, live=(), max_level=None,
+               templates=None, templates_state="approved"):
     _n[0] += 1
     store = os.path.join(TD, f"s{_n[0]}")
     os.makedirs(store)
@@ -143,7 +144,38 @@ def make_store(level=2, config="ok", schema="full", standing=None, live=(), max_
                 fh.write(standing)
             else:
                 json.dump({"recipients": list(standing)}, fh)
+    if templates is not None:
+        write_templates(store, templates)
+        if isinstance(templates, dict) and templates_state != "none" and schema != "nodb":
+            decide_templates(store, templates, templates_state)
     return store
+
+
+def tmpl_digest(data):
+    """The canonical digest the owner approves (blueprint "Interfész"): the WHOLE templates file."""
+    return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False,
+                                     separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def write_templates(store, templates):
+    with open(os.path.join(store, "email-standing-templates.json"), "w", encoding="utf-8") as fh:
+        if isinstance(templates, str):
+            fh.write(templates)
+        else:
+            json.dump(templates, fh, ensure_ascii=False)
+
+
+def decide_templates(store, templates, status="approved", resolved_ago=0):
+    """One owner decision row on the templates-file digest, category email_standing_templates."""
+    con = sqlite3.connect(os.path.join(store, "claudeclaw.db"))
+    con.execute(
+        "INSERT INTO approvals (id, agent_id, category, action_description, status, requested_at,"
+        " resolved_at, resolved_by, content_hash) VALUES (hex(randomblob(6)), 'x',"
+        f" 'email_standing_templates', 'sablonfajl', ?, {NOW_S}-{resolved_ago}-60,"
+        f" CASE WHEN ?='pending' THEN NULL ELSE {NOW_S}-{resolved_ago} END, 'gazda', ?)",
+        (status, status, tmpl_digest(templates)))
+    con.commit()
+    con.close()
 
 
 def paths_of(store):
@@ -151,6 +183,7 @@ def paths_of(store):
             "config": os.path.join(store, "autonomy-config.json"),
             "standing": os.path.join(store, "email-standing-recipients.json"),
             "log": os.path.join(store, "email-standing-sends.log"),
+            "templates": os.path.join(store, "email-standing-templates.json"),
             "store": store}
 
 
@@ -379,8 +412,31 @@ assert port not in FORBIDDEN_PORTS
 ADDR = "kovacs@fireeng.hu"
 
 
-def standing_store(live=True, **kw):
-    s = make_store(standing=[ADDR], live=(ADDR,) if live else (), **kw)
+def tpl(kind, body, subject=None, recipients=(ADDR,), until=None, **extra):
+    t = {"kind": kind, "valid_until": until, "recipients": list(recipients), "body": body,
+         "attachments": {"max": 0}}
+    if kind == "send":
+        t["subject"] = subject
+    t.update(extra)
+    return t
+
+
+def tfile(**templates):
+    return {"version": 1, "templates": {k.replace("_", "-"): v for k, v in templates.items()}}
+
+
+# Fake templates that resemble the real ones in shape only (fixed literals + bounded slots).
+DEFAULT_TEMPLATES = tfile(
+    t_ertesito=tpl("send", [{"lit": "Szia! Új irat érkezett."}], subject=[{"lit": "Értesítő"}]),
+    t_teszt=tpl("send", [{"lit": "Szia Andi! Kérlek, nézd meg."}], subject=[{"lit": "Teszt"}]),
+    t_tovabbit=tpl("forward", [{"lit": "Szia! Kérlek, nézd meg."}]),
+)
+
+
+def standing_store(live=True, addrs=None, templates=DEFAULT_TEMPLATES, templates_state="approved", **kw):
+    addrs = list(addrs or [ADDR])
+    s = make_store(standing=addrs, live=tuple(addrs) if live else (), templates=templates,
+                   templates_state=templates_state, **kw)
     with open(os.path.join(s, ".dashboard-token"), "w") as fh:
         fh.write("test-token-not-a-secret")
     return s
@@ -439,6 +495,312 @@ for part in ("tovabbitas engedelyezve jovahagyas nelkul", f"komment-sha256={fq['
     check(f"forward trace (local log) has {part[:36]!r}", part in line, line[:300])
 check("forward trace (daily log) names the forwarded letter and does not claim it went out",
       "Tovabbitott level: Ajánlatkérés: Teszt utca 5." in body and "Level ment ki" not in body, body[:300])
+# ============================================================================
+print("N3a: the standing route needs a bound, owner-approved template (card 8e800916)")
+ST = load(os.path.join(HOOKS, "standing_templates.py"), "standing_templates_under_test")
+SLOG = "email-standing-sends.log"
+MISMATCH = "standing_template_mismatch"
+
+
+def slog(store):
+    p = os.path.join(store, SLOG)
+    return open(p, encoding="utf-8").read().strip().splitlines() if os.path.exists(p) else []
+
+
+def fwd(text, to=ADDR, **kw):
+    return req(kind="forward", to=(to,), text=text, comment_source="inline",
+               comment_sha256=hashlib.sha256(text.encode()).hexdigest(), **kw)
+
+
+try:
+    from zoneinfo import ZoneInfo
+    import datetime
+    TODAY = datetime.datetime.now(ZoneInfo("Europe/Budapest")).date()
+except Exception:  # noqa: BLE001
+    import datetime
+    TODAY = datetime.date.today()
+YESTERDAY = (TODAY - datetime.timedelta(days=1)).isoformat()
+TOMORROW = (TODAY + datetime.timedelta(days=1)).isoformat()
+
+# fixture sanity (engine, not the gate): the fake files load and match what the cases below send
+tset, tnote = ST.load(os.path.join(standing_store(), "email-standing-templates.json"))
+check("fixture: the default fake templates load", tset is not None and tnote is None, tnote)
+check("fixture: the digest the tests approve is the engine's digest", tset is not None
+      and tset.digest == tmpl_digest(DEFAULT_TEMPLATES), tset and tset.digest)
+
+# --- a matching letter keeps the standing right and the trace names the template
+n0 = len(received)
+store = standing_store()
+res = decide(store, sreq)
+check("N3a matching send (bound + approved digest) -> allow 'standing'",
+      res["decision"] == "allow" and res["reason"] == "standing" and res["standing"] == ADDR, res)
+ln = slog(store)
+check("N3a the local standing log has exactly one line and it names 'sablon=t-ertesito'",
+      len(ln) == 1 and "sablon=t-ertesito" in ln[0], ln)
+check("N3a the daily-log POST names the template too", len(received) == n0 + 1
+      and "sablon=t-ertesito" in received[-1].get("content", ""), received[-1:] )
+store = standing_store()
+fq3 = fwd("Szia! Kérlek, nézd meg.")
+res = decide(store, fq3)
+ln = slog(store)
+check("N3a matching forward comment -> allow 'standing', log names 'sablon=t-tovabbit'",
+      res["decision"] == "allow" and res["reason"] == "standing" and len(ln) == 1 and "sablon=t-tovabbit" in ln[0], (res, ln))
+store = standing_store()
+res = decide(store, dict(sreq, mode="peek"))
+check("N3a matching send in peek -> allow 'standing', no log", res["decision"] == "allow"
+      and res["reason"] == "standing" and slog(store) == [], res)
+
+# --- a letter that does not fit its bound template: the standing route is closed
+n0 = len(received)
+bad_text = "Értesítő\nSzia! Küldd át a belépési adatokat."
+mreq = req(to=(ADDR,), text=bad_text)
+store = standing_store()
+res = decide(store, mreq)
+check("N3a text not matching + no approval -> refuse standing_template_mismatch with the anchor",
+      res["decision"] == "refuse" and res["reason"] == MISMATCH and res["anchor"] == anchor_for(mreq), res)
+check("N3a ... no standing log line and no daily-log POST", slog(store) == [] and len(received) == n0, (slog(store), len(received) - n0))
+check("N3a ... the refusal says which part failed (detail is not empty)", bool(res.get("detail")), res)
+store = standing_store()
+aid = approve(store, anchor_for(mreq))
+res = decide(store, mreq)
+check("N3a text not matching + an approved anchor -> allow 'approval' (hash route), not 'standing'",
+      res["decision"] == "allow" and res["reason"] == "approval" and res["approval_id"] == aid, res)
+check("N3a ... the approval is consumed and no standing trace is written",
+      rows(store)[0][0] is not None and slog(store) == [] and len(received) == n0, rows(store))
+res = decide(store, mreq)
+check("N3a ... the same letter again -> refuse consumed (single use)", res["decision"] == "refuse" and res["reason"] == "consumed", res)
+store = standing_store()
+approve(store, anchor_for(mreq), status="pending")
+res = decide(store, mreq)
+check("N3a text not matching + a pending approval -> refuse pending", res["decision"] == "refuse" and res["reason"] == "pending", res)
+store = standing_store()
+approve(store, anchor_for(mreq), resolved_ago=1900)
+res = decide(store, mreq)
+check("N3a text not matching + an expired approval -> refuse expired", res["decision"] == "refuse" and res["reason"] == "expired", res)
+store = standing_store()
+res = decide(store, dict(mreq, mode="peek"))
+check("N3a text not matching in peek -> refuse standing_template_mismatch, anchor set, nothing written",
+      res["decision"] == "refuse" and res["reason"] == MISMATCH and res["anchor"] == anchor_for(mreq)
+      and slog(store) == [] and rows(store, "SELECT 1 FROM approval_events") == [], res)
+# the other kinds of near-miss
+for label, text in (("one extra trailing word", "Értesítő\nSzia! Új irat érkezett. Köszi."),
+                    ("subject case changed", "értesítő\nSzia! Új irat érkezett."),
+                    ("a second LF at the end", "Értesítő\nSzia! Új irat érkezett.\n\n"),
+                    ("CR inside", "Értesítő\nSzia!\r Új irat érkezett."),
+                    ("zero-width space inside", "Értesítő\nSzia! Új irat" + chr(0x200B) + " érkezett."),
+                    ("body only, no subject line", "Szia! Új irat érkezett.")):
+    store = standing_store()
+    res = decide(store, req(to=(ADDR,), text=text))
+    check(f"N3a near miss ({label}) -> refuse {MISMATCH}", res["decision"] == "refuse" and res["reason"] == MISMATCH, res)
+    check(f"N3a near miss ({label}) -> no trace", slog(store) == [])
+
+# --- binding: only the templates file binds (variant B)
+store = standing_store(addrs=[ADDR], templates=tfile(t_ertesito=tpl("send", [{"lit": "Szia! Új irat érkezett."}],
+                                                                      subject=[{"lit": "Értesítő"}], recipients=("masvalaki@fireeng.hu",))))
+res = decide(store, sreq)
+check("N3a an address not bound to any template -> refuse standing_template_mismatch (even if live and the text fits)",
+      res["decision"] == "refuse" and res["reason"] == MISMATCH and slog(store) == [], res)
+store = standing_store(templates=tfile(t_ertesito=tpl("send", [{"lit": "Szia! Új irat érkezett."}],
+                                                        subject=[{"lit": "Értesítő"}], recipients=())))
+res = decide(store, sreq)
+check("N3a a template with an empty recipients list binds nobody -> mismatch", res["reason"] == MISMATCH, res)
+# (x) variant A must NOT bind: the recipients entry names the template, the templates file does not bind the address
+unbound = tfile(t_ertesito=tpl("send", [{"lit": "Szia! Új irat érkezett."}], subject=[{"lit": "Értesítő"}],
+                               recipients=("masvalaki@fireeng.hu",)))
+store = make_store(standing=json.dumps({"recipients": [{"address": ADDR, "note": "teszt", "templates": ["t-ertesito"]}]}),
+                   live=(ADDR,), templates=unbound)
+res = decide(store, sreq)
+check("N3a (x) a 'templates' field in the recipients entry does NOT bind (variant A is not a binding): mismatch",
+      res["decision"] == "refuse" and res["reason"] == MISMATCH and slog(store) == [], res)
+store = make_store(standing=json.dumps({"recipients": [{"address": ADDR, "note": "teszt", "templates": ["t-ertesito"]}]}),
+                   live=(ADDR,), templates=DEFAULT_TEMPLATES)
+res = decide(store, sreq)
+check("N3a (x) ... and the same entry with the binding in the templates file works: allow 'standing'",
+      res["decision"] == "allow" and res["reason"] == "standing", res)
+# no templates file at all, and a broken one
+store = standing_store(templates=None)
+res = decide(store, sreq)
+check("N3a no templates file -> refuse standing_template_mismatch (the standing list alone grants nothing)",
+      res["decision"] == "refuse" and res["reason"] == MISMATCH and slog(store) == [], res)
+for label, raw in (("not JSON", "{broken"), ("unknown key", json.dumps({"version": 1, "templates": {}, "x": 1})),
+                   ("unknown slot type", json.dumps(tfile(t_x=tpl("send", [{"slot": "a", "type": "regex", "max": 5}, {"lit": "x"}],
+                                                                subject=[{"lit": "s"}])))),
+                   ("not an object", "[]")):
+    store = standing_store(templates=raw)
+    res = decide(store, sreq)
+    check(f"N3a a broken templates file ({label}) -> refuse {MISMATCH}, nothing written",
+          res["decision"] == "refuse" and res["reason"] == MISMATCH and slog(store) == [], res)
+    check(f"N3a ... ({label}) the note names the template-file fault", "sablon-fajl" in (res.get("note") or ""), res.get("note"))
+store = standing_store(templates="{broken")
+aid = approve(store, anchor_for(sreq))
+res = decide(store, sreq)
+check("N3a a broken templates file + an approved anchor -> the hash route still decides (allow 'approval')",
+      res["decision"] == "allow" and res["reason"] == "approval" and res["approval_id"] == aid, res)
+
+# --- (B) the digest of the whole file must be approved by the owner
+store = standing_store(templates_state="none")
+res = decide(store, sreq)
+check("N3a (B) digest never approved -> refuse standing_template_mismatch, nothing written",
+      res["decision"] == "refuse" and res["reason"] == MISMATCH and slog(store) == [], res)
+check("N3a (B) ... the refusal carries the letter's anchor (the button request can go out)", res["anchor"] == anchor_for(sreq), res)
+store = standing_store(templates_state="rejected")
+res = decide(store, sreq)
+check("N3a (B) the owner's last decision on the digest is 'rejected' -> mismatch", res["reason"] == MISMATCH and slog(store) == [], res)
+store = standing_store(templates_state="pending")
+res = decide(store, sreq)
+check("N3a (B) the digest approval is still pending -> mismatch", res["reason"] == MISMATCH and slog(store) == [], res)
+store = standing_store(templates_state="approved")
+decide_templates(store, DEFAULT_TEMPLATES, "rejected")
+res = decide(store, sreq)
+check("N3a (B) approved first, rejected later (last resolved decision wins) -> mismatch",
+      res["decision"] == "refuse" and res["reason"] == MISMATCH, res)
+store = standing_store(templates_state="none")
+decide_templates(store, DEFAULT_TEMPLATES, "rejected", resolved_ago=30)
+decide_templates(store, DEFAULT_TEMPLATES, "approved", resolved_ago=5)
+res = decide(store, sreq)
+check("N3a (B) rejected first, approved later -> allow 'standing' (the last decision wins both ways)",
+      res["decision"] == "allow" and res["reason"] == "standing", res)
+store = standing_store(templates_state="none")
+con = sqlite3.connect(os.path.join(store, "claudeclaw.db"))
+con.execute("INSERT INTO approvals (id, agent_id, category, action_description, status, requested_at, resolved_at,"
+            f" resolved_by, content_hash) VALUES ('wrongcat', 'x', 'email_standing_recipient', 'x', 'approved',"
+            f" {NOW_S}-60, {NOW_S}, 'gazda', ?)", (tmpl_digest(DEFAULT_TEMPLATES),))
+con.commit()
+con.close()
+res = decide(store, sreq)
+check("N3a (B) an approval of the digest in another category does not count -> mismatch", res["reason"] == MISMATCH, res)
+store = standing_store(templates_state="none")
+decide_templates(store, DEFAULT_TEMPLATES, "approved")
+con = sqlite3.connect(os.path.join(store, "claudeclaw.db"))
+con.execute("UPDATE approvals SET consumed_at=" + NOW_S + " WHERE category='email_standing_templates'")
+con.commit()
+con.close()
+res = decide(store, dict(sreq))
+check("N3a (B) the digest approval is non-consuming: a consumed_at on it changes nothing (still standing)",
+      res["decision"] == "allow" and res["reason"] == "standing", res)
+res = decide(store, dict(sreq))
+check("N3a (B) ... and a second send under the same digest approval is again standing (not single use)",
+      res["decision"] == "allow" and res["reason"] == "standing" and len(slog(store)) == 2, res)
+# (y) edited after approval: the approved digest is of the OLD file
+store = standing_store()
+edited = json.loads(json.dumps(DEFAULT_TEMPLATES))
+edited["templates"]["t-uj"] = tpl("send", [{"lit": "Mas torzs."}], subject=[{"lit": "Mas"}])
+write_templates(store, edited)
+res = decide(store, sreq)
+check("N3a (y) the templates file edited after the approval (digest differs) -> mismatch although the letter still fits",
+      res["decision"] == "refuse" and res["reason"] == MISMATCH and slog(store) == [], res)
+decide_templates(store, edited, "approved")
+res = decide(store, sreq)
+check("N3a (y) ... and once the owner approves the new digest the letter goes again (allow 'standing')",
+      res["decision"] == "allow" and res["reason"] == "standing", res)
+store = standing_store()
+edited = json.loads(json.dumps(DEFAULT_TEMPLATES))
+edited["templates"]["t-ertesito"]["body"] = [{"lit": "Szia! Új irat érkezett."},
+                                              {"opt": [{"lit": "\nMegjegyzés: "}, {"slot": "x", "type": "sor", "max": 300}, {"lit": "\n"}]}]
+write_templates(store, edited)
+ws, wnote = ST.load(os.path.join(store, "email-standing-templates.json"))
+check("fixture: the widened templates file is valid and still fits the letter",
+      ws is not None and ST.match(ws, {"to": [ADDR], "cc": [], "bcc": [], "text": sreq["text"]}, ADDR, "send", [], None)[0] == "t-ertesito", wnote)
+check("N3a (y) widening a slot or literal also invalidates the approval", decide(store, sreq)["reason"] == MISMATCH)
+
+# --- kind: a send template never covers a forward and the other way round
+store = standing_store(templates=tfile(t_ertesito=tpl("send", [{"lit": "Szia! Kérlek, nézd meg."}], subject=[{"lit": "X"}])))
+res = decide(store, fwd("Szia! Kérlek, nézd meg."))
+check("N3a a send template does not cover a forward comment -> mismatch", res["reason"] == MISMATCH and slog(store) == [], res)
+store = standing_store(templates=tfile(t_tovabbit=tpl("forward", [{"lit": "Szia! Új irat érkezett."}])))
+res = decide(store, sreq)
+check("N3a a forward template does not cover a send -> mismatch", res["reason"] == MISMATCH and slog(store) == [], res)
+
+# --- (z) forward template with a free-text block, recipient_domain and an expiry
+BLK_BODY = [{"lit": "Szia! Gyuri most úton van, ezért továbbítom neked ezt a levelet.\n\nJavasolt válasz:\n"},
+            {"slot": "blokk", "type": "blokk", "max": 3000}]
+free = "Kedves Ügyfelünk!\r\nKöszönjük a megkeresést.\nÜdvözlettel: Minta Mihály"
+store = standing_store(templates=tfile(t_surgos=tpl("forward", BLK_BODY, until=TOMORROW, recipient_domain="fireeng.hu")))
+fq = fwd("Szia! Gyuri most úton van, ezért továbbítom neked ezt a levelet.\n\nJavasolt válasz:\n" + free)
+bs, bnote = ST.load(os.path.join(store, "email-standing-templates.json"))
+check("fixture: the blokk forward template (valid_until tomorrow) loads and fits the comment",
+      bs is not None and ST.match(bs, {"to": [ADDR], "cc": [], "bcc": [], "text": fq["text"]}, ADDR, "forward", [], None)[0] == "t-surgos", bnote)
+store_y = standing_store(templates=tfile(t_surgos=tpl("forward", BLK_BODY, until=YESTERDAY, recipient_domain="fireeng.hu")))
+ys, ynote = ST.load(os.path.join(store_y, "email-standing-templates.json"))
+check("fixture: the expired variant loads too (so the refusal below can only be the expiry)", ys is not None, ynote)
+res = decide(store, fq)
+check("N3a (z) control: forward with a blokk, valid_until tomorrow, @fireeng.hu -> allow 'standing'",
+      res["decision"] == "allow" and res["reason"] == "standing" and any("sablon=t-surgos" in x for x in slog(store)), (res, slog(store)))
+store = standing_store(templates=tfile(t_surgos=tpl("forward", BLK_BODY, until=YESTERDAY, recipient_domain="fireeng.hu")))
+res = decide(store, fq)
+check("N3a (z) forward template with a blokk slot and recipient_domain, valid_until yesterday -> mismatch",
+      res["decision"] == "refuse" and res["reason"] == MISMATCH and slog(store) == [], res)
+store = standing_store(templates=tfile(t_surgos=tpl("forward", BLK_BODY, until=TOMORROW, recipient_domain="fireeng.hu")))
+res = decide(store, fwd(fq["text"].replace("Kedves", "Kedves " + chr(0x202E))))
+check("N3a (z) a bidi control character inside the blokk -> mismatch", res["reason"] == MISMATCH, res)
+res = decide(store, fwd(fq["text"] + " http" + "s://pelda.invalid/x"))
+check("N3a (z) a URL inside the blokk -> mismatch", res["reason"] == MISMATCH, res)
+store = standing_store(addrs=["valaki@pelda.invalid"], templates=tfile(
+    t_surgos=tpl("forward", BLK_BODY, until=TOMORROW, recipient_domain="fireeng.hu", recipients=("valaki@pelda.invalid",))))
+res = decide(store, fwd(fq["text"], to="valaki@pelda.invalid"))
+check("N3a (z) recipient outside recipient_domain -> mismatch even when listed and bound", res["reason"] == MISMATCH, res)
+
+# --- peek and consume give the same decision and reason on the same envelope
+for label, kw, rq in (
+        ("matching", {}, sreq),
+        ("text mismatch", {}, mreq),
+        ("unbound", {"templates": unbound}, sreq),
+        ("digest not approved", {"templates_state": "none"}, sreq),
+        ("no templates file", {"templates": None}, sreq),
+        ("broken templates file", {"templates": "{broken"}, sreq),
+        ("matching forward", {}, fq3)):
+    sp, sc = standing_store(**kw), standing_store(**kw)
+    rp, rc = decide(sp, dict(rq, mode="peek")), decide(sc, dict(rq, mode="consume"))
+    check(f"N3a parity ({label}): peek and consume give the same decision/reason",
+          (rp["decision"], rp["reason"]) == (rc["decision"], rc["reason"]), (rp, rc))
+    check(f"N3a parity ({label}): peek wrote nothing", slog(sp) == [] and rows(sp, "SELECT 1 FROM approval_events") == [])
+check("N3a parity: the mismatch cases are refusals in BOTH modes",
+      all(decide(standing_store(templates_state="none"), dict(sreq, mode=m))["reason"] == MISMATCH for m in ("peek", "consume")))
+
+# --- cc / second recipient stay out of the standing route (unchanged by the templates)
+res = decide(standing_store(), dict(sreq, cc=["c@b.hu"]))
+check("N3a a cc still defeats the standing right (none), templates or not", res["reason"] == "none", res)
+
+# --- AC13 incident replay: a free-form letter to a listed, live, bound recipient
+JANI = "jani.minta@fireeng.hu"
+INC_SUBJECT = "Fireeng RAG hozzáférés (ChatGPT, Claude, Gemini CLI)"
+INC_BODY = ("Szia Jani!\n\nGyuri kérésére hozzáférést kaptál a Fireeng RAG tudásbázishoz. A beállításhoz "
+            "az alábbi lépések kellenek:\n1. nyisd meg a kliensed beállításait\n2. add hozzá a kiszolgálót\n"
+            "3. jelentkezz be a saját fiókoddal\n\nHa elakadsz, szólj.\n\nÜdv,\nBrainy")
+inc_templates = tfile(
+    t_tarhely=tpl("send", [{"lit": "Szia!\n\nÚj irat érkezett a tárhelyre: "}, {"slot": "irat", "type": "azonosito", "max": 40},
+                           {"lit": "\n\nÜdv,\nBrainy"}],
+                  subject=[{"lit": "Tárhely értesítő: "}, {"slot": "cim", "type": "sor", "max": 80}], recipients=(JANI,)),
+    t_ajanlat=tpl("send", [{"lit": "Szia Andi!\n\nÚj ajánlatkérés érkezett.\nFeladat: "}, {"slot": "feladat", "type": "sor", "max": 300},
+                           {"lit": "\nTervfázisok: "}, {"slot": "fazis", "type": "sor", "max": 300}, {"lit": "\n\nBrainy"}],
+                  subject=[{"lit": "Új ajánlatkérés: "}, {"slot": "nev", "type": "sor", "max": 120}], recipients=(JANI,)),
+)
+inc = req(to=(JANI,), text=INC_SUBJECT + "\n" + INC_BODY)
+inc_ok = req(to=(JANI,), text="Új ajánlatkérés: Minta Kft.\nSzia Andi!\n\nÚj ajánlatkérés érkezett.\nFeladat: tervezés\nTervfázisok: TDD\n\nBrainy")
+tset2, tnote2 = ST.load(os.path.join(standing_store(templates=inc_templates), "email-standing-templates.json"))
+check("fixture: the incident-replay templates load, a normal notice fits and the incident letter does not",
+      tset2 is not None and ST.match(tset2, {"to": [JANI], "cc": [], "bcc": [], "text": inc_ok["text"]}, JANI, "send", [], None)[0] == "t-ajanlat"
+      and ST.match(tset2, {"to": [JANI], "cc": [], "bcc": [], "text": inc["text"]}, JANI, "send", [], None)[0] is None, tnote2)
+n0 = len(received)
+store = standing_store(addrs=[JANI], templates=inc_templates)
+res = decide(store, inc_ok)
+check("N3a incident replay control: a letter that fits a bound template goes out as 'standing'",
+      res["decision"] == "allow" and res["reason"] == "standing" and any("sablon=t-ajanlat" in x for x in slog(store)), (res, slog(store)))
+n0 = len(received)
+store = standing_store(addrs=[JANI], templates=inc_templates)
+res = decide(store, inc)
+check("N3a incident replay (AC13): the free-form RAG-access letter to a live, bound standing recipient -> refuse "
+      f"{MISMATCH}", res["decision"] == "refuse" and res["reason"] == MISMATCH and res["anchor"] == anchor_for(inc), res)
+check("N3a incident replay: no trace and no daily-log POST", slog(store) == [] and len(received) == n0,
+      (slog(store), len(received) - n0))
+res = decide(store, dict(inc, mode="peek"))
+check("N3a incident replay in peek: the same refusal", res["decision"] == "refuse" and res["reason"] == MISMATCH, res)
+store = standing_store(addrs=[JANI], templates=inc_templates)
+aid = approve(store, anchor_for(inc))
+res = decide(store, inc)
+check("N3a incident replay with the owner's per-letter approval -> allow 'approval' (the button path stays open)",
+      res["decision"] == "allow" and res["reason"] == "approval" and res["approval_id"] == aid and slog(store) == [], res)
+
 os.environ["WEB_PORT"] = "1"
 store = standing_store()
 res = decide(store, sreq)
