@@ -267,7 +267,9 @@ export function refusalText(auth: Extract<Authorization, { allowed: false }>): s
       `  anchor (content_hash of the email_send approval this letter needs): ${v.anchor}`,
       'A levelet csak egy el nem használt, időablakon belül jóváhagyott email_send jóváhagyás engedi ki, ' +
         'amelynek content_hash-e a fenti horgony; a jóváhagyást a CLI a küldés pillanatában fogyasztja. ' +
-        'Állandó címzettnek az élesített állandó címzett jog elég.',
+        'Állandó címzettnek csak a címhez kötött, rögzített sablonú levél mehet jóváhagyás nélkül ' +
+        '(a gazda által jóváhagyott sablon-fájlból); ami nem illeszkedik (standing_template_mismatch), ' +
+        'azt csak a fenti horgonyra szóló email_send jóváhagyás engedi ki.',
     )
   }
   return lines.join('\n')

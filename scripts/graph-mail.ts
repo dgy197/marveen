@@ -62,15 +62,20 @@
 // code as the PreToolUse hook; the hook only peeks on graph-mail). The letter goes
 // out only if the helper exits 0 AND says "allow": an unspent, in-window, approved
 // email_send approval whose content_hash equals the envelope's anchor (spent HERE,
-// strictly single use), an armed standing recipient, or autonomy level 3. Any
-// other outcome (no approval, pending, spent, expired, level 1, a missing or
+// strictly single use), a letter to an armed standing recipient that fits a
+// bound, owner-approved template (store/email-standing-templates.json, bound to the
+// address, the digest of the whole file approved by the owner), or autonomy level 3.
+// Any other outcome (no approval, pending, spent, expired, level 1, a missing or
 // unreadable DB or config, a helper that crashes, hangs for 10 s or prints
 // garbage) is exit 2 with the stderr first line `graph-mail: REFUSED <reason>`
 // and not one Graph POST. The helper path comes from this file's checkout; no
 // environment variable moves it.
 //   <reason> is one of: none pending consumed expired race (the approval),
 //   level1 qa_failed config_invalid unreadable standing_not_live trace_unwritable
-//   db_unavailable authorizer_failed bad_request internal_error. `consumed` after
+//   standing_template_mismatch db_unavailable authorizer_failed bad_request
+//   internal_error. `standing_template_mismatch`: the address is a standing one but
+//   the letter fits no template bound to it (or the file, its digest approval or the
+//   template's valid_until fails); only a per-letter approval can send it. `consumed` after
 //   a failed attempt means the earlier run spent the approval: a retry needs a NEW
 //   approval (strictly single use, no refund). The PreToolUse hook only peeks on
 //   graph-mail commands and never spends; this file is the only consumer, so it
