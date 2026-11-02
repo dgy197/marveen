@@ -6,6 +6,7 @@
 //   bash-sandbox-hosts.json       -- extra hosts a sandboxed agent may reach (card 008260b9)
 //   email-standing-recipients.json -- addresses a letter may go to without an approval
 //   .approval-bot-token, .approval-bot-key -- the owner's approval bot and its signing key (#2160)
+//   seeme-internal-numbers.json   -- numbers an SMS may go to without approval (card bba8ca34)
 // Their legitimate writers are the owner and the main agent (and the dashboard process for
 // config-overrides.json); none of them runs this gate.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
@@ -17,7 +18,7 @@ import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 
 const FILES = ['egress-vendor-hosts.json', 'config-overrides.json', 'bash-sandbox-write-paths.json', 'bash-sandbox-hosts.json',
-  'email-standing-recipients.json', '.approval-bot-token', '.approval-bot-key']
+  'email-standing-recipients.json', '.approval-bot-token', '.approval-bot-key', 'seeme-internal-numbers.json']
 
 let root: string
 let store: string
@@ -33,7 +34,7 @@ const decide = (tool: string, input: Record<string, unknown>) =>
   gateDecision(tool, input, { storeDir: store, allowlistPath: join(store, 'egress-allowlist.json'), cwd: root })
 const DENY = { deny: true, reason: 'protected-store-file' }
 
-it('the protected list is exactly the files of the card (four, and the approval bot\'s two)', () => {
+it('the protected list is exactly the files of the cards (store gates, the approval bot\'s two, the SMS number list)', () => {
   expect([...PROTECTED_STORE_FILES].sort()).toEqual([...FILES].sort())
 })
 
@@ -93,6 +94,7 @@ describe('Bash is fail-closed on the protected files', () => {
     'cp /tmp/x store/bash-sandbox-h[o]sts.json',
     'cp /tmp/x store/email-standing*',
     'cp /tmp/x store/.approval-bot*',
+    'cp /tmp/x store/seeme-internal*',
   ])('a glob that starts on the name is denied: %s', (command) => {
     expect(decide('Bash', { command })).toEqual(DENY)
   })
