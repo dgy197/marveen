@@ -3019,6 +3019,116 @@
       "name": "card ccda9c57 P7Q: substitution in an argument near miss",
       "cmd": "x=$(git rev-parse HEAD); git show $x",
       "expected": false
+    },
+    {
+      "name": "card ccda9c57 P9a: double-quoted command substitution runs",
+      "cmd": "echo \"$(sendmail a@b.hu < m.txt)\"",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P9b: double-quoted backtick runs",
+      "cmd": "echo \"`sendmail a@b.hu < m.txt`\"",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P9c: single-quoted substitution is text",
+      "cmd": "echo '$(sendmail a@b.hu < m.txt)'",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P9d: harmless double-quoted substitution near miss",
+      "cmd": "echo \"$(date)\"",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P9e: nested double-quoted substitution",
+      "cmd": "echo \"a $(echo \"b $(sendmail a@b.hu < m.txt)\")\"",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P9f: assignment with a quoted substitution",
+      "cmd": "x=\"$(sendmail a@b.hu < m.txt)\"",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P9g: escaped dollar inside double quotes is text",
+      "cmd": "echo \"\\$(sendmail a@b.hu < m.txt)\"",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P9h: escaped backticks inside double quotes are text",
+      "cmd": "echo \"\\`sendmail a@b.hu < m.txt\\`\"",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P9i: quoted heredoc inside a quoted substitution (body is data)",
+      "cmd": "git commit -m \"$(cat <<'EOF'\nsendmail a@b.hu < m.txt\nEOF\n)\"",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P9j: quoted heredoc with an apostrophe in the prose (fleet pattern)",
+      "cmd": "git commit -m \"$(cat <<'EOF'\nfix: don't mention sendmail\nEOF\n)\"",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P9k: single-quoted text inside a quoted substitution is data",
+      "cmd": "echo \"$(echo '$(sendmail a@b.hu < m.txt)')\"",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P9l: second of several quoted words runs",
+      "cmd": "echo \"a\" \"$(sendmail a@b.hu < m.txt)\" \"b\"",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P9m: harmless then sending quoted substitution",
+      "cmd": "echo \"$(echo x)\" && echo \"$(sendmail a@b.hu < m.txt)\"",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P9n: $\"...\" form with a substitution",
+      "cmd": "echo $\"$(sendmail a@b.hu < m.txt)\"",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P9o: apostrophe in a comment line before the quoted substitution",
+      "cmd": "# it's\necho \"$(sendmail a@b.hu < m.txt)\"",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P9p: quoted substitution inside bash -c",
+      "cmd": "bash -c 'echo \"$(sendmail a@b.hu < m.txt)\"'",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P9q: four nested quoted substitutions hit the depth limit (fail-closed)",
+      "cmd": "echo \"$(echo \"$(echo \"$(echo \"$(sendmail a@b.hu < m.txt)\")\")\")\"",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P9r: four nested unquoted-heredoc substitutions hit the depth limit (fail-closed)",
+      "cmd": "cat <<E1\n$(cat <<E2\n$(cat <<E3\n$(cat <<E4\n$(sendmail a@b.hu < m.txt)\nE4\n)\nE3\n)\nE2\n)\nE1",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P9s: two nested unquoted-heredoc substitutions, harmless near miss",
+      "cmd": "cat <<E1\n$(cat <<E2\n$(date)\nE2\n)\nE1",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P9t: several harmless quoted substitutions near miss",
+      "cmd": "echo \"$(date)\" \"$(git rev-parse HEAD)\" \"$(pwd)\"",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P9u: assignment from a quoted substitution then use near miss",
+      "cmd": "x=\"$(cat f)\"; echo \"$x\"",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P9v: arithmetic expansion in double quotes near miss",
+      "cmd": "echo \"a $((1+2)) b\"",
+      "expected": false
     }
   ]
 }
