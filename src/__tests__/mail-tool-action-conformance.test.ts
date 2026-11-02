@@ -4,6 +4,9 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { FILE_SHAPE, FORWARD_WALK_MAX_NODES, NAME_SHAPE, exemptionClass, gateDecision, hasForwardKey, hasForwardKeyName, isLabelFolderTool, isPlainDraft, isReadAction, MAIL_ENDPOINT_TABLE, mailEndpointWrite, mailRuleForward as mailRuleForwardJs, mailToolAction, manageEmailOpClosed, manageEmailOpKey, manageEmailOpOutbound } from '../../scripts/email-send-gate.mjs'
+// @ts-expect-error -- plain .mjs hook script, no types
+import * as gateNs from '../../scripts/email-send-gate.mjs'
+import { LR, ledgerInput } from './ledger-recipient-vectors.js'
 
 // graph-forward N1b (spec G1-G7): the mail tools are recognised by their
 // ACTION, whatever the server name or version prefix. The gap it closes: the
@@ -1147,5 +1150,59 @@ print(json.dumps([[_NAME_SHAPE.fullmatch(v) is not None, _FILE_SHAPE.fullmatch(v
   it('AC9: hasForwardKey (the 6151bb4d rule branch) counts mailto: as a forward sign, a filter write with it is a send', () => {
     expect(hasForwardKey({ action: { notify: 'mailto:' } })).toBe(true)
     expect(hasForwardKey({ criteria: { subject: 'invoice' } })).toBe(false)
+  })
+})
+
+// card e057e7bf N1 (RED first): the collector twins of the recipient ledger. extendedRecipientValues
+// (scripts/email-send-gate.mjs) and extended_recipient_values (scripts/hooks/email_extract.py) read the
+// attendee keys and the forward / redirect keys of a tool input, at any depth, JSON strings included, and
+// return the same addresses, the same unparseable verdict and the same walk-limit verdict on every row of
+// the `ledger_recipients.gatherer` block (decision K3 for the non-address values). A fix applied to one
+// copy only fails here. The python process is guarded: while the function is missing each row fails with
+// its own message instead of the whole file failing to load.
+describe('recipient-ledger collector twins agree on the ledger_recipients vectors (card e057e7bf)', () => {
+  type Out = [string[], boolean, boolean]
+  let pyOut: Out[] = []
+  let pyErr = ''
+  try {
+    pyOut = JSON.parse(execFileSync('python3', ['-I', '-c', `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(EXTRACT_DIR)})
+import email_extract as ee
+res = []
+for inp in json.load(sys.stdin):
+    a, u, o = ee.extended_recipient_values(inp)
+    res.append([sorted(set(a)), len(u) > 0, bool(o)])
+print(json.dumps(res))
+`], { encoding: 'utf-8', input: JSON.stringify(LR.gatherer.map((r) => ledgerInput(r))), stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }).trim()) as Out[]
+  } catch (e) {
+    pyErr = String((e as { stderr?: string }).stderr || e).split('\n').filter((l) => l.trim()).slice(-2).join(' | ')
+  }
+
+  it('both twins exist (python: tuple of addresses, unparseable, over-limit; JS: object)', () => {
+    expect(typeof gateNs.extendedRecipientValues, 'JS extendedRecipientValues').toBe('function')
+    expect(pyErr, 'python extended_recipient_values').toBe('')
+    expect(pyOut).toHaveLength(LR.gatherer.length)
+  })
+
+  LR.gatherer.forEach((row, i) => {
+    it(`JS and python give the expected verdict: ${row.label}`, () => {
+      const want: Out = [row.addresses, row.unparseable, row.over_limit]
+      const js = gateNs.extendedRecipientValues(ledgerInput(row)) as { addresses: string[]; unparseable: string[]; overLimit: boolean }
+      expect([[...new Set(js.addresses)].sort(), js.unparseable.length > 0, js.overLimit], 'JS').toEqual(want)
+      expect(pyErr, 'python').toBe('')
+      expect(pyOut[i], 'python').toEqual(want)
+    })
+  })
+
+  // a shared limit: the collector walks with the hasForwardKey bounds (R5), so the boundary rows below
+  // are the same numbers the existing walkers use
+  it('the walk-limit rows use the bounds of hasForwardKey (depth 12, 5000 nodes, 100000 characters)', () => {
+    const wide = LR.gatherer.find((r) => r.gen && r.gen.kind === 'wide' && r.over_limit)
+    expect(wide?.gen && wide.gen.kind === 'wide' ? wide.gen.count : 0).toBe(FORWARD_WALK_MAX_NODES + 1)
+    const nest = LR.gatherer.find((r) => r.gen && r.gen.kind === 'nest' && r.over_limit)
+    expect(nest?.gen && nest.gen.kind === 'nest' ? nest.gen.depth : 0).toBe(13)
+    const long = LR.gatherer.find((r) => r.gen && r.gen.kind === 'long_json' && r.over_limit)
+    expect(long?.gen && long.gen.kind === 'long_json' ? long.gen.chars : 0).toBe(100001)
   })
 })

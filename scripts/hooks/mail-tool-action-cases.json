@@ -3657,5 +3657,2121 @@
         {"tool": "mcp__google-workspace__manage_email", "input": {"operation": "send", "to": ["known@example.com"], "body": "hi", "note": "https://graph.microsoft.com/v1.0/me/sendMail"}, "action": null, "kind": "draft-required", "note": "Q4: manage_email send keeps draft-required"}
       ]
     }
+  },
+  "ledger_recipients": {
+    "_comment": "card e057e7bf N1 (RED first): the recipient ledger measures what a mail-class draft sends to beyond the flat to/cc/bcc/recipients fields: the attendee keys (attendees, requiredattendees, optionalattendees, required_attendees, optional_attendees, invitees, guests; key case ignored) and every key holding forward / redirect (forwardTo, redirectTo, forwardAsAttachmentTo ...), at any depth, JSON strings included. Decision K3: under an attendee key every non-empty element must be exactly one address or address object (a number, a bool, a name without \"@\", an object without an address field, {email: \"\"} deny as unparseable); under a forward key a bool / number / null is skipped, a string must be an address. All addresses are fake (example.com / .org). `known` is the ledger; `groups` name the tools a row runs on (`tools`); `js` is the gateDecision kind (null = allow); `py` the python main-agent hook verdict (default: same as js; \"deny\" = exit 2, any text), only for the groups flat and manage (the python hook never reaches a calendar tool). `gen` rows are built by the tests (nest / wide / long_json). `gatherer` rows pin the collector twins: extendedRecipientValues (JS, scripts/email-send-gate.mjs) and extended_recipient_values (python, scripts/hooks/email_extract.py), returning addresses / unparseable / overLimit (python: a tuple in that order); addresses compare as a sorted set. Read by src/__tests__/mail-tool-action-conformance.test.ts, src/__tests__/email-send-gate.test.ts and scripts/__tests__/email-approval-gate.test.py.",
+    "known": [
+      "ok@example.com",
+      "also@example.com"
+    ],
+    "tools": {
+      "flat": {
+        "name": "mcp__gmail__draft_email",
+        "base": {}
+      },
+      "fallback": {
+        "name": "mcp__google-calendar__create_event",
+        "base": {}
+      },
+      "manage": {
+        "name": "mcp__google-workspace__manage_email",
+        "base": {
+          "operation": "send",
+          "draft": true
+        }
+      }
+    },
+    "decisions": [
+      {
+        "label": "attendees: string list",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "attendees: [{email}]",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": [
+            {
+              "email": "invented@example.com"
+            }
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "attendees: [{address}]",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": [
+            {
+              "address": "invented@example.com"
+            }
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "attendees: Graph [{emailAddress:{address,name}, type}]",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": [
+            {
+              "emailAddress": {
+                "address": "invented@example.com",
+                "name": "X"
+              },
+              "type": "required"
+            }
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "attendees: [{emailAddress: \"<address>\"}]",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": [
+            {
+              "emailAddress": "invented@example.com"
+            }
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "requiredAttendees known + optionalAttendees unknown",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "event": {
+            "requiredAttendees": [
+              "ok@example.com"
+            ],
+            "optionalAttendees": [
+              "invented@example.com"
+            ]
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "required_attendees known + optional_attendees unknown",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "required_attendees": [
+            "ok@example.com"
+          ],
+          "optional_attendees": [
+            {
+              "email": "invented@example.com"
+            }
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "invitees",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "invitees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "guests",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "guests": [
+            {
+              "email": "invented@example.com"
+            }
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "attendees one level down (event.attendees)",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "event": {
+            "attendees": [
+              "invented@example.com"
+            ]
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "attendees deep in a list of objects",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "events": [
+            {
+              "summary": "s"
+            },
+            {
+              "details": {
+                "attendees": [
+                  {
+                    "email": "invented@example.com"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "attendees as a JSON string",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": "[{\"email\": \"invented@example.com\"}]"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "attendees inside a JSON-string payload",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "payload": "{\"event\": {\"attendees\": [\"invented@example.com\"]}}"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "attendees as one string, \";\" separated",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": "ok@example.com; invented@example.com"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "attendees as \"Name <address>\"",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": "Invited <invented@example.com>"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "attendees item holding two addresses (comma)",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": [
+            "ok@example.com, invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "ATTENDEES (key case)",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "ATTENDEES": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "Attendees (key case)",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "Attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "attendees: one object, not a list",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": {
+            "email": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "attendees: known + unknown objects mixed",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": [
+            {
+              "email": "ok@example.com"
+            },
+            {
+              "emailAddress": {
+                "address": "invented@example.com"
+              }
+            }
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "attendees: the same unknown address twice, case-folded",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": [
+            "invented@example.com",
+            "INVENTED@EXAMPLE.COM"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "known attendees + unknown attendees inside a JSON string in the description (R1 over-block accepted)",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ],
+          "description": "{\"attendees\": [\"invented@example.com\"]}"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "two unknown attendees, one required one optional",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "requiredAttendees": [
+            "invented@example.com"
+          ],
+          "optionalAttendees": [
+            "guest-two@example.org"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "guest-two@example.org",
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "attendees unparseable: a number in the list",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": [
+            5
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "attendees unparseable: a bool in the list",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": [
+            true
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "attendees unparseable: a bare number",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": 5
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "attendees unparseable: a bare bool",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": true
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "attendees unparseable: a name without \"@\"",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": [
+            "Bob"
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "attendees unparseable: a name string, not a list",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": "Bob"
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "attendees unparseable: an object without any address field",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": [
+            {
+              "displayName": "X"
+            }
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "attendees unparseable: {email: 5}",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": [
+            {
+              "email": 5
+            }
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "attendees unparseable: {email: \"\"}",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": [
+            {
+              "email": ""
+            }
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "attendees unparseable: {emailAddress: {name only}}",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": [
+            {
+              "emailAddress": {
+                "name": "X"
+              }
+            }
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "attendees unparseable: two addresses in one object field",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": [
+            {
+              "email": "invented@example.com <ok@example.com>"
+            }
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "attendees unparseable: an empty object",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": {}
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "attendees unparseable: a JSON string with a bare NaN as the address",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": "[{\"email\":NaN}]"
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "attendees unparseable: a number next to an unknown address (unparseable is reported first)",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": [
+            5,
+            "invented@example.com"
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "allow: known string list",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": [
+            "ok@example.com",
+            "also@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "allow: known {email} objects",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": [
+            {
+              "email": "ok@example.com"
+            }
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "allow: known Graph objects",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "attendees": [
+            {
+              "emailAddress": {
+                "address": "ok@example.com",
+                "name": "O"
+              }
+            }
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "allow: known, deep and in a JSON string",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "event": {
+            "requiredAttendees": "[\"ok@example.com\"]",
+            "guests": [
+              "also@example.com"
+            ]
+          }
+        },
+        "js": null
+      },
+      {
+        "label": "allow: flat to known + attendees known",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "to": [
+            "ok@example.com"
+          ],
+          "attendees": [
+            "also@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "allow: no attendee key at all",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "to": [
+            "ok@example.com"
+          ],
+          "subject": "x"
+        },
+        "js": null
+      },
+      {
+        "label": "allow: attendees empty list",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "to": [
+            "ok@example.com"
+          ],
+          "attendees": []
+        },
+        "js": null
+      },
+      {
+        "label": "allow: attendees empty string",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "to": [
+            "ok@example.com"
+          ],
+          "attendees": ""
+        },
+        "js": null
+      },
+      {
+        "label": "allow: attendees null",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "to": [
+            "ok@example.com"
+          ],
+          "attendees": null
+        },
+        "js": null
+      },
+      {
+        "label": "allow: an address in prose only, no attendee key",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "to": [
+            "ok@example.com"
+          ],
+          "body": "attendees: invented@example.com"
+        },
+        "js": null
+      },
+      {
+        "label": "allow: look-alike keys are not on the closed list",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "to": [
+            "ok@example.com"
+          ],
+          "attendeeCount": 3,
+          "guestCount": 2,
+          "inviteesNote": "none"
+        },
+        "js": null
+      },
+      {
+        "label": "allow (scope boundary): a flat-field name deeper than the top level is out of scope",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "input": {
+          "to": [
+            "ok@example.com"
+          ],
+          "event": {
+            "to": [
+              "invented@example.com"
+            ]
+          }
+        },
+        "js": null,
+        "note": "spec Hatokor: the deep to/cc/bcc is not measured"
+      },
+      {
+        "label": "forwardTo: unknown address",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "forwardTo": "invented@example.com"
+        },
+        "js": "mail-rule-forward",
+        "py": "unverified-recipient",
+        "py_addresses": [
+          "invented@example.com"
+        ],
+        "note": "JS gateDecision keeps mail-rule-forward (AC8); the python ledger gate measures the address"
+      },
+      {
+        "label": "forwardTo: known address",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "forwardTo": "ok@example.com"
+        },
+        "js": "mail-rule-forward",
+        "py": null,
+        "note": "JS gateDecision keeps mail-rule-forward (AC8); the python ledger gate measures the address"
+      },
+      {
+        "label": "redirectTo deep: Graph objects in options",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "options": {
+            "redirectTo": [
+              {
+                "emailAddress": {
+                  "address": "invented@example.com"
+                }
+              }
+            ]
+          }
+        },
+        "js": "mail-rule-forward",
+        "py": "unverified-recipient",
+        "py_addresses": [
+          "invented@example.com"
+        ],
+        "note": "JS gateDecision keeps mail-rule-forward (AC8); the python ledger gate measures the address"
+      },
+      {
+        "label": "rule.actions[0].redirectTo",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "rule": {
+            "actions": [
+              {
+                "redirectTo": "invented@example.com"
+              }
+            ]
+          }
+        },
+        "js": "mail-rule-forward",
+        "py": "unverified-recipient",
+        "py_addresses": [
+          "invented@example.com"
+        ],
+        "note": "JS gateDecision keeps mail-rule-forward (AC8); the python ledger gate measures the address"
+      },
+      {
+        "label": "forwardAsAttachmentTo: list",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "forwardAsAttachmentTo": [
+            "invented@example.com"
+          ]
+        },
+        "js": "mail-rule-forward",
+        "py": "unverified-recipient",
+        "py_addresses": [
+          "invented@example.com"
+        ],
+        "note": "JS gateDecision keeps mail-rule-forward (AC8); the python ledger gate measures the address"
+      },
+      {
+        "label": "forward key inside a JSON string",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "payload": "{\"action\": {\"forwardTo\": \"invented@example.com\"}}"
+        },
+        "js": "mail-rule-forward",
+        "py": "unverified-recipient",
+        "py_addresses": [
+          "invented@example.com"
+        ],
+        "note": "JS gateDecision keeps mail-rule-forward (AC8); the python ledger gate measures the address"
+      },
+      {
+        "label": "forwardingEnabled: false (K3: a bool under a forward key is skipped by the collector)",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "forwardingEnabled": false
+        },
+        "js": "mail-rule-forward",
+        "py": null,
+        "note": "JS over-blocks it today and keeps doing so (mail-rule-forward); the python ledger gate must not deny it"
+      },
+      {
+        "label": "forwardTo: a name string (K3: a string must be an address)",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "forwardTo": "Bob"
+        },
+        "js": "mail-rule-forward",
+        "py": "unparseable-recipient",
+        "note": "JS gateDecision keeps mail-rule-forward (AC8); the python ledger gate measures the address"
+      },
+      {
+        "label": "limit: 13 levels deep, attendees at the bottom",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "gen": {
+          "kind": "nest",
+          "depth": 13,
+          "leaf": {
+            "attendees": [
+              "ok@example.com"
+            ]
+          }
+        },
+        "js": "mail-rule-forward",
+        "py": "deny",
+        "note": "JS walkers share the limits and deny first (mail-rule-forward); the python ledger gate must deny too"
+      },
+      {
+        "label": "limit: 5001 attendees",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "gen": {
+          "kind": "wide",
+          "key": "attendees",
+          "count": 5001,
+          "item": "ok@example.com"
+        },
+        "js": "mail-rule-forward",
+        "py": "deny",
+        "note": "JS walkers share the limits and deny first (mail-rule-forward); the python ledger gate must deny too"
+      },
+      {
+        "label": "limit: a 100001-character JSON-looking string under attendees",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "gen": {
+          "kind": "long_json",
+          "key": "attendees",
+          "chars": 100001
+        },
+        "js": "mail-rule-forward",
+        "py": "deny",
+        "note": "JS walkers share the limits and deny first (mail-rule-forward); the python ledger gate must deny too"
+      },
+      {
+        "label": "under the limits: 200 known attendees",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "gen": {
+          "kind": "wide",
+          "key": "attendees",
+          "count": 200,
+          "item": "ok@example.com"
+        },
+        "js": null
+      },
+      {
+        "label": "under the limits: 3 levels deep, known",
+        "groups": [
+          "flat",
+          "fallback",
+          "manage"
+        ],
+        "gen": {
+          "kind": "nest",
+          "depth": 3,
+          "leaf": {
+            "attendees": [
+              "ok@example.com"
+            ]
+          }
+        },
+        "js": null
+      },
+      {
+        "label": "AC9 fallback draft: to = [{email}] (an object piece)",
+        "groups": [
+          "fallback"
+        ],
+        "input": {
+          "to": [
+            {
+              "email": "invented@example.com"
+            }
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "AC9 fallback draft: to = one item with two addresses",
+        "groups": [
+          "fallback"
+        ],
+        "input": {
+          "to": [
+            "ok@example.com invented@example.com"
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "AC9 fallback draft: cc = a display name hiding a second address",
+        "groups": [
+          "fallback"
+        ],
+        "input": {
+          "to": [
+            "ok@example.com"
+          ],
+          "cc": "invented@example.com <ok@example.com>"
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "AC9 control: fallback draft with a plain known to",
+        "groups": [
+          "fallback"
+        ],
+        "input": {
+          "to": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "AC9 control: fallback draft with a plain unknown to",
+        "groups": [
+          "fallback"
+        ],
+        "input": {
+          "to": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      }
+    ],
+    "singles": [
+      {
+        "label": "ms365 Graph draft: attendees unknown (the Graph branch reads them too)",
+        "tool": "mcp__ms365__create-draft-email",
+        "input": {
+          "body": {
+            "Message": {
+              "toRecipients": [
+                {
+                  "emailAddress": {
+                    "address": "ok@example.com"
+                  }
+                }
+              ]
+            }
+          },
+          "attendees": [
+            {
+              "emailAddress": {
+                "address": "invented@example.com"
+              }
+            }
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "ms365 Graph draft: attendees known",
+        "tool": "mcp__ms365__create-draft-email",
+        "input": {
+          "body": {
+            "Message": {
+              "toRecipients": [
+                {
+                  "emailAddress": {
+                    "address": "ok@example.com"
+                  }
+                }
+              ]
+            }
+          },
+          "attendees": [
+            {
+              "emailAddress": {
+                "address": "ok@example.com"
+              }
+            }
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "ms365 Graph draft: attendees unparseable (a number)",
+        "tool": "mcp__ms365__create-draft-email",
+        "input": {
+          "body": {
+            "Message": {
+              "toRecipients": [
+                {
+                  "emailAddress": {
+                    "address": "ok@example.com"
+                  }
+                }
+              ]
+            }
+          },
+          "attendees": [
+            5
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "ms365 calendar-event tool (fallback draft): Graph attendees unknown",
+        "tool": "mcp__ms365__create-calendar-event",
+        "input": {
+          "subject": "s",
+          "attendees": [
+            {
+              "emailAddress": {
+                "address": "invented@example.com",
+                "name": "X"
+              },
+              "type": "required"
+            }
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "claude.ai Gmail connector draft: unknown attendee next to a known to",
+        "tool": "mcp__claude_ai_Gmail__create_draft",
+        "input": {
+          "to": [
+            "ok@example.com"
+          ],
+          "attendees": [
+            {
+              "email": "invented@example.com"
+            }
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "AC8: a rule write with forwardTo to a LEDGER address stays mail-rule-forward",
+        "tool": "mcp__google-workspace__create_rule",
+        "input": {
+          "criteria": {
+            "from": "a@example.com"
+          },
+          "action": {
+            "forwardTo": "ok@example.com"
+          }
+        },
+        "js": "mail-rule-forward"
+      },
+      {
+        "label": "AC8: a draft with forwardTo to a ledger address stays mail-rule-forward",
+        "tool": "mcp__claude_ai_Gmail__create_draft",
+        "input": {
+          "to": [
+            "ok@example.com"
+          ],
+          "forwardTo": "also@example.com"
+        },
+        "js": "mail-rule-forward"
+      },
+      {
+        "label": "AC11: a reader (list_events) with an unknown attendee is allowed and is no mail action",
+        "tool": "mcp__google-calendar__list_events",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": null,
+        "action": null
+      },
+      {
+        "label": "AC7: a draft-class tool with no address key keeps its verdict and class",
+        "tool": "mcp__gmail__create_event",
+        "input": {
+          "summary": "x"
+        },
+        "js": null,
+        "action": "draft"
+      },
+      {
+        "label": "manage_email read operation: an attendee key does not make a search a send",
+        "tool": "mcp__google-workspace__manage_email",
+        "input": {
+          "operation": "search",
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": null
+      }
+    ],
+    "gatherer": [
+      {
+        "label": "attendees: string list",
+        "input": {
+          "attendees": [
+            "invented@example.com",
+            "ok@example.com"
+          ]
+        },
+        "addresses": [
+          "invented@example.com",
+          "ok@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "attendees: [{email}]",
+        "input": {
+          "attendees": [
+            {
+              "email": "invented@example.com"
+            }
+          ]
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "attendees: [{address}]",
+        "input": {
+          "attendees": [
+            {
+              "address": "invented@example.com"
+            }
+          ]
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "attendees: Graph objects",
+        "input": {
+          "attendees": [
+            {
+              "emailAddress": {
+                "address": "invented@example.com",
+                "name": "X"
+              },
+              "type": "required"
+            }
+          ]
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "attendees: [{emailAddress: \"<address>\"}]",
+        "input": {
+          "attendees": [
+            {
+              "emailAddress": "invented@example.com"
+            }
+          ]
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "required / optional attendees",
+        "input": {
+          "requiredAttendees": [
+            "ok@example.com"
+          ],
+          "optionalAttendees": [
+            "invented@example.com"
+          ]
+        },
+        "addresses": [
+          "invented@example.com",
+          "ok@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "required_ / optional_ attendees (snake case)",
+        "input": {
+          "required_attendees": [
+            "ok@example.com"
+          ],
+          "optional_attendees": [
+            "invented@example.com"
+          ]
+        },
+        "addresses": [
+          "invented@example.com",
+          "ok@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "invitees",
+        "input": {
+          "invitees": [
+            "invented@example.com"
+          ]
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "guests",
+        "input": {
+          "guests": [
+            {
+              "email": "invented@example.com"
+            }
+          ]
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "event.attendees",
+        "input": {
+          "event": {
+            "attendees": [
+              "invented@example.com"
+            ]
+          }
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "attendees deep in a list of objects",
+        "input": {
+          "events": [
+            {
+              "a": 1
+            },
+            {
+              "d": {
+                "attendees": [
+                  "invented@example.com"
+                ]
+              }
+            }
+          ]
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "attendees as a JSON string",
+        "input": {
+          "attendees": "[{\"email\": \"invented@example.com\"}]"
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "attendees inside a JSON-string payload",
+        "input": {
+          "payload": "{\"event\": {\"attendees\": [\"invented@example.com\"]}}"
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "double-encoded JSON string",
+        "input": {
+          "payload": "\"{\\\"attendees\\\": [\\\"invented@example.com\\\"]}\""
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "key case folded",
+        "input": {
+          "ATTENDEES": [
+            "invented@example.com"
+          ],
+          "Guests": [
+            "ok@example.com"
+          ]
+        },
+        "addresses": [
+          "invented@example.com",
+          "ok@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "one object, not a list",
+        "input": {
+          "attendees": {
+            "email": "invented@example.com"
+          }
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "\";\" separated string and display name",
+        "input": {
+          "attendees": "ok@example.com; Invited <invented@example.com>"
+        },
+        "addresses": [
+          "invented@example.com",
+          "ok@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "two addresses in one item (comma)",
+        "input": {
+          "attendees": [
+            "ok@example.com, invented@example.com"
+          ]
+        },
+        "addresses": [
+          "invented@example.com",
+          "ok@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "attendees of several objects in one input",
+        "input": {
+          "items": [
+            {
+              "attendees": [
+                "invented@example.com"
+              ]
+            },
+            {
+              "guests": [
+                "guest-two@example.org"
+              ]
+            }
+          ]
+        },
+        "addresses": [
+          "guest-two@example.org",
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "attendees inside a JSON string next to known attendees",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ],
+          "description": "{\"attendees\": [\"invented@example.com\"]}"
+        },
+        "addresses": [
+          "invented@example.com",
+          "ok@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "forwardTo: string",
+        "input": {
+          "forwardTo": "invented@example.com"
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "forwardTo: list",
+        "input": {
+          "forwardTo": [
+            "invented@example.com",
+            "ok@example.com"
+          ]
+        },
+        "addresses": [
+          "invented@example.com",
+          "ok@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "redirectTo deep, Graph objects",
+        "input": {
+          "options": {
+            "redirectTo": [
+              {
+                "emailAddress": {
+                  "address": "invented@example.com"
+                }
+              }
+            ]
+          }
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "rule.actions[0].redirectTo",
+        "input": {
+          "rule": {
+            "actions": [
+              {
+                "redirectTo": "invented@example.com"
+              }
+            ]
+          }
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "forwardAsAttachmentTo",
+        "input": {
+          "forwardAsAttachmentTo": [
+            "invented@example.com"
+          ]
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "forwarding_address",
+        "input": {
+          "forwarding_address": "invented@example.com"
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "forward key inside a JSON string",
+        "input": {
+          "payload": "{\"action\": {\"forwardTo\": \"invented@example.com\"}}"
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "attendees and forwardTo in one input",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ],
+          "forwardTo": [
+            "invented@example.com"
+          ]
+        },
+        "addresses": [
+          "invented@example.com",
+          "ok@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "K3: forwardingEnabled false is skipped",
+        "input": {
+          "forwardingEnabled": false
+        },
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "K3: forwardingEnabled true is skipped",
+        "input": {
+          "forwardingEnabled": true
+        },
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "K3: a number under a forward key is skipped",
+        "input": {
+          "forwardCount": 3
+        },
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "K3: null under a forward key is skipped",
+        "input": {
+          "forwardTo": null
+        },
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "K3: a name string under a forward key is unparseable",
+        "input": {
+          "forwardTo": "Bob"
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "K3: an object without an address under a forward key is unparseable",
+        "input": {
+          "forwardTo": {
+            "displayName": "X"
+          }
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "K3: an empty object under a forward key is unparseable",
+        "input": {
+          "redirectTo": {}
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "K3: attendees unparseable: a number in the list",
+        "input": {
+          "attendees": [
+            5
+          ]
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "K3: attendees unparseable: a bool in the list",
+        "input": {
+          "attendees": [
+            true
+          ]
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "K3: attendees unparseable: a bare number",
+        "input": {
+          "attendees": 5
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "K3: attendees unparseable: a bare bool",
+        "input": {
+          "attendees": true
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "K3: attendees unparseable: a name without \"@\"",
+        "input": {
+          "attendees": [
+            "Bob"
+          ]
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "K3: attendees unparseable: a name string, not a list",
+        "input": {
+          "attendees": "Bob"
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "K3: attendees unparseable: an object without an address field",
+        "input": {
+          "attendees": [
+            {
+              "displayName": "X"
+            }
+          ]
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "K3: attendees unparseable: {email: 5}",
+        "input": {
+          "attendees": [
+            {
+              "email": 5
+            }
+          ]
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "K3: attendees unparseable: {email: \"\"}",
+        "input": {
+          "attendees": [
+            {
+              "email": ""
+            }
+          ]
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "K3: attendees unparseable: {emailAddress: {name only}}",
+        "input": {
+          "attendees": [
+            {
+              "emailAddress": {
+                "name": "X"
+              }
+            }
+          ]
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "K3: attendees unparseable: two addresses in one object field",
+        "input": {
+          "attendees": [
+            {
+              "email": "invented@example.com <ok@example.com>"
+            }
+          ]
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "K3: attendees unparseable: an empty object",
+        "input": {
+          "attendees": {}
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "K3: attendees unparseable: a JSON string with a bare NaN as the address",
+        "input": {
+          "attendees": "[{\"email\":NaN}]"
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "K3: attendees unparseable: a number next to an address",
+        "input": {
+          "attendees": [
+            5,
+            "invented@example.com"
+          ]
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "empty list",
+        "input": {
+          "attendees": []
+        },
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "empty string",
+        "input": {
+          "attendees": ""
+        },
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "null",
+        "input": {
+          "attendees": null
+        },
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "no key at all",
+        "input": {
+          "to": [
+            "ok@example.com"
+          ],
+          "subject": "x"
+        },
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "look-alike keys are not on the closed list",
+        "input": {
+          "attendeeCount": 3,
+          "guestCount": 2,
+          "inviteesNote": "none"
+        },
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "flat to / cc / bcc / recipients are left to the existing path",
+        "input": {
+          "to": [
+            "invented@example.com"
+          ],
+          "cc": "invented@example.com",
+          "bcc": [
+            "invented@example.com"
+          ],
+          "recipients": [
+            "invented@example.com"
+          ],
+          "recipient": "invented@example.com",
+          "recipient_email": "invented@example.com"
+        },
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "a flat-field name deeper than the top level is out of scope",
+        "input": {
+          "event": {
+            "to": [
+              "invented@example.com"
+            ],
+            "cc": [
+              "invented@example.com"
+            ]
+          }
+        },
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "an address in prose is not collected",
+        "input": {
+          "body": "attendees: invented@example.com"
+        },
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "limit: 13 levels deep",
+        "gen": {
+          "kind": "nest",
+          "depth": 13,
+          "leaf": {
+            "attendees": [
+              "ok@example.com"
+            ]
+          }
+        },
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": true
+      },
+      {
+        "label": "limit: 5001 attendees",
+        "gen": {
+          "kind": "wide",
+          "key": "attendees",
+          "count": 5001,
+          "item": "ok@example.com"
+        },
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": true
+      },
+      {
+        "label": "limit: a 100001-character JSON-looking string under attendees",
+        "gen": {
+          "kind": "long_json",
+          "key": "attendees",
+          "chars": 100001
+        },
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": true
+      },
+      {
+        "label": "under the limits: 200 known attendees",
+        "gen": {
+          "kind": "wide",
+          "key": "attendees",
+          "count": 200,
+          "item": "ok@example.com"
+        },
+        "addresses": [
+          "ok@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "under the limits: 3 levels deep",
+        "gen": {
+          "kind": "nest",
+          "depth": 3,
+          "leaf": {
+            "attendees": [
+              "ok@example.com"
+            ]
+          }
+        },
+        "addresses": [
+          "ok@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      }
+    ]
   }
 }

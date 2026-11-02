@@ -7,8 +7,11 @@ import { join } from 'node:path'
 import { gateDecision, buildUnverifiedRecipientMsg, buildUnparseableRecipientMsg, readBrandEnv, extractAddress, threadReplyRequest } from '../../scripts/email-send-gate.mjs'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { isValidSource, normalizeAddress, splitAddresses, parseAddresses, loadLedger, inspectLedger, isVerifiedIn } from '../../scripts/recipient-ledger.mjs'
+// @ts-expect-error -- plain .mjs hook script, no types
+import * as gateModule from '../../scripts/email-send-gate.mjs'
 import { injectEmailSendGate, agentGetsEmailGate, EMAIL_GATE_MATCHER } from '../web/agent-scaffold.js'
 import { MAIN_AGENT_ID } from '../config.js'
+import { LR, ledgerInput } from './ledger-recipient-vectors.js'
 
 // The PreToolUse gate decision: which tool calls count as outbound email-send.
 describe('gateDecision', () => {
@@ -193,6 +196,73 @@ describe('unverified recipients', () => {
     const msg = buildUnverifiedRecipientMsg(['support@connectors.hu'])
     expect(msg).toContain('support@connectors.hu')
     expect(msg).toContain('recipient-ledger.mjs add support@connectors.hu')
+  })
+})
+
+// card e057e7bf N1 (RED first): the ledger measured only the flat to/cc/bcc/recipients fields, so
+// create_event {attendees: ["invented@example.com"]} and {attendees: [{email: ...}]} were ALLOWED
+// (be-review-r2.md:15), and the fallback draft branch did not even read an unparseable flat piece.
+// The rows are the `ledger_recipients` block of scripts/hooks/mail-tool-action-cases.json (the python twin
+// runs the same rows in scripts/__tests__/email-approval-gate.test.py and mail-tool-action-conformance.test.ts).
+// Decision K3: under an attendee key a name string, number, bool or address-less object denies as
+// unparseable; under a forward key a bool / number / null is skipped, a string must be an address.
+// The forward rows keep kind mail-rule-forward (AC8): mailRuleForward still decides first.
+describe('attendee and nested forward addresses are measured against the recipient ledger (card e057e7bf)', () => {
+  const known = new Set(LR.known)
+  const isVerified = (a: string) => known.has(a)
+
+  it('the vector block is non-trivial: every attendee shape, K3 unparseable rows, allow rows, walk limits, AC9', () => {
+    expect(LR.decisions.length).toBeGreaterThanOrEqual(60)
+    expect(LR.decisions.filter((r) => r.js === 'unverified-recipient').length).toBeGreaterThanOrEqual(20)
+    expect(LR.decisions.filter((r) => r.js === 'unparseable-recipient').length).toBeGreaterThanOrEqual(14)
+    expect(LR.decisions.filter((r) => r.js === null).length).toBeGreaterThanOrEqual(10)
+    expect(LR.decisions.filter((r) => r.js === 'mail-rule-forward').length).toBeGreaterThanOrEqual(10)
+    expect(LR.decisions.filter((r) => 'gen' in r).length).toBeGreaterThanOrEqual(5)
+    expect(LR.decisions.filter((r) => r.groups.includes('fallback') && r.label.startsWith('AC9')).length).toBe(5)
+    expect(LR.gatherer.length).toBeGreaterThanOrEqual(50)
+  })
+
+  for (const row of LR.decisions) {
+    for (const g of row.groups) {
+      it(`${g}: ${row.label} -> ${row.js ?? 'allow'}`, () => {
+        const t = LR.tools[g]
+        const d = gateDecision(t.name, { ...t.base, ...ledgerInput(row) }, isVerified)
+        expect(d.deny ? d.kind : null, JSON.stringify(d).slice(0, 200)).toBe(row.js)
+        if (row.addresses) expect([...(d.addresses ?? [])].sort()).toEqual(row.addresses)
+      })
+    }
+  }
+
+  for (const s of LR.singles) {
+    it(`${s.tool}: ${s.label} -> ${s.js ?? 'allow'}`, () => {
+      const d = gateDecision(s.tool, JSON.parse(JSON.stringify(s.input)), isVerified)
+      expect(d.deny ? d.kind : null, JSON.stringify(d).slice(0, 200)).toBe(s.js)
+      if (s.addresses) expect([...(d.addresses ?? [])].sort()).toEqual(s.addresses)
+      if ('action' in s) expect(gateModule.mailToolAction(s.tool, s.input)).toBe(s.action)
+    })
+  }
+
+  // the collector itself: extendedRecipientValues(toolInput) -> { addresses, unparseable, overLimit }
+  it('exports the collector twin of extended_recipient_values', () => {
+    expect(typeof gateModule.extendedRecipientValues).toBe('function')
+  })
+  for (const row of LR.gatherer) {
+    it(`extendedRecipientValues: ${row.label}`, () => {
+      const r = gateModule.extendedRecipientValues(ledgerInput(row)) as { addresses: string[]; unparseable: string[]; overLimit: boolean }
+      expect([...new Set(r.addresses)].sort()).toEqual(row.addresses)
+      expect(r.unparseable.length > 0, 'unparseable').toBe(row.unparseable)
+      expect(r.overLimit, 'overLimit').toBe(row.over_limit)
+    })
+  }
+
+  it('the deny message names a deep attendee address and the fix, and nothing else of the call', () => {
+    const t = LR.tools.flat
+    const d = gateDecision(t.name, { to: [LR.known[0]], note: 'private text', event: { attendees: [{ email: 'invented@example.com' }] } }, isVerified)
+    expect(d).toMatchObject({ deny: true, kind: 'unverified-recipient', addresses: ['invented@example.com'] })
+    const msg = buildUnverifiedRecipientMsg(d.addresses)
+    expect(msg).toContain('invented@example.com')
+    expect(msg).toContain('recipient-ledger.mjs add invented@example.com')
+    expect(msg).not.toContain('private text')
   })
 })
 

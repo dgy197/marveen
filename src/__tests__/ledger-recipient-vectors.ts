@@ -1,0 +1,61 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+// card e057e7bf N1: the shared `ledger_recipients` vectors of scripts/hooks/mail-tool-action-cases.json
+// (attendee and forward / redirect addresses measured against the recipient ledger). The block is read
+// by email-send-gate.test.ts (JS gateDecision and collector), mail-tool-action-conformance.test.ts (the
+// JS and python collector twins) and scripts/__tests__/email-approval-gate.test.py (the python hook).
+// Not a test file itself: no tests run from here.
+
+export type LedgerGroup = 'flat' | 'fallback' | 'manage'
+type Gen =
+  | { kind: 'nest'; depth: number; leaf: unknown }
+  | { kind: 'wide'; key: string; count: number; item: string }
+  | { kind: 'long_json'; key: string; chars: number }
+type Built = { input?: unknown; gen?: Gen }
+
+export type LedgerDecisionRow = Built & {
+  label: string
+  groups: LedgerGroup[]
+  js: string | null
+  addresses?: string[]
+  py?: string | null
+  py_addresses?: string[]
+  note?: string
+}
+export type LedgerSingleRow = {
+  label: string
+  tool: string
+  input: Record<string, unknown>
+  js: string | null
+  addresses?: string[]
+  action?: 'send' | 'draft' | null
+}
+export type LedgerGathererRow = Built & { label: string; addresses: string[]; unparseable: boolean; over_limit: boolean }
+export type LedgerVectors = {
+  known: string[]
+  tools: Record<LedgerGroup, { name: string; base: Record<string, unknown> }>
+  decisions: LedgerDecisionRow[]
+  singles: LedgerSingleRow[]
+  gatherer: LedgerGathererRow[]
+}
+
+export const EXTRACT_DIR = join(__dirname, '..', '..', 'scripts', 'hooks')
+export const LR = (JSON.parse(readFileSync(join(EXTRACT_DIR, 'mail-tool-action-cases.json'), 'utf-8')) as {
+  ledger_recipients: LedgerVectors
+}).ledger_recipients
+
+// A `gen` row is built here (a 13-deep nest, 5001 items and a 100001-character string are too big for the
+// fixture file): nest wraps the leaf in `depth` single-key objects, wide is one key holding `count` copies
+// of `item`, long_json is one key holding a JSON-looking string of exactly `chars` characters.
+export function ledgerInput(row: Built): Record<string, unknown> {
+  const g = row.gen
+  if (!g) return JSON.parse(JSON.stringify(row.input)) as Record<string, unknown>
+  if (g.kind === 'nest') {
+    let v: unknown = JSON.parse(JSON.stringify(g.leaf))
+    for (let i = 0; i < g.depth; i++) v = { a: v }
+    return v as Record<string, unknown>
+  }
+  if (g.kind === 'wide') return { [g.key]: Array.from({ length: g.count }, () => g.item) }
+  return { [g.key]: '{' + ' '.repeat(g.chars - 2) + '}' }
+}

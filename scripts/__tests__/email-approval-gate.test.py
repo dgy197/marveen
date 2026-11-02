@@ -1283,6 +1283,70 @@ with tempfile.TemporaryDirectory() as td:
     check("ledger on: a missing ledger denies, with the command that creates it",
           code == 2 and "letrehozza" in err, f"err={err[:200]!r}")
 
+# --- card e057e7bf N1 (RED first): attendee and nested forward addresses on the ledger ----------
+# The `ledger_recipients` block of scripts/hooks/mail-tool-action-cases.json is shared with the JS gate
+# (src/__tests__/email-send-gate.test.ts, mail-tool-action-conformance.test.ts). Before the fix the main
+# agent's ledger gate read only RECIPIENT_FIELDS, so an unknown attendee or forwardTo address passed.
+# Decision K3: under an attendee key a name string / number / bool / address-less object is unparseable; under
+# a forward key a bool / number / null is skipped, a string must be an address. The hook has no mail-rule-forward
+# rule (that is the JS gate), so a forward row here is decided by the ledger alone. The fallback group
+# (a calendar tool) is not reached by this hook and is skipped.
+with open(os.path.join(HOOKS, "mail-tool-action-cases.json"), encoding="utf-8") as _fh:
+    LR = json.load(_fh)["ledger_recipients"]
+
+
+def lr_input(row):
+    g = row.get("gen")
+    if g is None:
+        return json.loads(json.dumps(row["input"]))
+    if g["kind"] == "nest":
+        v = json.loads(json.dumps(g["leaf"]))
+        for _ in range(g["depth"]):
+            v = {"a": v}
+        return v
+    if g["kind"] == "wide":
+        return {g["key"]: [g["item"]] * g["count"]}
+    return {g["key"]: "{" + " " * (g["chars"] - 2) + "}"}
+
+
+with tempfile.TemporaryDirectory() as td:
+    lr_store = ledger_store(td, "lr", 3, True, LR["known"])
+    for row in LR["decisions"]:
+        for grp in row["groups"]:
+            if grp == "fallback":
+                continue
+            tool = LR["tools"][grp]
+            payload = {"tool_name": tool["name"], "tool_input": {**tool["base"], **lr_input(row)}}
+            want = row["py"] if "py" in row else row["js"]
+            addrs = row.get("py_addresses", row.get("addresses", []))
+            code, _, err = run_gate(lr_store, payload)
+            name = f"ledger e057e7bf {grp}: {row['label']} -> {want or 'allow'}"
+            if want is None:
+                check(name, code == 0, f"exit={code} err={err[:200]!r}")
+            elif want == "deny":
+                check(name, code == 2, f"exit={code} err={err[:200]!r}")
+            elif want == "unverified-recipient":
+                check(name, code == 2 and "Nem igazolt cimzett" in err and all(a in err for a in addrs),
+                      f"exit={code} err={err[:200]!r}")
+            else:
+                check(name, code == 2 and "Nem ertelmezheto cimzett" in err, f"exit={code} err={err[:200]!r}")
+
+# the collector itself, imported as the hook imports it (email_extract.extended_recipient_values)
+_spec = importlib.util.spec_from_file_location("email_extract_lr", os.path.join(HOOKS, "email_extract.py"))
+_ee = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_ee)
+check("ledger e057e7bf: email_extract.extended_recipient_values exists", hasattr(_ee, "extended_recipient_values"))
+for row in LR["gatherer"]:
+    name = f"ledger e057e7bf collector: {row['label']}"
+    try:
+        a, u, o = _ee.extended_recipient_values(lr_input(row))
+        got = [sorted(set(a)), len(u) > 0, bool(o)]
+    except Exception as exc:  # noqa: BLE001 -- a missing function is a failed row, not a crashed suite
+        check(name, False, f"{type(exc).__name__}: {exc}")
+        continue
+    want = [row["addresses"], row["unparseable"], row["over_limit"]]
+    check(name, got == want, f"got={got!r} want={want!r}")
+
 # --- harder-mail (HARDERMAILGATES1019): only the SEND asks for approval ---------
 def hm(tool, **fields):
     ti = {"account": "ceges", "subject": "Teszt tárgy", "body": "Kedves Ügyfelünk! Törzs."}
