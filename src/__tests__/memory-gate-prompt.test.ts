@@ -46,10 +46,9 @@ describe('system part', () => {
     expect(sys).not.toMatch(/at most 200 characters/)
   })
 
-  it('answer format says no double quote inside the reason, use a single quote', () => {
+  it('answer format says no double quote inside the reason', () => {
     const sys = buildSystem(N)
-    expect(sys).toMatch(/not use a double quote inside the reason/i)
-    expect(sys).toMatch(/single quote instead/i)
+    expect(sys).toMatch(/"reason":"one line, at most 150 characters, no double quote"/)
   })
 
   it('the injection paragraph and operation rubric are unchanged', () => {
