@@ -3699,6 +3699,31 @@
       "name": "card ccda9c57 RC3a: R1 replay: a positional parameter as the program word behind env in a function (strict by design)",
       "cmd": "run() { env -i PATH=/usr/bin \"$@\" /usr/bin/true; }",
       "expected": true
+    },
+    {
+      "name": "card ccda9c57 RD1a: R1 replay: an interpreter word earlier on the opener line must not hide a shell heredoc",
+      "cmd": "echo python3; bash <<EOF\nsendmail -t a@b <f\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RD1b: R1 replay: same, the interpreter word sits in a quoted substitution",
+      "cmd": "echo \"$(python3 -c \"print(1)\")\"; bash <<\"EOF\"\nsendmail -t a@b <f\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RD1c: R1 replay: same, with `.` reading the heredoc from stdin",
+      "cmd": "echo \"$(python3 -c \"print(1)\")\" && . /dev/stdin <<\\EOF\nsendmail -t a@b <f\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RD1d: R1 replay: an interpreter heredoc with a harmless body (control)",
+      "cmd": "python3 - <<'PY'\nprint(1)\nPY",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 RD1e: R1 replay: shell heredoc after an interpreter word, harmless body (control)",
+      "cmd": "echo python3; bash <<EOF\necho hi\nEOF",
+      "expected": false
     }
   ]
 }
