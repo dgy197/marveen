@@ -3659,6 +3659,46 @@
       "name": "card ccda9c57 RB3g: R1 B3: shift inside $(( )) then a real heredoc with prose (control)",
       "cmd": "echo $((1<<EOF))\ncat <<EOF\nsendmail is prose\nEOF",
       "expected": false
+    },
+    {
+      "name": "card ccda9c57 RC1a: R1 replay: while IFS= read with a literal-prefixed program word is data (empty IFS is safe)",
+      "cmd": "P=/tmp/x; while IFS= read -r f; do $P/g.sh \"$f\"; done",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 RC1b: R1 replay: IFS set to a newline is safe",
+      "cmd": "P=/tmp/x; IFS=$'\\n'; for l in $L; do $P/x.sh \"$l\"; done",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 RC1c: R1 replay: a non-whitespace IFS still makes the references runtime",
+      "cmd": "IFS=:; s=sendmail:-t; $s < m",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RC2a: R1 replay: arithmetic expansion inside double quotes is no command substitution",
+      "cmd": "p(){ sed -n \"$(( $2>3 ? $2-3 : 1 )),$(( $2+1 ))p\" \"$1\"; }; p f 5",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 RC2b: R1 replay: a substitution nested in a quoted arithmetic expansion still runs",
+      "cmd": "echo \"$(( $(sendmail -t < m) + 1 ))\"",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RC2c: R1 replay: arithmetic expansion in a heredoc body is no command substitution",
+      "cmd": "f() { cat <<EOF\n$(( $2 + 1 ))\nEOF\n}",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 RC2d: R1 replay: a substitution nested in a heredoc-body arithmetic expansion still runs",
+      "cmd": "cat <<EOF\n$(( $(sendmail -t < m) + 1 ))\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RC3a: R1 replay: a positional parameter as the program word behind env in a function (strict by design)",
+      "cmd": "run() { env -i PATH=/usr/bin \"$@\" /usr/bin/true; }",
+      "expected": true
     }
   ]
 }
