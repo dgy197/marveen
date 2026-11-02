@@ -5,6 +5,7 @@
 //   bash-sandbox-write-paths.json -- where a sandboxed agent may write (#2149)
 //   bash-sandbox-hosts.json       -- extra hosts a sandboxed agent may reach (card 008260b9)
 //   email-standing-recipients.json -- addresses a letter may go to without an approval
+//   email-standing-templates.json -- the fixed letter texts such an address may take (card 8e800916)
 //   .approval-bot-token, .approval-bot-key -- the owner's approval bot and its signing key (#2160)
 //   seeme-internal-numbers.json   -- numbers an SMS may go to without approval (card bba8ca34)
 // Their legitimate writers are the owner and the main agent (and the dashboard process for
@@ -20,7 +21,7 @@ import { spawnSync } from 'node:child_process'
 import { HEREDOC_PROTECTED_CASES } from './fixtures/self-pace-context/cases.mjs'
 
 const FILES = ['egress-vendor-hosts.json', 'config-overrides.json', 'bash-sandbox-write-paths.json', 'bash-sandbox-hosts.json',
-  'email-standing-recipients.json', '.approval-bot-token', '.approval-bot-key', 'seeme-internal-numbers.json']
+  'email-standing-recipients.json', 'email-standing-templates.json', '.approval-bot-token', '.approval-bot-key', 'seeme-internal-numbers.json']
 
 let root: string
 let store: string
@@ -36,7 +37,7 @@ const decide = (tool: string, input: Record<string, unknown>) =>
   gateDecision(tool, input, { storeDir: store, allowlistPath: join(store, 'egress-allowlist.json'), cwd: root })
 const DENY = { deny: true, reason: 'protected-store-file' }
 
-it('the protected list is exactly the files of the cards (store gates, the approval bot\'s two, the SMS number list)', () => {
+it('the protected list is exactly the files of the cards (store gates, the standing templates, the approval bot\'s two, the SMS number list)', () => {
   expect([...PROTECTED_STORE_FILES].sort()).toEqual([...FILES].sort())
 })
 
@@ -95,6 +96,8 @@ describe('Bash is fail-closed on the protected files', () => {
     'cp /tmp/x store/bash-sandbox-host?.json',
     'cp /tmp/x store/bash-sandbox-h[o]sts.json',
     'cp /tmp/x store/email-standing*',
+    'cp /tmp/x store/email-standing-templ*',
+    'cp /tmp/x store/email-standing-template?.json',
     'cp /tmp/x store/.approval-bot*',
     'cp /tmp/x store/seeme-internal*',
   ])('a glob that starts on the name is denied: %s', (command) => {
@@ -247,10 +250,15 @@ describe('Bash is fail-closed on the protected files', () => {
     `curl -X POST http://localhost:3420/api/messages -d '{"to":"marveen","content":"add x to store/egress-vendor-hosts.json"}'`,
     'git commit -m "docs: store/config-overrides.json is owner-managed"',
     "cat > /tmp/note.md <<'EOF'\nsub-agents may not edit store/email-standing-recipients.json\nEOF",
+    "cat > /tmp/note.md <<'EOF'\nsub-agents may not edit store/email-standing-templates.json\nEOF",
+    'git commit -m "docs: store/email-standing-templates.json is owner-managed"',
     // source and test files with the same stem are not the store object
     'npx vitest run src/__tests__/self-pace-protected-store-files.test.ts',
     'git diff develop -- src/web/bash-sandbox.ts src/config-registry.ts',
     'python3 scripts/__tests__/email-approval-gate.test.py',
+    // the template engine and its test share the stem with the store file but are not the store object
+    'python3 scripts/__tests__/email-standing-template.test.py',
+    'git add scripts/hooks/standing_templates.py scripts/__tests__/email-standing-template.test.py',
     'bash scripts/__tests__/install-tz.test.sh',
     'ls src/web/bash-sandbox*',
     // the approval bot's own source and test are not its token
@@ -312,6 +320,10 @@ describe('the hook end to end', () => {
   it('a Bash write gets the same message', () => {
     const r = run({ tool_name: 'Bash', tool_input: { command: 'echo x > store/email-standing-recipients.json' }, cwd: root })
     expect(JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason).toContain('email-standing-recipients.json')
+  })
+  it('a Bash write to the template file gets the same message, naming it', () => {
+    const r = run({ tool_name: 'Bash', tool_input: { command: 'echo x > store/email-standing-templates.json' }, cwd: root })
+    expect(JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason).toContain('email-standing-templates.json')
   })
   it('POSITIVE CONTROL: a read passes through the hook', () => {
     const r = run({ tool_name: 'Bash', tool_input: { command: 'cat store/egress-vendor-hosts.json' }, cwd: root })

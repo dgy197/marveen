@@ -181,6 +181,33 @@ describe('standing-recipient activation (STANDING_CATEGORY)', () => {
   })
 })
 
+describe('standing template set approval (email_standing_templates, card 8e800916)', () => {
+  // The anchor is the canonical sha256 digest of the whole template file; any edit changes it.
+  const digest = createHash('sha256').update('template-set-v1').digest('hex')
+  const ask = { category: 'email_standing_templates', action_description: 'Allando sablonkeszlet elesitese', content_hash: digest }
+
+  it('the token cannot approve the set: neither born approved nor by PATCH', async () => {
+    const spoof = await post({ agent_id: 'marveen', ...ask, owner_approved_message_id: 5 }, TOKEN)
+    expect(spoof.status).toBe(403)
+    const pending = await post({ agent_id: 'soma', ...ask }, TOKEN)
+    expect(pending.status).toBe(201)
+    expect((await patch(pending.body.id, { status: 'approved', resolved_by: 'telegram_text' }, TOKEN)).status).toBe(403)
+    expect(getApproval(pending.body.id)?.status).toBe('pending')
+    expect((await patch(pending.body.id, { status: 'rejected', resolved_by: 'test' }, TOKEN)).status).toBe(200)
+  })
+
+  it('POSITIVE CONTROL: the owner session approves it, and the approval is a standing decision that no tool can consume', async () => {
+    const r = await post({ agent_id: 'marveen', ...ask, owner_approved_message_id: 6 }, OWNER)
+    expect(r.status).toBe(201)
+    expect(r.body.status).toBe('approved')
+    const used = await call('POST', `/api/approvals/${r.body.id}/consume`, { category: 'email_standing_templates', content_hash: digest, consumer: 'soma' }, TOKEN)
+    expect(used.status).toBe(409)
+    expect(used.body.reason).toBe('wrong_category')
+    expect(getApproval(r.body.id)?.consumed_at).toBeNull()
+    expect(getApproval(r.body.id)?.status).toBe('approved')
+  })
+})
+
 describe('before the first dashboard login exists', () => {
   it('the token is the one credential there is: it may approve (first-run, as for issuing credentials)', async () => {
     getDb().exec('DELETE FROM auth_sessions; DELETE FROM dashboard_users')

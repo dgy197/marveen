@@ -112,7 +112,7 @@ describe('consumeCategoryApproval', () => {
 
   // APPROVALCONSUME1022: a standing decision (the owner's last word on an anchor wins)
   // is not a one-off permission; the generic consume refuses it, by its own name or another.
-  it.each(['email_standing_recipient', 'credential_alias'])('a %s row is a standing decision and is NEVER consumed here', (cat) => {
+  it.each(['email_standing_recipient', 'email_standing_templates', 'credential_alias'])('a %s row is a standing decision and is NEVER consumed here', (cat) => {
     const id = `cs-${cat}`
     approval(id, { category: cat })
     expect(consumeCategoryApproval({ id, category: cat, contentHash: HASH, consumer: 't', windowSeconds: W })).toMatchObject({ ok: false, reason: 'wrong_category' })
