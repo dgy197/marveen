@@ -800,46 +800,254 @@ def _command_heads(toks, _d: int = 0):
     return heads
 
 
-_VAR_WORD = re.compile(r"^\$(?:\{(\w+)\}|(\w+))$")
+# CCDA9C57 (N3): a program word that is not a plain literal -- `${s}mail`, `$s` after `s=$(...)`,
+# `$(echo sendmail)`, `${!s}`. The shell decides what runs, the classifier must not guess wrong in
+# the permissive direction. The line gets a NAME ENVIRONMENT (_new_names): the literal values of
+# every NAME=value of the WHOLE line (order-independent: a loop may run a later assignment first),
+# at most 8 per name, and the RUNTIME-VALUED names (the T set): NAME= with an empty or non-literal
+# value (substitution, `$`, backtick, glob), NAME+=, NAME[i]=, read / mapfile / readarray / printf -v /
+# getopts / for / select / let targets, declare|local|typeset -n, ${NAME:=...}, an assignment made
+# inside an `eval` string. A name that is both literal and runtime-valued is runtime-valued.
+# The program word of every command head (assignments, keywords, wrappers stepped over) is then judged:
+#   R1 every reference is a plain $X / ${X} / ${X:-LIT} / ${X-LIT} with literal X: the word is
+#      resolved with every value combination (at most 16, above that it is a send) and each result
+#      is judged as the program (word split, wrappers stepped over);
+#   R2 (strict, decision D2) a runtime-valued name, a command substitution or backtick, or any other
+#      parameter expansion (${!X}, ${X/..}, ${a[0]} ...) in the program word is a SEND, whatever the
+#      arguments are -- fail-closed;
+#   R3 a name assigned nowhere in the line ($EDITOR, $PY) keeps today's rule (recipient flag only);
+#   R4 the nested command strings (sh -c, eval, env -S, watch, heredoc shell bodies, quoted
+#      substitutions) inherit a COPY of the name environment of the line around them.
+# Mirrored in email-send-gate.mjs (segmentIsSend / collectNames / runtimeWordSends).
 _ASSIGN_PREFIX = frozenset(("export", "declare", "readonly", "local", "typeset"))
+_ASSIGN_ANY = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(\[[^\]]*\])?(\+?)=(.*)", re.S)
+_NAME_HEAD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_NONLITERAL_VALUE = re.compile(r"[*?[{$`]")
+_PARAM_ASSIGN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?=")
+_REF_BODY = re.compile(r"([A-Za-z0-9_]+)(?::?-([^${}`]*))?")
+_REF_NAME = re.compile(r"[A-Za-z0-9_]+")
+_SUBST_WORD = "$__SUBST__"
+_IFS_SPLIT = re.compile(r"[ \t\n]+")   # the default IFS, ASCII only: the same in both twins
+_MAX_VALUES = 8
+_MAX_COMBINATIONS = 16
+_NAME_EVAL_DEPTH = 3
 
 
-def _segment_is_send(toks, depth: int, env=None) -> bool:
-    for h in _command_heads(toks):
-        if _head_is_send(h, depth):
+def _new_names(inherited=None):
+    """A COPY of the inherited name environment (literal values per name, runtime-valued names):
+    a nested string can add to it, never change what the caller sees (K7)."""
+    if not inherited:
+        return ({}, set())
+    lit, rt = inherited
+    return ({k: list(v) for k, v in lit.items()}, set(rt))
+
+
+def _record_assign(names, tok: str, nameref: bool = False) -> bool:
+    """One NAME=value word into the environment; False when the word is no assignment."""
+    m = _ASSIGN_ANY.fullmatch(tok)
+    if m is None:
+        return False
+    name, idx, plus, val = m.groups()
+    lit, rt = names
+    if nameref or idx or plus or not val or _NONLITERAL_VALUE.search(val):
+        rt.add(name)
+    elif name not in rt:
+        vals = lit.setdefault(name, [])
+        if val not in vals:
+            if len(vals) < _MAX_VALUES:
+                vals.append(val)
+            else:
+                rt.add(name)   # more values than tracked: fail-closed, never drop one
+    return True
+
+
+def _add_runtime(names, tok: str) -> None:
+    m = _NAME_HEAD.match(tok)
+    if m:
+        names[1].add(m.group(0))
+
+
+def _names_from_head(h, names, depth: int) -> None:
+    """The names a command head makes runtime-valued (or literal, for the declaration builtins)."""
+    w = h[0]
+    if w in _ASSIGN_PREFIX:
+        nameref = False
+        for t in h[1:]:
+            if t[:1] in "-+" and len(t) > 1 and not _ASSIGN_ANY.fullmatch(t):
+                if t[0] == "-" and "n" in t[1:]:
+                    nameref = True
+                continue
+            if not _record_assign(names, t, nameref) and nameref:
+                _add_runtime(names, t)
+    elif w in ("read", "mapfile", "readarray"):
+        names[1].add("REPLY" if w == "read" else "MAPFILE")
+        for t in h[1:]:
+            if not t.startswith(("-", "<", ">")):
+                _add_runtime(names, t)
+    elif w == "printf":
+        k = 1
+        while k < len(h):
+            if h[k] == "-v" and k + 1 < len(h):
+                _add_runtime(names, h[k + 1])
+                k += 2
+            elif h[k].startswith("-v") and len(h[k]) > 2:
+                _add_runtime(names, h[k][2:])
+                k += 1
+            else:
+                break
+    elif w == "getopts":
+        if len(h) > 2:
+            _add_runtime(names, h[2])
+    elif w in ("for", "select"):
+        if len(h) > 1:
+            _add_runtime(names, h[1])
+    elif w == "let":
+        for t in h[1:]:
+            m = _ASSIGN_ANY.match(t)
+            if m:
+                names[1].add(m.group(1))
+    elif w == "eval" and len(h) > 1 and depth < _NAME_EVAL_DEPTH:
+        # eval runs in the same shell: what its string assigns is visible to the rest of the line
+        inner = " ".join(h[1:])
+        for comments in (True, False):
+            try:
+                _collect_names(_segments_tokens(inner, comments), names, depth + 1)
+            except ValueError:
+                pass
+
+
+def _collect_names(segments, names, depth: int = 0) -> None:
+    """The name environment of a whole line, before any segment is judged."""
+    for toks in segments:
+        i = 0
+        while i < len(toks) and (toks[i] in _CMD_POSITION_KEYWORDS or _ASSIGN_ANY.fullmatch(toks[i])):
+            if toks[i] not in _CMD_POSITION_KEYWORDS:
+                _record_assign(names, toks[i])
+            i += 1
+        for h in _command_heads(toks):
+            if h:
+                _names_from_head(h, names, depth)
+
+
+def _fold_subst_values(toks):
+    """flatten_substitutions writes `NAME=$(...)` as `NAME= $__SUBST__`: the placeholder after an
+    empty-valued leading assignment is that assignment's value, not a program word."""
+    n, i, out = len(toks), 0, []
+    while i < n:
+        t = toks[i]
+        if t in _CMD_POSITION_KEYWORDS:
+            out.append(t)
+            i += 1
+            continue
+        m = _ASSIGN_ANY.fullmatch(t)
+        if m is None:
+            break
+        out.append(t)
+        i += 1
+        if m.group(4) == "" and i < n and toks[i] == _SUBST_WORD:
+            i += 1
+    return out + toks[i:] if out else toks
+
+
+def _word_refs(word: str):
+    """(refs, status) of a program word: refs = [(start, end, name, default or None)] of the plain
+    $X, ${X}, ${X:-LIT} and ${X-LIT} references. status 0 = resolvable, 1 = holds a command
+    substitution (`$(`, backtick, the flatten placeholder), 2 = holds any other form R2 judges at
+    once (another ${...}, a non-ASCII name); 2 wins over 1."""
+    refs, i, n, status = [], 0, len(word), (1 if "`" in word else 0)
+    while True:
+        i = word.find("$", i)
+        if i < 0 or i + 1 >= n:
+            return refs, status
+        c = word[i + 1]
+        if c == "{":
+            j = word.find("}", i + 2)
+            m = _REF_BODY.fullmatch(word, i + 2, j) if j > 0 else None
+            if m is None:
+                return refs, 2
+            refs.append((i, j + 1, m.group(1), m.group(2)))
+            i = j + 1
+        elif c == "(":
+            status = max(status, 1)
+            i += 2
+        elif c.isascii() and (c.isalnum() or c == "_"):
+            m = _REF_NAME.match(word, i + 1)
+            if m.group(0) == "__SUBST__":
+                status = max(status, 1)
+            else:
+                refs.append((i, m.end(), m.group(0), None))
+            i = m.end()
+        elif not c.isascii():
+            return refs, 2
+        else:
+            i += 2   # $$ $@ $? $* $! $# $- or a bare `$`: a parameter from outside, R3
+
+
+def _runtime_word_sends(h, depth: int, names) -> bool:
+    """R1 + R2 on the program word h[0] (see the block above)."""
+    word = h[0]
+    if "$" not in word and "`" not in word:
+        return False
+    lit, rt = names if names else ({}, set())
+    refs, status = _word_refs(word)
+    if status == 2 or any(r[2] in rt for r in refs):
+        return True
+    if status == 1:
+        # the one carve-out of the strict rule: an existing golden row (FLEETTOFLAG1025, `$(which fleet)
+        # message post --to <agent>`) keeps the address rule for a SUBSTITUTED program word -- the
+        # same exception as for any undecidable program: every --to value a known agent, no `@` on the line
+        return not _fleet_to_exempt(h[1:])
+    cands, total, resolved = [], 1, False
+    for _s, _e, name, dflt in refs:
+        vals = list(lit.get(name, ()))
+        if dflt is not None:
+            vals.append(dflt)
+        if vals:
+            resolved = True
+            total *= len(vals)
+            if total > _MAX_COMBINATIONS:
+                return True
+        cands.append(vals)   # empty = the name is assigned nowhere: its text stays (R3)
+    if not resolved:
+        return False
+    words = [""]
+    last = 0
+    for (s, e, _name, _d), vals in zip(refs, cands):
+        piece = word[last:s]
+        words = [w + piece + v for w in words for v in (vals or [word[s:e]])]
+        last = e
+    for w in words:
+        w += word[last:]
+        toks = [x for x in _IFS_SPLIT.split(w) if x] + h[1:]
+        if any(_head_is_send(h2, depth, names) for h2 in _command_heads(toks, 1)):
             return True
-        # Q4: a program word that is exactly $NAME / ${NAME}, with NAME assigned a literal
-        # earlier in the same line, is judged with that literal (word-split) as the program.
-        m = _VAR_WORD.match(h[0]) if env and h else None
-        if m:
-            for lit in env.get(m.group(1) or m.group(2), ()):
-                if any(_head_is_send(h2, depth) for h2 in _command_heads(lit.split() + h[1:], 1)):
-                    return True
     return False
 
 
-def _collect_assignments(toks, env) -> None:
-    """Literal NAME=value words at the head of a segment (after export / declare ...) into env;
-    every earlier value of a name is kept (a branch may have taken either), at most 8 per name.
-    A value with a substitution or a glob is not a literal."""
-    i = 0
-    while i < len(toks) and toks[i] in _ASSIGN_PREFIX:
-        i += 1
-    while i < len(toks) and _ENV_ASSIGN.match(toks[i]):
-        name, _, val = toks[i].partition("=")
-        if val and not _UNDECIDABLE_PATH.search(val):
-            vals = env.setdefault(name, [])
-            if val not in vals and len(vals) < 8:
-                vals.append(val)
-        i += 1
-
-
-def _segments_send(segments, depth: int) -> bool:
-    env = {}
-    for toks in segments:
-        if _segment_is_send(toks, depth, env):
+def _segment_is_send(toks, depth: int, names=None) -> bool:
+    for h in _command_heads(_fold_subst_values(toks)):
+        if _head_is_send(h, depth, names):
             return True
-        _collect_assignments(toks, env)
+        if h and _runtime_word_sends(h, depth, names):
+            return True
+    return False
+
+
+# Literal values are seen in the ORDER of the line (the shell expands `$s a@b.hu; s=sendmail` before
+# the assignment: a near miss, pinned by an older golden row), unless the line can run a segment again
+# or later than its place: a loop, a function body, a trap. There every literal is visible everywhere.
+# The runtime-valued names (T) are always whole-line.
+_REEXEC = re.compile(r"(?:^|[ \t\n\r\f\v;&|(){}])(?:for|while|until|select|function|trap)(?![A-Za-z0-9_])|\)[ \t\n\r\f\v]*\{")
+
+
+def _segments_send(segments, depth: int, names=None, base=None) -> bool:
+    if base is None:
+        return any(_segment_is_send(toks, depth, names) for toks in segments)
+    view = ({k: list(v) for k, v in base[0].items()}, names[1])
+    for toks in segments:
+        _collect_names([toks], (view[0], set()))   # this segment's own assignments count (`s=x $s y`), runtime ones are already in names
+        if _segment_is_send(toks, depth, view):
+            return True
     return False
 
 
@@ -1070,7 +1278,7 @@ def _shell_command_strings(rest):
     return list(out)
 
 
-def _head_is_send(toks, depth: int) -> bool:
+def _head_is_send(toks, depth: int, names=None) -> bool:
     if toks is None:  # the depth bound was hit on a wrapper: audit it
         return True
     if not toks:
@@ -1084,11 +1292,11 @@ def _head_is_send(toks, depth: int) -> bool:
     # a command string is out of sight, so it counts as a send, like the head-depth bound)
     if _WRAPPER_SHELL.match(prog):
         for cs in _shell_command_strings(rest):
-            if depth >= 3 or is_send_invocation(cs, _depth=depth + 1):
+            if depth >= 3 or is_send_invocation(cs, _depth=depth + 1, _names=names):
                 return True
     # eval joins its words with spaces and runs the result as a command string
     if prog == "eval" and rest:
-        if depth >= 3 or is_send_invocation(" ".join(rest), _depth=depth + 1):
+        if depth >= 3 or is_send_invocation(" ".join(rest), _depth=depth + 1, _names=names):
             return True
     # interpreter kod-string: python -c / node -e / --eval, ami kuldest hiv
     if _PYTHON.match(prog) or _NODEISH.match(prog):
@@ -1208,7 +1416,7 @@ _HEREDOC_PIPE = re.compile(r"\|\s*(?:\S*/)?(python3?(?:\.\d+)?|node|tsx|ts-node|
 _HEREDOC_REDIRECT = re.compile(r"(?:^|[\s;&|(])(?:cat|tee)\b[^\n]*?(?:>>?|\btee(?:\s+-a)?)\s*(['\"]?)([^\s'\"<>;&|]+)\1")
 
 
-def _written_then_run(cmd: str, written: dict, depth: int) -> bool:
+def _written_then_run(cmd: str, written: dict, depth: int, names=None) -> bool:
     """A heredoc body written to a file that the same command then runs (see the note above)."""
     if not written:
         return False
@@ -1225,7 +1433,7 @@ def _written_then_run(cmd: str, written: dict, depth: int) -> bool:
             body = written[args[0]]
             if (_PYTHON.match(prog) or _NODEISH.match(prog)) and _heredoc_body_sends(body):
                 return True
-            if _WRAPPER_SHELL.match(prog) and depth < 3 and is_send_invocation(body, _depth=depth + 1):
+            if _WRAPPER_SHELL.match(prog) and depth < 3 and is_send_invocation(body, _depth=depth + 1, _names=names):
                 return True
     return False
 
@@ -1272,15 +1480,19 @@ def _body_substitutions(body: str) -> list:
     return out
 
 
-def _heredoc_program_sends(cmd: str, depth: int = 0) -> bool:
+def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
     written = {}
+    # CCDA9C57 (D3): the shell runs the substitutions of an UNQUOTED heredoc body, so each is
+    # a command one level deeper; a quoted marker's body is data. All of the command's bodies go
+    # in ONE nested call (no per-heredoc rescans). At the depth bound they are out of sight, so
+    # they count as a send, like a shell body there (addition B, fail-closed).
+    subs = []
     for m in _heredoc_matches(cmd):
-        # CCDA9C57 (D3): the shell runs the substitutions of an UNQUOTED heredoc body, so each is
-        # a command one level deeper (the same bound as a shell body); a quoted marker's body is data.
-        if depth < 3 and not _HEREDOC_QUOTED.match(m.group(1)):
-            subs = _body_substitutions(cmd[m.end(1) + 1:m.end() - len(m.group(2))])
-            if subs and is_send_invocation("\n".join(subs), _depth=depth + 1):
-                return True
+        if not _HEREDOC_QUOTED.match(m.group(1)):
+            subs += _body_substitutions(cmd[m.end(1) + 1:m.end() - len(m.group(2))])
+    if subs and (depth >= 3 or is_send_invocation("\n".join(subs), _depth=depth + 1, _names=names)):
+        return True
+    for m in _heredoc_matches(cmd):
         opener = cmd[cmd.rfind("\n", 0, m.start()) + 1:m.start()] + m.group(1)
         w = _HEREDOC_REDIRECT.search(opener)
         if w:
@@ -1289,7 +1501,7 @@ def _heredoc_program_sends(cmd: str, depth: int = 0) -> bool:
         if piped:
             pbody = cmd[m.end(1) + 1:m.end() - len(m.group(2))]
             if _WRAPPER_SHELL.match(piped.group(1)):
-                if depth < 3 and is_send_invocation(pbody, _depth=depth + 1):
+                if depth < 3 and is_send_invocation(pbody, _depth=depth + 1, _names=names):
                     return True
             elif _heredoc_body_sends(pbody):
                 return True
@@ -1300,16 +1512,149 @@ def _heredoc_program_sends(cmd: str, depth: int = 0) -> bool:
             if _heredoc_body_sends(body):
                 return True
         elif _HEREDOC_SHELL.search(head) and depth < 3:
-            if is_send_invocation(body, _depth=depth + 1):
+            if is_send_invocation(body, _depth=depth + 1, _names=names):
                 return True
-    return _written_then_run(cmd, written, depth)
+    return _written_then_run(cmd, written, depth, names)
 
 
-def is_send_invocation(cmd: str, _depth: int = 0) -> bool:
+_HEREDOC_OPEN = re.compile(r"""<<-?\s*['"\\]?\w+""")
+
+
+def _quoted_subs_scan(cmd: str, comments: bool) -> list:
+    """The inner command strings of the OUTERMOST `$(...)` and backtick substitutions that sit inside
+    double quotes (one reading of the comments). Iterative, one pass: a stack of 'D' (inside double
+    quotes) and 'P' (inside a `$(` or a `(`). Single quotes and a backslash-escaped `$(` / backtick are
+    data; heredoc bodies inside a `$(` are stepped over (an apostrophe in prose must not shift the
+    extent), a heredoc opener with no closing line is remembered so it is not rescanned; an
+    unterminated substitution runs to the end (an unreadable one counts, never skipped)."""
+    out, stack, jumps, failed = [], [], {}, set()
+    n, i, nparen, start = len(cmd), 0, 0, 0
+    while i < n:
+        j = jumps.get(i)
+        if j is not None:
+            i = j
+            continue
+        ch = cmd[i]
+        top = stack[-1] if stack else ""
+        if top == "D":
+            if ch == "\\":
+                i += 2
+            elif ch == '"':
+                stack.pop()
+                i += 1
+            elif ch == "$" and cmd.startswith("$(", i):
+                if nparen == 0:
+                    start = i + 2
+                stack.append("P")
+                nparen += 1
+                i += 2
+            elif ch == "`":
+                k = i + 1
+                while k < n and cmd[k] != "`":
+                    k += 2 if cmd[k] == "\\" else 1
+                if nparen == 0:
+                    out.append(cmd[i + 1:min(k, n)])
+                i = k + 1
+            else:
+                i += 1
+            continue
+        # unquoted top level (transparent: an unquoted substitution is read by the segmenter) or inside a `$(`
+        if ch == "\\":
+            i += 2
+        elif ch == "'":
+            k = cmd.find("'", i + 1)
+            i = n if k < 0 else k + 1
+        elif ch == '"':
+            stack.append("D")
+            i += 1
+        elif ch == "$" and i + 1 < n and cmd[i + 1] == "'":
+            k = _ansi_c_end(cmd, i)
+            i = k + 1 if k != -1 else i + 1
+        elif top == "P" and ch == "$" and cmd.startswith("$(", i):
+            stack.append("P")
+            nparen += 1
+            i += 2
+        elif top == "P" and ch == "(":
+            stack.append("P")
+            nparen += 1
+            i += 1
+        elif top == "P" and ch == ")":
+            stack.pop()
+            nparen -= 1
+            if nparen == 0:
+                out.append(cmd[start:i])
+            i += 1
+        elif top == "P" and ch == "`":
+            k = i + 1
+            while k < n and cmd[k] != "`":
+                k += 2 if cmd[k] == "\\" else 1
+            i = k + 1
+        elif comments and ch == "#" and (i == 0 or cmd[i - 1] in _WORD_BREAK):
+            k = cmd.find("\n", i)
+            i = n if k == -1 else k
+        elif ch == "<" and cmd.startswith("<<", i):
+            if cmd.startswith("<<<", i):
+                while i < n and cmd[i] == "<":
+                    i += 1
+            else:
+                mk = _HEREDOC_OPEN.match(cmd, i)
+                key = cmd[i:mk.end() + 1] if mk is not None else None   # opener text + the char after it (a quote pair is checked there)
+                if mk is not None and key not in failed:
+                    m = _HEREDOC.match(cmd, i)
+                    if m is not None:
+                        jumps[m.end(1)] = m.end()
+                    else:
+                        failed.add(key)
+                i += 2
+        else:
+            i += 1
+    if nparen > 0:
+        out.append(cmd[start:])
+    return out
+
+
+def _quoted_substitutions(cmd: str) -> list:
+    """CCDA9C57 (addition A): inside DOUBLE quotes the shell still runs `$(...)` and backticks, but
+    the segmenter keeps a quoted word whole, so `echo "$(sendmail ...)"` was not judged. The inner
+    command strings of such substitutions, read with and without shell comments (the union).
+    Mirrored in email-send-gate.mjs (quotedSubstitutions)."""
+    if "$(" not in cmd and "`" not in cmd:
+        return []
+    found = {}
+    for comments in (True, False):
+        for s in _quoted_subs_scan(cmd, comments):
+            found.setdefault(s, None)
+    return list(found)
+
+
+def is_send_invocation(cmd: str, _depth: int = 0, _names=None) -> bool:
     # FLEETTOFLAG1025 v4: the fleet-agent exception is decided on the WHOLE line; a wrapper body (depth > 0) can only tighten it.
     # A module-level flag is enough: the hook is one process per tool call, and the evaluation is single-threaded.
     _LINE_EXEMPT_OK[0] = (_depth == 0 or _LINE_EXEMPT_OK[0]) and _line_clean(cmd)
-    if _heredoc_program_sends(cmd, _depth):
+    # CCDA9C57 (N3): the name environment of the WHOLE line (a copy of the one around a nested string),
+    # built before any segment is judged -- see the block at _ASSIGN_PREFIX.
+    readings = []
+    for comments in (True, False):
+        try:
+            readings.append(_segments_tokens(cmd, comments))
+        except ValueError:
+            readings.append(None)
+    if "$" in cmd or "`" in cmd:   # no `$` or backtick: no program word names a variable, nothing to collect
+        names = _new_names(_names)
+        for segs in readings:
+            if segs is not None:
+                _collect_names(segs, names)
+        for pm in _PARAM_ASSIGN.finditer(cmd):
+            names[1].add(pm.group(1))
+        base = None if _REEXEC.search(cmd) else _new_names(_names)   # the literals the caller already holds: the order-reading starts there
+    else:
+        names, base = _names, None
+    if _heredoc_program_sends(cmd, _depth, names):
+        return True
+    # CCDA9C57 (addition A, B): the substitutions the shell runs inside double quotes are commands one
+    # level deeper; at the depth bound they are out of sight, so they count as a send (fail-closed).
+    qsubs = _quoted_substitutions(cmd)
+    if qsubs and (_depth >= 3 or is_send_invocation("\n".join(qsubs), _depth=_depth + 1, _names=names)):
         return True
     # QUOTEPARITY1018: read twice, with and without shell comments, and a send in
     # EITHER reading counts. Comments on is what bash and a non-interactive zsh do
@@ -1317,10 +1662,8 @@ def is_send_invocation(cmd: str, _depth: int = 0) -> bool:
     # text, and read as quotes they hide the send between them); comments off is
     # what a shell without them runs (`echo hi # ; sendmail x`). The union can only
     # add audits, never drop one that either reading alone would have made.
-    for comments in (True, False):
-        try:
-            segments = _segments_tokens(cmd, comments)
-        except ValueError:
+    for segments in readings:
+        if segments is None:
             # Parse-hiba (pl. lezaratlan idezojel): nem tudunk poziciot mondani.
             # Konzervativ visszaeses: csak akkor auditalunk, ha eros kuldes-literal
             # all a szovegben -- igy egy fura, de valodi kuldes nem csuszik at
@@ -1328,7 +1671,7 @@ def is_send_invocation(cmd: str, _depth: int = 0) -> bool:
             if _FALLBACK_LITERALS.search(cmd):
                 return True
             continue
-        if _segments_send(segments, _depth):
+        if _segments_send(segments, _depth, names, base):
             return True
     # the same command with every substitution as one undecidable word
     # (flatten_substitutions): the outer command keeps the word it would run.
@@ -1338,7 +1681,7 @@ def is_send_invocation(cmd: str, _depth: int = 0) -> bool:
         return False
     for comments in (True, False):
         try:
-            if _segments_send(_segments_tokens(flat, comments), _depth):
+            if _segments_send(_segments_tokens(flat, comments), _depth, names, base):
                 return True
         except ValueError:
             if _FALLBACK_LITERALS.search(cmd):

@@ -872,48 +872,251 @@ function pythonHeadSends(rest) {
   return false
 }
 
-const VAR_WORD = /^\$(?:\{(\w+)\}|(\w+))$/
+// CCDA9C57 (N3): a program word that is not a plain literal -- `${s}mail`, `$s` after `s=$(...)`,
+// `$(echo sendmail)`, `${!s}`. The shell decides what runs, the classifier must not guess wrong in
+// the permissive direction. The line gets a NAME ENVIRONMENT (newNames): the literal values of
+// every NAME=value of the WHOLE line (order-independent: a loop may run a later assignment first),
+// at most 8 per name, and the RUNTIME-VALUED names (the T set): NAME= with an empty or non-literal
+// value (substitution, `$`, backtick, glob), NAME+=, NAME[i]=, read / mapfile / readarray / printf -v /
+// getopts / for / select / let targets, declare|local|typeset -n, ${NAME:=...}, an assignment made
+// inside an `eval` string. A name that is both literal and runtime-valued is runtime-valued.
+// The program word of every command head (assignments, keywords, wrappers stepped over) is then judged:
+//   R1 every reference is a plain $X / ${X} / ${X:-LIT} / ${X-LIT} with literal X: the word is
+//      resolved with every value combination (at most 16, above that it is a send) and each result
+//      is judged as the program (word split, wrappers stepped over);
+//   R2 (strict, decision D2) a runtime-valued name, a command substitution or backtick, or any other
+//      parameter expansion (${!X}, ${X/..}, ${a[0]} ...) in the program word is a SEND, whatever the
+//      arguments are -- fail-closed;
+//   R3 a name assigned nowhere in the line ($EDITOR, $PY) keeps today's rule (recipient flag only);
+//   R4 the nested command strings (sh -c, eval, env -S, watch, heredoc shell bodies, quoted
+//      substitutions) inherit a COPY of the name environment of the line around them.
+// Mirrors _segment_is_send / _collect_names / _runtime_word_sends in hooks/outgoing-copy-gate.py.
 const ASSIGN_PREFIX = new Set(['export', 'declare', 'readonly', 'local', 'typeset'])
+const ASSIGN_ANY = /^([A-Za-z_][A-Za-z0-9_]*)(\[[^\]]*\])?(\+?)=([\s\S]*)$/
+const NAME_HEAD = /^[A-Za-z_][A-Za-z0-9_]*/
+const NONLITERAL_VALUE = /[*?[{$`]/
+const PARAM_ASSIGN = /\$\{([A-Za-z_][A-Za-z0-9_]*):?=/g
+const REF_BODY = /^([A-Za-z0-9_]+)(?::?-([^${}`]*))?$/
+const REF_NAME = /[A-Za-z0-9_]+/y
+const SUBST_WORD = '$__SUBST__'
+const IFS_SPLIT = /[ \t\n]+/
+const MAX_VALUES = 8
+const MAX_COMBINATIONS = 16
+const NAME_EVAL_DEPTH = 3
+const NO_LIT = new Map()
+const NO_RT = new Set()
 
-function segmentIsSend(toksIn, depth, env = null) {
-  for (const h of commandHeads(toksIn)) {
-    if (headIsSend(h, depth)) return true
-    // Q4: a program word that is exactly $NAME / ${NAME}, with NAME assigned a literal earlier
-    // in the same line, is judged with that literal (word-split) as the program.
-    const m = env && env.size && h && h.length ? VAR_WORD.exec(h[0]) : null
-    if (m) {
-      for (const lit of env.get(m[1] ?? m[2]) ?? []) {
-        if (commandHeads([...lit.split(/\s+/).filter(Boolean), ...h.slice(1)], 1).some((h2) => headIsSend(h2, depth))) return true
-      }
+// A COPY of the inherited name environment (literal values per name, runtime-valued names): a
+// nested string can add to it, never change what the caller sees (K7).
+function newNames(inherited = null) {
+  const lit = new Map()
+  const rt = new Set()
+  if (inherited) {
+    for (const [k, v] of inherited.lit) lit.set(k, [...v])
+    for (const k of inherited.rt) rt.add(k)
+  }
+  return { lit, rt }
+}
+
+// One NAME=value word into the environment; false when the word is no assignment.
+function recordAssign(names, tok, nameref = false) {
+  const m = ASSIGN_ANY.exec(tok)
+  if (!m) return false
+  const name = m[1]
+  const idx = m[2]
+  const plus = m[3]
+  const val = m[4]
+  if (nameref || idx || plus || !val || NONLITERAL_VALUE.test(val)) names.rt.add(name)
+  else if (!names.rt.has(name)) {
+    let vals = names.lit.get(name)
+    if (!vals) { vals = []; names.lit.set(name, vals) }
+    if (!vals.includes(val)) {
+      if (vals.length < MAX_VALUES) vals.push(val)
+      else names.rt.add(name) // more values than tracked: fail-closed, never drop one
     }
+  }
+  return true
+}
+
+function addRuntime(names, tok) {
+  const m = NAME_HEAD.exec(tok)
+  if (m) names.rt.add(m[0])
+}
+
+// The names a command head makes runtime-valued (or literal, for the declaration builtins).
+function namesFromHead(h, names, depth) {
+  const w = h[0]
+  if (ASSIGN_PREFIX.has(w)) {
+    let nameref = false
+    for (const t of h.slice(1)) {
+      if ((t[0] === '-' || t[0] === '+') && t.length > 1 && !ASSIGN_ANY.test(t)) {
+        if (t[0] === '-' && t.slice(1).includes('n')) nameref = true
+        continue
+      }
+      if (!recordAssign(names, t, nameref) && nameref) addRuntime(names, t)
+    }
+  } else if (w === 'read' || w === 'mapfile' || w === 'readarray') {
+    names.rt.add(w === 'read' ? 'REPLY' : 'MAPFILE')
+    for (const t of h.slice(1)) {
+      if (!t.startsWith('-') && !t.startsWith('<') && !t.startsWith('>')) addRuntime(names, t)
+    }
+  } else if (w === 'printf') {
+    let k = 1
+    while (k < h.length) {
+      if (h[k] === '-v' && k + 1 < h.length) { addRuntime(names, h[k + 1]); k += 2 }
+      else if (h[k].startsWith('-v') && h[k].length > 2) { addRuntime(names, h[k].slice(2)); k += 1 }
+      else break
+    }
+  } else if (w === 'getopts') {
+    if (h.length > 2) addRuntime(names, h[2])
+  } else if (w === 'for' || w === 'select') {
+    if (h.length > 1) addRuntime(names, h[1])
+  } else if (w === 'let') {
+    for (const t of h.slice(1)) {
+      const m = ASSIGN_ANY.exec(t)
+      if (m) names.rt.add(m[1])
+    }
+  } else if (w === 'eval' && h.length > 1 && depth < NAME_EVAL_DEPTH) {
+    // eval runs in the same shell: what its string assigns is visible to the rest of the line
+    const inner = h.slice(1).join(' ')
+    for (const comments of [true, false]) {
+      try { collectNames(segmentsTokens(inner, comments), names, depth + 1) } catch { /* unparseable reading */ }
+    }
+  }
+}
+
+// The name environment of a whole line, before any segment is judged.
+function collectNames(segments, names, depth = 0) {
+  for (const toks of segments) {
+    let i = 0
+    while (i < toks.length && (CMD_POSITION_KEYWORDS.has(toks[i]) || ASSIGN_ANY.test(toks[i]))) {
+      if (!CMD_POSITION_KEYWORDS.has(toks[i])) recordAssign(names, toks[i])
+      i++
+    }
+    for (const h of commandHeads(toks)) {
+      if (h && h.length) namesFromHead(h, names, depth)
+    }
+  }
+}
+
+// flattenSubstitutions writes `NAME=$(...)` as `NAME= $__SUBST__`: the placeholder after an
+// empty-valued leading assignment is that assignment's value, not a program word.
+function foldSubstValues(toks) {
+  const n = toks.length
+  let i = 0
+  const out = []
+  while (i < n) {
+    const t = toks[i]
+    if (CMD_POSITION_KEYWORDS.has(t)) { out.push(t); i++; continue }
+    const m = ASSIGN_ANY.exec(t)
+    if (!m) break
+    out.push(t)
+    i++
+    if (m[4] === '' && i < n && toks[i] === SUBST_WORD) i++
+  }
+  return out.length ? [...out, ...toks.slice(i)] : toks
+}
+
+// { refs, status } of a program word: refs = [[start, end, name, default|null]] of the plain $X,
+// ${X}, ${X:-LIT} and ${X-LIT} references. status 0 = resolvable, 1 = holds a command substitution
+// (`$(`, backtick, the flatten placeholder), 2 = holds any other form R2 judges at once (another
+// ${...}, a non-ASCII name); 2 wins over 1.
+function wordRefs(word) {
+  const refs = []
+  let status = word.includes('`') ? 1 : 0
+  const n = word.length
+  let i = 0
+  for (;;) {
+    i = word.indexOf('$', i)
+    if (i < 0 || i + 1 >= n) return { refs, status }
+    const c = word[i + 1]
+    if (c === '{') {
+      const j = word.indexOf('}', i + 2)
+      const m = j > 0 ? REF_BODY.exec(word.slice(i + 2, j)) : null
+      if (!m) return { refs, status: 2 }
+      refs.push([i, j + 1, m[1], m[2] === undefined ? null : m[2]])
+      i = j + 1
+    } else if (c === '(') {
+      status = Math.max(status, 1)
+      i += 2
+    } else if (/[A-Za-z0-9_]/.test(c)) {
+      REF_NAME.lastIndex = i + 1
+      const m = REF_NAME.exec(word)
+      if (m[0] === '__SUBST__') status = Math.max(status, 1)
+      else refs.push([i, REF_NAME.lastIndex, m[0], null])
+      i = REF_NAME.lastIndex
+    } else if (c.charCodeAt(0) > 127) {
+      return { refs, status: 2 }
+    } else {
+      i += 2 // $$ $@ $? $* $! $# $- or a bare `$`: a parameter from outside, R3
+    }
+  }
+}
+
+// R1 + R2 on the program word h[0] (see the block above).
+function runtimeWordSends(h, depth, names) {
+  const word = h[0]
+  if (!word.includes('$') && !word.includes('`')) return false
+  const lit = names ? names.lit : NO_LIT
+  const rt = names ? names.rt : NO_RT
+  const { refs, status } = wordRefs(word)
+  if (status === 2 || refs.some((r) => rt.has(r[2]))) return true
+  if (status === 1) {
+    // the one carve-out of the strict rule: an existing golden row (FLEETTOFLAG1025, `$(which fleet)
+    // message post --to <agent>`) keeps the address rule for a SUBSTITUTED program word -- the same
+    // exception as for any undecidable program: every --to value a known agent, no `@` on the line
+    return !fleetToExempt(h.slice(1))
+  }
+  const cands = []
+  let total = 1
+  let resolved = false
+  for (const r of refs) {
+    const vals = [...(lit.get(r[2]) ?? [])]
+    if (r[3] !== null) vals.push(r[3])
+    if (vals.length) {
+      resolved = true
+      total *= vals.length
+      if (total > MAX_COMBINATIONS) return true
+    }
+    cands.push(vals) // empty = the name is assigned nowhere: its text stays (R3)
+  }
+  if (!resolved) return false
+  let words = ['']
+  let last = 0
+  refs.forEach((r, k) => {
+    const piece = word.slice(last, r[0])
+    const vals = cands[k].length ? cands[k] : [word.slice(r[0], r[1])]
+    words = words.flatMap((w) => vals.map((v) => w + piece + v))
+    last = r[1]
+  })
+  for (const w0 of words) {
+    const w = w0 + word.slice(last)
+    const toks = [...w.split(IFS_SPLIT).filter(Boolean), ...h.slice(1)]
+    if (commandHeads(toks, 1).some((h2) => headIsSend(h2, depth, names))) return true
   }
   return false
 }
 
-// Literal NAME=value words at the head of a segment (after export / declare ...) into env;
-// every earlier value of a name is kept (a branch may have taken either), at most 8 per name.
-// A value with a substitution or a glob is not a literal. Mirrors _collect_assignments.
-function collectAssignments(toks, env) {
-  let i = 0
-  while (i < toks.length && ASSIGN_PREFIX.has(toks[i])) i++
-  while (i < toks.length && ENV_ASSIGN.test(toks[i])) {
-    const eq = toks[i].indexOf('=')
-    const name = toks[i].slice(0, eq)
-    const val = toks[i].slice(eq + 1)
-    if (val && !UNDECIDABLE_PATH.test(val)) {
-      if (!env.has(name)) env.set(name, [])
-      const vals = env.get(name)
-      if (!vals.includes(val) && vals.length < 8) vals.push(val)
-    }
-    i++
+function segmentIsSend(toksIn, depth, names = null) {
+  for (const h of commandHeads(foldSubstValues(toksIn))) {
+    if (headIsSend(h, depth, names)) return true
+    if (h && h.length && runtimeWordSends(h, depth, names)) return true
   }
+  return false
 }
 
-function segmentsSend(segments, depth) {
-  const env = new Map()
+// Literal values are seen in the ORDER of the line (the shell expands `$s a@b.hu; s=sendmail` before
+// the assignment: a near miss, pinned by an older golden row), unless the line can run a segment again
+// or later than its place: a loop, a function body, a trap. There every literal is visible everywhere.
+// The runtime-valued names (T) are always whole-line. Mirrors _segments_send / _REEXEC.
+const REEXEC = /(?:^|[ \t\n\r\f\v;&|(){}])(?:for|while|until|select|function|trap)(?![A-Za-z0-9_])|\)[ \t\n\r\f\v]*\{/
+
+function segmentsSend(segments, depth, names = null, base = null) {
+  if (base === null) return segments.some((toks) => segmentIsSend(toks, depth, names))
+  const view = { lit: new Map([...base.lit].map(([k, v]) => [k, [...v]])), rt: names.rt }
   for (const toks of segments) {
-    if (segmentIsSend(toks, depth, env)) return true
-    collectAssignments(toks, env)
+    collectNames([toks], { lit: view.lit, rt: new Set() }) // this segment's own assignments count (`s=x $s y`), runtime ones are already in names
+    if (segmentIsSend(toks, depth, view)) return true
   }
   return false
 }
@@ -943,7 +1146,7 @@ function shellCommandStrings(rest) {
   return [...out]
 }
 
-function headIsSend(toks, depth) {
+function headIsSend(toks, depth, names = null) {
   if (toks === null) return true // the depth bound was hit on a wrapper: audit it
   if (!toks.length) return false
   const prog = basename(toks[0])
@@ -953,12 +1156,12 @@ function headIsSend(toks, depth) {
   // command string is out of sight, so it counts as a send, like the head-depth bound)
   if (WRAPPER_SHELL.test(prog)) {
     for (const cs of shellCommandStrings(rest)) {
-      if (depth >= 3 || isSendInvocation(cs, depth + 1)) return true
+      if (depth >= 3 || isSendInvocation(cs, depth + 1, names)) return true
     }
   }
   // eval joins its words with spaces and runs the result as a command string
   if (prog === 'eval' && rest.length) {
-    if (depth >= 3 || isSendInvocation(rest.join(' '), depth + 1)) return true
+    if (depth >= 3 || isSendInvocation(rest.join(' '), depth + 1, names)) return true
   }
   if (PYTHON.test(prog) || NODEISH.test(prog)) {
     for (let i = 0; i < rest.length; i++) {
@@ -1041,7 +1244,7 @@ const HEREDOC_SHELL = /(?:^|[\s;&|(])(?:\S*\/)?(?:bash|sh|zsh|dash|ksh|mksh|csh|
 const HEREDOC_INTERP = /(?:^|[\s;&|(])(?:\S*\/)?(python3?(?:\.\d+)?|node|tsx|ts-node|deno|bun)\b[^\n<]*$/i
 const HEREDOC_PIPE = /\|\s*(?:\S*\/)?(python3?(?:\.\d+)?|node|tsx|ts-node|deno|bun|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)\b/i
 const HEREDOC_REDIRECT = /(?:^|[\s;&|(])(?:cat|tee)\b[^\n]*?(?:>>?|\btee(?:\s+-a)?)\s*(['"]?)([^\s'"<>;&|]+)\1/
-function writtenThenRun(cmd, written, depth) {
+function writtenThenRun(cmd, written, depth, names = null) {
   if (!written.size) return false
   for (const toks of bothReadings(cmd)) {
     for (const head of commandHeads(toks)) {
@@ -1052,7 +1255,7 @@ function writtenThenRun(cmd, written, depth) {
       if (!args.length || !written.has(args[0])) continue
       const body = written.get(args[0])
       if ((PYTHON.test(prog) || NODEISH.test(prog)) && heredocBodySends(body)) return true
-      if (WRAPPER_SHELL.test(prog) && depth < 3 && isSendInvocation(body, depth + 1)) return true
+      if (WRAPPER_SHELL.test(prog) && depth < 3 && isSendInvocation(body, depth + 1, names)) return true
     }
   }
   return false
@@ -1097,15 +1300,20 @@ function bodySubstitutions(body) {
   }
   return out
 }
-function heredocProgramSends(cmd, depth = 0) {
+function heredocProgramSends(cmd, depth = 0, names = null) {
   const written = new Map()
+  // CCDA9C57 (D3): the shell runs the substitutions of an UNQUOTED heredoc body, so each is a
+  // command one level deeper; a quoted marker's body is data. All of the command's bodies go in
+  // ONE nested call (no per-heredoc rescans). At the depth bound they are out of sight, so they
+  // count as a send, like a shell body there (addition B, fail-closed).
+  const subs = []
   for (const m of heredocMatches(cmd)) {
-    // CCDA9C57 (D3): the shell runs the substitutions of an UNQUOTED heredoc body, so each is a
-    // command one level deeper (the same bound as a shell body); a quoted marker's body is data.
-    if (depth < 3 && !HEREDOC_QUOTED.test(m[1])) {
-      const subs = bodySubstitutions(cmd.slice(m.index + m[1].length + 1, m.index + m[0].length - m[2].length))
-      if (subs.length && isSendInvocation(subs.join('\n'), depth + 1)) return true
+    if (!HEREDOC_QUOTED.test(m[1])) {
+      subs.push(...bodySubstitutions(cmd.slice(m.index + m[1].length + 1, m.index + m[0].length - m[2].length)))
     }
+  }
+  if (subs.length && (depth >= 3 || isSendInvocation(subs.join('\n'), depth + 1, names))) return true
+  for (const m of heredocMatches(cmd)) {
     const opener = cmd.slice(cmd.lastIndexOf('\n', m.index - 1) + 1, m.index) + m[1]
     const w = HEREDOC_REDIRECT.exec(opener)
     if (w) written.set(w[2], cmd.slice(m.index + m[1].length + 1, m.index + m[0].length - m[2].length))
@@ -1113,7 +1321,7 @@ function heredocProgramSends(cmd, depth = 0) {
     if (piped) {
       const pbody = cmd.slice(m.index + m[1].length + 1, m.index + m[0].length - m[2].length)
       if (WRAPPER_SHELL.test(piped[1])) {
-        if (depth < 3 && isSendInvocation(pbody, depth + 1)) return true
+        if (depth < 3 && isSendInvocation(pbody, depth + 1, names)) return true
       } else if (heredocBodySends(pbody)) return true
     }
     const lineStart = cmd.lastIndexOf('\n', m.index - 1) + 1
@@ -1123,30 +1331,143 @@ function heredocProgramSends(cmd, depth = 0) {
     if (HEREDOC_INTERP.test(head)) {
       if (heredocBodySends(body)) return true
     } else if (HEREDOC_SHELL.test(head) && depth < 3) {
-      if (isSendInvocation(body, depth + 1)) return true
+      if (isSendInvocation(body, depth + 1, names)) return true
     }
   }
-  return writtenThenRun(cmd, written, depth)
+  return writtenThenRun(cmd, written, depth, names)
 }
 
-export function isSendInvocation(cmd, depth = 0) {
+const HEREDOC_OPEN = /<<-?\s*['"\\]?\w+/y
+
+// The inner command strings of the OUTERMOST `$(...)` and backtick substitutions that sit inside
+// double quotes (one reading of the comments). Iterative, one pass: a stack of 'D' (inside double
+// quotes) and 'P' (inside a `$(` or a `(`). Single quotes and a backslash-escaped `$(` / backtick
+// are data; heredoc bodies inside a `$(` are stepped over (an apostrophe in prose must not shift
+// the extent), a heredoc opener with no closing line is remembered so it is not rescanned; an
+// unterminated substitution runs to the end (an unreadable one counts, never skipped). Mirrors
+// _quoted_subs_scan in hooks/outgoing-copy-gate.py.
+function quotedSubsScan(cmd, comments) {
+  const out = []
+  const stack = []
+  const jumps = new Map()
+  const failed = new Set()
+  const n = cmd.length
+  let i = 0
+  let nparen = 0
+  let start = 0
+  while (i < n) {
+    const jmp = jumps.get(i)
+    if (jmp !== undefined) { i = jmp; continue }
+    const ch = cmd[i]
+    const top = stack.length ? stack[stack.length - 1] : ''
+    if (top === 'D') {
+      if (ch === '\\') i += 2
+      else if (ch === '"') { stack.pop(); i++ }
+      else if (ch === '$' && cmd.startsWith('$(', i)) {
+        if (nparen === 0) start = i + 2
+        stack.push('P')
+        nparen++
+        i += 2
+      } else if (ch === '`') {
+        let k = i + 1
+        while (k < n && cmd[k] !== '`') k += cmd[k] === '\\' ? 2 : 1
+        if (nparen === 0) out.push(cmd.slice(i + 1, Math.min(k, n)))
+        i = k + 1
+      } else i++
+      continue
+    }
+    // unquoted top level (transparent: an unquoted substitution is read by the segmenter) or inside a `$(`
+    if (ch === '\\') i += 2
+    else if (ch === "'") {
+      const k = cmd.indexOf("'", i + 1)
+      i = k < 0 ? n : k + 1
+    } else if (ch === '"') { stack.push('D'); i++ }
+    else if (ch === '$' && i + 1 < n && cmd[i + 1] === "'") {
+      const k = ansiCEnd(cmd, i)
+      i = k !== -1 ? k + 1 : i + 1
+    } else if (top === 'P' && ch === '$' && cmd.startsWith('$(', i)) { stack.push('P'); nparen++; i += 2 }
+    else if (top === 'P' && ch === '(') { stack.push('P'); nparen++; i++ }
+    else if (top === 'P' && ch === ')') {
+      stack.pop()
+      nparen--
+      if (nparen === 0) out.push(cmd.slice(start, i))
+      i++
+    } else if (top === 'P' && ch === '`') {
+      let k = i + 1
+      while (k < n && cmd[k] !== '`') k += cmd[k] === '\\' ? 2 : 1
+      i = k + 1
+    } else if (comments && ch === '#' && (i === 0 || WORD_BREAK.includes(cmd[i - 1]))) {
+      const k = cmd.indexOf('\n', i)
+      i = k === -1 ? n : k
+    } else if (ch === '<' && cmd.startsWith('<<', i)) {
+      if (cmd.startsWith('<<<', i)) {
+        while (i < n && cmd[i] === '<') i++
+      } else {
+        HEREDOC_OPEN.lastIndex = i
+        const mk = HEREDOC_OPEN.exec(cmd)
+        const key = mk ? cmd.slice(i, i + mk[0].length + 1) : null // opener text + the char after it (a quote pair is checked there)
+        if (mk && !failed.has(key)) {
+          HEREDOC_STICKY.lastIndex = i
+          const m = HEREDOC_STICKY.exec(cmd)
+          if (m) jumps.set(m.index + m[1].length, m.index + m[0].length)
+          else failed.add(key)
+        }
+        i += 2
+      }
+    } else i++
+  }
+  if (nparen > 0) out.push(cmd.slice(start))
+  return out
+}
+
+// CCDA9C57 (addition A): inside DOUBLE quotes the shell still runs `$(...)` and backticks, but the
+// segmenter keeps a quoted word whole, so `echo "$(sendmail ...)"` was not judged. The inner command
+// strings of such substitutions, read with and without shell comments (the union). Mirrors
+// _quoted_substitutions in hooks/outgoing-copy-gate.py.
+function quotedSubstitutions(cmd) {
+  if (!cmd.includes('$(') && !cmd.includes('`')) return []
+  const found = new Set()
+  for (const comments of [true, false]) {
+    for (const s of quotedSubsScan(cmd, comments)) found.add(s)
+  }
+  return [...found]
+}
+
+export function isSendInvocation(cmd, depth = 0, inheritedNames = null) {
   // FLEETTOFLAG1025 v4: the fleet-agent exception is decided on the WHOLE line; a wrapper body (depth > 0) can only tighten it.
   // A module-level flag is enough: the hook is one process per tool call, and the evaluation is single-threaded.
   lineExemptOk = (depth === 0 || lineExemptOk) && lineClean(cmd)
-  if (heredocProgramSends(cmd, depth)) return true
+  // CCDA9C57 (N3): the name environment of the WHOLE line (a copy of the one around a nested string),
+  // built before any segment is judged -- see the block at ASSIGN_PREFIX.
+  const readings = []
+  for (const comments of [true, false]) {
+    try { readings.push(segmentsTokens(cmd, comments)) } catch { readings.push(null) }
+  }
+  let names
+  let base = null
+  if (cmd.includes('$') || cmd.includes('`')) { // no `$` or backtick: no program word names a variable, nothing to collect
+    names = newNames(inheritedNames)
+    for (const segs of readings) if (segs) collectNames(segs, names)
+    for (const pm of cmd.matchAll(PARAM_ASSIGN)) names.rt.add(pm[1])
+    base = REEXEC.test(cmd) ? null : newNames(inheritedNames) // the literals the caller already holds: the order-reading starts there
+  } else {
+    names = inheritedNames
+  }
+  if (heredocProgramSends(cmd, depth, names)) return true
+  // CCDA9C57 (addition A, B): the substitutions the shell runs inside double quotes are commands one
+  // level deeper; at the depth bound they are out of sight, so they count as a send (fail-closed).
+  const qsubs = quotedSubstitutions(cmd)
+  if (qsubs.length && (depth >= 3 || isSendInvocation(qsubs.join('\n'), depth + 1, names))) return true
   // QUOTEPARITY1018: read with and without shell comments; a send in EITHER
   // reading counts (see is_send_invocation in hooks/outgoing-copy-gate.py).
-  for (const comments of [true, false]) {
-    let segments
-    try {
-      segments = segmentsTokens(cmd, comments)
-    } catch {
+  for (const segments of readings) {
+    if (segments === null) {
       // Unparseable command: fall back to the LEGACY content patterns, so on
       // this path the gate is exactly as strict as before -- never weaker.
       if (SEND_PATTERNS.some((re) => re.test(cmd))) return true
       continue
     }
-    if (segmentsSend(segments, depth)) return true
+    if (segmentsSend(segments, depth, names, base)) return true
   }
   // The same command with every substitution as one undecidable word (see
   // flattenSubstitutions): the outer command keeps the word it would run. Read
@@ -1156,7 +1477,7 @@ export function isSendInvocation(cmd, depth = 0) {
   if (flat === cmd) return false
   for (const comments of [true, false]) {
     try {
-      if (segmentsSend(segmentsTokens(flat, comments), depth)) return true
+      if (segmentsSend(segmentsTokens(flat, comments), depth, names, base)) return true
     } catch {
       if (SEND_PATTERNS.some((re) => re.test(cmd))) return true
     }

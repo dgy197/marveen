@@ -3129,6 +3129,66 @@
       "name": "card ccda9c57 P9v: arithmetic expansion in double quotes near miss",
       "cmd": "echo \"a $((1+2)) b\"",
       "expected": false
+    },
+    {
+      "name": "card ccda9c57 P9w: literal assigned later in a loop is visible to the earlier segment",
+      "cmd": "for i in 1 2; do $s a@b.hu; s=sendmail; done",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P9x: literal assigned after a function body that uses it",
+      "cmd": "f() { $s a@b.hu; }; s=sendmail; f",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P9y: assignment made inside eval",
+      "cmd": "eval 's=sendmail'; $s a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P9z: declare with an option before the assignment",
+      "cmd": "declare -x s=sendmail; $s a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P9A: assignment after a then keyword",
+      "cmd": "if true; then s=sendmail; fi; $s a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P9B: substituted program word with an address on the line is not carved out",
+      "cmd": "$(which fleet) message post --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P9C: runtime name is not carved out by a fleet --to",
+      "cmd": "s=$(echo fleet); $s message post --to diszpecser",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P9D: ${NAME:=...} makes the name runtime",
+      "cmd": ": ${s:=sendmail}; $s a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P9E: ninth value makes the name runtime",
+      "cmd": "s=1; s=2; s=3; s=4; s=5; s=6; s=7; s=8; s=sendmail; $s a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P9F: assigned only after use, outside a loop (older golden row, near miss)",
+      "cmd": "$s a@b.hu; s=sendmail",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P9G: inherited literal through env sh -c",
+      "cmd": "s=sendmail; env sh -c '$s a@b.hu'",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P9H: prefix assignment list with an empty second name",
+      "cmd": "s=sendmail t=; $s a@b.hu",
+      "expected": true
     }
   ]
 }
