@@ -221,13 +221,19 @@ describe('attendee and nested forward addresses are measured against the recipie
     expect(LR.decisions.filter((r) => r.groups.includes('fallback') && r.label.startsWith('AC9')).length).toBe(5)
     expect(LR.gatherer.length).toBeGreaterThanOrEqual(50)
     // card cd5dfa13 R3: nested / Graph-shaped recipient keys and GraphQL strings on the draft-class tools
-    const r3 = LR.decisions.filter((r) => r.label.startsWith('R3:'))
-    expect(r3.length).toBeGreaterThanOrEqual(45)
-    expect(r3.filter((r) => r.js === 'unverified-recipient').length).toBeGreaterThanOrEqual(30)
-    expect(r3.filter((r) => r.js === null).length).toBeGreaterThanOrEqual(15)
-    expect(r3.filter((r) => r.js === 'unparseable-recipient').length).toBeGreaterThanOrEqual(4)
-    expect(LR.singles.filter((r) => r.label.startsWith('R3:')).length).toBeGreaterThanOrEqual(15)
-    expect(LR.gatherer.filter((r) => r.draft_like).length).toBeGreaterThanOrEqual(20)
+    // card cd5dfa13 R3 round 1: the draft tools are measured by value shape (rows labelled R3-R1: the review probes
+    // A1-A14, G1-G8, O1-O2, their controls and the escape / content-key / GraphQL-key shapes)
+    const r3 = LR.decisions.filter((r) => r.label.startsWith('R3'))
+    expect(r3.length).toBeGreaterThanOrEqual(110)
+    expect(r3.filter((r) => r.js === 'unverified-recipient').length).toBeGreaterThanOrEqual(75)
+    expect(r3.filter((r) => r.js === null).length).toBeGreaterThanOrEqual(30)
+    expect(r3.filter((r) => r.js === 'unparseable-recipient').length).toBeGreaterThanOrEqual(2)
+    expect(LR.singles.filter((r) => r.label.startsWith('R3')).length).toBeGreaterThanOrEqual(55)
+    expect(LR.gatherer.filter((r) => r.draft_like).length).toBeGreaterThanOrEqual(45)
+    const r1 = LR.decisions.filter((r) => r.label.startsWith('R3-R1:'))
+    for (const id of [...Array.from({ length: 14 }, (_, i) => `A${i + 1}`), ...Array.from({ length: 8 }, (_, i) => `G${i + 1}`), 'O1', 'O2']) {
+      expect(r1.some((r) => r.label.startsWith(`R3-R1: ${id} `)), id).toBe(true)
+    }
   })
 
   for (const row of LR.decisions) {

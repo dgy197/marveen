@@ -1420,8 +1420,12 @@ with tempfile.TemporaryDirectory() as td:
 with tempfile.TemporaryDirectory() as td:
     st = ledger_store(td, "lr-r3", 3, True, LR["known"])
     r3_tools = {"mcp__gmail__create_draft", "mcp__ms365__create-draft-email"}
-    r3_rows = [s for s in LR["singles"] if s["label"].startswith(("R3:", "R2 -> R3:")) and s["tool"] in r3_tools]
-    check("ledger cd5dfa13 R3: the python hook runs at least 15 shared single rows", len(r3_rows) >= 15, f"n={len(r3_rows)}")
+    r3_rows = [s for s in LR["singles"] if s["label"].startswith(("R3:", "R3-R1:", "R2 -> R3:")) and s["tool"] in r3_tools]
+    check("ledger cd5dfa13 R3: the python hook runs at least 50 shared single rows (R1: the review probes too)",
+          len(r3_rows) >= 50, f"n={len(r3_rows)}")
+    check("ledger cd5dfa13 R3-R1: the python hook runs every review probe single (A1-A14, G1-G8, O1-O2)",
+          all(any(s["label"].startswith(f"R3-R1: {pid} ") for s in r3_rows)
+              for pid in [f"A{n}" for n in range(1, 15)] + [f"G{n}" for n in range(1, 9)] + ["O1", "O2"]))
     for s in r3_rows:
         code, _, err = run_gate(st, {"tool_name": s["tool"], "tool_input": json.loads(json.dumps(s["input"]))})
         name = f"ledger cd5dfa13 R3 {s['tool']}: {s['label']} -> {s['js'] or 'allow'}"
