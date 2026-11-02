@@ -831,6 +831,17 @@ for label, ti, txt in (("the extractor text differs", {"subject": "S", "body": "
                        ("a multi-line subject", {"subject": "S\nT", "body": "B"}, "B\nS\nT"),
                        ("a CR in the subject", {"subject": "S\r", "body": "B"}, "B\nS\r")):
     check(f"N4 standing_template_text: {label} -> None", STT(ti, {"text": txt}) is None)
+# R2-3: the harder-mail `account` picks the sending mailbox; a template does not see it, so any account fits nothing
+check("R2-3 standing_template_text: an `account` key -> None (any value, even an empty string)",
+      all(STT({"to": [ADDR], "subject": "S", "body": "B", "account": a}, {"text": "B\nS"}) is None for a in ("ceges", "info", "", "default")))
+check("R2-3 standing_template_text: the same call without `account` is still rebuilt",
+      STT({"to": [ADDR], "subject": "S", "body": "B"}, {"text": "B\nS"}) == "S\nB")
+# R2-2: a command that carries --attach in any form (the hook sets attach_flag) fits no template
+check("R2-2 standing_template_check: attach_flag set -> no template, whatever the text",
+      G.standing_template_check(dict(plain, attach_flag=True), ADDR, P)[0] is None)
+r22 = G.standing_template_check(dict(plain, attach_flag=True), ADDR, P)
+check("R2-2 ... and the reason names the attachment", "csatolmany" in (r22[1] or ""), r22)
+check("R2-2 ... attach_flag False / absent changes nothing", G.standing_template_check(dict(plain, attach_flag=False), ADDR, P)[0] == "t-ertesito")
 os.remove(os.path.join(store, "claudeclaw.db"))
 try:
     G.standing_template_check(plain, ADDR, P)

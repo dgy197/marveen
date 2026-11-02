@@ -177,16 +177,18 @@ def v(value):
 
 
 t_nev = slot_ts(S("nev", min=2, max=5))
-for val in ("Ab", "Abcde", "Árvíz", "Ab-Cd", "A.b", "Ö'k"):
+for val in ("Ab", "Abcde", "Árvíz", "Ab-Cd", "A.", "Ö'k", "Dr. K"):
     check(f"nev accepts {val!r}", matches(t_nev, v(val)))
 for val, why in (("A", "min-1"), ("Abcdef", "max+1"), ("Ab1", "digit"), ("1bc", "leading digit"), ("  ab", "leading spaces"),
-                 ("Ab_c", "underscore"), ("Ab,c", "comma"), ("A" + COMBINING_ACUTE + "bc", "combining mark"), ("", "empty")):
+                 ("Ab_c", "underscore"), ("Ab,c", "comma"), ("A" + COMBINING_ACUTE + "bc", "combining mark"), ("", "empty"),
+                 ("A.b", "a dot between two letters (R2 dot allow-list)")):
     check(f"nev refuses {why}", not matches(t_nev, v(val)))
 
 t_id = slot_ts(S("azonosito", min=1, max=6))
-for val in ("a", "abcdef", "M/2026", "a._-", "A1B2C3"):
+for val in ("a", "abcdef", "M/2026", "a-_", "A1B2C3", "1.5", "a.pdf", "12."):
     check(f"azonosito accepts {val!r}", matches(t_id, v(val)))
-for val, why in (("", "min-1"), ("abcdefg", "max+1"), ("a b", "space"), ("a,b", "comma"), ("á", "accent"), ("a:b", "colon")):
+for val, why in (("", "min-1"), ("abcdefg", "max+1"), ("a b", "space"), ("a,b", "comma"), ("á", "accent"), ("a:b", "colon"),
+                 ("a._-", "a dot before an underscore (R2 dot allow-list)"), ("a.b", "a dot between two letters (R2 dot allow-list)")):
     check(f"azonosito refuses {why}", not matches(t_id, v(val)))
 
 t_date = slot_ts(S("datum"))
@@ -255,7 +257,7 @@ for val, why in (("a\nb", "LF"), ("a\rb", "CR"), ("a" + ZWSP + "b", "U+200B"), (
                  ("a" + SHY + "b", "U+00AD"), ("a" + WJ + "b", "U+2066"), ("a://b", "://"), ("www.ab", "www."), ("WWW.ab", "WWW."),
                  ("see Www.x", "mixed case www."), ("a\tb", "tab")):
     check(f"sor refuses {why}", not matches(t_sor, v(val)))
-check("sor allows ordinary punctuation and accents", matches(slot_ts(S("sor", max=40)), v("Határidő: 2026. nov. 15., 10:00 (kb.)")))
+check("sor allows ordinary punctuation and accents", matches(slot_ts(S("sor", max=40)), v("Határidő: 2026. nov. 15, 10:00 (kb. 3 nap)")))
 check("a Cf char anywhere in the text is refused, not only in slots", not matches(ts, "T" + ZWSP + "\nÜdvözlet,\nVége"))
 
 print("== opt / rep / alt ==")
@@ -714,11 +716,42 @@ URL_BAD = (
     ("a zip top-level domain", "evil.zip"),
     ("a host in front of an extension and a slash", "evil.com.pdf/x"),
     ("a domain with a trailing dot and a path", "a.evil.com./x"),
+    # card 8e800916 R2-1: the dot allow-list (digits both sides, before a document extension, before a space or the slot end)
+    ("a punycode top-level domain with a path", "evil.xn--p1ai/login"),
+    ("a punycode top-level domain", "login.xn--90ais"),
+    ("an IPv4 literal with a path", "192.0.2.1/login"),
+    ("an IPv4 literal alone", "192.0.2.1"),
+    ("an IPv4 literal inside a sentence", "szerver 10.0.0.1 felé"),
+    ("an IPv6 literal in brackets", "[2001:db8::1]/x"),
+    ("an IPv6 loopback in brackets", "[::1]"),
+    ("an ideographic full stop (U+3002)", "evil" + chr(0x3002) + "com/login"),
+    ("an ideographic full stop in www", "www" + chr(0x3002) + "evil" + chr(0x3002) + "com"),
+    ("a Syriac full stop (U+0701)", "evil" + chr(0x0701) + "com"),
+    ("an Armenian full stop (U+0589)", "evil" + chr(0x0589) + "com"),
+    ("a fullwidth full stop (U+FF0E)", "evil" + chr(0xFF0E) + "com"),
+    ("a small full stop (U+FE52)", "evil" + chr(0xFE52) + "com"),
+    ("a one dot leader (U+2024)", "evil" + chr(0x2024) + "com"),
+    ("a halfwidth ideographic full stop (U+FF61)", "evil" + chr(0xFF61) + "com"),
+    ("a bracketed dot", "evil[.]com"),
+    ("a bracketed scheme", "hxxps[:]//evil[.]com"),
+    ("a dot followed by a letter after a digit", "1.evil"),
+    ("an extension followed by a slash", "evil.pdf/login"),
+    ("an extension followed by a query", "evil.pdf?x"),
+    ("an extension followed by more letters", "evil.pdfx"),
+    ("an extension followed by a TLD", "evil.pdf.com"),
+    ("a mail-extension look-alike TLD", "evil.zip"),
+    ("a four-number chain", "1.2.3.4"),
+    ("two dots in a row", "evil..com"),
 )
 URL_OK = (
-    "Határidő: 2026. nov. 15., 10:00 (kb.)", "rajz.dwg", "brief.pdf, 2. oldal", "terv.final.pdf", "ajánlat v2.0 (Kft.)",
-    "Kiss J. és Társa Kft.", "kb. 3.5 m2, 2026.11.02.", "Árvíztűrő tükörfúrógép", "T202600096", "a.b", "1.5", "Dr. Nagy Béla",
-    "irat.docx", "Összesen 12 db, M/2026", "p.m.", "terv.rar: nem olvastam",
+    "Határidő: 2026. nov. 15 10:00 (kb 3 nap)", "rajz.dwg", "brief.pdf, 2. oldal", "ajánlat v2.0 Kft.",
+    "Kiss J. és Társa Kft.", "kb. 3.5 m2, 2026.11.02.", "Árvíztűrő tükörfúrógép", "T202600096", "1.5", "Dr. Nagy Béla",
+    "irat.docx", "Összesen 12 db, M/2026", "terv.rar: nem olvastam", "(rajz.dwg: nem olvastam (.dwg fájl))",
+    "Hatósági felszólítás, 8 napon belül kell válaszolni.", "stb.", "u. 7", "Teszt Kft.", "Példa Zrt. és Kft.", "RAJZ.PDF", "terv.PNG és a.jpeg",
+)
+# Values the retired link deny-list let through and the dot allow-list sends to the per-letter button route.
+URL_NOW_BUTTON = (
+    "Határidő: 2026. nov. 15., 10:00 (kb.)", "terv.final.pdf", "a.b", "p.m.", "ajánlat v2.0 (Kft.)", "nov.15", "kb.3", "x.,y", "(kb.)", "várj...",
 )
 t_s1_sor = slot_ts(S("sor", max=80))
 t_s1_blk = mk({"t": fwd_blk()})[0]
@@ -729,15 +762,19 @@ for why, val in URL_BAD:
 for val in URL_OK:
     check(f"sor accepts {val!r}", matches(t_s1_sor, v(val)))
     check(f"blokk accepts {val!r}", matches(t_s1_blk, "Komment\n" + val, kind="forward"))
+for val in URL_NOW_BUTTON:
+    check(f"sor refuses {val!r} (dot allow-list: the button route)", not matches(t_s1_sor, v(val)))
+    check(f"blokk refuses {val!r} (dot allow-list: the button route)", not matches(t_s1_blk, "Komment\n" + val, kind="forward"))
 t_s1_nev = slot_ts(S("nev", max=40))
-for val in ("Kiss.evil.com", "www.evil.hu", "WWW.evil", "Kiss.evil.hu/", "evil.com"):
+for val in ("Kiss.evil.com", "www.evil.hu", "WWW.evil", "Kiss.evil.hu/", "evil.com", "evil.xn--p1ai", "Kiss" + chr(0x3002) + "hu", "Kiss.hu", "J.K"):
     check(f"nev refuses {val!r}", not matches(t_s1_nev, v(val)))
-for val in ("Kiss Béla", "Dr. Kiss", "Ö'k", "Nagy-Kiss Éva", "Kiss J.", "Nagy Éva"):
+for val in ("Kiss Béla", "Dr. Kiss", "Ö'k", "Nagy-Kiss Éva", "Kiss J.", "Nagy Éva", "Dr. Nagy J."):
     check(f"nev accepts {val!r}", matches(t_s1_nev, v(val)))
 t_s1_id = slot_ts(S("azonosito", max=40))
-for val in ("www.evil.hu", "evil.co/x", "evil.com", "sub.evil.com", "WWW.evil", "evil.com?x"):
+for val in ("www.evil.hu", "evil.co/x", "evil.com", "sub.evil.com", "WWW.evil", "evil.com?x", "evil.xn--p1ai/login", "192.0.2.1/login",
+            "192.0.2.1", "evil" + chr(0x3002) + "com/login", "NAV.2026-11", "a._-", "evil.pdf/x", "evil.pdf.com", "evil. com"):
     check(f"azonosito refuses {val!r}", not matches(t_s1_id, v(val)))
-for val in ("AB-1", "M/2026", "T202600096", "a._-", "H-123/2026", "irat.pdf", "NAV.2026-11"):
+for val in ("AB-1", "M/2026", "T202600096", "H-123/2026", "irat.pdf", "rajz.DWG", "12.5/2026", "2026.11.02.", "NAV_hatarozat_teszt.pdf"):
     check(f"azonosito accepts {val!r}", matches(t_s1_id, v(val)))
 t_s1_mail = slot_ts(S("email", max=40))
 check("the email slot still takes an address", matches(t_s1_mail, v("x@evil.com")))
@@ -756,10 +793,78 @@ bad_tpl("a literal with a fullwidth colon", [L("https" + FW_COLON + "//x\n")])
 # run time of the bare-domain scan inside a free slot (< 200 ms)
 if t_s1_blk is not None:
     timed("blokk: 3000 word characters in one token", "Komment\n" + "a" * 3000, "t", t_s1_blk, kind="forward")
-    timed("blokk: 3000 characters of one-letter labels (never a TLD)", "Komment\n" + "a." * 1500, "t", t_s1_blk, kind="forward")
+    timed("blokk: 3000 characters of one-letter labels (a dot between letters is refused since R2)", "Komment\n" + "a." * 1500, None, t_s1_blk, kind="forward")
     timed("blokk: 3000 characters of two-letter labels (a domain)", "Komment\n" + "ab." * 1000, None, t_s1_blk, kind="forward")
     timed("blokk: 3000 hyphens and letters, a dot at the end", "Komment\n" + "a-" * 1498 + "a.", "t", t_s1_blk, kind="forward")
-    timed("blokk: 100 tokens of 29 characters with a dot", "Komment\n" + ("a" * 27 + ".b ") * 100, "t", t_s1_blk, kind="forward")
+    timed("blokk: 100 tokens of 29 characters with a dot (refused since R2)", "Komment\n" + ("a" * 27 + ".b ") * 100, None, t_s1_blk, kind="forward")
+    timed("blokk: 100 tokens of 29 characters ending in a dot", "Komment\n" + ("a" * 27 + ". ") * 100, "t", t_s1_blk, kind="forward")
+
+print("== R2-1: a dot in a free-text slot is allowed only between digits, before a document extension, or before a space / the slot end ==")
+t_r2_nl = slot_ts(S("sor", max=40))
+for why, val in (("a company form at the slot end", "Teszt Kft."), ("a sentence end", "Kérjük a választ."), ("an abbreviation then a number", "u. 7"),
+                 ("a dotted date", "2026.11.02."), ("a decimal", "3.5"), ("a version", "v2.0"), ("an abbreviation inside a sentence", "stb. és más"),
+                 ("a dot after a digit then a space", "2. oldal"), ("a file name", "NAV_hatarozat_teszt.pdf")):
+    check(f"R2 sor accepts {why}: {val!r}", matches(t_r2_nl, v(val)))
+for why, val in (("a dot between two letters", "ab.cd"), ("a dot then a digit after a letter", "a.1"), ("a dot then a letter after a digit", "1.a"),
+                 ("a dot then a comma", "Kft.,"), ("a dot then a closing bracket", "(Kft.)"), ("a dot then a slash", "a./b"), ("a dot then a hyphen", "a.-b"),
+                 ("a dot then an underscore", "a._b"), ("a dot then a percent sign", "a.%2e"), ("an ellipsis of dots", "várj...")):
+    check(f"R2 sor refuses {why}: {val!r}", not matches(t_r2_nl, v(val)))
+check("R2 (documented) 'evil. com' in a sor slot is plain prose (a dot before a space): allowed by the third rule", matches(t_r2_nl, v("evil. com")))
+for ext in ("pdf", "doc", "docx", "xls", "xlsx", "pptx", "dwg", "dxf", "jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "txt", "csv", "eml", "rar", "PDF", "DwG"):
+    check(f"R2 sor accepts a file name ending in .{ext}", matches(t_r2_nl, v("terv." + ext)) and matches(t_r2_nl, v("terv." + ext + " és más")))
+for ext in ("zip", "mov", "com", "hu", "sh", "py", "pdfa", "pd", "d", "p-df", "pdf-"):
+    check(f"R2 sor refuses a name ending in .{ext} (not on the closed document-extension list)", not matches(t_r2_nl, v("terv." + ext)))
+check("R2 a document extension followed by a slash or a query is a link", not matches(t_r2_nl, v("terv.pdf/x")) and not matches(t_r2_nl, v("terv.pdf?x")))
+check("R2 an extension followed by a second dot and a letter is a mismatch", not matches(t_r2_nl, v("terv.pdf.exe")) and matches(t_r2_nl, v("terv.pdf. Vége")))
+# the slot end: what follows the slot decides whether a trailing dot is a word end
+t_end_par = loaded([L("v="), S("azonosito", max=20), L("(x)\n")])
+check("R2 a trailing dot before a '(' literal is the slot end", matches(t_end_par, "T\nv=ab.(x)\n"))
+t_end_colon = loaded([L("v="), S("azonosito", max=20), L(":x\n")])
+check("R2 a trailing dot before a ':' literal is not a word end (could join a scheme)", not matches(t_end_colon, "T\nv=ab.:x\n"))
+t_end_digit = loaded([L("v="), S("nev", max=20), L("1\n")])
+check("R2 a trailing dot before a literal that starts with a digit is not a word end (control: no dot fits)",
+      not matches(t_end_digit, "T\nv=Ab.1\n") and matches(t_end_digit, "T\nv=Ab1\n"))
+t_end_last = loaded([L("v="), S("sor", max=30)])
+check("R2 the last slot of the text may end in a dot (with or without the tolerated LF)", matches(t_end_last, "T\nv=Teszt Kft.") and matches(t_end_last, "T\nv=Teszt Kft.\n"))
+check("R2 ... but a dot inside it is still checked", not matches(t_end_last, "T\nv=evil.com") and not matches(t_end_last, "T\nv=evil.com.\n"))
+t_end_subj = mk({"t": tpl([L("x")], subject=[L("S="), S("sor", max=30)])})[0]
+check("R2 a subject slot may end in a dot (the subject is followed by the LF)", t_end_subj is not None and matches(t_end_subj, "S=Teszt Kft.\nx"))
+check("R2 ... and refuses a dotted host there", t_end_subj is not None and not matches(t_end_subj, "S=evil.com\nx") and not matches(t_end_subj, "S=evil.xn--p1ai/login\nx"))
+# blokk: a line break after a dot is a word end
+check("R2 blokk: a dot at a line end", blk("Köszönjük a megkeresést.\nÜdvözlettel:\nFireeng Kft."))
+check("R2 blokk: a dot before a CRLF", blk("Köszönjük a megkeresést.\r\nÜdvözlettel"))
+check("R2 blokk refuses a host on a later line", not blk("elso sor.\nlogin: evil.com\nutolso"))
+# IPv4 / IPv6 literals
+for val in ("192.0.2.1", "10.0.0.1", "1.2.3.4", "255.255.255.255", "ip: 8.8.8.8 felé", "x10.0.0.1", "http-nelkul 127.0.0.1/admin", "99999.1.1.1"):
+    check(f"R2 sor and blokk refuse the dotted quad {val!r}", not matches(t_r2_nl, v(val)) and not blk(val))
+for val in ("2026.11.02.", "2026.11.02. 12:00", "1.2.3", "v1.2.3 kiadás", "12.5.2026."):
+    check(f"R2 sor and blokk accept the number chain {val!r} (fewer than four groups)", matches(t_r2_nl, v(val)) and blk(val))
+for val in ("[2001:db8::1]", "[2001:db8::1]/x", "[::1]", "[fe80::1]:8080", "lásd [::ffff:1.2.3.4]"):
+    check(f"R2 sor and blokk refuse the bracketed IPv6 literal {val!r}", not matches(t_r2_nl, v(val)) and not blk(val))
+check("R2 an ordinary bracket is fine", matches(t_r2_nl, v("[x] és [kb 3]")))
+# every full-stop-like code point (NFKC to '.', or a name with FULL STOP / DOT LEADER) is refused, wherever it stands
+import unicodedata  # noqa: E402
+_scan = set()
+for _cp in range(0x110000):
+    _ch = chr(_cp)
+    if _ch != "." and (unicodedata.normalize("NFKC", _ch) == "." or any(w in unicodedata.name(_ch, "") for w in ("FULL STOP", "DOT LEADER"))):
+        _scan.add(_cp)
+_DLC = tuple(getattr(M, "DOT_LIKE_CPS", ()))
+check("R2 the engine's dot-like list covers every code point of this Python's Unicode data", _scan <= set(_DLC), sorted(hex(c) for c in _scan - set(_DLC))[:10])
+check("R2 the dot-like list has no ASCII dot and no plain letters", 0x2E not in _DLC and all(c > 0x7F for c in _DLC))
+for _cp in sorted(set(_DLC) | _scan):
+    _ch = chr(_cp)
+    _bad = [n for n, ok in (("sor", matches(t_r2_nl, v("evil" + _ch + "com/login"))), ("sor-end", matches(t_r2_nl, v("evil" + _ch))),
+                            ("blokk", blk("evil" + _ch + "com")), ("azonosito", matches(t_s1_id, v("evil" + _ch + "com"))),
+                            ("nev", matches(t_s1_nev, v("Kiss" + _ch + "hu")))) if ok]
+    check(f"R2 the dot-like U+{_cp:04X} is refused in every free-text slot", not _bad, _bad)
+# run time: the dotted-quad and extension scans stay cheap
+t_r2_blk = mk({"t": fwd_blk()})[0]
+timed("R2 blokk: 3000 digits in one run", "Komment\n" + "1" * 3000, "t", t_r2_blk, kind="forward")
+timed("R2 blokk: 3000 characters of number chains ending with a dot", "Komment\n" + "2026.12.01. " * 250, "t", t_r2_blk, kind="forward")
+timed("R2 blokk: 3000 characters of three-group chains and a bad dot at the end", "Komment\n" + "1.2.3 " * 498 + "a.b", None, t_r2_blk, kind="forward")
+timed("R2 blokk: 2900 digit-dot pairs (a dotted quad inside)", "Komment\n" + "1." * 1450, None, t_r2_blk, kind="forward")
+timed("R2 blokk: 3000 characters of file names", "Komment\n" + "a.pdf " * 499, "t", t_r2_blk, kind="forward")
 
 print("== R1 S2: the free capacity of a template is bounded (2000, the block excluded) ==")
 

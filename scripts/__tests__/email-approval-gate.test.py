@@ -1154,6 +1154,62 @@ with tempfile.TemporaryDirectory() as td:
     w1_payload = {"tool_name": "mcp__harder-mail__send_mail",
                   "tool_input": {"account": 5, "to": [A], "subject": N_SUBJ, "body": N_BODY}}
     refused_as_mismatch("W1 harder-mail send_mail with a non-string account", st, w1_payload, run_gate(st, w1_payload, NO_DASH))
+    # R2-3: the harder-mail `account` picks the sending mailbox (the From). A template sees none of it, so a call
+    # that names an account is not the plain shape: the per-letter approval (its anchor carries the account) decides.
+    for r23_i, acct in enumerate(("ceges", "info", "", "default")):
+        st = n3b_store(f"r23-harder-account-{r23_i}")
+        r23_payload = {"tool_name": "mcp__harder-mail__send_mail",
+                       "tool_input": {"account": acct, "to": [A], "subject": N_SUBJ, "body": N_BODY}}
+        refused_as_mismatch(f"R2-3 harder-mail send_mail with account {acct!r}: never a template match", st, r23_payload, run_gate(st, r23_payload, NO_DASH))
+    st = n3b_store("r23-harder-account-button")
+    r23_payload = {"tool_name": "mcp__harder-mail__send_mail",
+                   "tool_input": {"account": "ceges", "to": [A], "subject": N_SUBJ, "body": N_BODY}}
+    _, _, r23_err = run_gate(st, r23_payload, NO_DASH)
+    approve(st, deny_anchor(r23_err))
+    code, out, _ = run_gate(st, r23_payload, NO_DASH)
+    check("R2-3 ... with the owner's per-letter approval (the anchor carries the account) the same call goes through the hash route",
+          code == 0 and "felhasznalva" in out and "allando cimzett" not in out, f"exit={code} out={out[:160]!r}")
+    st = n3b_store("r23-harder-other-account")
+    code, _, _ = run_gate(st, dict(r23_payload, tool_input=dict(r23_payload["tool_input"], account="info")), NO_DASH)
+    check("R2-3 ... and the approval of one account does not release another", code == 2, f"exit={code}")
+
+    # R2-2: a Bash graph-mail send that carries --attach in ANY form never matches a template (the button route decides)
+    r22_dir = os.path.join(td, "r22-files")
+    os.makedirs(r22_dir, exist_ok=True)
+    r22_att = os.path.join(r22_dir, "irat.pdf")
+    with open(r22_att, "wb") as fh:
+        fh.write(b"%PDF-1.4 r22")
+    r22_repo = os.path.dirname(os.path.dirname(HOOKS))
+    r22_rel = "scripts/graph-mai" + "l.ts"
+
+    def bash_payload(cmd, cwd=r22_repo):
+        return {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": cwd}
+
+    GRAPH_REL = r22_rel
+    r22_head = f"npx tsx {GRAPH_REL} send --to {A} --subject '{N_SUBJ}' --body '{N_BODY}'"
+    st = n3b_store("r22-control")
+    code, out, err = run_gate(st, bash_payload(r22_head), NO_DASH)
+    check("R2-2 control: the same graph-mail send without --attach keeps the standing route (peek)",
+          code == 0 and "allando cimzett" in out, f"exit={code} out={out[:160]!r} err={err[:200]!r}")
+    for r22_i, (label, tail) in enumerate((
+            ("--attach with an absolute path", f" --attach {r22_att}"),
+            ("--attach with a quoted path", f" --attach '{r22_att}'"),
+            ("--attach= with the value glued on", f" --attach={r22_att}"),
+            ("a quoted flag name", f" '--attach' {r22_att}"),
+            ("an abbreviation --att", f" --att {r22_att}"),
+            ("--attach with a missing file", f" --attach {os.path.join(r22_dir, 'nincs.pdf')}"),
+            ("--attach with a relative path", " --attach irat.pdf"),
+            ("--attach twice", f" --attach {r22_att} --attach {r22_att}"),
+            ("--attach with a value that is a flag", " --attach --html"),
+            ("--ATTACH in upper case", f" --ATTACH {r22_att}"))):
+        st = n3b_store(f"r22-{r22_i}")
+        code, out, err = run_gate(st, bash_payload(r22_head + tail), NO_DASH)
+        check(f"R2-2 graph-mail send with {label}: never goes out as standing",
+              code == 2 and "jovahagyas nelkul" not in out and "allando cimzett, a kuldes" not in out, f"exit={code} out={out[:160]!r} err={err[:200]!r}")
+    st = n3b_store("r22-order")
+    code, out, err = run_gate(st, bash_payload(f"npx tsx {GRAPH_REL} send --attach {r22_att} --to {A} --subject '{N_SUBJ}' --body '{N_BODY}'"), NO_DASH)
+    check("R2-2 graph-mail send with --attach first: never goes out as standing",
+          code == 2 and "jovahagyas nelkul" not in out, f"exit={code} out={out[:160]!r} err={err[:200]!r}")
     st = n3b_store("w1-other-tool")
     w1_payload = {"tool_name": "mcp__claude_ai_Gmail__send_message",
                   "tool_input": {"to": [A], "subject": N_SUBJ, "body": N_BODY, "attachments": [{"filename": "irat.pdf", "content": "QUJD"}]}}
