@@ -11,7 +11,7 @@
 // config-overrides.json); none of them runs this gate.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 // @ts-expect-error -- plain .mjs hook script, no types
-import { gateDecision, protectedStoreBashSegmentAllowed, PROTECTED_STORE_FILES } from '../../scripts/self-pace-gate.mjs'
+import { gateDecision, protectedStoreBashSegmentAllowed, protectedStoreGlobSegmentAllowed, PROTECTED_STORE_FILES } from '../../scripts/self-pace-gate.mjs'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -97,6 +97,110 @@ describe('Bash is fail-closed on the protected files', () => {
     'cp /tmp/x store/seeme-internal*',
   ])('a glob that starts on the name is denied: %s', (command) => {
     expect(decide('Bash', { command })).toEqual(DENY)
+  })
+
+  // Card bba8ca34 R1 (B3): a glob that does NOT spell the name still expands onto the file, so in a
+  // command that is not a plain read, any glob word under a store/ path that could match a protected
+  // name is a deny (the shell does the expansion, the gate cannot see it at the name).
+  const GLOBS: Record<string, string[]> = {
+    'egress-vendor-hosts.json': ['egress-v*', 'e?ress-vendor-hosts.json', 'egress-vendor-hosts.{json,bak}', '*vendor-hosts.json', 'egress-vendor-host[s].json'],
+    'config-overrides.json': ['config-o*', 'conf?g-overrides.json', '*-overrides.json', 'config-overrides.js*'],
+    'bash-sandbox-write-paths.json': ['bash-sandbox-w*', '*write-paths.json', 'bash-sandbox-write-pa?hs.json'],
+    'bash-sandbox-hosts.json': ['bash-sa*hosts.json', '*sandbox-hosts.json', 'bash-sandbox-ho?ts.json'],
+    'email-standing-recipients.json': ['email-s*', '*standing-recipients.json', 'email-standing-rec*.json'],
+    '.approval-bot-token': ['.appr*', '.approval-bot-t*', '.approval-b?t-token', '.approval-bot-[t]oken'],
+    '.approval-bot-key': ['.approval-bot-k*', '.appr*-key', '.approval-bot-ke?'],
+    'seeme-internal-numbers.json': ['seeme-in*', 'see?e-internal-numbers.json', '*internal-numbers.json', 'seeme-{internal,x}-numbers.json'],
+  }
+  it('every protected name has glob rows in this table', () => {
+    expect(Object.keys(GLOBS).sort()).toEqual([...FILES].sort())
+  })
+  for (const [f, globs] of Object.entries(GLOBS)) {
+    it.each(globs)(`a writing command onto a glob that reaches ${f} is denied: cp onto store/%s`, (g) => {
+      expect(decide('Bash', { command: `cp /tmp/x store/${g}` })).toEqual(DENY)
+    })
+  }
+  it.each([
+    'cp /tmp/x store/seeme-in*',
+    'mv /tmp/x store/see?e-internal-numbers.json',
+    'cat new.json | tee store/config-o*',
+    'echo x > store/email-s*',
+    'echo x >> store/email-s*',
+    'echo x >store/email-s*',
+    'cat x > store/seeme-in*',
+    'sed -i "" "s/a/b/" store/seeme-in*',
+    'ln -sf /tmp/x store/.appr*',
+    "python3 -c \"import glob;[open(p,'w') for p in glob.glob('store/see*')]\"",
+    'rm store/*',
+    'rm -f store/.*',
+    'cp /tmp/x store/*',
+    'cp /tmp/x store/*.json',
+    'cp /tmp/x store/{a,seeme-internal-numbers}.json',
+    'cp /tmp/x store/{seeme-in,x}*',
+    'cp /tmp/x store/seeme-in""*',
+    "cp /tmp/x 'store/seeme-in'*",
+    'cp /tmp/x store/s[e]eme-in*',
+    'cp /tmp/x store/s*me-internal-numbers.json',
+    // other spellings of the store directory
+    'cp /tmp/x ../store/seeme-in*',
+    'cp /tmp/x ./store/seeme-in*',
+    'cp /tmp/x ../../store/seeme-in*',
+    'cp /tmp/x ~/marveen/store/seeme-in*',
+    'cp /tmp/x $HOME/marveen/store/seeme-in*',
+    'cp /tmp/x ${HOME}/marveen/store/seeme-in*',
+    'cp /tmp/x /Users/someone/marveen/store/seeme-in*',
+    'cp /tmp/x "$(pwd)/store/seeme-in*"',
+    'cp /tmp/x /opt/marveen/store//seeme-in*',
+    'cp /tmp/x st?re/seeme-in*',
+    'cp /tmp/x s*e/seeme-in*',
+    'cp /tmp/x {store,x}/seeme-in*',
+    'FOO=1 cp /tmp/x store/seeme-in*',
+    '/bin/cp /tmp/x store/seeme-in*',
+    'cd /tmp && cp /tmp/x store/seeme-in*',
+    // after a cd into the store the glob is bare
+    'cd store && cp /tmp/x seeme-in*',
+    'cd store; mv /tmp/x see?e-internal-numbers.json',
+    'cd ~/marveen/store && echo x > conf*',
+    'cd ../store && rm *',
+  ])('denies a store glob in a writing command: %s', (command) => {
+    expect(decide('Bash', { command })).toEqual(DENY)
+  })
+  it.each([
+    // reads stay allowed, whatever the glob
+    'cat store/seeme-in*',
+    'ls store/*',
+    'ls -la store/.appr*',
+    'grep -c x store/conf*',
+    'head -3 store/*.json',
+    'wc -c store/e?ress-*',
+    'shasum -a 256 store/{a,seeme-internal-numbers}.json',
+    'cd store && ls see*',
+    'cd store && cat *.json',
+    // a glob that cannot reach a protected name
+    'rm store/*.log',
+    'cp /tmp/x store/other-*.json',
+    'rm store/context-guard-last-pane-*.txt',
+    'rm -f store/*.tmp store/lock-?',
+    'cp /tmp/x store/backup-{a,b}.json',
+    // not the store
+    'cp /tmp/x src/seeme-in*',
+    'rm /tmp/*',
+    'git add src/*',
+    'cp /tmp/x data/*.json',
+    'cp /tmp/x storefront/seeme-in*',
+    'cp /tmp/x mystore/seeme-in*',
+    'cp /tmp/x seeme-in*',
+    'cd /tmp/work && rm *',
+    'cat x > /tmp/out-*',
+    'rm -rf node_modules/.cache/*',
+  ])('allows: %s', (command) => {
+    expect(decide('Bash', { command }).deny).toBe(false)
+  })
+  it('the glob check alone: a reader passes, a writer does not', () => {
+    expect(protectedStoreGlobSegmentAllowed('ls store/*')).toBe(true)
+    expect(protectedStoreGlobSegmentAllowed('rm store/*')).toBe(false)
+    expect(protectedStoreGlobSegmentAllowed('rm *', { cdStore: true })).toBe(false)
+    expect(protectedStoreGlobSegmentAllowed('rm *')).toBe(true)
   })
 
   const reads = (f: string) => [
