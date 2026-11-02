@@ -161,8 +161,10 @@ describe('the reason is sanitised, never trusted', () => {
 
   it('a long reason that carries a secret is masked before the cut', () => {
     const hex64 = 'a1b2c3d4'.repeat(8)
-    // the secret starts before character 200 and runs across it
-    const across = reasonOf('x'.repeat(190) + ' the token: ' + hex64 + ' tail')
+    // the secret starts at character 188 and runs across the cut at 200. The masker also catches the 12-digit
+    // fragment a cut-first order would leave, so the mask-then-cut ORDER is pinned by the forged-delimiter test
+    // below (it fails when sanitiseReason cuts first; mutation-checked, card 943bc128 review E1)
+    const across = reasonOf('x'.repeat(176) + ' the token: ' + hex64 + ' tail')
     expect(across).not.toContain('a1b2c3d4')
     expect(Array.from(across).length).toBeLessThanOrEqual(200)
     // the secret sits wholly past character 200
