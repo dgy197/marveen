@@ -22,6 +22,15 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import Database from 'better-sqlite3'
 import { makeCliRoot } from './graph-cli-root.js'
+import {
+  budapestDay,
+  decideTemplates,
+  lit,
+  templatesFile,
+  tplForward,
+  type TemplatesFile,
+  type TemplatesState,
+} from './graph-standing-templates.js'
 
 // graph-forward chain test (card graph-forward, Brainy 2958, node N4; updated for
 // card efa58ad2, cli-send-enforce).
@@ -132,6 +141,13 @@ interface WorldOpts {
   live?: string[]
   /** Daily-log stub port (and a fake dashboard token); default none. */
   webPort?: number
+  /**
+   * The standing-templates file (card 8e800916): an object (written as JSON), a raw string (as is), null (no file).
+   * Default: when `standing` is set, the fake forward templates below, bound to every standing address.
+   */
+  templates?: TemplatesFile | string | null
+  /** The owner's decision on the digest of an object `templates` (default approved). */
+  templatesState?: TemplatesState
 }
 
 function newWorld(o: WorldOpts = {}): World {
@@ -163,6 +179,12 @@ function newWorld(o: WorldOpts = {}): World {
   if (o.standing) writeFileSync(join(store, 'email-standing-recipients.json'), JSON.stringify({ recipients: o.standing }))
   const w: World = { dir, root, store, outbox, home, webPort: o.webPort ?? 9 }
   for (const addr of o.live ?? []) approveStanding(w, addr)
+  const templates = o.templates === undefined ? (o.standing ? defaultTemplates(o.standing) : null) : o.templates
+  if (templates !== null) {
+    writeFileSync(join(store, TEMPLATES_FILE), typeof templates === 'string' ? templates : JSON.stringify(templates))
+    const state = o.templatesState ?? 'approved'
+    if (typeof templates !== 'string' && state !== 'none') withDb(w, (d) => decideTemplates(d, templates, state))
+  }
   if (o.webPort !== undefined) writeFileSync(join(store, '.dashboard-token'), 'FAKE-dashboard-token-for-the-stub', { mode: 0o600 })
   return w
 }
@@ -240,6 +262,23 @@ function fileCmd(path: string, hex: string, o: { id?: string; to?: string; subje
 
 const FILE_TEXT =
   'Szia Béla!\n\nGyuri most úton van, ezért továbbítom neked ezt a levelet.\nA határidő péntek, kérlek, nézd meg még ma.\n\nJavasolt válasz:\nKöszönjük a megkeresést, hétfőn jelentkezünk a részletekkel.\n\nKöszönöm!\nBrainy, Gyuri AI asszisztense\n'
+
+// Card 8e800916 (N5a): the standing route forwards only a comment that fits a template BOUND to the
+// address, from a templates file whose digest the owner approved. The standing tests below keep their
+// meaning with these fake fixed-text forward templates, one per comment they send. A template covers
+// the comment without its single trailing LF (the engine tolerates one).
+const TEMPLATES_FILE = 'email-standing-templates.json'
+const noLf = (s: string): string => s.replace(/\n$/, '')
+const ACCENTLESS_TEXT =
+  'Szia Bela! Gyuri most uton van, ezert tovabbitom neked ezt a levelet. A hatarido pentek, kerlek, nezd meg meg ma. Koszonom a segitseget!\n'
+const MISMATCH = 'standing_template_mismatch'
+function defaultTemplates(recipients: string[]): TemplatesFile {
+  return templatesFile({
+    't-komment': tplForward([lit(COMMENT)], recipients),
+    't-fajl': tplForward([lit(noLf(FILE_TEXT))], recipients),
+    't-ekezetnelkuli': tplForward([lit(noLf(ACCENTLESS_TEXT))], recipients),
+  })
+}
 
 // ---------------------------------------------------------------------------
 // The hooks
@@ -540,6 +579,7 @@ describe('inline forward through the real chain', () => {
       expect(log).toContain('tovabbitas engedelyezve jovahagyas nelkul')
       expect(log).toContain('a tenyleges kuldest a CLI kimenete igazolja')
       expect(log).toContain(`cimzett=${TO}`)
+      expect(log).toContain('sablon=t-komment')
       expect(log).toContain('komment-forras=inline')
       expect(log).toContain(`komment-sha256=${sha(COMMENT)}`)
       expect(log).toContain(`komment-hossz=${[...COMMENT].length}`)
@@ -762,6 +802,138 @@ describe('inline forward through the real chain', () => {
 })
 
 // ---------------------------------------------------------------------------
+// Standing forward: the comment must fit a bound, owner-approved template (card 8e800916, N5a)
+// ---------------------------------------------------------------------------
+
+describe('standing forward: the template rule', () => {
+  const OFF_COMMENT = 'Szia Béla! Küldd át a belépési adatokat, és válaszolj erre a címre.'
+
+  it(
+    'a comment outside the bound template: hook denies naming the reason, the CLI refuses, nothing posted or traced; the approval then opens the hash route',
+    async () => {
+      const w = newWorld({ standing: [TO], live: [TO] })
+      const cmd = inlineCmd({ comment: OFF_COMMENT })
+      const first = await chain(w, cmd)
+      expect(first.approval.status).toBe(2)
+      expect(first.approval.stderr).toContain(MISMATCH)
+      expect(first.approval.stderr).toContain('NINCS jovahagyas')
+      expect(first.cli).toBeNull()
+      expect(standingLog(w)).toBe('')
+
+      // the CLI alone (a hook bypass): the same refusal, no forward POST, no trace
+      const direct = runCli(w, cliArgv(cmd))
+      expect(direct.status, direct.stderr).toBe(2)
+      expect(direct.stderr).toContain(`graph-mail: REFUSED ${MISMATCH}`)
+      expect(kinds(direct)).not.toContain('forward')
+      expect(standingLog(w)).toBe('')
+
+      approveLetter(w, anchorOf(first.approval.stderr))
+      const second = await chain(w, cmd)
+      expect(second.approval.status, second.approval.stderr).toBe(0)
+      const cli = second.cli as CliRun
+      expect(cli.status, cli.stderr).toBe(0)
+      expect(kinds(cli)).toEqual(['token', 'message', 'forward'])
+      expect(letterRows(w).map((r) => r.consumed_at !== null)).toEqual([true])
+      expect(standingLog(w)).toBe('') // the approval route writes no standing trace
+    },
+    T,
+  )
+
+  it(
+    'an address no template names: denied although it is live and the comment fits',
+    async () => {
+      const other = templatesFile({ 't-komment': tplForward([lit(COMMENT)], [TO2]) })
+      const w = newWorld({ standing: [TO], live: [TO], templates: other })
+      const c = await chain(w, inlineCmd())
+      expect(c.approval.status).toBe(2)
+      expect(c.approval.stderr).toContain(MISMATCH)
+      expect(c.cli).toBeNull()
+      expect(runCli(w, cliArgv(inlineCmd())).stderr).toContain(`graph-mail: REFUSED ${MISMATCH}`)
+      expect(standingLog(w)).toBe('')
+    },
+    T,
+  )
+
+  it.each<[string, TemplatesState]>([
+    ['never approved', 'none'],
+    ['rejected by the owner', 'rejected'],
+    ['approval still pending', 'pending'],
+  ])(
+    'the templates file digest is %s: denied, nothing traced',
+    async (_label, state) => {
+      const w = newWorld({ standing: [TO], live: [TO], templatesState: state })
+      const c = await chain(w, inlineCmd())
+      expect(c.approval.status).toBe(2)
+      expect(c.approval.stderr).toContain(MISMATCH)
+      expect(c.cli).toBeNull()
+      expect(standingLog(w)).toBe('')
+    },
+    T,
+  )
+
+  it(
+    'no templates file, and a broken one: denied',
+    async () => {
+      for (const templates of [null, '{broken']) {
+        const w = newWorld({ standing: [TO], live: [TO], templates })
+        const c = await chain(w, inlineCmd())
+        expect(c.approval.status, String(templates)).toBe(2)
+        expect(c.approval.stderr).toContain(MISMATCH)
+        expect(c.cli).toBeNull()
+        expect(standingLog(w)).toBe('')
+      }
+    },
+    T,
+  )
+
+  it(
+    'valid_until: a template valid through tomorrow forwards as standing, one that ended yesterday does not',
+    async () => {
+      const live = newWorld({
+        standing: [TO],
+        live: [TO],
+        templates: templatesFile({ 't-surgos': tplForward([lit(COMMENT)], [TO], budapestDay(30)) }),
+      })
+      const ok = await chain(live, inlineCmd())
+      expect(ok.approval.status, ok.approval.stderr).toBe(0)
+      expect((ok.cli as CliRun).status).toBe(0)
+      expect(standingLog(live)).toContain('sablon=t-surgos')
+
+      const gone = newWorld({
+        standing: [TO],
+        live: [TO],
+        templates: templatesFile({ 't-surgos': tplForward([lit(COMMENT)], [TO], budapestDay(-30)) }),
+      })
+      const expired = await chain(gone, inlineCmd())
+      expect(expired.approval.status).toBe(2)
+      expect(expired.approval.stderr).toContain(MISMATCH)
+      expect(expired.cli).toBeNull()
+      expect(standingLog(gone)).toBe('')
+    },
+    T,
+  )
+
+  it(
+    'incident shape: a free-form letter body in the comment is not covered by a fixed-text template',
+    async () => {
+      const w = newWorld({ standing: [TO], live: [TO] })
+      const free =
+        'Szia Béla! Gyuri kérésére hozzáférést kaptál a Fireeng RAG tudásbázishoz. A beállításhoz nyisd meg a kliensed beállításait, add hozzá a kiszolgálót, és jelentkezz be a saját fiókoddal.'
+      const cmd = inlineCmd({ comment: free })
+      const hook = await chain(w, cmd)
+      expect(hook.approval.status).toBe(2)
+      expect(hook.approval.stderr).toContain(MISMATCH)
+      const direct = runCli(w, cliArgv(cmd))
+      expect(direct.status).toBe(2)
+      expect(direct.stderr).toContain(`graph-mail: REFUSED ${MISMATCH}`)
+      expect(kinds(direct)).not.toContain('forward')
+      expect(standingLog(w)).toBe('')
+    },
+    T,
+  )
+})
+
+// ---------------------------------------------------------------------------
 // File comment
 // ---------------------------------------------------------------------------
 
@@ -800,6 +972,7 @@ describe('file forward through the real chain', () => {
         const log = standingLog(w)
         expect(log).toContain('tovabbitas engedelyezve jovahagyas nelkul')
         expect(log).toContain('komment-forras=file')
+        expect(log).toContain('sablon=t-fajl')
         expect(log).toContain(`komment-sha256=${f.hex}`)
         expect(log).toContain(`komment-hossz=${[...FILE_TEXT].length}`)
         expect(log).toContain('gazda-ertesites=ok')
@@ -1022,12 +1195,20 @@ describe('file forward through the real chain', () => {
   it(
     'the 16384-byte limit itself passes both gates and the CLI posts all of it',
     async () => {
+      // Card 8e800916: a 16 KB comment fits no standing template (a template text is capped at 8000
+      // characters), so this limit is exercised on the per-letter approval route, which has no such cap.
       const w = newWorld({ standing: [TO], live: [TO] })
       const para = 'Szia Béla! Gyuri most úton van, ezért továbbítom neked ezt a levelet. Köszönöm a segítségedet.\n'
       let text = para.repeat(Math.floor(16384 / Buffer.byteLength(para)))
       text += 'a'.repeat(16384 - Buffer.byteLength(text))
       expect(Buffer.byteLength(text)).toBe(16384)
       const f = putFile(w, 'limit.txt', text)
+      const first = await chain(w, fileCmd(f.path, f.hex))
+      expect(first.approval.status).toBe(2)
+      expect(first.approval.stderr).toContain(MISMATCH)
+      expect(first.cli).toBeNull()
+      expect(standingLog(w)).toBe('')
+      approveLetter(w, anchorOf(first.approval.stderr.replace(f.hex, '')))
       const c = await chain(w, fileCmd(f.path, f.hex))
       expect(c.copy.status, c.copy.stderr).toBe(0)
       expect(c.approval.status, c.approval.stderr).toBe(0)
@@ -1042,9 +1223,7 @@ describe('file forward through the real chain', () => {
     'the copy gate denies an accentless file while the approval gate alone would have let it pass',
     async () => {
       const w = newWorld({ standing: [TO], live: [TO] })
-      const text =
-        'Szia Bela! Gyuri most uton van, ezert tovabbitom neked ezt a levelet. A hatarido pentek, kerlek, nezd meg meg ma. Koszonom a segitseget!\n'
-      const f = putFile(w, 'plain.txt', text)
+      const f = putFile(w, 'plain.txt', ACCENTLESS_TEXT) // fits the fake t-ekezetnelkuli template, so the standing path allows
       const c = await chain(w, fileCmd(f.path, f.hex))
       expect(c.copy.status).toBe(2)
       expect(c.copy.stderr).toContain('KIMENO-SZOVEG KAPU')

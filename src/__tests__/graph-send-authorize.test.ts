@@ -138,6 +138,35 @@ describe('envelope builders', () => {
     expect(consumedNote(v)).toMatch(/CONSUMED.*new email_send approval is needed/)
     expect(consumedNote({ ...v, reason: 'standing' })).not.toMatch(/CONSUMED/)
   })
+
+  // Card 8e800916 (N5a): the standing route is no longer "an armed address is enough"; the sentence
+  // under the anchor must say that only a bound, owner-approved template letter goes without a button.
+  it.each(['none', 'standing_template_mismatch'])(
+    'refusal text (%s): the standing sentence states the template rule, not the bare armed-recipient right',
+    (reason) => {
+      const anchor = 'b'.repeat(64)
+      const t = refusalText({
+        allowed: false,
+        reason,
+        detail: 'nincs illeszkedo allando sablon',
+        verdict: { decision: 'refuse', reason, approval_id: null, anchor, standing: null, detail: null, note: null, level: 2 },
+      })
+      expect(t.split('\n')[0]).toBe(`graph-mail: REFUSED ${reason}`)
+      expect(t).toContain('  detail: nincs illeszkedo allando sablon')
+      expect(t).toContain(anchor)
+      expect(t).toContain('rögzített sablonú')
+      expect(t).toContain('sablon-fájl')
+      expect(t).not.toContain('az élesített állandó címzett jog elég')
+    },
+  )
+
+  it('the graph-mail.ts header lists standing_template_mismatch and states the template rule for the standing route', () => {
+    const src = readFileSync(join(REPO, 'scripts', 'graph-mail.ts'), 'utf-8')
+    const header = src.slice(0, src.indexOf('\nimport '))
+    expect(header).toContain('standing_template_mismatch')
+    expect(header).toContain('bound, owner-approved template')
+    expect(header).not.toContain('an armed standing recipient, or autonomy level 3')
+  })
 })
 
 // --- authorizeSend in-process, stub helper ----------------------------------------------
@@ -291,7 +320,7 @@ const ownStderr = (stderr: string): string[] =>
 const SEND_ARGS = ['send', '--to', TO, '--subject', SUBJ, '--body', BODY]
 const FWD_ARGS = ['forward', '--id', ID, '--to', FWD_TO, '--comment', COMMENT, '--orig-subject', FWD_SUBJ]
 
-const REASONS = ['none', 'pending', 'consumed', 'expired', 'race', 'level1', 'qa_failed', 'db_unavailable', 'config_invalid', 'unreadable', 'standing_not_live', 'trace_unwritable']
+const REASONS = ['none', 'pending', 'consumed', 'expired', 'race', 'level1', 'qa_failed', 'db_unavailable', 'config_invalid', 'unreadable', 'standing_not_live', 'trace_unwritable', 'standing_template_mismatch']
 
 describe('graph-mail CLI + stub authorizer', () => {
   it('allow: send posts exactly once, ONE helper call, in consume mode', () => {

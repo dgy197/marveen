@@ -9,6 +9,14 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import Database from 'better-sqlite3'
 import { makeCliRoot } from './graph-cli-root.js'
+import {
+  decideTemplates,
+  lit,
+  templatesFile,
+  tplSend,
+  type TemplatesFile,
+  type TemplatesState,
+} from './graph-standing-templates.js'
 
 // Card efa58ad2 (cli-send-enforce), node N4: the end-to-end enforcement matrix.
 //
@@ -74,6 +82,19 @@ const COMMENT = 'Szia Béla, Gyuri most úton van, ezért továbbítom neked ezt
 const HEAD = 'npx tsx scripts/graph-mail.ts'
 
 const sendCmd = (head: string, to = TO): string => `${head} send --to ${to} --subject '${SUBJ}' --body '${BODY}'`
+const sendCmdOf = (subject: string, body: string, to: string): string => `${HEAD} send --to ${to} --subject '${subject}' --body '${body}'`
+
+// Card 8e800916 (N5a): the standing route sends only a letter that fits a template BOUND to the
+// address, from a templates file whose digest the owner approved. A world with a standing list gets
+// this fake bound, approved template by default (so the standing tests below keep their meaning);
+// `templates` / `templatesState` replace it.
+const TPL_ID = 't-teszt'
+const DEFAULT_TEMPLATES = templatesFile({ [TPL_ID]: tplSend([lit(SUBJ)], [lit(BODY)], [STANDING_TO]) })
+const TEMPLATES_FILE = 'email-standing-templates.json'
+// A letter to the same address that fits no template (same subject, a different body).
+const OFF_BODY = 'Kedves Kolléga, küldd át a belépési adatokat.'
+const MISMATCH = 'standing_template_mismatch'
+const ANCHOR_LINE = /anchor \(content_hash of the email_send approval this letter needs\): ([0-9a-f]{64})/
 const fwdCmd = (head: string): string =>
   `${head} forward --id ${ID} --to ${STANDING_TO} --comment '${COMMENT}' --orig-subject '${FWD_SUBJ}'`
 
@@ -130,7 +151,18 @@ interface World {
 const NOW_S = "CAST(strftime('%s','now') AS INTEGER)"
 let worldSeq = 0
 
-function newWorld(o: { level?: number; standing?: string[]; live?: string[]; webPort?: number } = {}): World {
+interface WorldOpts {
+  level?: number
+  standing?: string[]
+  live?: string[]
+  webPort?: number
+  /** The templates file: an object (written as JSON), a raw string (written as is), null (no file). Default: the fake template when `standing` is set. */
+  templates?: TemplatesFile | string | null
+  /** The owner's decision on the digest of an object `templates` (default approved). */
+  templatesState?: TemplatesState
+}
+
+function newWorld(o: WorldOpts = {}): World {
   const dir = realpathSync(mkdtempSync(join(BASE, `w${++worldSeq}-`)))
   const root = makeCliRoot(REPO, dir, 'real')
   const store = join(root, 'store')
@@ -167,6 +199,12 @@ function newWorld(o: { level?: number; standing?: string[]; live?: string[]; web
         )
         .run(sha(addr.trim().toLowerCase())),
     )
+  }
+  const templates = o.templates === undefined ? (o.standing ? DEFAULT_TEMPLATES : null) : o.templates
+  if (templates !== null) {
+    writeFileSync(join(store, TEMPLATES_FILE), typeof templates === 'string' ? templates : JSON.stringify(templates))
+    const state = o.templatesState ?? 'approved'
+    if (typeof templates !== 'string' && state !== 'none') withDb(w, (d) => decideTemplates(d, templates, state))
   }
   if (o.webPort !== undefined) writeFileSync(join(store, '.dashboard-token'), 'FAKE-dashboard-token-for-the-stub', { mode: 0o600 })
   return w
@@ -523,6 +561,7 @@ describe('standing recipient', () => {
       expect(received).toHaveLength(1)
       expect(received[0].auth).toBe('Bearer FAKE-dashboard-token-for-the-stub')
       expect(received[0].body.content ?? '').toContain(`Cimzett: ${STANDING_TO}`)
+      expect(received[0].body.content ?? '').toContain(`sablon=${TPL_ID}`)
       expect(letterRows(w)).toEqual([])
     } finally {
       await new Promise<void>((done) => server.close(() => done()))
@@ -537,6 +576,169 @@ describe('standing recipient', () => {
     expect(count(r, 'sendmail')).toBe(0)
     expect(standingLog(w)).toBe('')
   }, T)
+})
+
+// --- standing recipients: only a letter that fits a bound, owner-approved template (card 8e800916, N5a) ------
+describe('standing recipient: the template rule', () => {
+  it('a letter that fits the bound template goes out: one standing log line naming the template, no approval spent', async () => {
+    const w = newWorld({ standing: [STANDING_TO], live: [STANDING_TO] })
+    const r = await runShape(SHAPES[0], w, sendCmd(HEAD, STANDING_TO), SEND_OK)
+    expect(r.status, r.stderr).toBe(0)
+    expect(count(r, 'sendmail')).toBe(1)
+    const lines = standingLog(w).trim().split('\n')
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toContain(`sablon=${TPL_ID}`)
+    expect(lines[0]).toContain(`cimzett=${STANDING_TO}`)
+    expect(letterRows(w)).toEqual([])
+  }, T)
+
+  it('a letter that fits no template: exit 2, REFUSED standing_template_mismatch, no POST, no trace, the anchor line is there', async () => {
+    const w = newWorld({ standing: [STANDING_TO], live: [STANDING_TO] })
+    const cmd = sendCmdOf(SUBJ, OFF_BODY, STANDING_TO)
+    const r = await runShape(SHAPES[0], w, cmd, SEND_OK)
+    expect(r.status, r.stderr).toBe(2)
+    expect(firstLine(r)).toBe(`graph-mail: REFUSED ${MISMATCH}`)
+    expect(count(r, 'sendmail')).toBe(0)
+    expect(r.calls.map((c) => c.kind)).toEqual(['token'])
+    expect(standingLog(w)).toBe('')
+    expect(letterRows(w)).toEqual([])
+    const anchor = ownStderr(r.stderr).join('\n').match(ANCHOR_LINE)?.[1]
+    expect(anchor, r.stderr).toBeDefined()
+    // the anchor is the one the hook computes for the same command: the button request can go out from it
+    expect(approve(w, cmd)).toBe(anchor)
+  }, T)
+
+  it('the refusal says the standing route needs a fixed template (not "an armed address is enough")', async () => {
+    const w = newWorld({ standing: [STANDING_TO], live: [STANDING_TO] })
+    const r = await runShape(SHAPES[0], w, sendCmdOf(SUBJ, OFF_BODY, STANDING_TO), SEND_OK)
+    expect(r.status).toBe(2)
+    const text = ownStderr(r.stderr).join('\n')
+    expect(text).toContain('rögzített sablonú')
+    expect(text).toContain('sablon-fájl')
+    expect(text).not.toContain('az élesített állandó címzett jog elég')
+  }, T)
+
+  it('after the refusal the per-letter approval opens the hash route: it goes out, the approval is spent, no standing trace', async () => {
+    const w = newWorld({ standing: [STANDING_TO], live: [STANDING_TO] })
+    const cmd = sendCmdOf(SUBJ, OFF_BODY, STANDING_TO)
+    const first = await runShape(SHAPES[0], w, cmd, SEND_OK)
+    expect(firstLine(first)).toBe(`graph-mail: REFUSED ${MISMATCH}`)
+    approve(w, cmd)
+    const second = await runShape(SHAPES[0], w, cmd, SEND_OK)
+    expect(second.status, second.stderr).toBe(0)
+    expect(count(second, 'sendmail')).toBe(1)
+    expect(letterRows(w).map((x) => x.consumed_by)).toEqual(['graph-mail'])
+    expect(standingLog(w)).toBe('')
+  }, T)
+
+  it('the PreToolUse hook (peek) agrees with the CLI: the fitting letter passes, the off-template one is denied naming the reason, nothing is written', async () => {
+    const w = newWorld({ standing: [STANDING_TO], live: [STANDING_TO] })
+    const fits = hookRun(w, sendCmd(HEAD, STANDING_TO))
+    expect(fits.status, fits.stderr).toBe(0)
+    expect(fits.stdout).toContain('allando cimzett')
+    expect(standingLog(w)).toBe('') // peek: no trace
+    const off = hookRun(w, sendCmdOf(SUBJ, OFF_BODY, STANDING_TO))
+    expect(off.status).toBe(2)
+    expect(off.stderr).toContain(MISMATCH)
+    expect(off.stderr).toContain('NINCS jovahagyas')
+    expect(standingLog(w)).toBe('')
+  }, T)
+
+  it('an address no template names: mismatch, although it is live and the text fits', async () => {
+    const other = templatesFile({ [TPL_ID]: tplSend([lit(SUBJ)], [lit(BODY)], ['masvalaki@fireeng.hu']) })
+    const w = newWorld({ standing: [STANDING_TO], live: [STANDING_TO], templates: other })
+    const r = await runShape(SHAPES[0], w, sendCmd(HEAD, STANDING_TO), SEND_OK)
+    expect(r.status, r.stderr).toBe(2)
+    expect(firstLine(r)).toBe(`graph-mail: REFUSED ${MISMATCH}`)
+    expect(count(r, 'sendmail')).toBe(0)
+    expect(standingLog(w)).toBe('')
+  }, T)
+
+  it.each<[string, TemplatesState]>([
+    ['never approved', 'none'],
+    ['rejected by the owner', 'rejected'],
+    ['approval still pending', 'pending'],
+  ])('the templates file digest is %s: mismatch, no POST, no trace', async (_label, state) => {
+    const w = newWorld({ standing: [STANDING_TO], live: [STANDING_TO], templatesState: state })
+    const r = await runShape(SHAPES[0], w, sendCmd(HEAD, STANDING_TO), SEND_OK)
+    expect(r.status, r.stderr).toBe(2)
+    expect(firstLine(r)).toBe(`graph-mail: REFUSED ${MISMATCH}`)
+    expect(count(r, 'sendmail')).toBe(0)
+    expect(standingLog(w)).toBe('')
+  }, T)
+
+  it('the templates file edited after the owner approved it: the approval does not carry over', async () => {
+    const w = newWorld({ standing: [STANDING_TO], live: [STANDING_TO] })
+    const edited = templatesFile({
+      [TPL_ID]: tplSend([lit(SUBJ)], [lit(BODY)], [STANDING_TO]),
+      't-uj': tplSend([lit('Mas')], [lit('Mas torzs.')], [STANDING_TO]),
+    })
+    writeFileSync(join(w.store, TEMPLATES_FILE), JSON.stringify(edited))
+    const r = await runShape(SHAPES[0], w, sendCmd(HEAD, STANDING_TO), SEND_OK) // the letter still fits t-teszt
+    expect(r.status, r.stderr).toBe(2)
+    expect(firstLine(r)).toBe(`graph-mail: REFUSED ${MISMATCH}`)
+    expect(count(r, 'sendmail')).toBe(0)
+    expect(standingLog(w)).toBe('')
+  }, T)
+
+  it('no templates file, and a broken one: mismatch, and the note names the file', async () => {
+    const none = newWorld({ standing: [STANDING_TO], live: [STANDING_TO], templates: null })
+    const r0 = await runShape(SHAPES[0], none, sendCmd(HEAD, STANDING_TO), SEND_OK)
+    expect(r0.status, r0.stderr).toBe(2)
+    expect(firstLine(r0)).toBe(`graph-mail: REFUSED ${MISMATCH}`)
+    expect(count(r0, 'sendmail')).toBe(0)
+
+    const broken = newWorld({ standing: [STANDING_TO], live: [STANDING_TO], templates: '{broken' })
+    const r1 = await runShape(SHAPES[0], broken, sendCmd(HEAD, STANDING_TO), SEND_OK)
+    expect(r1.status, r1.stderr).toBe(2)
+    expect(firstLine(r1)).toBe(`graph-mail: REFUSED ${MISMATCH}`)
+    expect(ownStderr(r1.stderr).join('\n')).toContain('sablon-fajl')
+    expect(count(r1, 'sendmail')).toBe(0)
+    expect(standingLog(broken)).toBe('')
+  }, T)
+
+  describe('incident replay (card 8e800916, AC13): a free-form letter to a live, bound standing recipient', () => {
+    const JANI = 'jani.minta@fireeng.hu'
+    const INC_SUBJECT = 'Fireeng RAG hozzáférés (ChatGPT, Claude, Gemini CLI)'
+    const INC_BODY =
+      'Szia Jani!\n\nGyuri kérésére hozzáférést kaptál a Fireeng RAG tudásbázishoz. A beállításhoz az alábbi lépések kellenek:\n' +
+      '1. nyisd meg a kliensed beállításait\n2. add hozzá a kiszolgálót\n3. jelentkezz be a saját fiókoddal\n\nHa elakadsz, szólj.\n\nÜdv,\nBrainy'
+    // Fake templates in the shape of the real notices: fixed literals and bounded slots, no free text.
+    const sor = (name: string, max: number) => ({ slot: name, type: 'sor', max })
+    const INC_TEMPLATES = templatesFile({
+      't-tarhely': tplSend(
+        [lit('Tárhely értesítő: '), sor('cim', 80)],
+        [lit('Szia!\n\nÚj irat érkezett a tárhelyre: '), { slot: 'irat', type: 'azonosito', max: 40 }, lit('\n\nÜdv,\nBrainy')],
+        [JANI],
+      ),
+      't-ajanlat': tplSend(
+        [lit('Új ajánlatkérés: '), sor('nev', 120)],
+        [lit('Szia Andi!\n\nÚj ajánlatkérés érkezett.\nFeladat: '), sor('feladat', 300), lit('\nTervfázisok: '), sor('fazis', 300), lit('\n\nBrainy')],
+        [JANI],
+      ),
+    })
+
+    it('control: a notice that fits a bound template goes out as standing and the log names it', async () => {
+      const w = newWorld({ standing: [JANI], live: [JANI], templates: INC_TEMPLATES })
+      const body = 'Szia Andi!\n\nÚj ajánlatkérés érkezett.\nFeladat: tervezés\nTervfázisok: TDD\n\nBrainy'
+      const r = await runShape(SHAPES[0], w, sendCmdOf('Új ajánlatkérés: Minta Kft.', body, JANI), SEND_OK)
+      expect(r.status, r.stderr).toBe(0)
+      expect(count(r, 'sendmail')).toBe(1)
+      expect(standingLog(w)).toContain('sablon=t-ajanlat')
+    }, T)
+
+    it('the RAG-access letter: exit 2, REFUSED standing_template_mismatch, no POST, no trace, anchor line present', async () => {
+      const w = newWorld({ standing: [JANI], live: [JANI], templates: INC_TEMPLATES })
+      const r = await runShape(SHAPES[0], w, sendCmdOf(INC_SUBJECT, INC_BODY, JANI), SEND_OK)
+      expect(r.status, r.stderr).toBe(2)
+      expect(firstLine(r)).toBe(`graph-mail: REFUSED ${MISMATCH}`)
+      expect(count(r, 'sendmail')).toBe(0)
+      expect(r.calls.map((c) => c.kind)).toEqual(['token'])
+      expect(standingLog(w)).toBe('')
+      expect(letterRows(w)).toEqual([])
+      expect(ownStderr(r.stderr).join('\n')).toMatch(ANCHOR_LINE)
+    }, T)
+  })
 })
 
 // --- forward, same enforcement ----------------------------------------------------------------------------
