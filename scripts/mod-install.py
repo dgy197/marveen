@@ -199,10 +199,17 @@ def restore_bytes(path, data):
     """Restore without the (possibly failing) replace_file hook."""
     mode = stat.S_IMODE(os.stat(path).st_mode) if os.path.exists(path) else 0o600
     tmp = "%s.restore-%d" % (path, os.getpid())
-    with open(tmp, "wb") as f:
-        f.write(data)
-    os.chmod(tmp, mode)
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def build_tree(store, mod, sha, contents, files):
@@ -249,10 +256,23 @@ def make_backup(store, set_bytes, stamp):
             n += 1
             if n > 50:
                 raise
-    with os.fdopen(fd, "wb") as f:
-        f.write(set_bytes)
-        f.flush()
-        os.fsync(f.fileno())
+    try:
+        with os.fdopen(fd, "wb") as f:
+            fd = None  # now owned by the file object
+            f.write(set_bytes)
+            f.flush()
+            os.fsync(f.fileno())
+    except BaseException:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        raise
     return path
 
 
@@ -378,12 +398,14 @@ def apply_plan(plan, args, store, settings_path):
             for e in registry["entries"]:
                 if e.get("mod") == args.mod and e.get("sha") == plan["sha"]:
                     e.setdefault("reenabled", []).append(enabled)
-        reg_mode = stat.S_IMODE(os.stat(plan["reg_path"]).st_mode)
-        write_atomic(plan["reg_path"], dump_registry(registry).encode("utf-8"), reg_mode)
+        # Build every text first: a formatting error then needs no registry restore.
+        reg_text = dump_registry(registry)
         new_settings = json.loads(plan["set_bytes"].decode("utf-8"))
         new_settings["env"][ENV_KEY] = plan["after"]
         text = dump_settings(new_settings, plan["set_bytes"].decode("utf-8"))
+        reg_mode = stat.S_IMODE(os.stat(plan["reg_path"]).st_mode)
         set_mode = stat.S_IMODE(os.stat(settings_path).st_mode)
+        write_atomic(plan["reg_path"], reg_text.encode("utf-8"), reg_mode)
         write_atomic(settings_path, text.encode("utf-8"), set_mode)
     except BaseException as e:
         errors = []
@@ -398,11 +420,21 @@ def apply_plan(plan, args, store, settings_path):
             # The registry or settings may still point at the new target: keep it and the backup.
             raise RuntimeError("apply failed (%s: %s); RESTORE FAILED, fix by hand: %s; kept target=%s backup=%s" % (
                 type(e).__name__, e, "; ".join(errors), plan["target"] if created_target else "-", backup or "-"))
+        leftovers = []
         if created_target:
-            rmtree_force(plan["target"])
+            try:
+                rmtree_force(plan["target"])
+            except BaseException as e3:
+                leftovers.append("could not remove %s: %s" % (plan["target"], e3))
         if backup:
-            os.unlink(backup)
-        raise RuntimeError("apply failed (%s: %s); registry and settings restored" % (type(e).__name__, e))
+            try:
+                os.unlink(backup)
+            except OSError as e3:
+                leftovers.append("could not remove %s: %s" % (backup, e3))
+        msg = "apply failed (%s: %s); registry and settings restored" % (type(e).__name__, e)
+        if leftovers:
+            msg += "; cleanup incomplete, remove by hand: %s" % "; ".join(leftovers)
+        raise RuntimeError(msg)
     return "installed" if plan["kind"] == "install" else "rolled_back"
 
 
