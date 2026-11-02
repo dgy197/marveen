@@ -47,9 +47,22 @@ _MULTI = r"(?:(?!(?i:://|www\.))[\s\S])"
 _WORD = r"[^\W\d_]"
 _NAME_CH = r"(?:" + _WORD + r"|[ .'’-])"
 _EMAIL_CH = r"[A-Za-z0-9._%+@-]"
-_MON, _DAY = r"(?:0[1-9]|1[0-2])", r"(?:0[1-9]|[12][0-9]|3[01])"
-_DATE = (r"(?:[0-9]{4}\." + _MON + r"\." + _DAY + r"\.(?: (?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?)?"
-         r"|[0-9]{4}-" + _MON + "-" + _DAY + ")")
+# A real calendar date only (card 8e800916 C2): month lengths and the Gregorian leap rule are
+# part of the pattern, so a slot inside a `rep` is checked too (stdlib re keeps no per-repetition
+# captures to post-validate). Year 0000 is refused like datetime.date refuses it; the engine test
+# compares this pattern with datetime.date over whole years.
+_LEAP = r"(?:[0-9]{2}(?:0[48]|[2468][048]|[13579][26])|(?:0[48]|[2468][048]|[13579][26])00)"
+
+
+def _cal(sep):
+    s = re.escape(sep)
+    return (r"(?:(?!0000)[0-9]{4}" + s + r"(?:(?:0[1-9]|1[0-2])" + s + r"(?:0[1-9]|1[0-9]|2[0-8])"
+            r"|(?:0[13-9]|1[0-2])" + s + r"(?:29|30)|(?:0[13578]|1[02])" + s + r"31)"
+            r"|" + _LEAP + s + r"02" + s + r"29)")
+
+
+_DATE = (r"(?:" + _cal(".") + r"\.(?: (?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?)?"
+         r"|" + _cal("-") + ")")
 
 
 def _rng(cls):
@@ -256,9 +269,11 @@ def _today(now):
 
 
 def _is_bound(t, tid, addr, bound_ids):
-    """Per-recipient binding -- the ONE swap point. Now: the id is in the caller's list (variant A,
-    the recipients entry) OR the address is listed in the template (variant B, the templates file)."""
-    return (isinstance(bound_ids, (list, tuple, set, frozenset)) and tid in bound_ids) or (bool(addr) and addr in t["recipients"])
+    """Per-recipient binding, variant B only (Brainy D2, card 8e800916 C1): the address must be in
+    the template's own `recipients`, because the owner approves the digest of THIS file. The
+    caller's bound_ids (variant A, a "templates" field in the recipients file) bind nothing: that
+    file is outside the approved digest. The parameters stay for the match() interface."""
+    return bool(addr) and addr in t["recipients"]
 
 
 def _recipient_ok(t, env):

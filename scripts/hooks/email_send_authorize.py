@@ -27,12 +27,15 @@ Contract (one JSON object on stdin, one JSON line on stdout):
   reasons: allow -> approval | standing | level3;
            refuse -> level1 qa_failed config_invalid unreadable no_text no_recipient
            standing_not_live trace_unwritable db_unavailable none pending consumed
-           expired race bad_request internal_error.
+           expired race standing_template_mismatch bad_request internal_error.
+           standing_template_mismatch (card 8e800916): the recipient is a standing one,
+           but the text is not a bound template of an owner-approved templates file and
+           the letter has no approval; anchor is set, detail says which part failed.
 
-Paths. The DB, the autonomy config, the standing list and the standing log come
-from THIS file's real location (realpath -> repo root -> store/). No environment
-variable can redirect them (a hand-made DB holding an own "approved" row would
-defeat the gate), and the helper removes EMAIL_APPROVAL_GATE_STORE and
+Paths. The DB, the autonomy config, the standing list, the standing templates and
+the standing log come from THIS file's real location (realpath -> repo root ->
+store/). No environment variable can redirect them (a hand-made DB holding an
+own "approved" row would defeat the gate), and the helper removes EMAIL_APPROVAL_GATE_STORE and
 OUTGOING_COPY_GATE_RULES from its environment before the gate modules load.
 Tests reach other paths ONLY by importing this module and calling
 run(envelope, paths=...) in-process (or from a driver script that does): the
@@ -66,6 +69,7 @@ def derived_paths():
     return {"db": os.path.join(store, "claudeclaw.db"),
             "config": os.path.join(store, "autonomy-config.json"),
             "standing": os.path.join(store, "email-standing-recipients.json"),
+            "templates": os.path.join(store, "email-standing-templates.json"),
             "log": os.path.join(store, "email-standing-sends.log"),
             "store": store}
 

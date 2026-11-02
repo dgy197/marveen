@@ -33,8 +33,10 @@ What is checked, in this order:
   2. the email_send level, with the main agent's approval gate's OWN reader,
      standing list and anchor (email-approval-gate.py, loaded by path the way
      credential-gate.py loads it): level 1 refuses; level 2 sends to a live
-     standing recipient (one explicit `to`, no explicit cc, the trace written
-     first) or consumes the one approved, unused, in-window approval whose
+     standing recipient (one explicit `to`, no explicit cc, the text a bound
+     template of the owner-approved templates file -- standing_template_check,
+     card 8e800916 -- the trace written first) or consumes the one approved,
+     unused, in-window approval whose
      content_hash is the anchor of THIS delivered envelope (atomically: one
      send per approval), else refuses and prints the anchor; level 3 sends.
      A missing or unreadable config is level 2, as in the hook.
@@ -70,6 +72,7 @@ def _gate():
     mod.DB_PATH = os.path.join(STORE, "claudeclaw.db")
     mod.CONFIG_PATH = os.path.join(STORE, "autonomy-config.json")
     mod.STANDING_PATH = os.path.join(STORE, "email-standing-recipients.json")
+    mod.TEMPLATES_PATH = os.path.join(STORE, "email-standing-templates.json")
     mod.STANDING_LOG = os.path.join(STORE, "email-standing-sends.log")
     mod.WINDOW_S, mod._WINDOW_ERR = DEFAULT_WINDOW_S, None
     # The daily-log notice of a standing send reads WEB_PORT / MAIN_AGENT_ID;
@@ -199,6 +202,22 @@ def check(letter):
         if delivered_to != [hit] or not extra_cc <= {rl.normalize_address(a) for a in letter.get("default_cc") or []}:
             notes.append(f"{hit}: a kezbesitett boritek nem csak ez az egy cim, igy nem allando-cimzett level")
             hit = None
+    template_id = template_miss = None
+    if hit:
+        # Card 8e800916: the same decision as the hook, on the same view (what the caller
+        # typed), before the address activation: only a bound template from an
+        # owner-approved file stays on the standing route.
+        view = dict(env, to=list(letter.get("explicit_to") or []),
+                    cc=list(letter.get("explicit_cc") or []), bcc=[])
+        try:
+            template_id, template_detail = gate.standing_template_check(view, hit, gate.default_paths())
+        except Exception as exc:  # noqa: BLE001 -- unreachable DB is a refusal
+            raise Refused(f"{hit} rajta van az allando cimzett-listan, de az allando sablon elesitese "
+                          f"nem ellenorizheto ({exc!r}); fail-closed")
+        if template_id is None:
+            template_miss = template_detail or "nincs illeszkedo allando sablon"
+            notes.append(f"az allando ut {hit} cimre ennel a levelnel zarva: {template_miss}")
+            hit = None
     if hit:
         try:
             live, live_detail = gate.standing_authorized(hit)
@@ -213,7 +232,7 @@ def check(letter):
                           f"elesites kerese: POST /api/approvals, category=\"{gate.STANDING_CATEGORY}\". "
                           "A dontes a gazdae: a sajat keresedet NE hagyd jova.")
         try:
-            owner_gap = gate.standing_trace(hit, env)
+            owner_gap = gate.standing_trace(hit, env, None, template_id)
         except OSError as exc:
             raise Refused(f"{hit} allando cimzett, de a kuldes nem rogzitheto ({exc!r}); "
                           "a nyoma a feltetele, fail-closed")
@@ -235,9 +254,14 @@ def check(letter):
         "race": "a jovahagyast egy parhuzamos kuldes hasznalta fel",
         "none": "ehhez a levelhez NINCS jovahagyas",
     }
+    reason = reasons[verdict]
+    if template_miss is not None and verdict == "none":
+        reason = ("a cimzett allando cimzett, de ez a level NEM az allando uton megy (standing_template_mismatch): "
+                  "allando uton csak a cimhez kotott, rogzitett sablonu level mehet, a gazda altal jovahagyott "
+                  "sablon-fajlbol; ehhez a levelhez NINCS jovahagyas")
     raise Refused(
         "\n".join(notes + [
-            f"email_send level 2 (CHECK-BEFORE-SEND): {reasons[verdict]}.",
+            f"email_send level 2 (CHECK-BEFORE-SEND): {reason}.",
             f"Tartalom-horgony (sha256; a kuldo altal kezbesitett boritek): {anchor}",
             f"{gate.summarize(env)}" + (f" | Megjelenites: {env['render']}" if env.get("render") else ""),
             "Jovahagyas kerese: POST /api/approvals, category=\"email_send\", content_hash=a fenti "

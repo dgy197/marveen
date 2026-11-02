@@ -801,6 +801,53 @@ res = decide(store, inc)
 check("N3a incident replay with the owner's per-letter approval -> allow 'approval' (the button path stays open)",
       res["decision"] == "allow" and res["reason"] == "approval" and res["approval_id"] == aid and slog(store) == [], res)
 
+# --- N4: standing_template_check itself (the one function the three callers share)
+G = H._load_gate()
+store = standing_store()
+P = paths_of(store)
+plain = {"to": [ADDR], "cc": [], "bcc": [], "text": sreq["text"]}
+check("N4 standing_template_check: a fitting send -> the template id", G.standing_template_check(plain, ADDR, P)[0] == "t-ertesito")
+check("N4 ... the same text as a forward -> no template (kind comes from env['forward'])",
+      G.standing_template_check(dict(plain, forward={"message_id": "x", "subject": "y"}), ADDR, P)[0] is None)
+r4 = G.standing_template_check(dict(plain, body_format="html"), ADDR, P)
+check("N4 ... a harder-mail body_format (markdown/HTML) never fits", r4[0] is None and "body_format" in r4[1], r4)
+check("N4 ... template_text=None (the hook's MCP view found no plain shape) fits nothing",
+      G.standing_template_check(dict(plain, template_text=None), ADDR, P)[0] is None)
+check("N4 ... template_text replaces text for the match",
+      G.standing_template_check(dict(plain, text="x", template_text=sreq["text"]), ADDR, P)[0] == "t-ertesito"
+      and G.standing_template_check(dict(plain, template_text="x"), ADDR, P)[0] is None)
+check("N4 ... paths without a 'templates' key -> no template (fail-closed, not the module default)",
+      G.standing_template_check(plain, ADDR, {k: v for k, v in P.items() if k != "templates"})[0] is None)
+check("N4 ... an address no template lists -> None (only the templates file binds)",
+      G.standing_template_check(dict(plain, to=["masvalaki@fireeng.hu"]), "masvalaki@fireeng.hu", P)[0] is None)
+STT = G.standing_template_text
+check("N4 standing_template_text: a plain MCP {subject, body} is rebuilt as subject + LF + body",
+      STT({"to": [ADDR], "subject": "S", "body": "B\nC"}, {"text": "B\nC\nS"}) == "S\nB\nC")
+for label, ti, txt in (("the extractor text differs", {"subject": "S", "body": "B"}, "S\nB"),
+                       ("an html field too", {"subject": "S", "body": "B", "html": "<p>B</p>"}, "B\n<p>B</p>\nS"),
+                       ("a 'text' field instead of body", {"subject": "S", "text": "B"}, "B\nS"),
+                       ("no subject", {"body": "B"}, "B"),
+                       ("a non-string body", {"subject": "S", "body": {"content": "B"}}, "{'content': 'B'}\nS"),
+                       ("a multi-line subject", {"subject": "S\nT", "body": "B"}, "B\nS\nT"),
+                       ("a CR in the subject", {"subject": "S\r", "body": "B"}, "B\nS\r")):
+    check(f"N4 standing_template_text: {label} -> None", STT(ti, {"text": txt}) is None)
+os.remove(os.path.join(store, "claudeclaw.db"))
+try:
+    G.standing_template_check(plain, ADDR, P)
+    raised = False
+except Exception:  # noqa: BLE001
+    raised = True
+check("N4 ... a fitting text with the approvals DB gone raises (the caller refuses db_unavailable)", raised)
+check("N4 ... a non-fitting text with the DB gone needs no DB: no template, no exception",
+      G.standing_template_check(dict(plain, text="Értesítő\nMas."), ADDR, P)[0] is None)
+res = decide(store, sreq)
+check("N4 authorize: DB gone on the digest check -> db_unavailable, the standing address is named",
+      res["reason"] == "db_unavailable" and res["standing"] == ADDR, res)
+store = standing_store()
+res = decide(store, mreq)
+check("N4 authorize: a mismatch says why in the note and the detail, and is never reported as standing",
+      res["standing"] is None and "zarva" in (res.get("note") or "") and bool(res.get("detail")), res)
+
 os.environ["WEB_PORT"] = "1"
 store = standing_store()
 res = decide(store, sreq)

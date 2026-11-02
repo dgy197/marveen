@@ -77,7 +77,8 @@ def S(typ, **kw):
 
 
 def tpl(body, kind="send", subject=None, **kw):
-    t = {"kind": kind, "valid_until": None, "attachments": {"max": 0}, "body": body}
+    # Bound to ADDR inside the file (variant B, the only binding): run() matches for ADDR.
+    t = {"kind": kind, "valid_until": None, "recipients": [ADDR], "attachments": {"max": 0}, "body": body}
     if kind == "send":
         t["subject"] = subject if subject is not None else [L("T")]
     t.update(kw)
@@ -187,6 +188,37 @@ for val, why in (("2026.13.02.", "month 13"), ("2026.11.32.", "day 32"), ("2026.
                  ("2026.11.02. 1:30", "one digit hour"), ("2026.11.00.", "day 0"), ("2026.00.10.", "month 0"), ("", "empty"),
                  ("2026.11.0" + ARABIC_THREE + ".", "non-ASCII digit")):
     check(f"datum refuses {why}", not matches(t_date, v(val)))
+# C2: a real calendar date only (month lengths, the Gregorian leap rule, no year 0000)
+for val in ("2024.02.29.", "2000.02.29.", "2400-02-29", "2026.04.30.", "2026.01.31. 08:00", "0001.01.01.", "9999.12.31."):
+    check(f"datum accepts the real date {val!r}", matches(t_date, v(val)))
+for val, why in (("2026.02.29.", "Feb 29 in a common year"), ("2100.02.29.", "Feb 29 in a century common year"),
+                 ("2026.02.30.", "Feb 30"), ("2026.02.31. 10:00", "Feb 31 with a time"), ("2026.04.31.", "Apr 31"),
+                 ("2026.06.31.", "Jun 31"), ("2026.09.31.", "Sep 31"), ("2026.11.31.", "Nov 31"),
+                 ("2026-02-30", "ISO Feb 30"), ("2026-04-31", "ISO Apr 31"), ("0000.01.01.", "year 0000")):
+    check(f"datum refuses the impossible date: {why}", not matches(t_date, v(val)))
+
+
+def _real_date(y, m, d):
+    try:
+        datetime.date(y, m, d)
+        return True
+    except ValueError:
+        return False
+
+
+_cal_diff = []
+for _y in (0, 1, 4, 100, 400, 1900, 1996, 2000, 2023, 2024, 2025, 2026, 2100, 2400, 9996, 9999):
+    for _m in range(0, 14):
+        for _d in range(0, 33):
+            _want = _real_date(_y, _m, _d)
+            for _val in ("%04d.%02d.%02d." % (_y, _m, _d), "%04d-%02d-%02d" % (_y, _m, _d)):
+                if matches(t_date, v(_val)) != _want:
+                    _cal_diff.append(_val)
+check("datum agrees with datetime.date for every month 00-13 and day 00-32 of 16 sample years (both forms)",
+      not _cal_diff, _cal_diff[:10])
+t_date_rep = loaded([{"rep": [L("- "), S("datum"), L("\n")], "max": 5}])
+check("datum inside a rep: real dates match", matches(t_date_rep, "T\n- 2024.02.29.\n- 2026-11-02\n"))
+check("datum inside a rep: one impossible date among real ones refuses", not matches(t_date_rep, "T\n- 2026.11.02.\n- 2026.02.30.\n"))
 
 t_num = slot_ts(S("szam", min=1, max=3))
 for val in ("1", "999", "007"):
@@ -493,14 +525,16 @@ if t_wb is not None:
     timed("blokk: 8000 characters of separators", "* Ab, " + ", " * 3500, None, t_wb, kind="forward")
     timed("blokk: 3000 characters ending in a banned www.", "* Ab, x\n" + "a" * 2990 + "www.", None, t_wb, kind="forward")
 
-print("== per-recipient binding (isolated; swap point for the binding variant) ==")
-ts_b1 = mk({"t": tpl([L("x")])})[0]
+print("== per-recipient binding: variant B only, the templates file binds (Brainy D2, C1) ==")
+ts_b1 = mk({"t": tpl([L("x")], recipients=[])})[0]
 r = run(ts_b1, "T\nx", bound=())
 check("no binding: no match", r[0] is None)
 check("no binding: the detail says so", isinstance(r[1], str) and "nincs sablon kotve" in r[1], r[1])
 check("binding to an unknown id: no match", run(ts_b1, "T\nx", bound=("nope",))[0] is None)
-check("binding by id (recipient entry)", run(ts_b1, "T\nx", bound=("t",))[0] == "t")
+check("(C1) the caller's bound ids (variant A, recipients entry) bind nothing", run(ts_b1, "T\nx", bound=("t",))[0] is None)
 check("binding with bound_ids None: no match", M.match(ts_b1, env("T\nx"), ADDR, "send", None, NOW)[0] is None)
+check("binding inside the file works with any bound_ids value (they are ignored)",
+      all(M.match(mk({"t": tpl([L("x")])})[0], env("T\nx"), ADDR, "send", b, NOW)[0] == "t" for b in (None, [], ["nope"], ("t",))))
 ts_b2 = mk({"t": tpl([L("x")], recipients=["Kolléga@Example.com"])})[0]
 check("binding inside the file: matches the listed address (case-insensitive)", M.match(ts_b2, env("T\nx"), ADDR, "send", None, NOW)[0] == "t")
 check("binding inside the file: another address gets nothing", M.match(ts_b2, env("T\nx"), "masik@example.com", "send", None, NOW)[0] is None)
@@ -508,6 +542,9 @@ check("binding is per template: a bound address still needs a matching text", M.
 check("a None template set never matches", M.match(None, env("T\nx"), ADDR, "send", ["t"], NOW)[0] is None)
 ts_two = mk({"a": tpl([L("x")]), "b": tpl([L("y")])})[0]
 check("two templates: the text picks the right one", ts_two is not None and M.match(ts_two, env("T\ny"), ADDR, "send", ["a", "b"], NOW)[0] == "b")
-check("two templates: only the bound one counts", ts_two is not None and M.match(ts_two, env("T\ny"), ADDR, "send", ["a"], NOW)[0] is None)
+ts_two_b = mk({"a": tpl([L("x")]), "b": tpl([L("y")], recipients=["masik@example.com"])})[0]
+check("two templates: only the one bound in the file counts", ts_two_b is not None
+      and M.match(ts_two_b, env("T\ny"), ADDR, "send", ["a", "b"], NOW)[0] is None
+      and M.match(ts_two_b, env("T\nx"), ADDR, "send", [], NOW)[0] == "a")
 
 finish()

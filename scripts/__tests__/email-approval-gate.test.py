@@ -939,14 +939,16 @@ with tempfile.TemporaryDirectory() as td:
             con.close()
 
     def refused_as_mismatch(label, st, payload, code_out_err=None):
-        """exit 2, the new reason named, the anchor printed, and no 'goes without approval' text anywhere."""
+        """exit 2, the new reason named, the anchor printed, and no 'goes without approval' text anywhere.
+        The trace check is "no NEW line": a store may hold the line of an earlier allowed control send."""
+        before = slog_lines(st) if code_out_err is None else []
         code, out, err = code_out_err or run_gate(st, payload)
         check(f"N3b {label}: DENIED with {MISMATCH} and the content anchor",
               code == 2 and MISMATCH in err and deny_anchor(err) is not None, f"exit={code} err={err[:300]!r}")
         check(f"N3b {label}: no systemMessage or text says the letter may go without approval",
               "jovahagyas nelkul" not in out and "jovahagyas nelkul mehet" not in err
               and "allando cimzett, a kuldes" not in out, f"out={out[:200]!r} err={err[:200]!r}")
-        check(f"N3b {label}: no standing trace was written", slog_lines(st) == [], slog_lines(st))
+        check(f"N3b {label}: no standing trace was written", slog_lines(st) == before, slog_lines(st))
         return err
 
     # fixture sanity (engine, not the gate): the fake files load and fit what the cases send
@@ -1100,6 +1102,27 @@ with tempfile.TemporaryDirectory() as td:
     code, _, err = run_gate(store_l1, ok_send)
     check("N3b level 1 stays a hard deny for a fitting letter (the template is no back door)",
           code == 2 and "szint 1" in err, f"exit={code} err={err[:160]!r}")
+
+    # N4: the MCP view. The flat extractor joins body BEFORE subject; the template reads
+    # subject + LF + body. Only a plain {subject, body} call is rebuilt, nothing else fits.
+    NO_DASH = {"WEB_PORT": "1"}
+    st = n3b_store("n4-swap")
+    swapped = mcp_send(to=A, subject=N_BODY, body=N_SUBJ)  # extractor text == the template text
+    refused_as_mismatch("N4 subject and body swapped (the extractor's text equals the template text)", st, swapped,
+                        run_gate(st, swapped, NO_DASH))
+    st = n3b_store("n4-html")
+    with_html = mcp_send(to=A, subject=N_SUBJ, body=N_BODY)
+    with_html["tool_input"]["htmlBody"] = "<p>" + N_BODY + "</p>"
+    refused_as_mismatch("N4 a fitting subject and body plus an htmlBody", st, with_html, run_gate(st, with_html, NO_DASH))
+    two_line = tpl_file(t_ket=tpl_send([{"lit": N_SUBJ}], [{"lit": "Szia!\nÚj irat érkezett."}], [A]))
+    st = n3b_store("n4-two-line-ok", templates=two_line)
+    code, out, _ = run_gate(st, mcp_send(to=A, subject=N_SUBJ, body="Szia!\nÚj irat érkezett."), NO_DASH)
+    check("N4 control: a two-line body fits its template on the MCP path", code == 0 and "allando cimzett" in out,
+          f"exit={code} out={out[:160]!r}")
+    st = n3b_store("n4-two-line-subj", templates=two_line)
+    ml_subj = mcp_send(to=A, subject=N_SUBJ + "\nSzia!", body="Új irat érkezett.")
+    refused_as_mismatch("N4 a multi-line subject that would rebuild the template text", st, ml_subj,
+                        run_gate(st, ml_subj, NO_DASH))
 
     # SQLite-version portability, kept as a STATIC check on purpose. The
     # behavioural cases above only catch the bad call on a host whose sqlite is
@@ -1255,6 +1278,26 @@ with tempfile.TemporaryDirectory() as td:
     real, copy = run_gate(store, mcp_send()), run_gate(store, mcp_send(), gate=broken)
     check("HOOKDEPLOAD1008: broken outgoing-copy-gate.py -> an MCP send is decided as before (no classifier needed)",
           (copy[0], copy[2]) == (real[0], real[2]), f"real={real[0]} copy={copy[0]} err={copy[2][:200]!r}")
+
+    # card 8e800916 (N4): a broken template engine closes the standing route; it neither
+    # crashes the gate nor lets the letter through.
+    tst = make_store(os.path.join(td, "dep-templates"), level=2)
+    write_standing(tst, {"recipients": ["dani@pelda.hu"]})
+    activate_standing(tst, "dani@pelda.hu")
+    fit = mcp_send(to="dani@pelda.hu")
+    tlog = os.path.join(tst, "email-standing-sends.log")
+    code, out, err = run_gate(tst, fit, extra_env={"WEB_PORT": "1"}, gate=intact)
+    check("N4 control: the intact copy sends a fitting letter on the standing route",
+          code == 0 and "allando cimzett" in out, f"exit={code} out={out[:160]!r} err={err[:160]!r}")
+    n_before = len(open(tlog, encoding="utf-8").read().splitlines()) if os.path.exists(tlog) else 0
+    broken = copy_hook_tree(os.path.join(td, "broken-templates"))
+    break_module(broken, "standing_templates.py")
+    code, out, err = run_gate(tst, fit, extra_env={"WEB_PORT": "1"}, gate=broken)
+    n_after = len(open(tlog, encoding="utf-8").read().splitlines()) if os.path.exists(tlog) else 0
+    check("N4 broken standing_templates.py -> DENIED (exit 2) with standing_template_mismatch, naming the module, no trace",
+          code == 2 and "standing_template_mismatch" in err and "standing_templates.py" in err
+          and "jovahagyas nelkul mehet" not in err and n_after == n_before,
+          f"exit={code} err={err[:300]!r} lines={n_before}->{n_after}")
 
     bad_window = {"EMAIL_APPROVAL_WINDOW_S": "abc"}
     code, _, err = run_gate(store, mcp_send(), extra_env=bad_window)

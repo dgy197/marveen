@@ -77,6 +77,16 @@ under another name -- and the owner's LAST resolved decision wins, so a later
 rejection revokes the right without anyone editing the file. Whoever can write
 the list still cannot grant themselves the right; that separation is the whole
 point, and it only holds where the approvals path is out of the agent's reach.
+A live address still says nothing about WHAT the letter is (card 8e800916: a
+free-form letter went out on it). The standing route therefore also needs the
+TEXT to be a fixed template with bounded slots (store/email-standing-templates.json,
+engine standing_templates.py) bound to that address in the templates file, and the
+owner's approval of the digest of the WHOLE file (category email_standing_templates,
+not consumed, not windowed, last resolved decision wins). The text is checked BEFORE
+the address activation; a letter that does not fit leaves the standing route and the
+per-letter approval decides -- with none, the reason is standing_template_mismatch and
+the content anchor is handed out like for any other letter. standing_template_check()
+is the one decision the hook, the CLI authorizer and sender_check share.
 
 Anchor semantics (Marveen msg 17900, 5+1 conditions):
   1. the hash is computed from the SAME extraction the copy gate audits
@@ -148,6 +158,9 @@ CONFIG_PATH = os.path.join(STORE_DIR, "autonomy-config.json")
 # what raising the level to 3 would do, because the level knows nothing about
 # who the letter goes to.
 STANDING_PATH = os.path.join(STORE_DIR, "email-standing-recipients.json")
+# Card 8e800916: the standing route carries only a FIXED template bound to the address, from a
+# templates file whose whole digest the owner approved (standing_template_check).
+TEMPLATES_PATH = os.path.join(STORE_DIR, "email-standing-templates.json")
 
 
 def _window_from_env():
@@ -502,7 +515,7 @@ def default_paths():
     it passes explicit paths derived from its own location, so no env variable
     can point the decision at a different DB."""
     return {"db": DB_PATH, "config": CONFIG_PATH, "standing": STANDING_PATH,
-            "log": STANDING_LOG, "store": STORE_DIR}
+            "templates": TEMPLATES_PATH, "log": STANDING_LOG, "store": STORE_DIR}
 
 
 def read_email_level(config_path=None, unreadable_level=2):
@@ -709,27 +722,29 @@ def _post_daily_log(text: str, store_dir=None):
         return False, repr(exc)
 
 
-def standing_trace(addr: str, env: dict, paths=None):
+def standing_trace(addr: str, env: dict, paths=None, template_id=None):
     """Record an approval-free send. Returns None when the owner was reached,
     otherwise the reason he was not -- which the caller puts into the
     systemMessage, so the sending agent cannot believe the owner saw it.
+    template_id: the standing template the text matched (card 8e800916); both
+    records name it as `sablon=<id>`.
 
     Raises OSError when the LOCAL append fails; the caller denies on that."""
     paths = paths or default_paths()
     if env.get("forward"):
-        return _forward_standing_trace(addr, env, paths)
+        return _forward_standing_trace(addr, env, paths, template_id)
     from datetime import datetime
     head = env.get("text", "").replace("\n", " ").strip()[:120] or "(nincs szoveg)"
     owner_entry = (
         f"## {datetime.now().astimezone().strftime('%H:%M')} -- Level ment ki "
         "JOVAHAGYAS NELKUL (allando cimzett)\n"
-        f"Cimzett: {addr}\n"
+        f"Cimzett: {addr} | sablon={template_id}\n"
         f"Level eleje: {head}\n"
         "Ez a level az allando cimzett-lista alapjan ment ki, per-level jovahagyas "
         "nelkul. Ha erre a cimre nem akarod ezt, vedd ki a cimet a listabol.")
     ok, detail = _post_daily_log(owner_entry, paths["store"])
     _standing_log_append(
-        f"allando cimzett, jovahagyas nelkuli kuldes | cimzett={addr} | "
+        f"allando cimzett, jovahagyas nelkuli kuldes | cimzett={addr} | sablon={template_id} | "
         f"level-eleje={head!r} | gazda-ertesites="
         + ("ok" if ok else f"NEM MENT KI ({detail})"), paths["log"])
     return None if ok else detail
@@ -744,7 +759,7 @@ def _comment_facts(env: dict):
     return env.get("comment_source") or "inline", sha, len(text), lines
 
 
-def _forward_standing_trace(addr: str, env: dict, paths=None):
+def _forward_standing_trace(addr: str, env: dict, paths=None, template_id=None):
     """standing_trace for a forward (spec C7, spec-delta KC5). The gate runs
     BEFORE the CLI, and the CLI can still refuse (subject or hash mismatch), so
     the trace says the forward was ALLOWED, never that a letter went out; the
@@ -758,7 +773,7 @@ def _forward_standing_trace(addr: str, env: dict, paths=None):
     owner_entry = (
         f"## {datetime.now().astimezone().strftime('%H:%M')} -- Tovabbitas engedelyezve jovahagyas "
         "nelkul (allando cimzett); a tenyleges kuldest a CLI kimenete igazolja\n"
-        f"Cimzett: {addr}\n"
+        f"Cimzett: {addr} | sablon={template_id}\n"
         f"Tovabbitott level: {fwd['subject']} | id: {fwd['message_id'][:16]}...\n"
         f"Komment: komment-forras={src} | komment-sha256={sha} | komment-hossz={chars}\n"
         f"Komment eleje: {head}\n"
@@ -767,7 +782,7 @@ def _forward_standing_trace(addr: str, env: dict, paths=None):
     ok, detail = _post_daily_log(owner_entry, paths["store"])
     _standing_log_append(
         "allando cimzett, tovabbitas engedelyezve jovahagyas nelkul; a tenyleges kuldest a CLI "
-        f"kimenete igazolja | cimzett={addr} | tovabbitott-targy={fwd['subject']!r} | "
+        f"kimenete igazolja | cimzett={addr} | sablon={template_id} | tovabbitott-targy={fwd['subject']!r} | "
         f"id={fwd['message_id'][:16]}... | komment-forras={src} | komment-sha256={sha} | "
         f"komment-hossz={chars} | komment-eleje={head!r} | gazda-ertesites="
         + ("ok" if ok else f"NEM MENT KI ({detail})"), paths["log"])
@@ -831,6 +846,110 @@ def standing_authorized(addr: str, db_path=None):
         return False, "ehhez a cimhez nincs gazdai elesites"
     finally:
         con.close()
+
+
+# --- card 8e800916: a standing letter is a FIXED, owner-approved template --------
+# The address right above says WHO may get a letter without a per-letter approval;
+# it says nothing about WHAT the letter is, and a free-form letter to a live address
+# went out on it. The standing route therefore also needs the TEXT to be a template
+# from store/email-standing-templates.json that is bound to the address in that file
+# (variant B: the binding lives in the templates file only), and the owner's approval
+# of the digest of the WHOLE file -- the same non-consumed, non-windowed, last-decision-
+# wins approval as an address activation, in its own category. Any edit of the file
+# (a new template, a wider slot, a new binding) stops the right until the owner
+# approves the new digest. A letter that does not fit is not refused for that: it
+# leaves the standing route and the per-letter approval decides.
+TEMPLATES_CATEGORY = "email_standing_templates"
+
+
+def standing_templates_authorized(digest: str, db_path=None):
+    """Return (ok, detail) for THIS templates-file digest: the owner's LAST
+    resolved decision in category email_standing_templates, never consumed, never
+    windowed (the standing_authorized() pattern). Raises on any DB problem; the
+    caller refuses (db_unavailable)."""
+    db_path = db_path or DB_PATH
+    if not os.path.exists(db_path):
+        raise OSError(f"approvals DB hianyzik ({db_path})")
+    con = sqlite3.connect(db_path, timeout=5)
+    try:
+        con.execute("PRAGMA query_only=ON")
+        con.execute("PRAGMA busy_timeout=5000")
+        row = con.execute(
+            f"SELECT id, status FROM approvals WHERE category='{TEMPLATES_CATEGORY}'"
+            " AND content_hash=? AND resolved_at IS NOT NULL"
+            " ORDER BY resolved_at DESC, rowid DESC LIMIT 1", (digest,)).fetchone()
+        if row and row[1] == "approved":
+            return True, row[0]
+        if row:
+            return False, f"a gazda utolso dontese a sablon-fajlra: {row[1]} ({row[0]})"
+        pending = con.execute(
+            f"SELECT id FROM approvals WHERE category='{TEMPLATES_CATEGORY}'"
+            " AND content_hash=? AND status='pending' LIMIT 1", (digest,)).fetchone()
+        if pending:
+            return False, f"a sablon-fajl jovahagyasa FUGGOBEN van a gazdanal ({pending[0]})"
+        return False, "a sablon-fajl jelenlegi tartalmat a gazda nem hagyta jova"
+    finally:
+        con.close()
+
+
+def standing_template_check(env: dict, addr: str, paths=None, now=None):
+    """(template_id, detail): may THIS letter's text use the standing route to addr?
+    The one decision the hook, the CLI authorizer and sender_check share. An id comes
+    back only when the templates file loads, a template in it is bound to addr, is of
+    the letter's kind (forward when env has "forward"), is not expired and matches the
+    WHOLE text (standing_templates.match), and the owner approved the file's digest.
+    Otherwise (None, why) -- a missing file included: the list alone grants nothing.
+    Raises only when the approvals DB cannot be read (the caller: db_unavailable)."""
+    paths = paths or default_paths()
+    path = paths.get("templates")
+    if not path:
+        return None, "nincs megadva a sablon-fajl utja -> nincs allando sablon (fail-closed)"
+    if env.get("body_format"):
+        # harder-mail: a markdown or HTML body renders the same text differently
+        return None, "nem sima szoveges torzs (body_format) nem illeszkedhet sablonra"
+    if "template_text" in env:
+        # The hook's MCP view (standing_template_text): None fits nothing.
+        env = dict(env, text=env["template_text"])
+    try:
+        sys.path.insert(0, _HERE)
+        import standing_templates
+    except Exception as exc:  # noqa: BLE001 -- a broken engine grants nothing
+        return None, (f"a sablon-motor (standing_templates.py) nem toltheto be ({exc!r}) -> "
+                      "nincs allando sablon (fail-closed)")
+    tset, note = standing_templates.load(path)
+    if note:
+        return None, note
+    if tset is None:
+        return None, "nincs allando sablon-fajl -> a cimzett-lista egymagaban semmit nem enged"
+    kind = "forward" if env.get("forward") else "send"
+    template_id, detail = standing_templates.match(tset, env, addr, kind, None, now)
+    if template_id is None:
+        return None, detail
+    ok, why = standing_templates_authorized(tset.digest, paths["db"])
+    if not ok:
+        return None, why
+    return template_id, detail
+
+
+# The flat MCP extractor's text fields (email_extract.collect_mcp_body, same order).
+_FLAT_TEXT_FIELDS = ("body", "text", "html", "htmlBody", "message", "subject", "content", "forwardText")
+
+
+def standing_template_text(tool_input: dict, env: dict):
+    """The text a standing template is matched against for an MCP send (card 8e800916).
+    A template reads a send as subject + LF + body, the order graph-mail and the senders
+    build; the flat MCP extractor joins body BEFORE subject. Only the plainest shape is
+    rebuilt: a one-line string subject and a string body as the ONLY text fields, with the
+    extractor's text exactly body + LF + subject. Anything else -> None, which fits no
+    template (the per-letter approval decides)."""
+    present = sorted(f for f in _FLAT_TEXT_FIELDS if tool_input.get(f))
+    subject, body = tool_input.get("subject"), tool_input.get("body")
+    if present != ["body", "subject"] or not isinstance(subject, str) or not isinstance(body, str):
+        return None
+    if "\n" in subject or "\r" in subject or env.get("text") != body + "\n" + subject:
+        return None
+    return subject + "\n" + body
+
 
 def content_anchor(env: dict) -> str:
     """sha256 over the envelope: to + cc + bcc + text (subject+body exactly as
@@ -1507,15 +1626,19 @@ def authorize(env: dict, mode: str, paths=None, consumer="email-approval-gate", 
 
     Result keys: decision ("allow"|"refuse"), reason, approval_id, anchor,
     standing (the standing recipient or None), detail, note (config notes to
-    put in front of a message), owner_gap (None = owner reached), level, exc.
+    put in front of a message), owner_gap (None = owner reached), level, exc,
+    template_miss (why a standing address's letter left the standing route, or None).
     Reasons: allow -> level3, standing, approval; refuse -> level1, qa_failed,
     config_invalid, unreadable, no_text, no_recipient, standing_not_live,
-    trace_unwritable, db_unavailable, none, pending, consumed, expired, race."""
+    trace_unwritable, db_unavailable, none, pending, consumed, expired, race,
+    standing_template_mismatch (card 8e800916: a standing address, but the letter is
+    not a bound template of an owner-approved file, and it has no approval; the
+    anchor is set, detail says which part failed)."""
     paths = paths or default_paths()
     window_s, window_err = window if window is not None else (WINDOW_S, _WINDOW_ERR)
     out = {"decision": "refuse", "reason": None, "approval_id": None, "anchor": None,
            "standing": None, "detail": None, "note": "", "owner_gap": None,
-           "level": None, "exc": None, "mode": mode}
+           "level": None, "exc": None, "mode": mode, "template_miss": None}
 
     def done(decision, reason, **kw):
         out.update(decision=decision, reason=reason, **kw)
@@ -1563,6 +1686,21 @@ def authorize(env: dict, mode: str, paths=None, consumer="email-approval-gate", 
         prefix = prefix + f"({standing_note})\n"
     out["note"] = prefix
     hit = None if no_standing else standing_match(env, standing)
+    template_id = template_miss = None
+    if hit:
+        # Card 8e800916: the TEXT is checked first, before the address activation. Only a
+        # bound template from an owner-approved file keeps the standing route; any other
+        # letter leaves it here (hit=None) and the per-letter approval below decides.
+        try:
+            template_id, template_detail = standing_template_check(env, hit, paths)
+        except Exception as exc:  # noqa: BLE001 -- unreachable DB is fail-closed
+            out["standing"] = hit
+            return done("refuse", "db_unavailable", exc=repr(exc))
+        if template_id is None:
+            template_miss = template_detail or "nincs illeszkedo allando sablon"
+            prefix = prefix + f"(az allando ut {hit} cimre ennel a levelnel zarva: {template_miss})\n"
+            out.update(note=prefix, template_miss=template_miss)
+            hit = None
     if hit:
         out["standing"] = hit
         try:
@@ -1577,7 +1715,7 @@ def authorize(env: dict, mode: str, paths=None, consumer="email-approval-gate", 
         # no human deciding on THIS letter, so a send that cannot be recorded
         # does not go out at all.
         try:
-            owner_gap = standing_trace(hit, env, paths)
+            owner_gap = standing_trace(hit, env, paths, template_id)
         except OSError as exc:
             return done("refuse", "trace_unwritable", exc=repr(exc))
         return done("allow", "standing", owner_gap=owner_gap)
@@ -1591,6 +1729,11 @@ def authorize(env: dict, mode: str, paths=None, consumer="email-approval-gate", 
         return done("refuse", "db_unavailable", exc=repr(exc))
     if verdict == "allowed":
         return done("allow", "approval", approval_id=detail)
+    if template_miss is not None:
+        # A standing address whose letter did not fit: "no approval" gets its own reason
+        # (the button request goes out from it); pending/consumed/expired/race keep theirs.
+        return done("refuse", "standing_template_mismatch" if verdict == "none" else verdict,
+                    approval_id=detail, detail=template_miss)
     return done("refuse", verdict, approval_id=detail)
 
 
@@ -1874,6 +2017,10 @@ def main():
     # A forward's envelope was already built (and its comment file read) above;
     # reading it again here would only open a second window on the file.
     env = forward_env if forward_env is not None else _load_collect_email_envelope()(tool, tool_input)
+    if forward_env is None and tool != "Bash":
+        # Card 8e800916: an MCP send's standing-template view (subject + LF + body, or
+        # None). Not part of the content anchor, which keeps reading env["text"].
+        env["template_text"] = standing_template_text(tool_input, env)
 
     # The decision itself (standing list, anchor, consumption) is authorize(): the
     # same function the Graph CLI's authorizer runs. A graph-mail command is only
@@ -1984,6 +2131,11 @@ def main():
         "race": "A jovahagyast egy parhuzamos kuldes hasznalta fel -- uj jovahagyas kell.",
         "none": "Ehhez a levelhez NINCS jovahagyas.",
         "config_invalid": f"A kapu beallitasa hibas ({res['detail']}) -- fail-closed, a level nem mehet ki.",
+        "standing_template_mismatch": (
+            "A cimzett allando cimzett, de ez a level NEM az allando uton megy "
+            "(standing_template_mismatch; az ok a fenti zarojeles sorban). Allando uton csak a cimhez kotott, "
+            "rogzitett sablonu level mehet, a gazda altal jovahagyott sablon-fajlbol; minden mas "
+            "level a szokasos, level-enkenti jovahagyast keri. Ehhez a levelhez NINCS jovahagyas."),
     }
     # cli-send-enforce: a graph-mail letter's approval is spent by the CLI, at the
     # moment of sending, not here. Say so, and say what a Graph failure costs.
@@ -1998,6 +2150,12 @@ def main():
         covers = "to+cc+komment+a tovabbitott level azonositoja es targya"
     else:
         covers = "to+cc+bcc+targy+torzs"
+    # Card 8e800916: a standing address whose letter did not fit is already standing;
+    # what the owner could add is a fixed template, not the address.
+    if res.get("template_miss"):
+        setup = "a gazda felveheti a szoveget rogzitett allando sablonnak"
+    else:
+        setup = "a gazda beallithatja a cimet allando cimzettnek"
     deny(prefix +
          f"email_send level 2 (CHECK-BEFORE-SEND). {reasons.get(reason, 'Belso hiba: ' + str(reason))}\n"
          f"Tartalom-horgony (sha256; {covers}): {anchor}\n"
@@ -2010,7 +2168,7 @@ def main():
          f"{WINDOW_S // 60} percig ervenyes.\n"
          f"{spent}"
          "Ha ez visszatero, EGY cimzettnek szolo level (tipikusan a gazda sajat "
-         "ertesitese), a gazda beallithatja a cimet allando cimzettnek. KERD TOLE "
+         f"ertesitese), {setup}. KERD TOLE "
          "a csatornan es vard meg a valaszat. A beallitast MAGAD NE vegezd el: ez "
          "a kapu sajat korlatja, es egy korlatot nem a korlatozott old fel." + copy_note)
 
