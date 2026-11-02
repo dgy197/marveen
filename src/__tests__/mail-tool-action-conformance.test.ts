@@ -1170,11 +1170,11 @@ import json, sys
 sys.path.insert(0, ${JSON.stringify(EXTRACT_DIR)})
 import email_extract as ee
 res = []
-for inp in json.load(sys.stdin):
-    a, u, o = ee.extended_recipient_values(inp)
+for item in json.load(sys.stdin):
+    a, u, o = ee.extended_recipient_values(item["input"], **({"calendar_like": True} if item["cal"] else {}))
     res.append([sorted(set(a)), len(u) > 0, bool(o), list(u)])
 print(json.dumps(res))
-`], { encoding: 'utf-8', input: JSON.stringify(LR.gatherer.map((r) => ledgerInput(r))), stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }).trim()) as Array<[...Out, string[]]>
+`], { encoding: 'utf-8', input: JSON.stringify(LR.gatherer.map((r) => ({ input: ledgerInput(r), cal: r.calendar_like === true }))), stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }).trim()) as Array<[...Out, string[]]>
   } catch (e) {
     pyErr = String((e as { stderr?: string }).stderr || e).split('\n').filter((l) => l.trim()).slice(-2).join(' | ')
   }
@@ -1188,7 +1188,7 @@ print(json.dumps(res))
   LR.gatherer.forEach((row, i) => {
     it(`JS and python give the expected verdict: ${row.label}`, () => {
       const want: Out = [row.addresses, row.unparseable, row.over_limit]
-      const js = gateNs.extendedRecipientValues(ledgerInput(row)) as { addresses: string[]; unparseable: string[]; overLimit: boolean }
+      const js = gateNs.extendedRecipientValues(ledgerInput(row), row.calendar_like === true) as { addresses: string[]; unparseable: string[]; overLimit: boolean }
       expect([[...new Set(js.addresses)].sort(), js.unparseable.length > 0, js.overLimit], 'JS').toEqual(want)
       expect(pyErr, 'python').toBe('')
       expect(pyOut[i]?.slice(0, 3), 'python').toEqual(want)
@@ -1200,8 +1200,8 @@ print(json.dumps(res))
     })
   })
 
-  // card e057e7bf R1 (be-review L1): the calendar-writer predicate, name only, in both twins
-  it('calendarWriterTool (JS) and calendar_writer_tool (python) agree on every calendar_tools row', () => {
+  // card e057e7bf R2: the calendar-like predicate, name only, no verb exemption, in both twins
+  it('calendarLikeTool (JS) and calendar_like_tool (python) agree on every calendar_tools row', () => {
     let py: boolean[] = []
     let err = ''
     try {
@@ -1209,14 +1209,14 @@ print(json.dumps(res))
 import json, sys
 sys.path.insert(0, ${JSON.stringify(EXTRACT_DIR)})
 import email_extract as ee
-print(json.dumps([ee.calendar_writer_tool(t) for t in json.load(sys.stdin)]))
+print(json.dumps([ee.calendar_like_tool(t) for t in json.load(sys.stdin)]))
 `], { encoding: 'utf-8', input: JSON.stringify(LR.calendar_tools.map((r) => r.tool)), stdio: ['pipe', 'pipe', 'pipe'] }).trim()) as boolean[]
     } catch (e) {
       err = String((e as { stderr?: string }).stderr || e).split('\n').filter((l) => l.trim()).slice(-2).join(' | ')
     }
-    expect(err, 'python calendar_writer_tool').toBe('')
-    const want = LR.calendar_tools.map((r) => r.writer)
-    expect(LR.calendar_tools.map((r) => gateNs.calendarWriterTool(r.tool)), 'JS').toEqual(want)
+    expect(err, 'python calendar_like_tool').toBe('')
+    const want = LR.calendar_tools.map((r) => r.calendar_like)
+    expect(LR.calendar_tools.map((r) => gateNs.calendarLikeTool(r.tool)), 'JS').toEqual(want)
     expect(py, 'python').toEqual(want)
   })
 

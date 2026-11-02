@@ -7,7 +7,8 @@ import { join } from 'node:path'
 // JS and python collector twins) and scripts/__tests__/email-approval-gate.test.py (the python hook).
 // Not a test file itself: no tests run from here.
 
-export type LedgerGroup = 'flat' | 'fallback' | 'manage'
+// `reader` (card e057e7bf R2): a calendar reader (list_events); the python hook never reaches it
+export type LedgerGroup = 'flat' | 'fallback' | 'manage' | 'reader'
 type Gen =
   | { kind: 'nest'; depth: number; leaf: unknown }
   | { kind: 'wide'; key: string; count: number; item: string }
@@ -39,10 +40,12 @@ export type LedgerGathererRow = Built & {
   unparseable: boolean
   over_limit: boolean
   shown?: string[]
+  // card e057e7bf R2: run the collector in calendar-like mode (the to / cc / bcc ... keys at any depth)
+  calendar_like?: boolean
 }
-// card e057e7bf R1: a tool name and whether the calendar-writer predicate (calendarWriterTool /
-// calendar_writer_tool) says the attendee measurement runs on it
-export type CalendarToolRow = { tool: string; writer: boolean }
+// card e057e7bf R2: a tool name and whether the calendar-like predicate (calendarLikeTool /
+// calendar_like_tool, no verb exemption) says the attendee and recipient measurement runs on it
+export type CalendarToolRow = { tool: string; calendar_like: boolean }
 export type LedgerVectors = {
   known: string[]
   tools: Record<LedgerGroup, { name: string; base: Record<string, unknown> }>

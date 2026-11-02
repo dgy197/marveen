@@ -1313,7 +1313,7 @@ with tempfile.TemporaryDirectory() as td:
     lr_store = ledger_store(td, "lr", 3, True, LR["known"])
     for row in LR["decisions"]:
         for grp in row["groups"]:
-            if grp == "fallback":
+            if grp in ("fallback", "reader"):  # a calendar tool: not reached by this hook
                 continue
             tool = LR["tools"][grp]
             payload = {"tool_name": tool["name"], "tool_input": {**tool["base"], **lr_input(row)}}
@@ -1339,7 +1339,7 @@ check("ledger e057e7bf: email_extract.extended_recipient_values exists", hasattr
 for row in LR["gatherer"]:
     name = f"ledger e057e7bf collector: {row['label']}"
     try:
-        a, u, o = _ee.extended_recipient_values(lr_input(row))
+        a, u, o = _ee.extended_recipient_values(lr_input(row), **({"calendar_like": True} if row.get("calendar_like") else {}))
         got = [sorted(set(a)), len(u) > 0, bool(o)]
     except Exception as exc:  # noqa: BLE001 -- a missing function is a failed row, not a crashed suite
         check(name, False, f"{type(exc).__name__}: {exc}")
@@ -1350,20 +1350,59 @@ for row in LR["gatherer"]:
         # card e057e7bf R1 (be-review L3): the displayed unparseable pieces equal the JS twin's
         check(f"{name} -- shown", list(u) == row["shown"], f"got={list(u)!r} want={row['shown']!r}")
 
-# card e057e7bf R1 (be-review L1): the calendar-writer predicate, name only; the python hook itself never
-# reaches a calendar tool, this pins the twin of calendarWriterTool (scripts/email-send-gate.mjs)
-check("ledger e057e7bf R1: email_extract.calendar_writer_tool exists", hasattr(_ee, "calendar_writer_tool"))
+# card e057e7bf R2: the calendar-like predicate (no verb exemption), name only; the twin of calendarLikeTool
+# (scripts/email-send-gate.mjs). The hook uses it in ledger_gate for the tools that reach it.
+check("ledger e057e7bf R2: email_extract.calendar_like_tool exists", hasattr(_ee, "calendar_like_tool"))
 for row in LR["calendar_tools"]:
     try:
-        got = _ee.calendar_writer_tool(row["tool"])
+        got = _ee.calendar_like_tool(row["tool"])
     except Exception as exc:  # noqa: BLE001 -- a missing function is a failed row, not a crashed suite
-        check(f"ledger e057e7bf R1: calendar_writer_tool({row['tool']!r})", False, f"{type(exc).__name__}: {exc}")
+        check(f"ledger e057e7bf R2: calendar_like_tool({row['tool']!r})", False, f"{type(exc).__name__}: {exc}")
         continue
-    check(f"ledger e057e7bf R1: calendar_writer_tool({row['tool']!r}) -> {row['writer']}", got is row["writer"],
-          f"got={got!r}")
-check("ledger e057e7bf R1: calendar_writer_tool is False for a non-string name",
-      _ee.calendar_writer_tool(None) is False and _ee.calendar_writer_tool(42) is False
-      if hasattr(_ee, "calendar_writer_tool") else False)
+    check(f"ledger e057e7bf R2: calendar_like_tool({row['tool']!r}) -> {row['calendar_like']}",
+          got is row["calendar_like"], f"got={got!r}")
+check("ledger e057e7bf R2: calendar_like_tool is False for a non-string name",
+      _ee.calendar_like_tool(None) is False and _ee.calendar_like_tool(42) is False
+      if hasattr(_ee, "calendar_like_tool") else False)
+
+# card e057e7bf R2: ledger_gate reads a calendar-like tool's to / cc / bcc / recipients keys at ANY depth. A
+# draft-class invite tool (mcp__x__create_draft_invite) reaches this hook; a plain mail draft keeps its flat read.
+with tempfile.TemporaryDirectory() as td:
+    st = ledger_store(td, "lr-r2", 3, True, ["known@example.com"])
+    inv = lambda **ti: {"tool_name": "mcp__x__create_draft_invite", "tool_input": {"subject": "T", **ti}}
+    for label, ti in (("payload.to", {"payload": {"to": ["invented@example.org"]}}),
+                      ("meeting.cc", {"meeting": {"cc": "invented@example.org"}}),
+                      ("event.details.toRecipients (Graph)",
+                       {"event": {"details": {"toRecipients": [{"emailAddress": {"address": "invented@example.org"}}]}}}),
+                      ("data.recipients", {"data": {"recipients": ["invented@example.org"]}}),
+                      ("a JSON string holding payload.bcc", {"body": '{"payload": {"bcc": "invented@example.org"}}'})):
+        code, _, err = run_gate(st, inv(**ti))
+        check(f"ledger e057e7bf R2: a calendar-like draft with an unknown {label} is denied, named",
+              code == 2 and "Nem igazolt cimzett: invented@example.org" in err, f"exit={code} err={err[:200]!r}")
+    code, _, err = run_gate(st, inv(payload={"to": ["known@example.com"]}))
+    check("ledger e057e7bf R2: a calendar-like draft with a known payload.to passes", code == 0, f"exit={code} err={err[:200]!r}")
+    code, _, err = run_gate(st, inv(payload={"to": "Bob"}))
+    check("ledger e057e7bf R2: a calendar-like draft with a nested name without @ is unparseable and denied",
+          code == 2 and "Nem ertelmezheto cimzett" in err, f"exit={code} err={err[:200]!r}")
+    code, _, err = run_gate(st, inv(location="Room 4"))
+    check("ledger e057e7bf R2: a calendar-like draft with no recipient key passes", code == 0, f"exit={code} err={err[:200]!r}")
+    code, _, err = run_gate(st, {"tool_name": "mcp__gmail__draft_email",
+                                 "tool_input": {"to": ["known@example.com"], "body": "x", "payload": {"to": ["invented@example.org"]}}})
+    check("ledger e057e7bf R2: a plain mail draft keeps the flat read, a nested to is still out of scope",
+          code == 0, f"exit={code} err={err[:200]!r}")
+    broken_r2 = copy_hook_tree(os.path.join(td, "lr-r2-broken"))
+    break_module(broken_r2, "email_extract.py")
+    code, _, err = run_gate(st, inv(payload={"to": ["known@example.com"]}), gate=broken_r2)
+    check("ledger e057e7bf R2: broken extractor -> a calendar-like call that may carry a nested to is DENIED, naming the module",
+          code == 2 and "email_extract" in err, f"exit={code} err={err[:200]!r}")
+    code, _, err = run_gate(st, inv(location="Room 4"), gate=broken_r2)
+    check("ledger e057e7bf R2: broken extractor -> a calendar-like call with no recipient key passes as before",
+          code == 0, f"exit={code} err={err[:200]!r}")
+    code, _, err = run_gate(st, {"tool_name": "mcp__gmail__draft_email",
+                                 "tool_input": {"to": ["known@example.com"], "body": "x", "payload": {"to": ["known@example.com"]}}},
+                            gate=broken_r2)
+    check("ledger e057e7bf R2: broken extractor -> a plain mail draft with a nested to is decided by its flat read",
+          code == 0, f"exit={code} err={err[:200]!r}")
 
 # card e057e7bf N3: the iterative validity check behind the RecursionError branch accepts exactly what
 # _walker_json_loads accepts (json.loads + bare NaN / Infinity / -Infinity), shallow and deep.

@@ -3659,7 +3659,7 @@
     }
   },
   "ledger_recipients": {
-    "_comment": "card e057e7bf N1 (RED first): the recipient ledger measures what a mail-class draft sends to beyond the flat to/cc/bcc/recipients fields: the attendee keys (attendees, requiredattendees, optionalattendees, required_attendees, optional_attendees, invitees, guests; key case ignored) and every key holding forward / redirect (forwardTo, redirectTo, forwardAsAttachmentTo ...), at any depth, JSON strings included. Decision K3: under an attendee key every non-empty element must be exactly one address or address object (a number, a bool, a name without \"@\", an object without an address field, {email: \"\"} deny as unparseable); under a forward key a bool / number / null is skipped, a string must be an address. All addresses are fake (example.com / .org). `known` is the ledger; `groups` name the tools a row runs on (`tools`); `js` is the gateDecision kind (null = allow); `py` the python main-agent hook verdict (default: same as js; \"deny\" = exit 2, any text), only for the groups flat and manage (the python hook never reaches a calendar tool). `gen` rows are built by the tests (nest / wide / long_json). `gatherer` rows pin the collector twins: extendedRecipientValues (JS, scripts/email-send-gate.mjs) and extended_recipient_values (python, scripts/hooks/email_extract.py), returning addresses / unparseable / overLimit (python: a tuple in that order); addresses compare as a sorted set. Read by src/__tests__/mail-tool-action-conformance.test.ts, src/__tests__/email-send-gate.test.ts and scripts/__tests__/email-approval-gate.test.py. R1 (card e057e7bf review round 1): the attendee key list also holds attendee, participants, attendeeEmails, attendee_emails, emailAddresses, organizer, required-attendees and optional-attendees, and to / cc / bcc under an `event` / `events` object are recipients too. `calendar_tools` pins calendarWriterTool (JS) and calendar_writer_tool (python): a tool the matcher routes that has a calendar / invite word in the server or tool name and is not a closed-list reader (get, list, search, find, query, read, watch) gets the attendee measurement whatever its verb. A gatherer row may carry `shown`: the displayed unparseable pieces, equal in both twins.",
+    "_comment": "card e057e7bf N1 (RED first): the recipient ledger measures what a mail-class draft sends to beyond the flat to/cc/bcc/recipients fields: the attendee keys (attendees, requiredattendees, optionalattendees, required_attendees, optional_attendees, invitees, guests; key case ignored) and every key holding forward / redirect (forwardTo, redirectTo, forwardAsAttachmentTo ...), at any depth, JSON strings included. Decision K3: under an attendee key every non-empty element must be exactly one address or address object (a number, a bool, a name without \"@\", an object without an address field, {email: \"\"} deny as unparseable); under a forward key a bool / number / null is skipped, a string must be an address. All addresses are fake (example.com / .org). `known` is the ledger; `groups` name the tools a row runs on (`tools`); `js` is the gateDecision kind (null = allow); `py` the python main-agent hook verdict (default: same as js; \"deny\" = exit 2, any text), only for the groups flat and manage (the python hook never reaches a calendar tool). `gen` rows are built by the tests (nest / wide / long_json). `gatherer` rows pin the collector twins: extendedRecipientValues (JS, scripts/email-send-gate.mjs) and extended_recipient_values (python, scripts/hooks/email_extract.py), returning addresses / unparseable / overLimit (python: a tuple in that order); addresses compare as a sorted set. Read by src/__tests__/mail-tool-action-conformance.test.ts, src/__tests__/email-send-gate.test.ts and scripts/__tests__/email-approval-gate.test.py. R1 (card e057e7bf review round 1): the attendee key list also holds attendee, participants, attendeeEmails, attendee_emails, emailAddresses, organizer, required-attendees and optional-attendees, and to / cc / bcc under an `event` / `events` object are recipients too. `calendar_tools` pins calendarWriterTool (JS) and calendar_writer_tool (python): a tool the matcher routes that has a calendar / invite word in the server or tool name and is not a closed-list reader (get, list, search, find, query, read, watch) gets the attendee measurement whatever its verb. A gatherer row may carry `shown`: the displayed unparseable pieces, equal in both twins. R2 (card e057e7bf review round 2, Brainy decision 7160): `calendar_tools` pins calendarLikeTool (JS) and calendar_like_tool (python): there is NO verb exemption any more; a tool is calendar-like when the server name holds `calendar` or the tool name holds calendar, event, invite, meeting, attendee, guest or appointment (a non-ASCII character stands for any one letter of those words, so it cannot hide a noun), and every such tool gets the attendee and forward measurement plus the to / cc / bcc / toRecipients / ccRecipients / bccRecipients / recipients / recipient / recipient_email keys at ANY depth under any parent. Group `reader` is a calendar reader (list_events). A gatherer row with `calendar_like: true` runs the collector in that mode (extendedRecipientValues(input, true) / extended_recipient_values(input, calendar_like=True)).",
     "known": [
       "ok@example.com",
       "also@example.com"
@@ -3679,6 +3679,10 @@
           "operation": "send",
           "draft": true
         }
+      },
+      "reader": {
+        "name": "mcp__google-calendar__list_events",
+        "base": {}
       }
     },
     "decisions": [
@@ -5116,10 +5120,9 @@
         "js": null
       },
       {
-        "label": "R1: allow (scope boundary): to under a non-event parent is still out of scope",
+        "label": "R1: allow (scope boundary, not a calendar tool): to under a non-event parent is out of scope",
         "groups": [
           "flat",
-          "fallback",
           "manage"
         ],
         "input": {
@@ -5131,6 +5134,657 @@
               "invented@example.com"
             ]
           }
+        },
+        "js": null
+      },
+      {
+        "label": "R2: meeting.to",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "meeting": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: invite.cc",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "invite": {
+            "cc": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: appointment.bcc",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "appointment": {
+            "bcc": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: payload.to",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "payload": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: data.to",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "data": {
+            "to": [
+              "invented@example.com"
+            ]
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: options.to (formerly the scope boundary)",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "options": {
+            "to": [
+              "invented@example.com"
+            ]
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: event.details.to (two levels under event)",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "event": {
+            "details": {
+              "to": "invented@example.com"
+            }
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: event.toRecipients (Graph)",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "event": {
+            "toRecipients": [
+              {
+                "emailAddress": {
+                  "address": "invented@example.com"
+                }
+              }
+            ]
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: event.recipients",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "event": {
+            "recipients": [
+              "invented@example.com"
+            ]
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: message.toRecipients (Graph)",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "message": {
+            "toRecipients": [
+              {
+                "emailAddress": {
+                  "address": "invented@example.com"
+                }
+              }
+            ]
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: message.ccRecipients (Graph)",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "message": {
+            "ccRecipients": [
+              {
+                "emailAddress": {
+                  "address": "invented@example.com"
+                }
+              }
+            ]
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: message.bccRecipients (Graph)",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "message": {
+            "bccRecipients": [
+              {
+                "emailAddress": {
+                  "address": "invented@example.com"
+                }
+              }
+            ]
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: top-level toRecipients (Graph)",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "toRecipients": [
+            {
+              "emailAddress": {
+                "address": "invented@example.com"
+              }
+            }
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: payload.event.to",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "payload": {
+            "event": {
+              "to": "invented@example.com"
+            }
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: body.event.bcc",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "body": {
+            "event": {
+              "bcc": [
+                "invented@example.com"
+              ]
+            }
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: events[[{to}]] (list in a list)",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "events": [
+            [
+              {
+                "to": "invented@example.com"
+              }
+            ]
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: Events.CC (key case)",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "Events": {
+            "CC": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: event.to as {address}",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "event": {
+            "to": {
+              "address": "invented@example.com"
+            }
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: event.to as [{email}]",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "event": {
+            "to": [
+              {
+                "email": "invented@example.com"
+              }
+            ]
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: event as a JSON string holding to",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "event": "{\"to\": \"invented@example.com\"}"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: a JSON string payload holding meeting.cc",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "payload": "{\"meeting\": {\"cc\": [\"invented@example.com\"]}}"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: four levels down",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "a": {
+            "b": {
+              "c": {
+                "to": "invented@example.com"
+              }
+            }
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: recipient under an attendee object",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "attendees": [
+            {
+              "email": "ok@example.com",
+              "to": "invented@example.com"
+            }
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: known + unknown in one nested list",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "payload": {
+            "to": [
+              "ok@example.com",
+              "invented@example.com"
+            ]
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: organizer next to nested to",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "organizer": "ok@example.com",
+          "meeting": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: payload.recipient (singular)",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "payload": {
+            "recipient": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: payload.recipient_email",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "payload": {
+            "recipient_email": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: nested to: a name without @",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "payload": {
+            "to": "Bob"
+          }
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R2: nested cc: a number",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "meeting": {
+            "cc": 5
+          }
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R2: nested to: an object without an address field",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "data": {
+            "to": {
+              "name": "Bob"
+            }
+          }
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R2: nested to: two addresses in one item",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "payload": {
+            "to": [
+              "ok@example.com, invented@example.com"
+            ]
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: known over-block: a date range in to is not an address",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "from": "2026-11-03",
+          "to": "2026-11-04"
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R2: allow: nested to known",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "meeting": {
+            "to": [
+              "ok@example.com"
+            ]
+          }
+        },
+        "js": null
+      },
+      {
+        "label": "R2: allow: payload.to and recipients known",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "payload": {
+            "to": "ok@example.com",
+            "recipients": [
+              "also@example.com"
+            ]
+          }
+        },
+        "js": null
+      },
+      {
+        "label": "R2: allow: no recipient-like key at all",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "calendarId": "primary",
+          "timeMin": "2026-11-03T00:00:00Z",
+          "q": "standup"
+        },
+        "js": null
+      },
+      {
+        "label": "R2: allow: nested to empty / null",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "payload": {
+            "to": "",
+            "cc": null,
+            "bcc": []
+          }
+        },
+        "js": null
+      },
+      {
+        "label": "R2: allow: look-alike keys (tomorrow, total, ccNote, toDo, sender, bcc_policy)",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "payload": {
+            "tomorrow": "invented@example.com",
+            "total": "invented@example.com",
+            "ccNote": "invented@example.com",
+            "toDo": "invented@example.com",
+            "sender": "invented@example.com",
+            "bcc_policy": "invented@example.com"
+          }
+        },
+        "js": null
+      },
+      {
+        "label": "R2: allow: an address in prose only",
+        "groups": [
+          "fallback",
+          "reader"
+        ],
+        "input": {
+          "description": "ask invented@example.com about it",
+          "summary": "sync"
         },
         "js": null
       }
@@ -6113,6 +6767,1756 @@
           "attendees": [
             "invented@example.com"
           ]
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__getOrCreateEvent",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__list_and_add",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__find_or_insert_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__query_update_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__readwrite_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__watch_and_reply",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__find_or_schedule_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__list_or_invite_guests",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__getOrPatchEvent",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__get_or_move_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__find_slot_book_meeting",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__search_invite_attendees",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__listInviteGuests",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__get-or-upsert-event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__find_respond_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__query_rsvp_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__read_accept_invite",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__get_or_import_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__find_or_book_appointment",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__list_share_calendar",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__getandschedule_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__listinvite",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__findAndBookMeeting",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__get_crеate_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__get_ｃreate_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__query",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__get_event_or_insert",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__readinvite_attendees",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__watch_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__get_writable_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__list_events_post",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reviewer R2-1 name, unknown attendee",
+        "tool": "mcp__google-calendar__find_meeting_times_and_book",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader list_events: unknown attendee in the input is denied",
+        "tool": "mcp__google-calendar__list_events",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader list_events: unknown address in a nested to is denied",
+        "tool": "mcp__google-calendar__list_events",
+        "input": {
+          "filter": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader list_events: no recipient-like key passes",
+        "tool": "mcp__google-calendar__list_events",
+        "input": {
+          "calendarId": "primary",
+          "q": "standup",
+          "maxResults": 10
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader list_events: a known attendee passes",
+        "tool": "mcp__google-calendar__list_events",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader list_events: a known flat to passes",
+        "tool": "mcp__google-calendar__list_events",
+        "input": {
+          "to": "ok@example.com"
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader get_event: unknown attendee in the input is denied",
+        "tool": "mcp__google-calendar__get_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader get_event: unknown address in a nested to is denied",
+        "tool": "mcp__google-calendar__get_event",
+        "input": {
+          "filter": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader get_event: no recipient-like key passes",
+        "tool": "mcp__google-calendar__get_event",
+        "input": {
+          "calendarId": "primary",
+          "q": "standup",
+          "maxResults": 10
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader get_event: a known attendee passes",
+        "tool": "mcp__google-calendar__get_event",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader get_event: a known flat to passes",
+        "tool": "mcp__google-calendar__get_event",
+        "input": {
+          "to": "ok@example.com"
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader search_events: unknown attendee in the input is denied",
+        "tool": "mcp__google-calendar__search_events",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader search_events: unknown address in a nested to is denied",
+        "tool": "mcp__google-calendar__search_events",
+        "input": {
+          "filter": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader search_events: no recipient-like key passes",
+        "tool": "mcp__google-calendar__search_events",
+        "input": {
+          "calendarId": "primary",
+          "q": "standup",
+          "maxResults": 10
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader search_events: a known attendee passes",
+        "tool": "mcp__google-calendar__search_events",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader search_events: a known flat to passes",
+        "tool": "mcp__google-calendar__search_events",
+        "input": {
+          "to": "ok@example.com"
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader find_meeting_times: unknown attendee in the input is denied",
+        "tool": "mcp__google-calendar__find_meeting_times",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader find_meeting_times: unknown address in a nested to is denied",
+        "tool": "mcp__google-calendar__find_meeting_times",
+        "input": {
+          "filter": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader find_meeting_times: no recipient-like key passes",
+        "tool": "mcp__google-calendar__find_meeting_times",
+        "input": {
+          "calendarId": "primary",
+          "q": "standup",
+          "maxResults": 10
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader find_meeting_times: a known attendee passes",
+        "tool": "mcp__google-calendar__find_meeting_times",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader find_meeting_times: a known flat to passes",
+        "tool": "mcp__google-calendar__find_meeting_times",
+        "input": {
+          "to": "ok@example.com"
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader query_freebusy: unknown attendee in the input is denied",
+        "tool": "mcp__google-calendar__query_freebusy",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader query_freebusy: unknown address in a nested to is denied",
+        "tool": "mcp__google-calendar__query_freebusy",
+        "input": {
+          "filter": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader query_freebusy: no recipient-like key passes",
+        "tool": "mcp__google-calendar__query_freebusy",
+        "input": {
+          "calendarId": "primary",
+          "q": "standup",
+          "maxResults": 10
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader query_freebusy: a known attendee passes",
+        "tool": "mcp__google-calendar__query_freebusy",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader query_freebusy: a known flat to passes",
+        "tool": "mcp__google-calendar__query_freebusy",
+        "input": {
+          "to": "ok@example.com"
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader watch_events: unknown attendee in the input is denied",
+        "tool": "mcp__google-calendar__watch_events",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader watch_events: unknown address in a nested to is denied",
+        "tool": "mcp__google-calendar__watch_events",
+        "input": {
+          "filter": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader watch_events: no recipient-like key passes",
+        "tool": "mcp__google-calendar__watch_events",
+        "input": {
+          "calendarId": "primary",
+          "q": "standup",
+          "maxResults": 10
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader watch_events: a known attendee passes",
+        "tool": "mcp__google-calendar__watch_events",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader watch_events: a known flat to passes",
+        "tool": "mcp__google-calendar__watch_events",
+        "input": {
+          "to": "ok@example.com"
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader read_event: unknown attendee in the input is denied",
+        "tool": "mcp__google-calendar__read_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader read_event: unknown address in a nested to is denied",
+        "tool": "mcp__google-calendar__read_event",
+        "input": {
+          "filter": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader read_event: no recipient-like key passes",
+        "tool": "mcp__google-calendar__read_event",
+        "input": {
+          "calendarId": "primary",
+          "q": "standup",
+          "maxResults": 10
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader read_event: a known attendee passes",
+        "tool": "mcp__google-calendar__read_event",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader read_event: a known flat to passes",
+        "tool": "mcp__google-calendar__read_event",
+        "input": {
+          "to": "ok@example.com"
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader list_calendars: unknown attendee in the input is denied",
+        "tool": "mcp__google-calendar__list_calendars",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader list_calendars: unknown address in a nested to is denied",
+        "tool": "mcp__google-calendar__list_calendars",
+        "input": {
+          "filter": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader list_calendars: no recipient-like key passes",
+        "tool": "mcp__google-calendar__list_calendars",
+        "input": {
+          "calendarId": "primary",
+          "q": "standup",
+          "maxResults": 10
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader list_calendars: a known attendee passes",
+        "tool": "mcp__google-calendar__list_calendars",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader list_calendars: a known flat to passes",
+        "tool": "mcp__google-calendar__list_calendars",
+        "input": {
+          "to": "ok@example.com"
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader list-calendar-events: unknown attendee in the input is denied",
+        "tool": "mcp__ms365__list-calendar-events",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader list-calendar-events: unknown address in a nested to is denied",
+        "tool": "mcp__ms365__list-calendar-events",
+        "input": {
+          "filter": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader list-calendar-events: no recipient-like key passes",
+        "tool": "mcp__ms365__list-calendar-events",
+        "input": {
+          "calendarId": "primary",
+          "q": "standup",
+          "maxResults": 10
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader list-calendar-events: a known attendee passes",
+        "tool": "mcp__ms365__list-calendar-events",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader list-calendar-events: a known flat to passes",
+        "tool": "mcp__ms365__list-calendar-events",
+        "input": {
+          "to": "ok@example.com"
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader get-calendar-event: unknown attendee in the input is denied",
+        "tool": "mcp__ms365__get-calendar-event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader get-calendar-event: unknown address in a nested to is denied",
+        "tool": "mcp__ms365__get-calendar-event",
+        "input": {
+          "filter": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader get-calendar-event: no recipient-like key passes",
+        "tool": "mcp__ms365__get-calendar-event",
+        "input": {
+          "calendarId": "primary",
+          "q": "standup",
+          "maxResults": 10
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader get-calendar-event: a known attendee passes",
+        "tool": "mcp__ms365__get-calendar-event",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader get-calendar-event: a known flat to passes",
+        "tool": "mcp__ms365__get-calendar-event",
+        "input": {
+          "to": "ok@example.com"
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader find_appointments: unknown attendee in the input is denied",
+        "tool": "mcp__workspace__find_appointments",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader find_appointments: unknown address in a nested to is denied",
+        "tool": "mcp__workspace__find_appointments",
+        "input": {
+          "filter": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader find_appointments: no recipient-like key passes",
+        "tool": "mcp__workspace__find_appointments",
+        "input": {
+          "calendarId": "primary",
+          "q": "standup",
+          "maxResults": 10
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader find_appointments: a known attendee passes",
+        "tool": "mcp__workspace__find_appointments",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader find_appointments: a known flat to passes",
+        "tool": "mcp__workspace__find_appointments",
+        "input": {
+          "to": "ok@example.com"
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader list_attendees: unknown attendee in the input is denied",
+        "tool": "mcp__x__list_attendees",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader list_attendees: unknown address in a nested to is denied",
+        "tool": "mcp__x__list_attendees",
+        "input": {
+          "filter": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader list_attendees: no recipient-like key passes",
+        "tool": "mcp__x__list_attendees",
+        "input": {
+          "calendarId": "primary",
+          "q": "standup",
+          "maxResults": 10
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader list_attendees: a known attendee passes",
+        "tool": "mcp__x__list_attendees",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader list_attendees: a known flat to passes",
+        "tool": "mcp__x__list_attendees",
+        "input": {
+          "to": "ok@example.com"
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader getEvents: unknown attendee in the input is denied",
+        "tool": "mcp__gcal__getEvents",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader getEvents: unknown address in a nested to is denied",
+        "tool": "mcp__gcal__getEvents",
+        "input": {
+          "filter": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader getEvents: no recipient-like key passes",
+        "tool": "mcp__gcal__getEvents",
+        "input": {
+          "calendarId": "primary",
+          "q": "standup",
+          "maxResults": 10
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader getEvents: a known attendee passes",
+        "tool": "mcp__gcal__getEvents",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader getEvents: a known flat to passes",
+        "tool": "mcp__gcal__getEvents",
+        "input": {
+          "to": "ok@example.com"
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader listEvents: unknown attendee in the input is denied",
+        "tool": "mcp__gcal__listEvents",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader listEvents: unknown address in a nested to is denied",
+        "tool": "mcp__gcal__listEvents",
+        "input": {
+          "filter": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader listEvents: no recipient-like key passes",
+        "tool": "mcp__gcal__listEvents",
+        "input": {
+          "calendarId": "primary",
+          "q": "standup",
+          "maxResults": 10
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader listEvents: a known attendee passes",
+        "tool": "mcp__gcal__listEvents",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader listEvents: a known flat to passes",
+        "tool": "mcp__gcal__listEvents",
+        "input": {
+          "to": "ok@example.com"
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader count_events: unknown attendee in the input is denied",
+        "tool": "mcp__x__count_events",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader count_events: unknown address in a nested to is denied",
+        "tool": "mcp__x__count_events",
+        "input": {
+          "filter": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader count_events: no recipient-like key passes",
+        "tool": "mcp__x__count_events",
+        "input": {
+          "calendarId": "primary",
+          "q": "standup",
+          "maxResults": 10
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader count_events: a known attendee passes",
+        "tool": "mcp__x__count_events",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader count_events: a known flat to passes",
+        "tool": "mcp__x__count_events",
+        "input": {
+          "to": "ok@example.com"
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader show_event: unknown attendee in the input is denied",
+        "tool": "mcp__x__show_event",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader show_event: unknown address in a nested to is denied",
+        "tool": "mcp__x__show_event",
+        "input": {
+          "filter": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader show_event: no recipient-like key passes",
+        "tool": "mcp__x__show_event",
+        "input": {
+          "calendarId": "primary",
+          "q": "standup",
+          "maxResults": 10
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader show_event: a known attendee passes",
+        "tool": "mcp__x__show_event",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader show_event: a known flat to passes",
+        "tool": "mcp__x__show_event",
+        "input": {
+          "to": "ok@example.com"
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader view_calendar: unknown attendee in the input is denied",
+        "tool": "mcp__x__view_calendar",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader view_calendar: unknown address in a nested to is denied",
+        "tool": "mcp__x__view_calendar",
+        "input": {
+          "filter": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader view_calendar: no recipient-like key passes",
+        "tool": "mcp__x__view_calendar",
+        "input": {
+          "calendarId": "primary",
+          "q": "standup",
+          "maxResults": 10
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader view_calendar: a known attendee passes",
+        "tool": "mcp__x__view_calendar",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader view_calendar: a known flat to passes",
+        "tool": "mcp__x__view_calendar",
+        "input": {
+          "to": "ok@example.com"
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader fetch_events: unknown attendee in the input is denied",
+        "tool": "mcp__x__fetch_events",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader fetch_events: unknown address in a nested to is denied",
+        "tool": "mcp__x__fetch_events",
+        "input": {
+          "filter": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader fetch_events: no recipient-like key passes",
+        "tool": "mcp__x__fetch_events",
+        "input": {
+          "calendarId": "primary",
+          "q": "standup",
+          "maxResults": 10
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader fetch_events: a known attendee passes",
+        "tool": "mcp__x__fetch_events",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader fetch_events: a known flat to passes",
+        "tool": "mcp__x__fetch_events",
+        "input": {
+          "to": "ok@example.com"
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader lookup_guest: unknown attendee in the input is denied",
+        "tool": "mcp__x__lookup_guest",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader lookup_guest: unknown address in a nested to is denied",
+        "tool": "mcp__x__lookup_guest",
+        "input": {
+          "filter": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader lookup_guest: no recipient-like key passes",
+        "tool": "mcp__x__lookup_guest",
+        "input": {
+          "calendarId": "primary",
+          "q": "standup",
+          "maxResults": 10
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader lookup_guest: a known attendee passes",
+        "tool": "mcp__x__lookup_guest",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader lookup_guest: a known flat to passes",
+        "tool": "mcp__x__lookup_guest",
+        "input": {
+          "to": "ok@example.com"
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader preview_invite: unknown attendee in the input is denied",
+        "tool": "mcp__x__preview_invite",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader preview_invite: unknown address in a nested to is denied",
+        "tool": "mcp__x__preview_invite",
+        "input": {
+          "filter": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader preview_invite: no recipient-like key passes",
+        "tool": "mcp__x__preview_invite",
+        "input": {
+          "calendarId": "primary",
+          "q": "standup",
+          "maxResults": 10
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader preview_invite: a known attendee passes",
+        "tool": "mcp__x__preview_invite",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader preview_invite: a known flat to passes",
+        "tool": "mcp__x__preview_invite",
+        "input": {
+          "to": "ok@example.com"
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader download_event_attachment: unknown attendee in the input is denied",
+        "tool": "mcp__x__download_event_attachment",
+        "input": {
+          "attendees": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader download_event_attachment: unknown address in a nested to is denied",
+        "tool": "mcp__x__download_event_attachment",
+        "input": {
+          "filter": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader download_event_attachment: no recipient-like key passes",
+        "tool": "mcp__x__download_event_attachment",
+        "input": {
+          "calendarId": "primary",
+          "q": "standup",
+          "maxResults": 10
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader download_event_attachment: a known attendee passes",
+        "tool": "mcp__x__download_event_attachment",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader download_event_attachment: a known flat to passes",
+        "tool": "mcp__x__download_event_attachment",
+        "input": {
+          "to": "ok@example.com"
+        },
+        "js": null
+      },
+      {
+        "label": "R2: reader list_events: an unknown flat to is denied",
+        "tool": "mcp__google-calendar__list_events",
+        "input": {
+          "to": "invented@example.com"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader list_events: an unparseable attendee (a bare name) is denied",
+        "tool": "mcp__google-calendar__list_events",
+        "input": {
+          "attendees": [
+            "Bob"
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R2: reader list_events: event.details.to unknown is denied",
+        "tool": "mcp__google-calendar__list_events",
+        "input": {
+          "event": {
+            "details": {
+              "to": "invented@example.com"
+            }
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader get_event: an unknown flat to is denied",
+        "tool": "mcp__google-calendar__get_event",
+        "input": {
+          "to": "invented@example.com"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader get_event: an unparseable attendee (a bare name) is denied",
+        "tool": "mcp__google-calendar__get_event",
+        "input": {
+          "attendees": [
+            "Bob"
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R2: reader get_event: event.details.to unknown is denied",
+        "tool": "mcp__google-calendar__get_event",
+        "input": {
+          "event": {
+            "details": {
+              "to": "invented@example.com"
+            }
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader listEvents: an unknown flat to is denied",
+        "tool": "mcp__gcal__listEvents",
+        "input": {
+          "to": "invented@example.com"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: reader listEvents: an unparseable attendee (a bare name) is denied",
+        "tool": "mcp__gcal__listEvents",
+        "input": {
+          "attendees": [
+            "Bob"
+          ]
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R2: reader listEvents: event.details.to unknown is denied",
+        "tool": "mcp__gcal__listEvents",
+        "input": {
+          "event": {
+            "details": {
+              "to": "invented@example.com"
+            }
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: control: not calendar-like (gmail draft_email), nested to is still out of scope",
+        "tool": "mcp__gmail__draft_email",
+        "input": {
+          "to": [
+            "ok@example.com"
+          ],
+          "payload": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": null
+      },
+      {
+        "label": "R2: control: not calendar-like (x get_label), nested to is out of scope",
+        "tool": "mcp__x__get_label",
+        "input": {
+          "payload": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": null
+      },
+      {
+        "label": "R2: control: telegram plugin list_events",
+        "tool": "mcp__plugin_telegram_telegram__list_events",
+        "input": {
+          "payload": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": null
+      },
+      {
+        "label": "R2: control: slack list_events",
+        "tool": "mcp__slack__list_events",
+        "input": {
+          "payload": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": null
+      },
+      {
+        "label": "R2: control: ms365 chat events",
+        "tool": "mcp__ms365__list-chat-events",
+        "input": {
+          "payload": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": null
+      },
+      {
+        "label": "R2: control: gmail draft with a nested Graph recipient is unchanged (not a calendar tool)",
+        "tool": "mcp__gmail__create_draft",
+        "input": {
+          "message": {
+            "toRecipients": [
+              {
+                "emailAddress": {
+                  "address": "invented@example.com"
+                }
+              }
+            ]
+          }
+        },
+        "js": null
+      },
+      {
+        "label": "R2: ms365 create-calendar-event: a nested toRecipients is measured",
+        "tool": "mcp__ms365__create-calendar-event",
+        "input": {
+          "body": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R2: ms365 create-draft-email is not a calendar tool: body.to stays out of scope",
+        "tool": "mcp__ms365__create-draft-email",
+        "input": {
+          "body": {
+            "to": "invented@example.com"
+          }
         },
         "js": null
       }
@@ -7269,224 +9673,919 @@
         "shown": [
           "{\"email\":0.00001,\"n\":1e-7,\"m\":1.5}"
         ]
+      },
+      {
+        "label": "R2: calendar_like: meeting.to",
+        "input": {
+          "meeting": {
+            "to": "invented@example.com"
+          }
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false,
+        "calendar_like": true
+      },
+      {
+        "label": "R2: not calendar_like, the same input collects nothing: meeting.to",
+        "input": {
+          "meeting": {
+            "to": "invented@example.com"
+          }
+        },
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R2: calendar_like: invite.cc",
+        "input": {
+          "invite": {
+            "cc": [
+              "invented@example.com"
+            ]
+          }
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false,
+        "calendar_like": true
+      },
+      {
+        "label": "R2: calendar_like: appointment.bcc",
+        "input": {
+          "appointment": {
+            "bcc": "invented@example.com"
+          }
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false,
+        "calendar_like": true
+      },
+      {
+        "label": "R2: calendar_like: payload.to",
+        "input": {
+          "payload": {
+            "to": "invented@example.com"
+          }
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false,
+        "calendar_like": true
+      },
+      {
+        "label": "R2: not calendar_like, the same input collects nothing: payload.to",
+        "input": {
+          "payload": {
+            "to": "invented@example.com"
+          }
+        },
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R2: calendar_like: data.to",
+        "input": {
+          "data": {
+            "to": [
+              "invented@example.com"
+            ]
+          }
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false,
+        "calendar_like": true
+      },
+      {
+        "label": "R2: calendar_like: event.details.to",
+        "input": {
+          "event": {
+            "details": {
+              "to": "invented@example.com"
+            }
+          }
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false,
+        "calendar_like": true
+      },
+      {
+        "label": "R2: calendar_like: event.toRecipients",
+        "input": {
+          "event": {
+            "toRecipients": [
+              {
+                "emailAddress": {
+                  "address": "invented@example.com"
+                }
+              }
+            ]
+          }
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false,
+        "calendar_like": true
+      },
+      {
+        "label": "R2: not calendar_like, the same input collects nothing: event.toRecipients",
+        "input": {
+          "event": {
+            "toRecipients": [
+              {
+                "emailAddress": {
+                  "address": "invented@example.com"
+                }
+              }
+            ]
+          }
+        },
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R2: calendar_like: event.recipients",
+        "input": {
+          "event": {
+            "recipients": [
+              "invented@example.com"
+            ]
+          }
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false,
+        "calendar_like": true
+      },
+      {
+        "label": "R2: calendar_like: message.ccRecipients",
+        "input": {
+          "message": {
+            "ccRecipients": [
+              {
+                "emailAddress": {
+                  "address": "invented@example.com"
+                }
+              }
+            ]
+          }
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false,
+        "calendar_like": true
+      },
+      {
+        "label": "R2: calendar_like: top-level bccRecipients",
+        "input": {
+          "bccRecipients": [
+            {
+              "emailAddress": {
+                "address": "invented@example.com"
+              }
+            }
+          ]
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false,
+        "calendar_like": true
+      },
+      {
+        "label": "R2: calendar_like: body.event.bcc",
+        "input": {
+          "body": {
+            "event": {
+              "bcc": [
+                "invented@example.com"
+              ]
+            }
+          }
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false,
+        "calendar_like": true
+      },
+      {
+        "label": "R2: not calendar_like, the same input collects nothing: body.event.bcc",
+        "input": {
+          "body": {
+            "event": {
+              "bcc": [
+                "invented@example.com"
+              ]
+            }
+          }
+        },
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R2: calendar_like: events[[{to}]]",
+        "input": {
+          "events": [
+            [
+              {
+                "to": "invented@example.com"
+              }
+            ]
+          ]
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false,
+        "calendar_like": true
+      },
+      {
+        "label": "R2: calendar_like: Events.CC",
+        "input": {
+          "Events": {
+            "CC": "invented@example.com"
+          }
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false,
+        "calendar_like": true
+      },
+      {
+        "label": "R2: calendar_like: event.to {address}",
+        "input": {
+          "event": {
+            "to": {
+              "address": "invented@example.com"
+            }
+          }
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false,
+        "calendar_like": true
+      },
+      {
+        "label": "R2: calendar_like: event JSON string",
+        "input": {
+          "event": "{\"to\": \"invented@example.com\"}"
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false,
+        "calendar_like": true
+      },
+      {
+        "label": "R2: calendar_like: four levels down",
+        "input": {
+          "a": {
+            "b": {
+              "c": {
+                "to": "invented@example.com"
+              }
+            }
+          }
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false,
+        "calendar_like": true
+      },
+      {
+        "label": "R2: not calendar_like, the same input collects nothing: four levels down",
+        "input": {
+          "a": {
+            "b": {
+              "c": {
+                "to": "invented@example.com"
+              }
+            }
+          }
+        },
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R2: calendar_like: payload.recipient",
+        "input": {
+          "payload": {
+            "recipient": "invented@example.com"
+          }
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false,
+        "calendar_like": true
+      },
+      {
+        "label": "R2: calendar_like: payload.recipient_email",
+        "input": {
+          "payload": {
+            "recipient_email": "invented@example.com"
+          }
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false,
+        "calendar_like": true
+      },
+      {
+        "label": "R2: calendar_like: payload.to a name without @",
+        "input": {
+          "payload": {
+            "to": "Bob"
+          }
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false,
+        "calendar_like": true
+      },
+      {
+        "label": "R2: calendar_like: meeting.cc a number",
+        "input": {
+          "meeting": {
+            "cc": 5
+          }
+        },
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false,
+        "calendar_like": true
+      },
+      {
+        "label": "R2: calendar_like: nested to + attendees mix",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ],
+          "meeting": {
+            "to": [
+              "invented@example.com",
+              "ok@example.com"
+            ]
+          }
+        },
+        "addresses": [
+          "ok@example.com",
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false,
+        "calendar_like": true
+      },
+      {
+        "label": "R2: calendar_like: look-alike keys collect nothing",
+        "input": {
+          "payload": {
+            "tomorrow": "invented@example.com",
+            "total": "invented@example.com",
+            "ccNote": "invented@example.com"
+          }
+        },
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false,
+        "calendar_like": true
+      },
+      {
+        "label": "R2: calendar_like: nested to empty / null",
+        "input": {
+          "payload": {
+            "to": "",
+            "cc": null,
+            "bcc": []
+          }
+        },
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false,
+        "calendar_like": true
+      },
+      {
+        "label": "R2: calendar_like: a nested to inside a forward key still reads as before",
+        "input": {
+          "payload": {
+            "forwardTo": "invented@example.com"
+          }
+        },
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false,
+        "calendar_like": true
+      },
+      {
+        "label": "R2: calendar_like: a to at depth 13 is over the limit",
+        "gen": {
+          "kind": "nest",
+          "depth": 13,
+          "leaf": {
+            "to": "invented@example.com"
+          }
+        },
+        "calendar_like": true,
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": true
+      },
+      {
+        "label": "R2: calendar_like: 5001 items under a nested to are over the limit",
+        "gen": {
+          "kind": "wide",
+          "key": "to",
+          "count": 5001,
+          "item": "ok@example.com"
+        },
+        "calendar_like": true,
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": true
+      },
+      {
+        "label": "R2: calendar_like: a JSON string of 100001 characters under a nested key is over the limit",
+        "gen": {
+          "kind": "long_json",
+          "key": "payload",
+          "chars": 100001
+        },
+        "calendar_like": true,
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": true
       }
     ],
     "calendar_tools": [
       {
         "tool": "mcp__google-workspace__modify_event",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__google-calendar__patch_event",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__google-calendar__insert_event",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__google-calendar__import_event",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__google-calendar__add_event",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__google-calendar__schedule_event",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__google-calendar__upsert_event",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__google-calendar__invite_attendees",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__google-calendar__add_attendees",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__ms365__patch-calendar-event",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__x__create_calendar_entry",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__x__calendar_create",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__workspace__add_attendees",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__workspace__schedule_appointment",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__workspace__create_appointment",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__workspace__share_calendar",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__x__add-guest",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__google-workspace__manage_calendar",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__google-calendar__quick_add_event",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__google-calendar__events_insert",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__google-calendar__get_or_create_event",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__google-calendar__list_and_invite",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__google-calendar__colors",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__google-calendar__list_events",
-        "writer": false
+        "calendar_like": true
       },
       {
         "tool": "mcp__google-calendar__get_event",
-        "writer": false
+        "calendar_like": true
       },
       {
         "tool": "mcp__google-calendar__search_events",
-        "writer": false
+        "calendar_like": true
       },
       {
         "tool": "mcp__google-calendar__find_meeting_times",
-        "writer": false
+        "calendar_like": true
       },
       {
         "tool": "mcp__google-calendar__query_freebusy",
-        "writer": false
+        "calendar_like": true
       },
       {
         "tool": "mcp__google-calendar__watch_events",
-        "writer": false
+        "calendar_like": true
       },
       {
         "tool": "mcp__google-calendar__read_event",
-        "writer": false
+        "calendar_like": true
       },
       {
         "tool": "mcp__google-calendar__list_calendars",
-        "writer": false
+        "calendar_like": true
       },
       {
         "tool": "mcp__ms365__list-calendar-events",
-        "writer": false
+        "calendar_like": true
       },
       {
         "tool": "mcp__ms365__get-calendar-event",
-        "writer": false
+        "calendar_like": true
       },
       {
         "tool": "mcp__workspace__find_appointments",
-        "writer": false
+        "calendar_like": true
       },
       {
         "tool": "mcp__x__list_attendees",
-        "writer": false
+        "calendar_like": true
       },
       {
         "tool": "mcp__gcal__getEvents",
-        "writer": false
+        "calendar_like": true
       },
       {
         "tool": "mcp__gcal__listEvents",
-        "writer": false
+        "calendar_like": true
       },
       {
         "tool": "mcp__x__update_settings",
-        "writer": false
+        "calendar_like": false
       },
       {
         "tool": "mcp__gmail__create_label",
-        "writer": false
+        "calendar_like": false
       },
       {
         "tool": "mcp__plugin_telegram_telegram__create_event",
-        "writer": false
+        "calendar_like": false
       },
       {
         "tool": "mcp__plugin_discord_discord__create_meeting",
-        "writer": false
+        "calendar_like": false
       },
       {
         "tool": "mcp__slack__create_event",
-        "writer": false
+        "calendar_like": false
       },
       {
         "tool": "create_event",
-        "writer": false
+        "calendar_like": false
       },
       {
         "tool": "mcp__ms365__create-chat-event",
-        "writer": false
+        "calendar_like": false
       },
       {
         "tool": "",
-        "writer": false
+        "calendar_like": false
       },
       {
         "tool": "mcp__GoogleCalendar__update_event",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__claude_ai_Google_Calendar__create_event",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__gcal__createEvent",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__x__createCalendarEvent",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__workspace__create_meeting",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__workspace__send_invite",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__workspace__rsvp_guest",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "MCP__Google-Calendar__Patch_Event",
-        "writer": true
+        "calendar_like": true
       },
       {
         "tool": "mcp__x__events__insert",
-        "writer": true
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__getOrCreateEvent",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__list_and_add",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__find_or_insert_event",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__query_update_event",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__readwrite_event",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__watch_and_reply",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__find_or_schedule_event",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__list_or_invite_guests",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__getOrPatchEvent",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__get_or_move_event",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__find_slot_book_meeting",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__search_invite_attendees",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__listInviteGuests",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__get-or-upsert-event",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__find_respond_event",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__query_rsvp_event",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__read_accept_invite",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__get_or_import_event",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__find_or_book_appointment",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__list_share_calendar",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__getandschedule_event",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__listinvite",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__findAndBookMeeting",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__get_crеate_event",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__get_ｃreate_event",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__query",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__get_event_or_insert",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__readinvite_attendees",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__watch_event",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__get_writable_event",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__list_events_post",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__google-calendar__find_meeting_times_and_book",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__x__get_evеnt",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__x__list_ｅvent",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__x__list_ev😀nt",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__x__get_invіte",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__x__get_meeтing",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__goog-calеndar__list",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__x__gеt_label",
+        "calendar_like": false
+      },
+      {
+        "tool": "mcp__x__list_evееnt",
+        "calendar_like": false
+      },
+      {
+        "tool": "mcp__plugin_telegram_telegram__list_events",
+        "calendar_like": false
+      },
+      {
+        "tool": "mcp__slack__list_events",
+        "calendar_like": false
+      },
+      {
+        "tool": "mcp__ms365__list-chat-events",
+        "calendar_like": false
+      },
+      {
+        "tool": "mcp__x__count_events",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__x__show_event",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__x__view_calendar",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__x__download_event_attachment",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__x__lookup_guest",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__x__preview_invite",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__x__verify_attendee",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__x__fetch_events",
+        "calendar_like": true
+      },
+      {
+        "tool": "mcp__x__check_availability",
+        "calendar_like": false
+      },
+      {
+        "tool": "mcp__x__list_labels",
+        "calendar_like": false
       }
     ]
   }

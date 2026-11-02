@@ -248,7 +248,7 @@ describe('attendee and nested forward addresses are measured against the recipie
   })
   for (const row of LR.gatherer) {
     it(`extendedRecipientValues: ${row.label}`, () => {
-      const r = gateModule.extendedRecipientValues(ledgerInput(row)) as { addresses: string[]; unparseable: string[]; overLimit: boolean }
+      const r = gateModule.extendedRecipientValues(ledgerInput(row), row.calendar_like === true) as { addresses: string[]; unparseable: string[]; overLimit: boolean }
       expect([...new Set(r.addresses)].sort()).toEqual(row.addresses)
       expect(r.unparseable.length > 0, 'unparseable').toBe(row.unparseable)
       expect(r.overLimit, 'overLimit').toBe(row.over_limit)
@@ -256,21 +256,22 @@ describe('attendee and nested forward addresses are measured against the recipie
     })
   }
 
-  // card e057e7bf R1 (be-review L1): the attendee measurement runs on every calendar / invite-like tool the
-  // matcher routes here, whatever its verb; only a closed reader-verb list is exempt (AC11). Pure name test.
-  it('exports the calendar-writer predicate', () => {
-    expect(typeof gateModule.calendarWriterTool).toBe('function')
+  // card e057e7bf R2 (Brainy decision 7160): the attendee and recipient measurement runs on EVERY calendar-like
+  // tool the matcher routes here, whatever its verb (no reader exemption). Pure name test.
+  it('exports the calendar-like predicate', () => {
+    expect(typeof gateModule.calendarLikeTool).toBe('function')
   })
   for (const row of LR.calendar_tools) {
-    it(`calendarWriterTool(${JSON.stringify(row.tool)}) -> ${row.writer}`, () => {
-      expect(gateModule.calendarWriterTool(row.tool)).toBe(row.writer)
+    it(`calendarLikeTool(${JSON.stringify(row.tool)}) -> ${row.calendar_like}`, () => {
+      expect(gateModule.calendarLikeTool(row.tool)).toBe(row.calendar_like)
     })
   }
-  it('the calendar rows are non-trivial: writers, readers, excluded servers', () => {
-    expect(LR.calendar_tools.filter((r) => r.writer).length).toBeGreaterThanOrEqual(30)
-    expect(LR.calendar_tools.filter((r) => !r.writer).length).toBeGreaterThanOrEqual(20)
-    expect(gateModule.calendarWriterTool(undefined)).toBe(false)
-    expect(gateModule.calendarWriterTool(42)).toBe(false)
+  it('the calendar rows are non-trivial: calendar-like tools, excluded servers, non-ASCII names', () => {
+    expect(LR.calendar_tools.filter((r) => r.calendar_like).length).toBeGreaterThanOrEqual(60)
+    expect(LR.calendar_tools.filter((r) => !r.calendar_like).length).toBeGreaterThanOrEqual(10)
+    expect(LR.calendar_tools.filter((r) => /[^\x00-\x7f]/.test(r.tool)).length).toBeGreaterThanOrEqual(8)
+    expect(gateModule.calendarLikeTool(undefined)).toBe(false)
+    expect(gateModule.calendarLikeTool(42)).toBe(false)
   })
 
   it('the deny message names a deep attendee address and the fix, and nothing else of the call', () => {
