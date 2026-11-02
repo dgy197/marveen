@@ -106,6 +106,9 @@ _END_OK = ",;!?()\"'’”“„»«–—"
 # word character, a dot or one of @ / : % - (so "Teszt Kft.)" and "Kft., " pass, "a.)b" and "x.,y" do not). A
 # closing mark ends any host name; without this every company name in brackets ("(Teszt Kft.)", the form the
 # offer notifier prints) would go the button route. An empty string here gives the strict three-rule form.
+# Measured on 139 letters built by the generating code (card 8e800916, R2): strict form 41.7% to the button,
+# with 3b 8.6% (owner decision, Brainy 7203). Known accepted limit: a dot followed by a space ("evil. com")
+# is a word end in free-text slots, like "Kft. Zrt." or "u. 7"; mail clients do not link the spaced form.
 _DOT_CLOSERS = ")" + ",;!?\"'’”"
 
 
