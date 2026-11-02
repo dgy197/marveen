@@ -61,7 +61,7 @@ except Exception as exc:  # noqa: BLE001 -- RED state: the module does not exist
 
 UTC = datetime.timezone.utc
 NOW = datetime.datetime(2026, 11, 2, 12, 0, tzinfo=UTC)
-ADDR = "kolléga@example.com"
+ADDR = "kollega@example.com"
 ZWSP, RLO, BOM, SHY, WJ = chr(0x200B), chr(0x202E), chr(0xFEFF), chr(0x00AD), chr(0x2066)
 ARABIC_THREE = chr(0x0663)
 COMBINING_ACUTE = chr(0x0301)
@@ -109,8 +109,14 @@ def env(text, **extra):
     return d
 
 
+def envt(text, addr=ADDR, **extra):
+    """An envelope the way every caller builds it: exactly one to-address, the standing one (R1 S3)."""
+    extra.setdefault("to", [addr])
+    return env(text, **extra)
+
+
 def run(ts, text, kind="send", bound=("t",), addr=ADDR, now=NOW, **extra):
-    return M.match(ts, env(text, **extra), addr, kind, list(bound), now)
+    return M.match(ts, envt(text, addr, **extra), addr, kind, list(bound), now)
 
 
 def loaded(parts, **kw):
@@ -372,30 +378,32 @@ check("CR stays refused in a template without blokk", not matches(ts_cr, "T\na\r
 check("CR is refused outside the blokk of a blokk template", not matches(t_blk, "Komment\r\nx", kind="forward"))
 
 print("== recipient_domain ==")
-t_dom = mk({"t": tpl([L("x")], recipient_domain="Example.ORG")})[0]
+DOMA = "kolleganya@example.org"
+t_dom = mk({"t": tpl([L("x")], recipients=[DOMA], recipient_domain="Example.ORG")})[0]
 check("recipient_domain template loads", t_dom is not None)
 
 
 def dom(to, **extra):
-    return matches(t_dom, "T\nx", to=to, cc=extra.pop("cc", []), **extra)
+    return matches(t_dom, "T\nx", addr=DOMA, to=to, cc=extra.pop("cc", []), **extra)
 
 
-check("recipient_domain: one matching recipient", dom(["Kolleganya@example.org"]))
-check("recipient_domain: case-insensitive", dom(["KOLLEGA@EXAMPLE.ORG"]))
-check("recipient_domain: other domain", not dom(["kollega@example.com"]))
-check("recipient_domain: a subdomain is another domain", not dom(["kollega@mail.example.org"]))
-check("recipient_domain: a lookalike suffix", not dom(["kollega@notexample.org"]))
-check("recipient_domain: two recipients", not dom(["a@example.org", "b@example.org"]))
+check("recipient_domain: one matching recipient", dom([DOMA]))
+check("recipient_domain: case-insensitive", dom(["KOLLEGANYA@EXAMPLE.ORG"]))
+t_dom_x = mk({"t": tpl([L("x")], recipients=["kollega@example.com"], recipient_domain="example.org")})[0]
+check("recipient_domain: the bound address is in another domain (the domain still binds)",
+      t_dom_x is not None and not matches(t_dom_x, "T\nx", addr="kollega@example.com", to=["kollega@example.com"], cc=[]))
+check("recipient_domain: a subdomain is another domain", not dom(["kolleganya@mail.example.org"]))
+check("recipient_domain: a lookalike suffix", not dom(["kolleganya@notexample.org"]))
+check("recipient_domain: two recipients", not dom([DOMA, "b@example.org"]))
 check("recipient_domain: no recipient", not dom([]))
-check("recipient_domain: cc present", not dom(["a@example.org"], cc=["b@example.org"]))
-check("recipient_domain: bcc present", not dom(["a@example.org"], bcc=["b@example.org"]))
-check("recipient_domain: to missing from the envelope", not matches(t_dom, "T\nx"))
-check("recipient_domain: to is a string, not a list", not matches(t_dom, "T\nx", to="a@example.org", cc=[]))
+check("recipient_domain: cc present", not dom([DOMA], cc=["b@example.org"]))
+check("recipient_domain: bcc present", not dom([DOMA], bcc=["b@example.org"]))
+check("recipient_domain: to missing from the envelope", M.match(t_dom, env("T\nx"), DOMA, "send", None, NOW)[0] is None)
+check("recipient_domain: to is a string, not a list", not matches(t_dom, "T\nx", addr=DOMA, to=DOMA, cc=[]))
 check("recipient_domain: double at sign", not dom(["a@example.com@example.org"]))
-check("recipient_domain: display-name form", not dom(["Név <a@example.org>"]))
-check("recipient_domain: comma-joined pair in one string", not dom(["a@example.org,b@example.org"]))
+check("recipient_domain: display-name form", not dom(["Név <" + DOMA + ">"]))
+check("recipient_domain: comma-joined pair in one string", not dom([DOMA + ",b@example.org"]))
 check("recipient_domain: empty local part", not dom(["@example.org"]))
-check("a template without recipient_domain ignores to/cc", matches(ts, "T\nÜdvözlet,\nVége", to=["a@example.com", "b@example.com"], cc=["c@example.com"]))
 bad_tpl("recipient_domain not a string", [L("x")], recipient_domain=5)
 bad_tpl("recipient_domain with an at sign", [L("x")], recipient_domain="@example.org")
 bad_tpl("recipient_domain without a dot", [L("x")], recipient_domain="example")
@@ -654,19 +662,167 @@ check("no binding: no match", r[0] is None)
 check("no binding: the detail says so", isinstance(r[1], str) and "nincs sablon kotve" in r[1], r[1])
 check("binding to an unknown id: no match", run(ts_b1, "T\nx", bound=("nope",))[0] is None)
 check("(C1) the caller's bound ids (variant A, recipients entry) bind nothing", run(ts_b1, "T\nx", bound=("t",))[0] is None)
-check("binding with bound_ids None: no match", M.match(ts_b1, env("T\nx"), ADDR, "send", None, NOW)[0] is None)
+check("binding with bound_ids None: no match", M.match(ts_b1, envt("T\nx"), ADDR, "send", None, NOW)[0] is None)
 check("binding inside the file works with any bound_ids value (they are ignored)",
-      all(M.match(mk({"t": tpl([L("x")])})[0], env("T\nx"), ADDR, "send", b, NOW)[0] == "t" for b in (None, [], ["nope"], ("t",))))
-ts_b2 = mk({"t": tpl([L("x")], recipients=["Kolléga@Example.com"])})[0]
-check("binding inside the file: matches the listed address (case-insensitive)", M.match(ts_b2, env("T\nx"), ADDR, "send", None, NOW)[0] == "t")
-check("binding inside the file: another address gets nothing", M.match(ts_b2, env("T\nx"), "masik@example.com", "send", None, NOW)[0] is None)
-check("binding is per template: a bound address still needs a matching text", M.match(ts_b2, env("T\ny"), ADDR, "send", None, NOW)[0] is None)
-check("a None template set never matches", M.match(None, env("T\nx"), ADDR, "send", ["t"], NOW)[0] is None)
+      all(M.match(mk({"t": tpl([L("x")])})[0], envt("T\nx"), ADDR, "send", b, NOW)[0] == "t" for b in (None, [], ["nope"], ("t",))))
+ts_b2 = mk({"t": tpl([L("x")], recipients=["Kollega@Example.com"])})[0]
+check("binding inside the file: matches the listed address (case-insensitive)", M.match(ts_b2, envt("T\nx"), ADDR, "send", None, NOW)[0] == "t")
+check("binding inside the file: another address gets nothing", M.match(ts_b2, envt("T\nx", "masik@example.com"), "masik@example.com", "send", None, NOW)[0] is None)
+check("binding is per template: a bound address still needs a matching text", M.match(ts_b2, envt("T\ny"), ADDR, "send", None, NOW)[0] is None)
+check("a None template set never matches", M.match(None, envt("T\nx"), ADDR, "send", ["t"], NOW)[0] is None)
 ts_two = mk({"a": tpl([L("x")]), "b": tpl([L("y")])})[0]
-check("two templates: the text picks the right one", ts_two is not None and M.match(ts_two, env("T\ny"), ADDR, "send", ["a", "b"], NOW)[0] == "b")
+check("two templates: the text picks the right one", ts_two is not None and M.match(ts_two, envt("T\ny"), ADDR, "send", ["a", "b"], NOW)[0] == "b")
 ts_two_b = mk({"a": tpl([L("x")]), "b": tpl([L("y")], recipients=["masik@example.com"])})[0]
 check("two templates: only the one bound in the file counts", ts_two_b is not None
-      and M.match(ts_two_b, env("T\ny"), ADDR, "send", ["a", "b"], NOW)[0] is None
-      and M.match(ts_two_b, env("T\nx"), ADDR, "send", [], NOW)[0] == "a")
+      and M.match(ts_two_b, envt("T\ny"), ADDR, "send", ["a", "b"], NOW)[0] is None
+      and M.match(ts_two_b, envt("T\nx"), ADDR, "send", [], NOW)[0] == "a")
 
+print("== R1 S1: free-text slots refuse disguised URLs, links and addresses; values must be NFKC-stable ==")
+FW_W, FW_DOT, FW_COLON, DIV_SLASH, CYR_W = chr(0xFF57), chr(0xFF0E), chr(0xFF1A), chr(0x2215), chr(0x051D)
+URL_BAD = (
+    ("a bare domain with a path and a query", "evil.com/login?x=1"),
+    ("a bare domain alone", "evil.com"),
+    ("a bare domain inside a sentence", "see evil.com/x"),
+    ("a bare domain at the end of a sentence", "visit evil.com now"),
+    ("a bare domain with a query only", "evil.com?x"),
+    ("a bare domain, upper case", "Evil.COM"),
+    ("a bare domain with subdomain and country code", "sub.evil.co.uk"),
+    ("a bare domain with a hyphen label", "my-evil.hu/"),
+    ("mailto:", "mailto:x@evil.com"),
+    ("MAILTO: upper case", "MAILTO:x"),
+    ("an address in a sentence", "irj ide: x@evil.com"),
+    ("a lone at sign", "x@y"),
+    ("a fullwidth colon scheme", "https" + FW_COLON + "//evil.com"),
+    ("a division-slash scheme", "https:" + DIV_SLASH * 2 + "evil.com"),
+    ("a fullwidth www.", FW_W * 3 + FW_DOT + "evil" + FW_DOT + "com"),
+    ("a Cyrillic www.", CYR_W * 3 + ".evil.com"),
+    ("WWW. upper case", "WWW.evil.com"),
+    ("://", "https://e"),
+)
+URL_OK = (
+    "Határidő: 2026. nov. 15., 10:00 (kb.)", "rajz.dwg", "brief.pdf, 2. oldal", "terv.final.pdf", "ajánlat v2.0 (Kft.)",
+    "Kiss J. és Társa Kft.", "kb. 3.5 m2, 2026.11.02.", "Árvíztűrő tükörfúrógép", "T202600096", "a.b", "1.5", "Dr. Nagy Béla",
+    "irat.docx", "Összesen 12 db, M/2026", "p.m.",
+)
+t_s1_sor = slot_ts(S("sor", max=80))
+t_s1_blk = mk({"t": fwd_blk()})[0]
+for why, val in URL_BAD:
+    check(f"sor refuses {why}", not matches(t_s1_sor, v(val)))
+    check(f"blokk refuses {why}", not matches(t_s1_blk, "Komment\n" + val, kind="forward"))
+    check(f"blokk refuses {why} on a later line", not matches(t_s1_blk, "Komment\nelso sor\n" + val + "\nutolso", kind="forward"))
+for val in URL_OK:
+    check(f"sor accepts {val!r}", matches(t_s1_sor, v(val)))
+    check(f"blokk accepts {val!r}", matches(t_s1_blk, "Komment\n" + val, kind="forward"))
+t_s1_nev = slot_ts(S("nev", max=40))
+for val in ("Kiss.evil.com", "www.evil.hu", "WWW.evil", "Kiss.evil.hu/", "evil.com"):
+    check(f"nev refuses {val!r}", not matches(t_s1_nev, v(val)))
+for val in ("Kiss Béla", "Dr. Kiss", "Ö'k", "Nagy-Kiss Éva", "Kiss J.", "Nagy Éva"):
+    check(f"nev accepts {val!r}", matches(t_s1_nev, v(val)))
+t_s1_id = slot_ts(S("azonosito", max=40))
+for val in ("www.evil.hu", "evil.co/x", "evil.com", "sub.evil.com", "WWW.evil", "evil.com?x"):
+    check(f"azonosito refuses {val!r}", not matches(t_s1_id, v(val)))
+for val in ("AB-1", "M/2026", "T202600096", "a._-", "H-123/2026", "irat.pdf", "NAV.2026-11"):
+    check(f"azonosito accepts {val!r}", matches(t_s1_id, v(val)))
+t_s1_mail = slot_ts(S("email", max=40))
+check("the email slot still takes an address", matches(t_s1_mail, v("x@evil.com")))
+# NFKC: the value (here the whole text) must be NFKC-stable, so compatibility forms are a mismatch
+for why, val in (("a ligature", "o" + chr(0xFB01) + "ce"), ("a superscript", "m" + chr(0xB2)), ("a no-break space", "a" + chr(0xA0) + "b"),
+                 ("a fullwidth digit", "1" + chr(0xFF11)), ("a fullwidth letter", chr(0xFF21)), ("a combining acute on a letter", "A" + COMBINING_ACUTE),
+                 ("a roman numeral", chr(0x2160)), ("a ligature in a name", "o" + chr(0xFB01) + "ce Ab")):
+    check(f"sor refuses {why} (NFKC changes it)", not matches(t_s1_sor, v(val)))
+    check(f"blokk refuses {why} (NFKC changes it)", not matches(t_s1_blk, "Komment\n" + val, kind="forward"))
+check("NFKC-stable Hungarian text with every accent still matches", matches(t_s1_sor, v("árvíztűrő tükörfúrógép ÁRVÍZTŰRŐ TÜKÖRFÚRÓGÉP őű ŐŰ")))
+check("NFKC-stable punctuation (en dash, curly quotes) still matches", matches(t_s1_sor, v("a – b „c” ’d’ …".replace("…", "..."))))
+bad_tpl("a literal that is not NFKC-stable", [L("o" + chr(0xFB01) + "ce\n")])
+bad_tpl("a literal with a fullwidth colon", [L("https" + FW_COLON + "//x\n")])
+# run time of the bare-domain scan inside a free slot (< 200 ms)
+if t_s1_blk is not None:
+    timed("blokk: 3000 word characters in one token", "Komment\n" + "a" * 3000, "t", t_s1_blk, kind="forward")
+    timed("blokk: 3000 characters of one-letter labels (never a TLD)", "Komment\n" + "a." * 1500, "t", t_s1_blk, kind="forward")
+    timed("blokk: 3000 characters of two-letter labels (a domain)", "Komment\n" + "ab." * 1000, None, t_s1_blk, kind="forward")
+    timed("blokk: 3000 hyphens and letters, a dot at the end", "Komment\n" + "a-" * 1498 + "a.", "t", t_s1_blk, kind="forward")
+    timed("blokk: 100 tokens of 29 characters with a dot", "Komment\n" + ("a" * 27 + ".b ") * 100, "t", t_s1_blk, kind="forward")
+
+print("== R1 S2: the free capacity of a template is bounded (2000, the block excluded) ==")
+
+
+def cap_body(maxes):
+    out = []
+    for i, m in enumerate(maxes):
+        out += [L(f"f{i}="), S("sor", max=m), L("\n")]
+    return out
+
+
+def cap_loads(parts, **kw):
+    return mk({"t": tpl(parts, **kw)})[0] is not None
+
+
+check("capacity 2000 (6 x 300 + 200) loads", cap_loads(cap_body([300] * 6 + [200])))
+check("capacity 2001 (6 x 300 + 201) is refused", not cap_loads(cap_body([300] * 6 + [201])))
+check("capacity 2100 (7 x 300) is refused", not cap_loads(cap_body([300] * 7)))
+check("a subject slot counts: subject 300 + body 1700 loads", cap_loads(cap_body([300] * 5 + [200]), subject=[L("S="), S("sor", max=300)]))
+check("a subject slot counts: subject 300 + body 1701 is refused", not cap_loads(cap_body([300] * 5 + [201]), subject=[L("S="), S("sor", max=300)]))
+check("a rep multiplies its slots: 10 x 100 + 10 x 100 loads", cap_loads([R(10, L("- "), S("sor", max=100), L("\n")), R(10, L("+ "), S("sor", max=100), L("\n"))]))
+check("a rep multiplies its slots: one more character is refused",
+      not cap_loads([R(10, L("- "), S("sor", max=100), L("\n")), R(10, L("+ "), S("sor", max=101), L("\n"))]))
+check("a rep of 30 x 300 is refused", not cap_loads([R(30, L("- "), S("sor", max=300), L("\n"))]))
+check("nested reps multiply: 5 x (4 x 50) = 1000 plus 5 x 100 = 1500 loads",
+      cap_loads([R(5, L("# "), S("sor", max=100), L("\n"), R(4, L("- "), S("sor", max=50), L("\n")), L("e\n"))]))
+check("nested reps multiply: 5 x (4 x 90) = 1800 plus 5 x 100 = 2300 is refused",
+      not cap_loads([R(5, L("# "), S("sor", max=100), L("\n"), R(4, L("- "), S("sor", max=90), L("\n")), L("e\n"))]))
+check("the email slot counts its default 254: 7 slots (1778) load", cap_loads([x for i in range(7) for x in (L(f"m{i}="), S("email"), L("\n"))]))
+check("the email slot counts its default 254: 8 slots (2032) are refused", not cap_loads([x for i in range(8) for x in (L(f"m{i}="), S("email"), L("\n"))]))
+check("slots in an opt and an alt count", not cap_loads([O(L("a="), S("sor", max=300), L("\n")), O(L("b="), S("sor", max=300), L("\n")),
+                                                         O(L("c="), S("sor", max=300), L("\n")), O(L("d="), S("sor", max=300), L("\n")),
+                                                         O(L("e="), S("sor", max=300), L("\n")), O(L("f="), S("sor", max=300), L("\n")),
+                                                         A([L("g="), S("sor", max=300), L("\n")], [L("h="), S("sor", max=300), L("\n")])]))
+check("a blokk template: the block (3000) is not counted, 2000 around it loads",
+      cap_loads(cap_body([300] * 6 + [200]) + [BLK], kind="forward", valid_until=UNTIL))
+check("a blokk template: 2001 around the block is refused",
+      not cap_loads(cap_body([300] * 6 + [201]) + [BLK], kind="forward", valid_until=UNTIL))
+check("a blokk template with nothing else around the block loads", cap_loads([L("Komment\n"), BLK], kind="forward", valid_until=UNTIL))
+
+print("== R1 S3: the standing address is the one single to-address; no cc or bcc ever ==")
+t_nd = loaded([L("x")])
+
+
+def nd(**kw):
+    return M.match(t_nd, env("T\nx", **kw), ADDR, "send", None, NOW)[0] == "t"
+
+
+KELVIN_ADDR = chr(0x212A) + "ollega@example.com"
+check("no recipient_domain: the single to-address equals addr", nd(to=[ADDR]))
+check("no recipient_domain: case-insensitive", nd(to=[ADDR.upper()]))
+check("no recipient_domain: empty cc and bcc lists are fine", nd(to=[ADDR], cc=[], bcc=[]))
+check("no recipient_domain: another single address", not nd(to=["masik@example.com"]))
+check("no recipient_domain: two to-addresses", not nd(to=[ADDR, "b@example.com"]))
+check("no recipient_domain: the address twice", not nd(to=[ADDR, ADDR]))
+check("no recipient_domain: a cc is refused", not nd(to=[ADDR], cc=["c@example.com"]))
+check("no recipient_domain: a bcc is refused", not nd(to=[ADDR], bcc=["c@example.com"]))
+check("no recipient_domain: a cc equal to the to-address is refused too", not nd(to=[ADDR], cc=[ADDR]))
+check("no recipient_domain: to missing", not nd())
+check("no recipient_domain: to is a string", not nd(to=ADDR))
+check("no recipient_domain: to is an empty list", not nd(to=[]))
+check("no recipient_domain: a display-name form", not nd(to=["Név <" + ADDR + ">"]))
+check("no recipient_domain: a trailing space", not nd(to=[ADDR + " "]))
+check("no recipient_domain: the Kelvin sign (lower-cases to k) is not k", not nd(to=[KELVIN_ADDR]))
+check("no recipient_domain: a non-ASCII domain", not nd(to=["kollega@exampl" + chr(0xE9) + ".com"]))
+check("no recipient_domain: a non-string to entry", not nd(to=[5]))
+ts_kel = mk({"t": tpl([L("x")], recipients=[KELVIN_ADDR])})[0]
+check("a Kelvin-sign standing address cannot be matched against itself",
+      ts_kel is not None and M.match(ts_kel, env("T\nx", to=[KELVIN_ADDR]), KELVIN_ADDR, "send", None, NOW)[0] is None)
+check("a Kelvin-sign caller address cannot reach an ASCII-bound template",
+      M.match(t_nd, env("T\nx", to=[KELVIN_ADDR]), KELVIN_ADDR, "send", None, NOW)[0] is None)
+check("with a recipient_domain a cc is still refused", not matches(t_dom, "T\nx", addr=DOMA, to=[DOMA], cc=["b@example.org"]))
+check("with a recipient_domain the Kelvin sign is refused",
+      not matches(mk({"t": tpl([L("x")], recipients=["kollega@example.org"], recipient_domain="example.org")})[0], "T\nx",
+                  addr="kollega@example.org", to=[KELVIN_ADDR.replace("example.com", "example.org")], cc=[]))
+
+print("== R1 S4: private-use, unassigned and surrogate code points are refused ==")
+PRIV, UNASSIGNED, SURR = chr(0xE000), chr(0x0378), chr(0xD800)
+for why, ch in (("private use (Co)", PRIV), ("unassigned (Cn)", UNASSIGNED), ("a lone surrogate (Cs)", SURR)):
+    check(f"sor refuses {why}", not matches(t_s1_sor, v("x" + ch)))
+    check(f"blokk refuses {why}", not matches(t_s1_blk, "Komment\nx" + ch, kind="forward"))
+    check(f"a fixed literal's place refuses {why} in the text", not matches(ts, "T\nÜdvözlet,\nVége" + ch))
+    bad_load(f"a literal with {why}", raw=json.dumps({"version": 1, "templates": {"t": tpl([L("a" + ch + "b")])}}, ensure_ascii=True))
 finish()
