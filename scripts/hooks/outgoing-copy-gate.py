@@ -78,7 +78,16 @@ import sys
 # resze es MEGMARAD -- csak a torzs esik ki. Enelkul (a) forditott
 # sorrendnel a torzs parancsnak latszott (FP), (b) a bevezeto sor
 # eldobasa a heredoc-taplalt VALODI kuldot vesztette volna el (FN).
-_HEREDOC = re.compile(r"(<<-?\s*'?(\w+)'?[^\n]*)\n.*?\n\2(?=\s|$)", re.S)
+# CCDA9C57: the marker may be quoted -- WORD, 'WORD', "WORD" or \WORD (quoted = no expansion in the
+# body) -- and the quote pair must match: `<<"EOF'` and `<<'EOF` are not markers. The quote
+# is checked by lookahead and left to the rest of the opening line, so group 1 (the opening
+# line) and group 2 (the bare WORD, the closing line) keep their numbers for every user of
+# the match (the body is cut at m.end(1) + 1 .. m.end() - len(m.group(2))). Mirrored in
+# email-send-gate.mjs (HEREDOC_RE).
+_HEREDOC = re.compile(r"""(<<-?\s*(?:'(?=\w+')|"(?=\w+")|\\|(?!['"\\]))(\w+)[^\n]*)\n.*?\n\2(?=\s|$)""", re.S)
+# CCDA9C57: a quoted marker (a quote or a backslash right after `<<` / `<<-`) means the shell
+# expands nothing in the body.
+_HEREDOC_QUOTED = re.compile(r"""<<-?\s*['"\\]""")
 _ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*=")
 # KWSPLIT924: shell reserved words that put the NEXT word in command position.
 # The segmenter splits on operators only, so `if true; then sendmail x; fi`
@@ -402,6 +411,13 @@ def _heredoc_matches(cmd: str) -> tuple:
                 j = cmd.find("\n", i)
                 i = n if j == -1 else j
                 continue
+            if ch == "<" and cmd.startswith("<<<", i):
+                # CCDA9C57: `<<<` is a here-string, never a heredoc opener: step over the whole
+                # run, or its 2nd and 3rd `<` would open `<<EOF` / `<<"EOF"` and swallow the
+                # next lines as a body. Mirrored in email-send-gate.mjs (heredocMatches).
+                while i < n and cmd[i] == "<":
+                    i += 1
+                continue
             if ch == "<" and cmd.startswith("<<", i):
                 m = _HEREDOC.match(cmd, i)
                 if m:
@@ -482,6 +498,12 @@ _WRAPPERS = {
     "nice": ("n", ("adjustment",), 0),
     "exec": ("a", (), 0),
     "command": ("", (), 0),
+    # CCDA9C57: builtin runs the next word as a shell builtin (`builtin eval STR` is `eval STR`);
+    # noglob and nocorrect are zsh precommand modifiers. Stepped over like `command`. Mirrored in
+    # email-send-gate.mjs (WRAPPERS).
+    "builtin": ("", (), 0),
+    "noglob": ("", (), 0),
+    "nocorrect": ("", (), 0),
     "xargs": ("ILnPsdEa", ("arg-file", "delimiter", "eof", "replace", "max-lines", "max-args",
                            "max-procs", "max-chars", "process-slot-var"), 0),
     "timeout": ("sk", ("signal", "kill-after"), 1),
@@ -1208,9 +1230,57 @@ def _written_then_run(cmd: str, written: dict, depth: int) -> bool:
     return False
 
 
+def _body_substitutions(body: str) -> list:
+    """CCDA9C57 (D3): the inner command strings of the `$(...)` and backtick substitutions the
+    shell RUNS in an unquoted heredoc body. A backslash escapes the next character (so `\\$(x)`
+    is text); inside a `$(` the quotes are a new context and the parentheses are counted; an
+    unterminated one runs to the end of the body (an unreadable one counts, never skipped).
+    Nested substitutions stay inside their outer one: the recursion reads them. One pass over
+    the body. Mirrored in email-send-gate.mjs (bodySubstitutions)."""
+    out, i, n = [], 0, len(body)
+    while i < n:
+        ch = body[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "$" and i + 1 < n and body[i + 1] == "(":
+            depth, j, iq = 1, i + 2, None
+            while j < n and depth > 0:
+                c = body[j]
+                j += 1
+                if iq:
+                    if c == iq:
+                        iq = None
+                    continue
+                if c in ("'", '"'):
+                    iq = c
+                elif c == "(":
+                    depth += 1
+                elif c == ")":
+                    depth -= 1
+            out.append(body[i + 2:j - 1] if depth == 0 else body[i + 2:j])
+            i = j
+            continue
+        if ch == "`":
+            j = i + 1
+            while j < n and body[j] != "`":
+                j += 2 if body[j] == "\\" else 1
+            out.append(body[i + 1:min(j, n)])
+            i = j + 1
+            continue
+        i += 1
+    return out
+
+
 def _heredoc_program_sends(cmd: str, depth: int = 0) -> bool:
     written = {}
     for m in _heredoc_matches(cmd):
+        # CCDA9C57 (D3): the shell runs the substitutions of an UNQUOTED heredoc body, so each is
+        # a command one level deeper (the same bound as a shell body); a quoted marker's body is data.
+        if depth < 3 and not _HEREDOC_QUOTED.match(m.group(1)):
+            subs = _body_substitutions(cmd[m.end(1) + 1:m.end() - len(m.group(2))])
+            if subs and is_send_invocation("\n".join(subs), _depth=depth + 1):
+                return True
         opener = cmd[cmd.rfind("\n", 0, m.start()) + 1:m.start()] + m.group(1)
         w = _HEREDOC_REDIRECT.search(opener)
         if w:

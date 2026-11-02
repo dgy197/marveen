@@ -107,7 +107,16 @@ const SEND_PATTERNS = [
 // is KEPT -- only the body is cut. Without this, marker-first spellings
 // leaked the body into command position (FP), and dropping the intro
 // would have lost a heredoc-fed real sender (FN).
-const HEREDOC_RE = /(<<-?\s*'?(\w+)'?[^\n]*)\n[\s\S]*?\n\2(?=\s|$)/g
+// CCDA9C57: the marker may be quoted -- WORD, 'WORD', "WORD" or \WORD (quoted = no expansion in the
+// body) -- and the quote pair must match: `<<"EOF'` and `<<'EOF` are not markers. The quote is
+// checked by lookahead and left to the rest of the opening line, so group 1 (the opening line)
+// and group 2 (the bare WORD, the closing line) keep their numbers for every user of the match
+// (the body is cut at m.index + m[1].length + 1 .. m.index + m[0].length - m[2].length). Mirrors
+// _HEREDOC in hooks/outgoing-copy-gate.py.
+const HEREDOC_RE = /(<<-?\s*(?:'(?=\w+')|"(?=\w+")|\\|(?!['"\\]))(\w+)[^\n]*)\n[\s\S]*?\n\2(?=\s|$)/g
+// CCDA9C57: a quoted marker (a quote or a backslash right after `<<` / `<<-`) means the shell
+// expands nothing in the body.
+const HEREDOC_QUOTED = /^<<-?\s*['"\\]/
 const ENV_ASSIGN = /^[A-Za-z_][A-Za-z_0-9]*=/
 // KWSPLIT924: shell reserved words that put the NEXT word in command position.
 // Stripped only at the head of a segment, never used as separators -- see the
@@ -328,6 +337,13 @@ function heredocMatches(cmd) {
         i = j === -1 ? n : j
         continue
       }
+      if (ch === '<' && cmd.startsWith('<<<', i)) {
+        // CCDA9C57: `<<<` is a here-string, never a heredoc opener: step over the whole run, or its
+        // 2nd and 3rd `<` would open `<<EOF` / `<<"EOF"` and swallow the next lines as a body.
+        // Mirrors _heredoc_matches in hooks/outgoing-copy-gate.py.
+        while (i < n && cmd[i] === '<') i++
+        continue
+      }
       if (ch === '<' && cmd.startsWith('<<', i)) {
         HEREDOC_STICKY.lastIndex = i
         const m = HEREDOC_STICKY.exec(cmd)
@@ -416,6 +432,12 @@ const WRAPPERS = new Map([
   ['nice', ['n', ['adjustment'], 0]],
   ['exec', ['a', [], 0]],
   ['command', ['', [], 0]],
+  // CCDA9C57: builtin runs the next word as a shell builtin (`builtin eval STR` is `eval STR`);
+  // noglob and nocorrect are zsh precommand modifiers. Stepped over like `command`. Mirrors
+  // _WRAPPERS in outgoing-copy-gate.py.
+  ['builtin', ['', [], 0]],
+  ['noglob', ['', [], 0]],
+  ['nocorrect', ['', [], 0]],
   ['xargs', ['ILnPsdEa', ['arg-file', 'delimiter', 'eof', 'replace', 'max-lines', 'max-args',
     'max-procs', 'max-chars', 'process-slot-var'], 0]],
   ['timeout', ['sk', ['signal', 'kill-after'], 1]],
@@ -1035,9 +1057,55 @@ function writtenThenRun(cmd, written, depth) {
   }
   return false
 }
+// CCDA9C57 (D3): the inner command strings of the `$(...)` and backtick substitutions the shell
+// RUNS in an unquoted heredoc body. A backslash escapes the next character (so `\$(x)` is text);
+// inside a `$(` the quotes are a new context and the parentheses are counted; an unterminated one
+// runs to the end of the body (an unreadable one counts, never skipped). Nested substitutions stay
+// inside their outer one: the recursion reads them. One pass over the body. Mirrors
+// _body_substitutions in hooks/outgoing-copy-gate.py.
+function bodySubstitutions(body) {
+  const out = []
+  const n = body.length
+  let i = 0
+  while (i < n) {
+    const ch = body[i]
+    if (ch === '\\') { i += 2; continue }
+    if (ch === '$' && body[i + 1] === '(') {
+      let depth = 1
+      let j = i + 2
+      let iq = null
+      while (j < n && depth > 0) {
+        const c = body[j]
+        j++
+        if (iq) { if (c === iq) iq = null; continue }
+        if (c === "'" || c === '"') iq = c
+        else if (c === '(') depth++
+        else if (c === ')') depth--
+      }
+      out.push(depth === 0 ? body.slice(i + 2, j - 1) : body.slice(i + 2, j))
+      i = j
+      continue
+    }
+    if (ch === '`') {
+      let j = i + 1
+      while (j < n && body[j] !== '`') j += body[j] === '\\' ? 2 : 1
+      out.push(body.slice(i + 1, Math.min(j, n)))
+      i = j + 1
+      continue
+    }
+    i++
+  }
+  return out
+}
 function heredocProgramSends(cmd, depth = 0) {
   const written = new Map()
   for (const m of heredocMatches(cmd)) {
+    // CCDA9C57 (D3): the shell runs the substitutions of an UNQUOTED heredoc body, so each is a
+    // command one level deeper (the same bound as a shell body); a quoted marker's body is data.
+    if (depth < 3 && !HEREDOC_QUOTED.test(m[1])) {
+      const subs = bodySubstitutions(cmd.slice(m.index + m[1].length + 1, m.index + m[0].length - m[2].length))
+      if (subs.length && isSendInvocation(subs.join('\n'), depth + 1)) return true
+    }
     const opener = cmd.slice(cmd.lastIndexOf('\n', m.index - 1) + 1, m.index) + m[1]
     const w = HEREDOC_REDIRECT.exec(opener)
     if (w) written.set(w[2], cmd.slice(m.index + m[1].length + 1, m.index + m[0].length - m[2].length))
