@@ -700,7 +700,7 @@ edited["templates"]["t-ertesito"]["body"] = [{"lit": "Szia! Új irat érkezett."
 write_templates(store, edited)
 ws, wnote = ST.load(os.path.join(store, "email-standing-templates.json"))
 check("fixture: the widened templates file is valid and still fits the letter",
-      ws is not None and ST.match(ws, {"to": [ADDR], "cc": [], "bcc": [], "text": sreq["text"]}, ADDR, "send", [], None)[0] == "t-ertesito", wnote)
+      ws is not None and ST.match(ws, {"to": [ADDR], "cc": [], "bcc": [], "attachments": [], "text": sreq["text"]}, ADDR, "send", [], None)[0] == "t-ertesito", wnote)
 check("N3a (y) widening a slot or literal also invalidates the approval", decide(store, sreq)["reason"] == MISMATCH)
 
 # --- kind: a send template never covers a forward and the other way round
@@ -719,7 +719,7 @@ store = standing_store(templates=tfile(t_surgos=tpl("forward", BLK_BODY, until=T
 fq = fwd("Szia! Gyuri most úton van, ezért továbbítom neked ezt a levelet.\n\nJavasolt válasz:\n" + free)
 bs, bnote = ST.load(os.path.join(store, "email-standing-templates.json"))
 check("fixture: the blokk forward template (valid_until tomorrow) loads and fits the comment",
-      bs is not None and ST.match(bs, {"to": [ADDR], "cc": [], "bcc": [], "text": fq["text"]}, ADDR, "forward", [], None)[0] == "t-surgos", bnote)
+      bs is not None and ST.match(bs, {"to": [ADDR], "cc": [], "bcc": [], "attachments": [], "text": fq["text"]}, ADDR, "forward", [], None)[0] == "t-surgos", bnote)
 store_y = standing_store(templates=tfile(t_surgos=tpl("forward", BLK_BODY, until=YESTERDAY, recipient_domain="fireeng.hu")))
 ys, ynote = ST.load(os.path.join(store_y, "email-standing-templates.json"))
 check("fixture: the expired variant loads too (so the refusal below can only be the expiry)", ys is not None, ynote)
@@ -779,8 +779,8 @@ inc = req(to=(JANI,), text=INC_SUBJECT + "\n" + INC_BODY)
 inc_ok = req(to=(JANI,), text="Új ajánlatkérés: Minta Kft.\nSzia Andi!\n\nÚj ajánlatkérés érkezett.\nFeladat: tervezés\nTervfázisok: TDD\n\nBrainy")
 tset2, tnote2 = ST.load(os.path.join(standing_store(templates=inc_templates), "email-standing-templates.json"))
 check("fixture: the incident-replay templates load, a normal notice fits and the incident letter does not",
-      tset2 is not None and ST.match(tset2, {"to": [JANI], "cc": [], "bcc": [], "text": inc_ok["text"]}, JANI, "send", [], None)[0] == "t-ajanlat"
-      and ST.match(tset2, {"to": [JANI], "cc": [], "bcc": [], "text": inc["text"]}, JANI, "send", [], None)[0] is None, tnote2)
+      tset2 is not None and ST.match(tset2, {"to": [JANI], "cc": [], "bcc": [], "attachments": [], "text": inc_ok["text"]}, JANI, "send", [], None)[0] == "t-ajanlat"
+      and ST.match(tset2, {"to": [JANI], "cc": [], "bcc": [], "attachments": [], "text": inc["text"]}, JANI, "send", [], None)[0] is None, tnote2)
 n0 = len(received)
 store = standing_store(addrs=[JANI], templates=inc_templates)
 res = decide(store, inc_ok)

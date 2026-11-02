@@ -908,8 +908,15 @@ def standing_template_check(env: dict, addr: str, paths=None, now=None):
         # harder-mail: a markdown or HTML body renders the same text differently
         return None, "nem sima szoveges torzs (body_format) nem illeszkedhet sablonra"
     if "template_text" in env:
-        # The hook's MCP view (standing_template_text): None fits nothing.
-        env = dict(env, text=env["template_text"])
+        # The hook's MCP view (standing_template_text): None fits nothing. The view exists only for a call
+        # whose keys are all in _MCP_TEMPLATE_KEYS, which carries no attachment: that is what this empty
+        # list declares (R1 W1; the engine reads an absent list as a mismatch).
+        env = dict(env, text=env["template_text"], attachments=env.get("attachments") or [])
+    else:
+        # The CLI authorizer, sender_check and the Bash path put the attachments into env when there are
+        # any; absent means none there (they parse the whole letter), so they declare the empty list.
+        env = dict(env)
+        env.setdefault("attachments", [])
     try:
         sys.path.insert(0, _HERE)
         import standing_templates
@@ -935,13 +942,26 @@ def standing_template_check(env: dict, addr: str, paths=None, now=None):
 _FLAT_TEXT_FIELDS = ("body", "text", "html", "htmlBody", "message", "subject", "content", "forwardText")
 
 
+# The only keys of an MCP send that may take the standing-template route (R1 W1): the call's recipient,
+# subject and body, and the harder-mail tools' required `account` (the mailbox name, a plain string; every
+# harder-mail call carries it). Any other key (attachments, isHtml, from, replyTo, cc, bcc, ...) is
+# something the MCP view cannot see through, so such a call fits no template, whatever its value (even
+# an empty list).
+_MCP_TEMPLATE_KEYS = frozenset({"to", "subject", "body", "account"})
+
+
 def standing_template_text(tool_input: dict, env: dict):
     """The text a standing template is matched against for an MCP send (card 8e800916).
     A template reads a send as subject + LF + body, the order graph-mail and the senders
     build; the flat MCP extractor joins body BEFORE subject. Only the plainest shape is
     rebuilt: a one-line string subject and a string body as the ONLY text fields, with the
     extractor's text exactly body + LF + subject. Anything else -> None, which fits no
-    template (the per-letter approval decides)."""
+    template (the per-letter approval decides). A call with ANY key besides to / subject / body
+    (R1 W1) is not the plain shape either (the one exception, `account`, is named at _MCP_TEMPLATE_KEYS)."""
+    if not isinstance(tool_input, dict) or set(tool_input) - _MCP_TEMPLATE_KEYS:
+        return None
+    if "account" in tool_input and not isinstance(tool_input["account"], str):
+        return None
     present = sorted(f for f in _FLAT_TEXT_FIELDS if tool_input.get(f))
     subject, body = tool_input.get("subject"), tool_input.get("body")
     if present != ["body", "subject"] or not isinstance(subject, str) or not isinstance(body, str):

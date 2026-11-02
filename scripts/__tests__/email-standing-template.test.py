@@ -416,6 +416,8 @@ bad_tpl("recipient_domain with an at sign", [L("x")], recipient_domain="@example
 bad_tpl("recipient_domain without a dot", [L("x")], recipient_domain="example")
 bad_tpl("recipient_domain with a space", [L("x")], recipient_domain="exa mple.org")
 
+# The run-time fixtures below sit far over the free-capacity cap on purpose (they probe the worst case of the matcher).
+M.MAX_FREE = 10 ** 9
 print("== the 8000 character ceiling ==")
 t_big = loaded([{"rep": [L(">"), S("sor", max=299), L("\n")], "max": 50}])
 head = "T\n"
@@ -431,6 +433,7 @@ check("fixture text is exactly 8000 characters", len(big(8000)) == 8000)
 check("8000 characters match", matches(t_big, big(8000)))
 check("8001 characters: no match", not matches(t_big, big(8001)))
 
+M.MAX_FREE = 2000
 print("== loading is fail-closed ==")
 missing = M.load(os.path.join(TD, "does-not-exist.json"))
 check("missing file: None and no note", missing == (None, None), repr(missing))
@@ -599,6 +602,8 @@ data_d = {"version": 1, "templates": {"t": tpl([L("x")], recipients=["a@example.
 ts_d, _ = M.load(write_json(data_d))
 check("digest changes with a binding change", ts_d is not None and ts_a is not None and ts_d.digest != ts_a.digest)
 
+# The run-time fixtures below sit far over the free-capacity cap on purpose (they probe the worst case of the matcher).
+M.MAX_FREE = 10 ** 9
 print("== worst-case run time (< 200 ms each) ==")
 t_w = mk({"t": tpl([{"rep": [L("* "), S("nev", max=40), L(", "), S("sor", max=300), L("\n")], "max": 50}])})[0]
 check("worst-case template loads", t_w is not None)
@@ -662,6 +667,7 @@ if t_nalt is not None:
     timed("alt-heavy: 30 rows then a broken tail", "T\nH\n" + "- E: x\n" * 30 + "Forrás: x\nFeltétel: " + "z" * 201 + "\n", None, t_nalt)
     timed("alt-heavy: thousands of K rows (fails on the second letter)", ("T\nH\n" + "- Ki: x\n" * 1000)[:7990], None, t_nalt)
 
+M.MAX_FREE = 2000
 print("== per-recipient binding: variant B only, the templates file binds (Brainy D2, C1) ==")
 ts_b1 = mk({"t": tpl([L("x")], recipients=[])})[0]
 r = run(ts_b1, "T\nx", bound=())
@@ -705,11 +711,14 @@ URL_BAD = (
     ("a Cyrillic www.", CYR_W * 3 + ".evil.com"),
     ("WWW. upper case", "WWW.evil.com"),
     ("://", "https://e"),
+    ("a zip top-level domain", "evil.zip"),
+    ("a host in front of an extension and a slash", "evil.com.pdf/x"),
+    ("a domain with a trailing dot and a path", "a.evil.com./x"),
 )
 URL_OK = (
     "Határidő: 2026. nov. 15., 10:00 (kb.)", "rajz.dwg", "brief.pdf, 2. oldal", "terv.final.pdf", "ajánlat v2.0 (Kft.)",
     "Kiss J. és Társa Kft.", "kb. 3.5 m2, 2026.11.02.", "Árvíztűrő tükörfúrógép", "T202600096", "a.b", "1.5", "Dr. Nagy Béla",
-    "irat.docx", "Összesen 12 db, M/2026", "p.m.",
+    "irat.docx", "Összesen 12 db, M/2026", "p.m.", "terv.rar: nem olvastam",
 )
 t_s1_sor = slot_ts(S("sor", max=80))
 t_s1_blk = mk({"t": fwd_blk()})[0]
@@ -733,11 +742,13 @@ for val in ("AB-1", "M/2026", "T202600096", "a._-", "H-123/2026", "irat.pdf", "N
 t_s1_mail = slot_ts(S("email", max=40))
 check("the email slot still takes an address", matches(t_s1_mail, v("x@evil.com")))
 # NFKC: the value (here the whole text) must be NFKC-stable, so compatibility forms are a mismatch
-for why, val in (("a ligature", "o" + chr(0xFB01) + "ce"), ("a superscript", "m" + chr(0xB2)), ("a no-break space", "a" + chr(0xA0) + "b"),
+for why, val in (("a ligature", "o" + chr(0xFB01) + "ce"), ("a superscript one", "m" + chr(0xB9)), ("a no-break space", "a" + chr(0xA0) + "b"),
                  ("a fullwidth digit", "1" + chr(0xFF11)), ("a fullwidth letter", chr(0xFF21)), ("a combining acute on a letter", "A" + COMBINING_ACUTE),
                  ("a roman numeral", chr(0x2160)), ("a ligature in a name", "o" + chr(0xFB01) + "ce Ab")):
     check(f"sor refuses {why} (NFKC changes it)", not matches(t_s1_sor, v(val)))
     check(f"blokk refuses {why} (NFKC changes it)", not matches(t_s1_blk, "Komment\n" + val, kind="forward"))
+check("a superscript two or three (an area in m2 or m3) is allowed", matches(t_s1_sor, v("2 300 m" + chr(0xB2) + ", 5 m" + chr(0xB3))))
+check("... but not the other superscripts or fractions", not matches(t_s1_sor, v("m" + chr(0xB9))) and not matches(t_s1_sor, v(chr(0xBD))))
 check("NFKC-stable Hungarian text with every accent still matches", matches(t_s1_sor, v("árvíztűrő tükörfúrógép ÁRVÍZTŰRŐ TÜKÖRFÚRÓGÉP őű ŐŰ")))
 check("NFKC-stable punctuation (en dash, curly quotes) still matches", matches(t_s1_sor, v("a – b „c” ’d’ …".replace("…", "..."))))
 bad_tpl("a literal that is not NFKC-stable", [L("o" + chr(0xFB01) + "ce\n")])

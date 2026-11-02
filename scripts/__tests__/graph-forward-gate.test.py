@@ -539,7 +539,8 @@ for c in G["gr2"]:
     c2, o2, e2 = gate(L2G, cmd)
     check(f"{tag}: judged as a send (level 3 passes, level 1 denies on the level, standing passes as a send)",
           c3 == 0 and c1 == 2 and "szint 1" in e1 and "Graph-mail kapu (graph-mail parancs)" not in e1
-          and c2 == 0 and "tovabbitas jovahagyas nelkul" not in o2, f"exits={(c3, c1, c2)} e1={e1[:160]!r} e2={e2[:160]!r}")
+          and (c2 == 0 or (c2 == 2 and "standing_template_mismatch" in e2 and "Graph-mail kapu (graph-mail parancs)" not in e2))
+          and "tovabbitas jovahagyas nelkul" not in o2, f"exits={(c3, c1, c2)} e1={e1[:160]!r} e2={e2[:160]!r}")
 code, _, _ = gate(L3, f"npx tsx {CLI} FORWARD --id {MID} --to kovacs@fireeng.hu --comment 'Szia!' "
                       f"--orig-subject 'T'")
 check("an upper-case FORWARD is judged by the forward rules (refused at level 3)", code == 2, f"exit={code}")
@@ -1038,7 +1039,7 @@ for label, tf in (("narrow", narrow), ("incident-replay", inc_templates), ("catc
     check(f"fixture: the {label} fake templates load and their digest is the approved digest",
           tset is not None and tnote is None and tset.digest == templates_digest(tf), tnote)
 _ts, _ = ST.load(os.path.join(TD, "n3b-fix-narrow", "email-standing-templates.json"))
-_fenv = lambda t, kind: {"to": [KOV], "cc": [], "bcc": [], "text": t}  # noqa: E731
+_fenv = lambda t, kind: {"to": [KOV], "cc": [], "bcc": [], "attachments": [], "text": t}  # noqa: E731
 check("fixture: the narrow templates fit the control forward and send, and not the free-form ones",
       ST.match(_ts, _fenv(N_COMMENT, "forward"), KOV, "forward", [], None)[0] == "t-tovabbit"
       and ST.match(_ts, _fenv("Teszt\n" + N_COMMENT, "send"), KOV, "send", [], None)[0] == "t-kuldes"
@@ -1050,7 +1051,7 @@ for sec, c in vectors:
     if c["expect"] != "rules-ok":
         continue
     venv = EX.collect_email_envelope("Bash", {"command": c["cmd"].replace("{ROOT}", ROOT)})
-    if not venv.get("forward") or ST.match(_cs, venv, venv["to"][0], "forward", [], None)[0] is None:
+    if not venv.get("forward") or ST.match(_cs, dict(venv, attachments=venv.get("attachments") or []), venv["to"][0], "forward", [], None)[0] is None:
         _misfit.append(c["name"])
 check("fixture: every forward vector the old tests let through at level 2 fits the catch-all fake template",
       _misfit == [], _misfit[:5])

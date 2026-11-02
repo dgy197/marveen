@@ -31,11 +31,27 @@ Run time is kept linear by structure rules enforced on load (card 8e800916, N8: 
 - a slot is not directly preceded by a nullable container (opt, rep), nor by an alt with a branch
   that ends in one (only a literal, or an alt whose every branch ends with a literal), except the
   block slot below, which is last;
-- `blokk` (free multi-line text) is allowed once, last in the body, forward + valid_until only.
+- `blokk` (free multi-line text) is allowed once, last in the body, forward + valid_until only;
+- the free capacity of a template (the sum over its slots of max times the product of the enclosing rep
+  maxima, a date counting 20, the `blokk` not counted) is at most MAX_FREE: a template cannot carry a
+  long free text through many slots (card 8e800916, R1 S2).
+
+Free-text slots (sor, blokk, nev, azonosito) refuse a link in any spelling (R1 S1): `://`, `www.`,
+`mailto:`, an at sign (an address goes only through the `email` slot), and a bare domain, that is a
+`label.tld` (two or more letters) followed by `/`, `?` or the end of the token. A token that ends in a
+common document extension (`rajz.dwg`, `irat.pdf`) is a file name, not a domain, unless a `/` or `?`
+follows. The letter text must be NFKC-stable (fullwidth, ligature, no-break forms are refused), so the
+checks above see the characters they name; literals must be NFKC-stable too. The one exception is the
+superscript two and three (m2, m3 in an area): NFKC turns them into the plain digits, nothing else.
 
 The letter text is subject + LF + body (send) or the comment (forward). One trailing LF is
-tolerated. Control (Cc), format (Cf) and line/paragraph separator characters anywhere in the
-text refuse the match; CR is allowed only inside a `blokk`.
+tolerated. Control (Cc), format (Cf), private-use (Co), unassigned (Cn), surrogate (Cs) and
+line/paragraph separator characters anywhere in the text refuse the match; CR is allowed only
+inside a `blokk`.
+
+The envelope must declare its recipients and attachments (R1 S3, W1): exactly one to-address, equal
+to the standing address (ASCII only), no cc or bcc ever; `attachments` is a list ([] = none), and an
+absent list is a mismatch, never "no attachments".
 """
 import datetime
 import hashlib
@@ -53,11 +69,22 @@ MAX_DEPTH = 3
 MAX_ATT = 3
 TZ_NAME = "Europe/Budapest"
 BLOKK_CAP = 3000
+MAX_FREE = 2000
+DATE_LEN = 20
 
-_ONE = r"(?:(?!(?i:://|www\.))[^\n\r])"
-_MULTI = r"(?:(?!(?i:://|www\.))[\s\S])"
+# A file name at the end of a token is not a domain (the notifiers print attachment names). The list is
+# fixed here; a `/` or `?` after the extension still makes it a link. `zip` is NOT on it: it is a real
+# top-level domain (`evil.zip` is a link). Labels are bounded (63 characters, 8 labels) so the scan at
+# every position of a long token stays cheap.
+_EXT = "pdf|docx?|xlsx?|xlsm|pptx?|odt|ods|odp|rtf|txt|csv|dwg|dxf|ifc|rvt|skp|rar|jpe?g|png|gif|tiff?|bmp|heic|msg|eml|xml|json|html?"
+_BARE = (r"(?:[\w-]{1,63}\.){1,8}(?:[^\W\d_]{2,}(?=[/?])"
+         r"|(?!(?i:(?:" + _EXT + r")(?![\w-]|\.\w)))[^\W\d_]{2,}(?![\w-]|\.\w))")
+_BAN = r"(?:://|(?i:www\.|mailto:)|@|" + _BARE + ")"
+_ONE = r"(?:(?!" + _BAN + r")[^\n\r])"
+_MULTI = r"(?:(?!" + _BAN + r")[\s\S])"
 _WORD = r"[^\W\d_]"
 _NAME_CH = r"(?:" + _WORD + r"|[ .'’-])"
+_ID_CH = r"[A-Za-z0-9/._-]"
 _EMAIL_CH = r"[A-Za-z0-9._%+@-]"
 # A real calendar date only (card 8e800916 C2): month lengths and the Gregorian leap rule are
 # part of the pattern, so a slot inside a `rep` is checked too (stdlib re keeps no per-repetition
@@ -83,8 +110,9 @@ def _rng(cls):
 
 # type -> (keys allowed besides slot/type, cap, max required, one-character class, builder)
 SLOTS = {
-    "nev": (("min", "max"), 40, False, _NAME_CH, lambda lo, hi: "(?=%s)%s{%d,%d}" % (_WORD, _NAME_CH, lo, hi)),
-    "azonosito": (("min", "max"), 60, False, r"[A-Za-z0-9/._-]", _rng(r"[A-Za-z0-9/._-]")),
+    "nev": (("min", "max"), 40, False, _NAME_CH,
+            lambda lo, hi: "(?=%s)(?:(?!%s)%s){%d,%d}" % (_WORD, _BAN, _NAME_CH, lo, hi)),
+    "azonosito": (("min", "max"), 60, False, _ID_CH, lambda lo, hi: "(?:(?!%s)%s){%d,%d}" % (_BAN, _ID_CH, lo, hi)),
     "datum": ((), 0, False, r"[0-9.: -]", lambda lo, hi: _DATE),
     "szam": (("min", "max"), 6, False, r"[0-9]", _rng(r"[0-9]")),
     "email": (("max",), 254, False, _EMAIL_CH,
@@ -102,20 +130,25 @@ def _fail(msg):
     raise _Err(msg)
 
 
+def _nfkc_stable(text):
+    """NFKC changes nothing in the text, except that a superscript two or three (an area, m2) may stand for its digit."""
+    return unicodedata.normalize("NFKC", text) == text.replace("\u00b2", "2").replace("\u00b3", "3")
+
+
 def _bad(ch):
     """Characters never allowed in a literal or in the letter text (LF is the line break)."""
-    return ch != "\n" and unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp")
+    return ch != "\n" and unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp")
 
 
 class _State(object):
     def __init__(self, kind, has_until):
         self.kind, self.has_until = kind, has_until
-        self.containers = self.reps = self.blokk = 0
+        self.containers = self.reps = self.blokk = self.cap = 0
 
 
 def _lit(p, nolf):
     s = p["lit"] if set(p) == {"lit"} else _fail("literal with extra keys")
-    if not isinstance(s, str) or not s or any(_bad(c) for c in s) or (nolf and "\n" in s):
+    if not isinstance(s, str) or not s or any(_bad(c) for c in s) or (nolf and "\n" in s) or unicodedata.normalize("NFKC", s) != s:
         _fail("bad literal")
     return re.escape(s)
 
@@ -126,7 +159,7 @@ def _int(v, lo, hi):
     return v
 
 
-def _slot(p, nxt, st, top, last):
+def _slot(p, nxt, st, top, last, prod):
     typ = p.get("type")
     if not isinstance(typ, str) or typ not in SLOTS:
         _fail("unknown slot type")
@@ -137,6 +170,8 @@ def _slot(p, nxt, st, top, last):
         _fail("slot needs max")
     hi = _int(p.get("max", cap), 1, cap) if cap else 0
     lo = _int(p.get("min", 1), 1 if typ == "nev" else 0, hi) if "min" in keys else 1
+    if typ != "blokk":
+        st.cap += (hi or DATE_LEN) * prod
     if typ == "blokk":
         if st.kind != "forward" or not st.has_until:
             _fail("blokk needs a forward template with valid_until")
@@ -197,7 +232,7 @@ def _seq(parts, st, top, nolf, start_lit=False, depth=0, prod=1):
         if k == "lit":
             out.append(_lit(p, nolf))
         elif k == "slot":
-            out.append(_slot(p, nxt, st, top, nxt is None))
+            out.append(_slot(p, nxt, st, top, nxt is None, prod))
         else:
             if isinstance(nxt, dict) and "slot" in nxt and nxt.get("type") != "blokk" and not (k == "alt" and _ends_lit(p)):
                 _fail("a slot may follow only a literal or an alt whose every branch ends with a literal")
@@ -292,6 +327,8 @@ def _template(t):
     if t["kind"] == "send":
         _det(t["subject"], ["\n"])
     _det(t["body"], [])
+    if st.cap > MAX_FREE:
+        _fail("free capacity %d over the cap %d" % (st.cap, MAX_FREE))
     return {"kind": t["kind"], "until": until, "domain": dom.lower() if dom else None, "att": _att(t.get("attachments", {"max": 0})),
             "recipients": set(r.strip().lower() for r in rec), "blokk": st.blokk > 0, "rx": re.compile(pattern)}
 
@@ -349,19 +386,24 @@ def _is_bound(t, tid, addr, bound_ids):
     return bool(addr) and addr in t["recipients"]
 
 
-def _recipient_ok(t, env):
-    if not t["domain"]:
-        return True
+def _recipient_ok(t, addr, env):
+    """R1 S3: exactly one to-address, equal to the standing address (both ASCII), no cc or bcc ever;
+    the template's recipient_domain, when set, binds the host as well."""
     to = env.get("to")
     if env.get("cc") or env.get("bcc") or not isinstance(to, list) or len(to) != 1 or not isinstance(to[0], str):
         return False
-    local, sep, host = to[0].lower().rpartition("@")
-    return sep == "@" and host == t["domain"] and bool(re.fullmatch(r"[^\s<>,;\"()\[\]\\@]+", local))
+    raw = to[0]
+    if not addr or not raw.isascii() or raw.lower() != addr:
+        return False
+    local, sep, host = addr.rpartition("@")
+    if sep != "@" or not re.fullmatch(r"[^\s<>,;\"()\[\]\\@]+", local) or not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", host):
+        return False
+    return not t["domain"] or host == t["domain"]
 
 
 def _att_ok(att, items):
-    if items is None:
-        return True
+    """items = the attachment list the caller declares ([] = none). An absent list (None) is a mismatch:
+    a caller that cannot see the attachments must not be read as "there are none" (R1 W1)."""
     if not isinstance(items, list) or len(items) > att["max"]:
         return False
     for a in items:
@@ -381,14 +423,17 @@ def _match(tset, env, addr, kind, bound_ids, now):
         return None, "HTML torzs nem illeszkedhet sablonra"
     if any(_bad(c) and c != "\r" for c in text):
         return None, "tiltott vezerlo- vagy formatumkarakter a szovegben"
-    today, addr = _today(now), (addr.strip().lower() if isinstance(addr, str) else "")
+    if not _nfkc_stable(text):
+        return None, "a szoveg nem NFKC-stabil (kompatibilitasi alak)"
+    addr = addr.strip() if isinstance(addr, str) else ""
+    today, addr = _today(now), (addr.lower() if addr.isascii() else "")
     reason = "nincs sablon kotve"
     for tid in sorted(tset.templates):
         t = tset.templates[tid]
         if not _is_bound(t, tid, addr, bound_ids):
             continue
         reason = "nincs ervenyes kotott sablon (fajta, lejarat, cimzett vagy csatolmany nem egyezik)"
-        if t["kind"] != kind or (t["until"] and today > t["until"]) or not _recipient_ok(t, env) or not _att_ok(t["att"], env.get("attachments")):
+        if t["kind"] != kind or (t["until"] and today > t["until"]) or not _recipient_ok(t, addr, env) or not _att_ok(t["att"], env.get("attachments")):
             continue
         reason = "a szoveg nem illeszkedik a kotott sablonra"
         if "\r" in text and not t["blokk"]:

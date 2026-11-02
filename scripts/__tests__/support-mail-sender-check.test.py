@@ -363,8 +363,8 @@ with tempfile.TemporaryDirectory() as td:
     check("fixture: the default fake template loads and its digest is the approved digest",
           _ts is not None and _tn is None and _ts.digest == templates_digest(SEND_TEMPLATES), _tn)
     check("fixture: the template fits the SEND letter and not the free-form one",
-          ST.match(_ts, {"to": [A], "cc": [], "bcc": [], "text": SEND_SUBJECT + "\n" + SEND_BODY}, A, "send", [], None)[0] == "t-teszt"
-          and ST.match(_ts, {"to": [A], "cc": [], "bcc": [], "text": SEND_SUBJECT + "\n" + FREE_BODY}, A, "send", [], None)[0] is None)
+          ST.match(_ts, {"to": [A], "cc": [], "bcc": [], "attachments": [], "text": SEND_SUBJECT + "\n" + SEND_BODY}, A, "send", [], None)[0] == "t-teszt"
+          and ST.match(_ts, {"to": [A], "cc": [], "bcc": [], "attachments": [], "text": SEND_SUBJECT + "\n" + FREE_BODY}, A, "send", [], None)[0] is None)
 
     # a fitting plain letter keeps the standing right; the trace names the template
     root = sproj("n3b-ok")
@@ -446,8 +446,8 @@ with tempfile.TemporaryDirectory() as td:
     _is, _in = ST.load(os.path.join(_wd2, "store", "email-standing-templates.json"))
     check("fixture: the incident-replay templates load, the notice fits and the incident letter does not",
           _is is not None
-          and ST.match(_is, {"to": [JANI], "cc": [], "bcc": [], "text": INC_OK_SUBJECT + "\n" + INC_OK_BODY}, JANI, "send", [], None)[0] == "t-ajanlat"
-          and ST.match(_is, {"to": [JANI], "cc": [], "bcc": [], "text": INC_SUBJECT + "\n" + INC_BODY}, JANI, "send", [], None)[0] is None, _in)
+          and ST.match(_is, {"to": [JANI], "cc": [], "bcc": [], "attachments": [], "text": INC_OK_SUBJECT + "\n" + INC_OK_BODY}, JANI, "send", [], None)[0] == "t-ajanlat"
+          and ST.match(_is, {"to": [JANI], "cc": [], "bcc": [], "attachments": [], "text": INC_SUBJECT + "\n" + INC_BODY}, JANI, "send", [], None)[0] is None, _in)
     root = sproj("n3b-inc-ok", templates=inc_templates, live=(JANI,), listed=(JANI,))
     res, err = inproc(root, ["--to", JANI, "--subject", INC_OK_SUBJECT, "--body", INC_OK_BODY])
     check("N3b incident replay control: a notice that fits a bound template is delivered on the standing route",

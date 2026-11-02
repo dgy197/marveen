@@ -684,9 +684,9 @@ with tempfile.TemporaryDirectory() as td:
     code, _, err = run_gate(store, mcp_send(to="dani@pelda.hu, idegen@pelda.hu"))
     check("standing: vesszovel osszefuzott ket cim EGY to-mezoben sem megy at",
           code == 2, f"exit={code}")
-    code, out, _ = run_gate(store, mcp_send(to="Nemeth Daniel <dani@pelda.hu>"))
-    check("standing: a 'Nev <cim>' alak felismerese (ugyanaz a cim)",
-          code == 0 and "allando cimzett" in out, f"exit={code}")
+    code, out, err = run_gate(store, mcp_send(to="Nemeth Daniel <dani@pelda.hu>"))
+    check("standing: a 'Nev <cim>' alak ugyanaz a cim (felismerve), de a sablon-ut csak a sima cimet fogadja el (R1 S3)",
+          code == 2 and "standing_template_mismatch" in err, f"exit={code} err={err[:200]!r}")
     code, out, _ = run_gate(store, mcp_send(to="DANI@Pelda.HU"))
     check("standing: a cim-egyezes kis-nagybetu fuggetlen",
           code == 0, f"exit={code}")
@@ -817,9 +817,11 @@ with tempfile.TemporaryDirectory() as td:
           code == 0 and "allando cimzett" in out, f"exit={code} out={out[:150]!r}")
 
     # A horgony a NORMALIZALT cimre szol: egy elesites fedi az alakvaltozatokat.
-    code, out, _ = run_gate(store7, mcp_send(to="Nemeth Daniel <DANI@Pelda.HU>"))
-    check("keres3: egy elesites fedi a 'Nev <CIM>' es a kis-nagybetus alakot is",
-          code == 0, f"exit={code}")
+    code, out, err = run_gate(store7, mcp_send(to="Nemeth Daniel <DANI@Pelda.HU>"))
+    check("keres3: egy elesites fedi a 'Nev <CIM>' alakot is (a cim felismerve; a sablon-ut a sima cimet kri, R1 S3)",
+          code == 2 and "standing_template_mismatch" in err, f"exit={code} err={err[:200]!r}")
+    code, out, _ = run_gate(store7, mcp_send(to="DANI@Pelda.HU"))
+    check("keres3: egy elesites fedi a kis-nagybetus alakot is", code == 0, f"exit={code}")
 
     # Az elesites NEM egyszer-hasznalatos es NEM jar le -- kulonben csak egy
     # level-enkenti jovahagyas lenne mas neven.
@@ -961,8 +963,8 @@ with tempfile.TemporaryDirectory() as td:
               tset is not None and tnote is None and tset.digest == templates_digest(tf), tnote)
     _ts, _ = ST.load(os.path.join(td, "n3b-fix-narrow", "email-standing-templates.json"))
     check("fixture: the narrow template fits the control letter and not the free-form one",
-          ST.match(_ts, {"to": [A], "cc": [], "bcc": [], "text": N_SUBJ + "\n" + N_BODY}, A, "send", [], None)[0] == "t-ertesito"
-          and ST.match(_ts, {"to": [A], "cc": [], "bcc": [], "text": N_SUBJ + "\n" + "Szia! Ez egy teljesen más, szabad szövegű levél."},
+          ST.match(_ts, {"to": [A], "cc": [], "bcc": [], "attachments": [], "text": N_SUBJ + "\n" + N_BODY}, A, "send", [], None)[0] == "t-ertesito"
+          and ST.match(_ts, {"to": [A], "cc": [], "bcc": [], "attachments": [], "text": N_SUBJ + "\n" + "Szia! Ez egy teljesen más, szabad szövegű levél."},
                        A, "send", [], None)[0] is None)
 
     # a fitting letter keeps the standing right; the trace names the template
@@ -1068,7 +1070,7 @@ with tempfile.TemporaryDirectory() as td:
     os.makedirs(_wd)
     write_templates(_wd, inc_templates)
     _is, _inote = ST.load(os.path.join(_wd, "email-standing-templates.json"))
-    _ienv = lambda t: {"to": [JANI], "cc": [], "bcc": [], "text": t}  # noqa: E731
+    _ienv = lambda t: {"to": [JANI], "cc": [], "bcc": [], "attachments": [], "text": t}  # noqa: E731
     check("fixture: the incident-replay templates load, the notice fits and the incident letter does not",
           _is is not None and ST.match(_is, _ienv(inc_ok["tool_input"]["subject"] + "\n" + inc_ok["tool_input"]["body"]),
                                        JANI, "send", [], None)[0] == "t-ajanlat"
@@ -1142,6 +1144,16 @@ with tempfile.TemporaryDirectory() as td:
         w1_payload = mcp_send(to=A, subject=N_SUBJ, body=N_BODY)
         w1_payload["tool_input"][key] = val
         refused_as_mismatch(f"W1 a fitting subject and body plus {label}", st, w1_payload, run_gate(st, w1_payload, NO_DASH))
+    st = n3b_store("w1-harder-attach")
+    w1_payload = {"tool_name": "mcp__harder-mail__send_mail",
+                  "tool_input": {"account": "ceges", "to": [A], "subject": N_SUBJ, "body": N_BODY, "attachments": ["/tmp/irat.pdf"]}}
+    code, out, _ = run_gate(st, w1_payload, NO_DASH)  # the anchor gate refuses an uncovered field first
+    check("W1 harder-mail send_mail with an attachments list: refused, nothing goes out as standing",
+          code == 2 and "jovahagyas nelkul" not in out, f"exit={code} out={out[:160]!r}")
+    st = n3b_store("w1-harder-account")
+    w1_payload = {"tool_name": "mcp__harder-mail__send_mail",
+                  "tool_input": {"account": 5, "to": [A], "subject": N_SUBJ, "body": N_BODY}}
+    refused_as_mismatch("W1 harder-mail send_mail with a non-string account", st, w1_payload, run_gate(st, w1_payload, NO_DASH))
     st = n3b_store("w1-other-tool")
     w1_payload = {"tool_name": "mcp__claude_ai_Gmail__send_message",
                   "tool_input": {"to": [A], "subject": N_SUBJ, "body": N_BODY, "attachments": [{"filename": "irat.pdf", "content": "QUJD"}]}}
