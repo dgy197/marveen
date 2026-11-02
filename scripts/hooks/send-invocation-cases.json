@@ -3359,6 +3359,306 @@
       "name": "card ccda9c57 N4F3: root cause F: a name with a glued substitution is runtime-valued (control)",
       "cmd": "x=a$(date)b; $x a@b.hu",
       "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA1a: R1 A1: shell head with another redirect before a double-quoted heredoc",
+      "cmd": "bash 2</dev/null <<\"EOF\"\nsendmail -t < m\nEOF\n",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA1b: R1 A1: shell head with 0</dev/null and a backslash marker",
+      "cmd": "bash 0</dev/null <<\\EOF\nsendmail -t < m\nEOF\n",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA1c: R1 A1: source /dev/stdin with a quoted heredoc",
+      "cmd": "source /dev/stdin <<\"EOF\"\nsendmail -t < m\nEOF\n",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA1d: R1 A1: dot /dev/stdin with a backslash marker",
+      "cmd": ". /dev/stdin <<\\EOF\nsendmail -t < m\nEOF\n",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA1e: R1 A1: <<- closes at a TAB-indented marker line, the next line is a command",
+      "cmd": "cat <<-EOF\n\tEOF\nsendmail -t < m\nEOF\n",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA1f: R1 A1: <<- quoted marker, TAB-indented close then a command",
+      "cmd": "cat <<-\"EOF\"\n\tEOF\nsendmail -t < m\nEOF\n",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA1g: R1 A1: redirect before a quoted heredoc, harmless body (control)",
+      "cmd": "bash 2</dev/null <<\"EOF\"\necho hi\nEOF\n",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 RA1h: R1 A1: source /dev/stdin harmless body (control)",
+      "cmd": "source /dev/stdin <<\"EOF\"\necho hi\nEOF\n",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 RA1i: R1 A1: <<- quoted marker with a TAB-indented close, prose body (control)",
+      "cmd": "cat <<-\"EOF\"\n\tsendmail is prose\n\tEOF\n",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 RA1j: R1 A1: a TAB-indented marker does not close a plain << heredoc (control)",
+      "cmd": "cat <<EOF\nsendmail is prose\n\tEOF\nEOF\n",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 RA2a: R1 A2: case pattern paren inside a substitution of an unquoted heredoc body",
+      "cmd": "cat <<EOF\n$(case x in x) sendmail -t < m;; esac)\nEOF\n",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA2b: R1 A2: case pattern paren inside a quoted substitution",
+      "cmd": "echo \"$(case x in x) sendmail -t < m;; esac)\"",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA2c: R1 A2: case pattern paren inside an unquoted substitution",
+      "cmd": "echo $(case x in x) sendmail -t < m;; esac)",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA2d: R1 A2: comment with a paren inside a heredoc-body substitution",
+      "cmd": "cat <<EOF\n$(# )\nsendmail -t < m\n)\nEOF\n",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA2e: R1 A2: comment with a paren inside a quoted substitution",
+      "cmd": "echo \"$(# )\nsendmail -t < m\n)\"",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA2f: R1 A2: harmless case inside a quoted substitution (control)",
+      "cmd": "echo \"$(case x in x) echo hi;; esac)\"",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 RA2g: R1 A2: harmless comment inside a heredoc-body substitution (control)",
+      "cmd": "cat <<EOF\n$(date # now\n)\nEOF\n",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 RA3a: R1 A3: positional parameter after set --",
+      "cmd": "set -- sendmail -t; $1 < m",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA3b: R1 A3: all positionals after set --",
+      "cmd": "set -- sendmail -t; \"$@\" < m",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA3c: R1 A3: last argument of the previous command",
+      "cmd": "echo sendmail; $_ -t < m",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA3d: R1 A3: BASH_REMATCH",
+      "cmd": "[[ sendmail =~ ^(.*)$ ]]; $BASH_REMATCH -t < m",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA3e: R1 A3: getopts OPTARG",
+      "cmd": "getopts s: o -s sendmail; $OPTARG -t < m",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA3f: R1 A3: NAME= after env, referenced in sh -c",
+      "cmd": "env s=sendmail sh -c '$s -t < m'",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA3g: R1 A3: IFS assignment splits the name",
+      "cmd": "IFS=,; s=sendmail,-t; $s < m",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA3h: R1 A3: positional outside command position (control)",
+      "cmd": "set -- a b; echo $1",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 RA3i: R1 A3: IFS assignment, quoted reference as an argument (control)",
+      "cmd": "IFS=,; echo \"$s\"",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 RA3j: R1 A3: last-argument parameter as an argument (control)",
+      "cmd": "echo $_",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 RA4a: R1 A4: substituted sender, -t reads the recipients, no address on the line",
+      "cmd": "$(which sendmail) -t --to diszpecser < m.txt",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA4b: R1 A4: backtick sender, same",
+      "cmd": "`which sendmail` -t --to diszpecser < m.txt",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA4c: R1 A4: quoted substituted sender, same",
+      "cmd": "\"$(which sendmail)\" -t --to diszpecser < m.txt",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA4d: R1 A4: substituted msmtp with --read-recipients",
+      "cmd": "$(which msmtp) --read-recipients --to diszpecser < m.txt",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA4e: R1 A4: fleet carve-out needs the message post arguments",
+      "cmd": "$(which fleet) -t --to diszpecser < m.txt",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA4f: R1 A4: command -v sender, same as which",
+      "cmd": "$(command -v sendmail) -t --to diszpecser < m.txt",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA4g: R1 A4: which fleet message post to a known agent (carve-out kept)",
+      "cmd": "$(which fleet) message post --to diszpecser",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 RA4h: R1 A4: command -v fleet message post to a known agent (carve-out kept)",
+      "cmd": "$(command -v fleet) message post --to diszpecser",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 RA5a: R1 A5: depth bound, heredoc to a shell (fail-closed)",
+      "cmd": "eval 'eval '\"'\"'eval '\"'\"'\"'\"'\"'\"'\"'\"'bash <<EOF\nsendmail -t < m\nEOF'\"'\"'\"'\"'\"'\"'\"'\"''\"'\"''",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA5b: R1 A5: depth bound, heredoc piped to a shell (fail-closed)",
+      "cmd": "eval 'eval '\"'\"'eval '\"'\"'\"'\"'\"'\"'\"'\"'cat <<EOF | bash\nsendmail -t < m\nEOF'\"'\"'\"'\"'\"'\"'\"'\"''\"'\"''",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA5c: R1 A5: depth bound, heredoc written to a file then run (fail-closed)",
+      "cmd": "eval 'eval '\"'\"'eval '\"'\"'\"'\"'\"'\"'\"'\"'cat <<EOF > f.sh\nsendmail -t < m\nEOF\nbash f.sh'\"'\"'\"'\"'\"'\"'\"'\"''\"'\"''",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RA5d: R1 A5: one eval around a harmless heredoc shell (control)",
+      "cmd": "eval 'bash <<EOF\necho hi\nEOF'",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 RB1a: R1 B1: /dev/stdin operand is the heredoc itself",
+      "cmd": "P=$(printf q); bash /dev/stdin <<EOF\n$P -t a@b <f\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RB1b: R1 B1: /dev/fd/0 operand",
+      "cmd": "sh /dev/fd/0 <<\"EOF\"\n$(printf q) -t a@b <f\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RB1c: R1 B1: /proc/self/fd/0 operand",
+      "cmd": "bash /proc/self/fd/0 <<\"EOF\"\n$(printf q) -t a@b <f\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RB1d: R1 B1: option with a value before /dev/stdin",
+      "cmd": "bash -O extglob /dev/stdin <<\"EOF\"\n$(printf q) -t a@b <f\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RB1e: R1 B1: heredoc piped to bash /dev/stdin",
+      "cmd": "cat <<\"EOF\" | bash /dev/stdin\nP=$(printf q); $P -t a@b <f\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RB1f: R1 B1: a real script file stays data (deliberate relaxation, control)",
+      "cmd": "bash run.sh <<\"EOF\"\nP=$(printf q); $P -t a@b <f\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 RB2a: R1 B2: redirect glued to the shell word",
+      "cmd": "bash>log <<\"EOF\"\nsendmail -t a@b <f\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RB2b: R1 B2: redirect and heredoc glued to the shell word",
+      "cmd": "bash>log<<EOF\nsendmail -t a@b <f\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RB2c: R1 B2: zsh with a glued fd redirect",
+      "cmd": "zsh>&2 <<EOF\nsendmail -t a@b <f\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RB2d: R1 B2: empty quotes glued to the shell word",
+      "cmd": "bash\"\" <<\"EOF\"\nsendmail -t a@b <f\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RB2e: R1 B2: glued redirect, runtime word in the body",
+      "cmd": "bash>log <<\"EOF\"\nP=$(printf q); $P -t a@b <f\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RB2f: R1 B2: pipe to a shell with a glued redirect",
+      "cmd": "cat <<EOF | bash>log\nsendmail -t a@b <f\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RB2g: R1 B2: bash.sh is no shell word (control)",
+      "cmd": "bash.sh <<\"EOF\"\nsendmail -t a@b <f\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 RB2h: R1 B2: bash-completion is no shell word (control)",
+      "cmd": "bash-completion <<\"EOF\"\nsendmail -t a@b <f\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 RB3a: R1 B3: shift inside $(( )) is no heredoc",
+      "cmd": "echo $((1<<EOF))\nsendmail -t a@b <f\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RB3b: R1 B3: shift inside an assignment $(( ))",
+      "cmd": "x=$((1<<EOF))\nsendmail -t a@b <f\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RB3c: R1 B3: shift inside (( ))",
+      "cmd": "(( y = 1<<EOF ))\nsendmail -t a@b <f\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RB3d: R1 B3: shift inside $[ ]",
+      "cmd": "echo $[1<<EOF]\nsendmail -t a@b <f\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RB3e: R1 B3: shift inside $(( )) then a sender on the same line (control)",
+      "cmd": "echo $((1<<EOF)); sendmail -t a@b <f",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 RB3f: R1 B3: harmless arithmetic then a real heredoc (control)",
+      "cmd": "x=$((1<<2)); cat <<EOF\nsendmail is prose\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 RB3g: R1 B3: shift inside $(( )) then a real heredoc with prose (control)",
+      "cmd": "echo $((1<<EOF))\ncat <<EOF\nsendmail is prose\nEOF",
+      "expected": false
     }
   ]
 }
