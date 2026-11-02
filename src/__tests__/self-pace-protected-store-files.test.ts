@@ -128,6 +128,14 @@ describe('Bash is fail-closed on the protected files', () => {
     'echo x >> store/email-s*',
     'echo x >store/email-s*',
     'cat x > store/seeme-in*',
+    // `>&word` and the other file-redirect forms (B4)
+    'cat /tmp/own.json >& store/seeme-in*',
+    'cat x >&store/s*',
+    'printf hi >& store/seeme-in*',
+    'cat x &> store/seeme-in*',
+    'cat x &>> store/seeme-in*',
+    'cat x >>& store/seeme-in*',
+    'cat x >| store/seeme-in*',
     'sed -i "" "s/a/b/" store/seeme-in*',
     'ln -sf /tmp/x store/.appr*',
     "python3 -c \"import glob;[open(p,'w') for p in glob.glob('store/see*')]\"",
@@ -174,6 +182,10 @@ describe('Bash is fail-closed on the protected files', () => {
   it.each([
     // reads stay allowed, whatever the glob
     'cat store/seeme-in*',
+    'cat store/x.json >&2',
+    'cmd 2>&1 | head',
+    'cat store/seeme-in* 2>&1 | head',
+    'cat store/seeme-in* >&-',
     'ls store/*',
     'ls -la store/.appr*',
     'grep -c x store/conf*',

@@ -170,8 +170,10 @@ const ALLOWLIST_READERS = new Set([
   'cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'jq', 'wc', 'ls', 'stat',
   'file', 'shasum', 'sha256sum', 'md5', 'md5sum', 'diff', 'cmp', 'echo', 'printf',
 ])
-// Output redirects: `>`, `>>`, `>|`, `&>`, `&>>`, `N>`. The target is the next word.
-const OUTPUT_REDIRECT_RX = /(?:&>>?|\d*>>?\|?)\s*([^\s;&|<>]+)/g
+// Output redirects: `>`, `>>`, `>|`, `>&`, `>>&`, `&>`, `&>>`, `N>`. The target is the next word.
+// `>&word` writes the file `word` (bash/zsh); `>&2`, `2>&1`, `>&-` match too, with a digit or `-` as the
+// target, which no caller treats as a file.
+const OUTPUT_REDIRECT_RX = /(?:&>>?|\d*>>?[|&]?)\s*([^\s;&|<>]+)/g
 
 export function allowlistBashSegmentAllowed(seg) {
   return readOnlyMentionAllowed(seg, ALLOWLIST_MENTION_RX)
@@ -241,6 +243,10 @@ export function protectedStoreBashSegmentAllowed(seg) {
 // `*` skips them, because `shopt -s dotglob` is one command away) rather than miss.
 // Not seen, as for the other store rules: a directory held in a variable (`$S/seeme-in*`), a
 // glob built at runtime.
+// Known residual (Brainy, card bba8ca34, no further review round): B5 -- a directory part that is not
+// spelled (/abs/marveen/*/name, `cd -P store`, `cd st*`, zsh `(a|b)` alternation); P1 -- directory-level
+// writes that never name a file (`find store -exec cp ...`, `cp -R x/. store/`). The executor-level fix
+// is card 84dc9c44 (Bash sandbox for every sub-agent), not this text check.
 const GLOB_CHAR_RX = /[*?[{]/
 
 // One glob (no braces) as an anchored, case-insensitive regex; `*` and `?` never cross a `/`.
