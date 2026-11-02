@@ -383,6 +383,15 @@ def _arith_close(cmd: str, j: int) -> int:
     return -1
 
 
+def _arith_expansion(cmd: str, i: int):
+    """CCDA9C57-R1 (replay): (end, inner) when the `$((` at i is an arithmetic expansion without a double quote
+    inside, else None. Its text is no command: only a substitution NESTED in it runs."""
+    k = _arith_close(cmd, i + 2)
+    if k == -1 or '"' in cmd[i + 3:k]:
+        return None
+    return k + 2, cmd[i + 3:k]
+
+
 def _bracket_close(cmd: str, j: int) -> int:
     """CCDA9C57-R1 (B3): j = index just after the `[` of a legacy arithmetic `$[`. The index of the `]` that
     closes it (nested brackets counted, a backslash escapes), else -1."""
@@ -1077,6 +1086,9 @@ _ALWAYS_RUNTIME = ("_", "BASH_REMATCH", "OPTARG")
 _POSITIONALS = tuple("123456789@*")
 _POSITIONAL_SET = re.compile(r"(?:^|[ \t\n\r\f\v;&|(){}])(?:set|shift|function)(?![A-Za-z0-9_])|\)[ \t\n\r\f\v]*\{")
 _IFS_SET = "\0IFS"
+# an IFS that is empty or only whitespace (also the `$'\n'` form as the lexer hands it over) splits a literal value
+# no further than the default does -- `while IFS= read -r f` is everywhere and must not turn every reference runtime
+_IFS_SAFE = re.compile(r"(?:[ \t\n]|\\[nt])*")
 
 
 def _new_names(inherited=None):
@@ -1169,7 +1181,10 @@ def _record_assign(names, tok: str, nameref: bool = False) -> bool:
     name, idx, plus, val = m.groups()
     lit, rt = names
     if name == "IFS":
-        rt.add(_IFS_SET)   # CCDA9C57-R1 (A3): the line changes the field separator: no reference can be trusted
+        if idx or plus or not _IFS_SAFE.fullmatch(val):
+            rt.add(_IFS_SET)   # CCDA9C57-R1 (A3): the line sets a field separator that splits a literal value: no reference can be trusted
+        else:
+            return True        # an empty / whitespace IFS: nothing to record (an empty value would make IFS itself runtime)
     if not (nameref or idx or plus) and val in ("$" + name, "${" + name + "}"):
         return True   # CCDA9C57 (N4b): NAME=$NAME changes nothing (a heredoc body repeats the caller's line)
     if nameref or idx or plus or not val or not _value_is_literal(val):
@@ -1796,6 +1811,12 @@ def _body_substitutions(body: str) -> list:
         if ch == "\\":
             i += 2
             continue
+        if ch == "$" and body.startswith("$((", i) and _arith_expansion(body, i) is not None:
+            # CCDA9C57-R1 (replay): arithmetic, not a command: read only what is nested in it
+            end, inner = _arith_expansion(body, i)
+            out.extend(_body_substitutions(inner))
+            i = end
+            continue
         if ch == "$" and i + 1 < n and body[i + 1] == "(":
             depth, j, iq = 1, i + 2, None
             while j < n and depth > 0:
@@ -1921,15 +1942,15 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
         line_start = cmd.rfind("\n", 0, m.start()) + 1
         head = cmd[line_start:m.start()]
         body = cmd[m.end(1) + 1:m.end() - len(m.group(2))]
-        if _HEREDOC_INTERP.search(head):
-            if _heredoc_body_sends(body):
-                return True
-        else:
-            sh = _HEREDOC_SHELL.search(head) or _HEREDOC_SOURCE.search(head)
-            # CCDA9C57-R1 (A1, A5): a shell, `source` or `.` reads the body as a program (unless it runs a script
-            # file); at the depth bound the body is out of sight: a send (fail-closed)
-            if sh and (depth >= 3 or _body_sends(body, depth, names, _shell_runs_script_file(_after_first_word(sh.group(0))))):
-                return True
+        if _HEREDOC_INTERP.search(head) and _heredoc_body_sends(body):
+            return True
+        # CCDA9C57-R1 (A1, A5): a shell, `source` or `.` reads the body as a program (unless it runs a script
+        # file); at the depth bound the body is out of sight: a send (fail-closed). Judged IN ADDITION to the
+        # interpreter reading: an interpreter word anywhere earlier on the line (`echo python3; bash <<EOF`)
+        # used to pick the interpreter branch alone and hide the shell body (present on the base too).
+        sh = _HEREDOC_SHELL.search(head) or _HEREDOC_SOURCE.search(head)
+        if sh and (depth >= 3 or _body_sends(body, depth, names, _shell_runs_script_file(_after_first_word(sh.group(0))))):
+            return True
     return _written_then_run(cmd, written, depth, names)
 
 
@@ -1958,6 +1979,11 @@ def _quoted_subs_scan(cmd: str, comments: bool) -> list:
             elif ch == '"':
                 stack.pop()
                 i += 1
+            elif ch == "$" and nparen == 0 and cmd.startswith("$((", i) and _arith_expansion(cmd, i) is not None:
+                # CCDA9C57-R1 (replay): `"$(( $2+1 ))"` is arithmetic, not a command: read only what is nested in it
+                end, inner = _arith_expansion(cmd, i)
+                out.extend(_quoted_subs_scan('"' + inner + '"', comments))
+                i = end
             elif ch == "$" and cmd.startswith("$(", i):
                 if nparen == 0:
                     start = i + 2

@@ -487,6 +487,14 @@ function heredocAt(cmd, i) {
   return re.exec(cmd)
 }
 
+// CCDA9C57-R1 (replay): [end, inner] when the `$((` at i is an arithmetic expansion without a double quote inside,
+// else null. Its text is no command: only a substitution NESTED in it runs. Mirrors _arith_expansion.
+function arithExpansion(cmd, i) {
+  const k = arithClose(cmd, i + 2)
+  if (k === -1 || cmd.slice(i + 3, k).includes('"')) return null
+  return [k + 2, cmd.slice(i + 3, k)]
+}
+
 // CCDA9C57-R1 (B3): j = index just after the `[` of a legacy arithmetic `$[`. The index of the `]` that closes
 // it (nested brackets counted, a backslash escapes), else -1. Mirrors _bracket_close.
 function bracketClose(cmd, j) {
@@ -1155,6 +1163,9 @@ const ALWAYS_RUNTIME = ['_', 'BASH_REMATCH', 'OPTARG']
 const POSITIONALS = [...'123456789@*']
 const POSITIONAL_SET = /(?:^|[ \t\n\r\f\v;&|(){}])(?:set|shift|function)(?![A-Za-z0-9_])|\)[ \t\n\r\f\v]*\{/
 const IFS_SET = '\u0000IFS'
+// an IFS that is empty or only whitespace (also the `$'\n'` form as the lexer hands it over) splits a literal value
+// no further than the default does -- `while IFS= read -r f` is everywhere and must not turn every reference runtime
+const IFS_SAFE = /^(?:[ \t\n]|\\[nt])*$/
 const NO_LIT = new Map()
 const NO_RT = new Set()
 
@@ -1248,7 +1259,10 @@ function recordAssign(names, tok, nameref = false) {
   const idx = m[2]
   const plus = m[3]
   const val = m[4]
-  if (name === 'IFS') names.rt.add(IFS_SET) // CCDA9C57-R1 (A3): the line changes the field separator: no reference can be trusted
+  if (name === 'IFS') {
+    if (idx || plus || !IFS_SAFE.test(val)) names.rt.add(IFS_SET) // CCDA9C57-R1 (A3): the line sets a field separator that splits a literal value: no reference can be trusted
+    else return true // an empty / whitespace IFS: nothing to record (an empty value would make IFS itself runtime)
+  }
   if (!(nameref || idx || plus) && (val === '$' + name || val === '${' + name + '}')) return true // NAME=$NAME changes nothing (N4b)
   if (nameref || idx || plus || !val || !valueIsLiteral(val)) names.rt.add(name)
   else if (!names.rt.has(name)) {
@@ -1597,6 +1611,13 @@ function bodySubstitutions(body) {
   while (i < n) {
     const ch = body[i]
     if (ch === '\\') { i += 2; continue }
+    if (ch === '$' && body.startsWith('$((', i) && arithExpansion(body, i) !== null) {
+      // CCDA9C57-R1 (replay): arithmetic, not a command: read only what is nested in it
+      const [end, inner] = arithExpansion(body, i)
+      out.push(...bodySubstitutions(inner))
+      i = end
+      continue
+    }
     if (ch === '$' && body[i + 1] === '(') {
       let depth = 1
       let j = i + 2
@@ -1711,14 +1732,13 @@ function heredocProgramSends(cmd, depth = 0, names = null) {
     const head = cmd.slice(lineStart, m.index)
     const bodyStart = m.index + m[1].length + 1
     const body = cmd.slice(bodyStart, m.index + m[0].length - m[2].length)
-    if (HEREDOC_INTERP.test(head)) {
-      if (heredocBodySends(body)) return true
-    } else {
-      const sh = HEREDOC_SHELL.exec(head) ?? HEREDOC_SOURCE.exec(head)
-      // CCDA9C57-R1 (A1, A5): a shell, `source` or `.` reads the body as a program (unless it runs a script
-      // file); at the depth bound the body is out of sight: a send (fail-closed)
-      if (sh && (depth >= 3 || bodySends(body, depth, names, shellRunsScriptFile(afterFirstWord(sh[0]))))) return true
-    }
+    if (HEREDOC_INTERP.test(head) && heredocBodySends(body)) return true
+    // CCDA9C57-R1 (A1, A5): a shell, `source` or `.` reads the body as a program (unless it runs a script
+    // file); at the depth bound the body is out of sight: a send (fail-closed). Judged IN ADDITION to the
+    // interpreter reading: an interpreter word anywhere earlier on the line (`echo python3; bash <<EOF`)
+    // used to pick the interpreter branch alone and hide the shell body (present on the base too).
+    const sh = HEREDOC_SHELL.exec(head) ?? HEREDOC_SOURCE.exec(head)
+    if (sh && (depth >= 3 || bodySends(body, depth, names, shellRunsScriptFile(afterFirstWord(sh[0]))))) return true
   }
   return writtenThenRun(cmd, written, depth, names)
 }
@@ -1749,7 +1769,12 @@ function quotedSubsScan(cmd, comments) {
     if (top === 'D') {
       if (ch === '\\') i += 2
       else if (ch === '"') { stack.pop(); i++ }
-      else if (ch === '$' && cmd.startsWith('$(', i)) {
+      else if (ch === '$' && nparen === 0 && cmd.startsWith('$((', i) && arithExpansion(cmd, i) !== null) {
+        // CCDA9C57-R1 (replay): `"$(( $2+1 ))"` is arithmetic, not a command: read only what is nested in it
+        const [end, inner] = arithExpansion(cmd, i)
+        out.push(...quotedSubsScan('"' + inner + '"', comments))
+        i = end
+      } else if (ch === '$' && cmd.startsWith('$(', i)) {
         if (nparen === 0) start = i + 2
         stack.push('P')
         nparen++
