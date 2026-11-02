@@ -3659,7 +3659,7 @@
     }
   },
   "ledger_recipients": {
-    "_comment": "card e057e7bf N1 (RED first): the recipient ledger measures what a mail-class draft sends to beyond the flat to/cc/bcc/recipients fields: the attendee keys (attendees, requiredattendees, optionalattendees, required_attendees, optional_attendees, invitees, guests; key case ignored) and every key holding forward / redirect (forwardTo, redirectTo, forwardAsAttachmentTo ...), at any depth, JSON strings included. Decision K3: under an attendee key every non-empty element must be exactly one address or address object (a number, a bool, a name without \"@\", an object without an address field, {email: \"\"} deny as unparseable); under a forward key a bool / number / null is skipped, a string must be an address. All addresses are fake (example.com / .org). `known` is the ledger; `groups` name the tools a row runs on (`tools`); `js` is the gateDecision kind (null = allow); `py` the python main-agent hook verdict (default: same as js; \"deny\" = exit 2, any text), only for the groups flat and manage (the python hook never reaches a calendar tool). `gen` rows are built by the tests (nest / wide / long_json). `gatherer` rows pin the collector twins: extendedRecipientValues (JS, scripts/email-send-gate.mjs) and extended_recipient_values (python, scripts/hooks/email_extract.py), returning addresses / unparseable / overLimit (python: a tuple in that order); addresses compare as a sorted set. Read by src/__tests__/mail-tool-action-conformance.test.ts, src/__tests__/email-send-gate.test.ts and scripts/__tests__/email-approval-gate.test.py. R1 (card e057e7bf review round 1): the attendee key list also holds attendee, participants, attendeeEmails, attendee_emails, emailAddresses, organizer, required-attendees and optional-attendees, and to / cc / bcc under an `event` / `events` object are recipients too. `calendar_tools` pins calendarWriterTool (JS) and calendar_writer_tool (python): a tool the matcher routes that has a calendar / invite word in the server or tool name and is not a closed-list reader (get, list, search, find, query, read, watch) gets the attendee measurement whatever its verb. A gatherer row may carry `shown`: the displayed unparseable pieces, equal in both twins. R2 (card e057e7bf review round 2, Brainy decision 7160): `calendar_tools` pins calendarLikeTool (JS) and calendar_like_tool (python): there is NO verb exemption any more; a tool is calendar-like when the server name holds `calendar` or the tool name holds calendar, event, invite, meeting, attendee, guest or appointment (a non-ASCII character stands for any one letter of those words, so it cannot hide a noun), and every such tool gets the attendee and forward measurement plus the to / cc / bcc / toRecipients / ccRecipients / bccRecipients / recipients / recipient / recipient_email keys at ANY depth under any parent. Group `reader` is a calendar reader (list_events). A gatherer row with `calendar_like: true` runs the collector in that mode (extendedRecipientValues(input, true) / extended_recipient_values(input, calendar_like=True)).",
+    "_comment": "card e057e7bf N1 (RED first): the recipient ledger measures what a mail-class draft sends to beyond the flat to/cc/bcc/recipients fields: the attendee keys (attendees, requiredattendees, optionalattendees, required_attendees, optional_attendees, invitees, guests; key case ignored) and every key holding forward / redirect (forwardTo, redirectTo, forwardAsAttachmentTo ...), at any depth, JSON strings included. Decision K3: under an attendee key every non-empty element must be exactly one address or address object (a number, a bool, a name without \"@\", an object without an address field, {email: \"\"} deny as unparseable); under a forward key a bool / number / null is skipped, a string must be an address. All addresses are fake (example.com / .org). `known` is the ledger; `groups` name the tools a row runs on (`tools`); `js` is the gateDecision kind (null = allow); `py` the python main-agent hook verdict (default: same as js; \"deny\" = exit 2, any text), only for the groups flat and manage (the python hook never reaches a calendar tool). `gen` rows are built by the tests (nest / wide / long_json). `gatherer` rows pin the collector twins: extendedRecipientValues (JS, scripts/email-send-gate.mjs) and extended_recipient_values (python, scripts/hooks/email_extract.py), returning addresses / unparseable / overLimit (python: a tuple in that order); addresses compare as a sorted set. Read by src/__tests__/mail-tool-action-conformance.test.ts, src/__tests__/email-send-gate.test.ts and scripts/__tests__/email-approval-gate.test.py. R1 (card e057e7bf review round 1): the attendee key list also holds attendee, participants, attendeeEmails, attendee_emails, emailAddresses, organizer, required-attendees and optional-attendees, and to / cc / bcc under an `event` / `events` object are recipients too. `calendar_tools` pins calendarWriterTool (JS) and calendar_writer_tool (python): a tool the matcher routes that has a calendar / invite word in the server or tool name and is not a closed-list reader (get, list, search, find, query, read, watch) gets the attendee measurement whatever its verb. A gatherer row may carry `shown`: the displayed unparseable pieces, equal in both twins. R2 (card e057e7bf review round 2, Brainy decision 7160): `calendar_tools` pins calendarLikeTool (JS) and calendar_like_tool (python): there is NO verb exemption any more; a tool is calendar-like when the server name holds `calendar` or the tool name holds calendar, event, invite, meeting, attendee, guest or appointment (a non-ASCII character stands for any one letter of those words, so it cannot hide a noun), and every such tool gets the attendee and forward measurement plus the to / cc / bcc / toRecipients / ccRecipients / bccRecipients / recipients / recipient / recipient_email keys at ANY depth under any parent. Group `reader` is a calendar reader (list_events). A gatherer row with `calendar_like: true` runs the collector in that mode (extendedRecipientValues(input, true) / extended_recipient_values(input, calendar_like=True)). R3 (card cd5dfa13, security): every draft-class mail tool (`draft` kind, gmail create_draft, ms365 create-draft-email, the action-classified draft names, manage_email send / draft) also measures the recipient keys at ANY depth against the ledger: to, cc, bcc, recipients, recipient, recipient_email, toRecipients, ccRecipients, bccRecipients and replyTo / reply_to / reply-to (key case ignored), Graph {emailAddress: {address}} items included, within the walk limits (over-limit = deny); the TOP-LEVEL flat to / cc / bcc / recipients / recipient / recipient_email keep their own flat reading. A string under a key named query / mutation / graphql is read for addresses with a regex (every address in it is a recipient, unknown = deny). A gatherer row with `draft_like: true` runs the collector in that mode (extendedRecipientValues(input, calendarLike, true) / extended_recipient_values(input, calendar_like=..., draft_like=True)). The decision rows with the groups flat and manage run in the python hook too (kind draft; manage_email with an outbound or unreadable operation).",
     "known": [
       "ok@example.com",
       "also@example.com"
@@ -5787,6 +5787,896 @@
           "summary": "sync"
         },
         "js": null
+      },
+      {
+        "label": "R3: body.to: unknown",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "body": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: body.to list: unknown",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "body": {
+            "to": [
+              "invented@example.com"
+            ]
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: draft.to: unknown",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "draft": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: top-level toRecipients (Graph items): unknown",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "toRecipients": [
+            {
+              "emailAddress": {
+                "address": "invented@example.com"
+              }
+            }
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: message.toRecipients (Graph items): unknown",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "message": {
+            "toRecipients": [
+              {
+                "emailAddress": {
+                  "address": "invented@example.com"
+                }
+              }
+            ]
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: message.ccRecipients (Graph items): unknown",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "message": {
+            "ccRecipients": [
+              {
+                "emailAddress": {
+                  "address": "invented@example.com"
+                }
+              }
+            ]
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: message.bccRecipients (Graph items): unknown",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "message": {
+            "bccRecipients": [
+              {
+                "emailAddress": {
+                  "address": "invented@example.com",
+                  "name": "Anna"
+                }
+              }
+            ]
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: deep body.message.to: unknown",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "body": {
+            "message": {
+              "to": "invented@example.com"
+            }
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: recipients at depth 4: unknown",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "a": {
+            "b": {
+              "c": {
+                "recipients": [
+                  "invented@example.com"
+                ]
+              }
+            }
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: nested recipient: unknown",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "meta": {
+            "recipient": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: nested recipient_email: unknown",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "meta": {
+            "recipient_email": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: nested key case ignored (To): unknown",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "payload": {
+            "To": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: top-level replyTo: unknown",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "replyTo": "invented@example.com"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: top-level reply_to: unknown",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "reply_to": [
+            "invented@example.com"
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: message.replyTo (Graph items): unknown",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "message": {
+            "replyTo": [
+              {
+                "emailAddress": {
+                  "address": "invented@example.com"
+                }
+              }
+            ]
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: nested Reply-To: unknown",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "headers": {
+            "Reply-To": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: JSON string body holding to: unknown",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "body": "{\"to\": \"invented@example.com\"}"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: JSON string holding message.toRecipients: unknown",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "payload": "{\"message\": {\"toRecipients\": [{\"emailAddress\": {\"address\": \"invented@example.com\"}}]}}"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: a known flat to does not clear an unknown nested one: unknown",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "to": [
+            "ok@example.com"
+          ],
+          "body": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: body.to: known",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "body": {
+            "to": "ok@example.com"
+          }
+        },
+        "js": null
+      },
+      {
+        "label": "R3: top-level toRecipients (Graph items): known",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "toRecipients": [
+            {
+              "emailAddress": {
+                "address": "ok@example.com"
+              }
+            }
+          ]
+        },
+        "js": null
+      },
+      {
+        "label": "R3: message.toRecipients (Graph items): known",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "message": {
+            "toRecipients": [
+              {
+                "emailAddress": {
+                  "address": "ok@example.com",
+                  "name": "Anna"
+                }
+              }
+            ]
+          }
+        },
+        "js": null
+      },
+      {
+        "label": "R3: deep body.message.to: known",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "body": {
+            "message": {
+              "to": [
+                "ok@example.com"
+              ]
+            }
+          }
+        },
+        "js": null
+      },
+      {
+        "label": "R3: top-level replyTo: known",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "replyTo": "ok@example.com"
+        },
+        "js": null
+      },
+      {
+        "label": "R3: message.replyTo (Graph items): known",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "message": {
+            "replyTo": [
+              {
+                "emailAddress": {
+                  "address": "ok@example.com"
+                }
+              }
+            ]
+          }
+        },
+        "js": null
+      },
+      {
+        "label": "R3: every nested key known: known",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "to": [
+            "ok@example.com"
+          ],
+          "cc": "also@example.com",
+          "body": {
+            "message": {
+              "toRecipients": [
+                {
+                  "emailAddress": {
+                    "address": "ok@example.com"
+                  }
+                }
+              ],
+              "bcc": [
+                "also@example.com"
+              ]
+            }
+          }
+        },
+        "js": null
+      },
+      {
+        "label": "R3: empty nested recipients: known",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "body": {
+            "to": [],
+            "cc": "",
+            "bcc": null
+          }
+        },
+        "js": null
+      },
+      {
+        "label": "R3: mixed known and unknown nested: only the unknown is named",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "body": {
+            "to": [
+              "ok@example.com",
+              "invented@example.com"
+            ],
+            "cc": "also@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: two unknown nested addresses are both named",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "body": {
+            "to": "invented@example.com"
+          },
+          "message": {
+            "cc": "second-invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com",
+          "second-invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: nested name without @ is unparseable",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "payload": {
+            "to": "Bob"
+          }
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3: nested number is unparseable",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "payload": {
+            "to": 5
+          }
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3: nested object without an address field is unparseable",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "payload": {
+            "recipients": [
+              {
+                "name": "Bob"
+              }
+            ]
+          }
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3: two addresses in one nested piece are unparseable",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "payload": {
+            "to": "ok@example.com, invented@example.com extra@"
+          }
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3: allow: a top-level flat to with a bare name keeps its flat reading",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "to": "Bob",
+          "body": "hi"
+        },
+        "js": null
+      },
+      {
+        "label": "R3: allow: a top-level flat to with a known address",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "to": [
+            "ok@example.com"
+          ],
+          "cc": "also@example.com",
+          "body": "hi"
+        },
+        "js": null
+      },
+      {
+        "label": "R3: allow: a top-level flat to that is a number keeps its flat reading",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "to": 5
+        },
+        "js": null
+      },
+      {
+        "label": "R3: allow: look-alike nested keys (tomorrow, total, ccNote, toDo, sender, bcc_policy)",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "payload": {
+            "tomorrow": "invented@example.com",
+            "total": "invented@example.com",
+            "ccNote": "invented@example.com",
+            "toDo": "invented@example.com",
+            "sender": "invented@example.com",
+            "bcc_policy": "invented@example.com"
+          }
+        },
+        "js": null
+      },
+      {
+        "label": "R3: allow: an address in prose only",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "subject": "Hello",
+          "body": "please ask invented@example.com about it"
+        },
+        "js": null
+      },
+      {
+        "label": "R3: allow: the word reply to in prose",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "body": "Please reply to this letter"
+        },
+        "js": null
+      },
+      {
+        "label": "R3: GraphQL query string with an unknown address",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "query": "mutation { createDraft(input: {to: \"invented@example.com\", subject: \"Hi\"}) { id } }"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: GraphQL mutation string with an unknown address",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "mutation": "mutation { createDraft(input: {to: \"invented@example.com\", subject: \"Hi\"}) { id } }"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: GraphQL graphql key with an unknown address",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "graphql": "mutation { createDraft(input: {to: \"invented@example.com\", subject: \"Hi\"}) { id } }"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: GraphQL key case ignored (Query)",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "Query": "mutation { createDraft(input: {to: \"invented@example.com\", subject: \"Hi\"}) { id } }"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: GraphQL query nested under input.variables",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "input": {
+            "variables": {
+              "query": "mutation { createDraft(input: {to: \"invented@example.com\", subject: \"Hi\"}) { id } }"
+            }
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: GraphQL query in a JSON string body",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "body": "{\"query\": \"mutation { createDraft(input: {to: \\\"invented@example.com\\\", subject: \\\"Hi\\\"}) { id } }\"}"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: GraphQL query with a known and an unknown address names only the unknown",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "query": "mutation { a(to: \"ok@example.com\") { id } b(cc: \"invented@example.com\") { id } }"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: GraphQL query with several unknown addresses names each once",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "query": "mutation { a(to: \"invented@example.com\", cc: \"second-invented@example.com\") { id } b(bcc: \"invented@example.com\") { id } }"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com",
+          "second-invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: GraphQL query with a known address only",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "query": "mutation { createDraft(input: {to: \"ok@example.com\", subject: \"Hi\"}) { id } }"
+        },
+        "js": null
+      },
+      {
+        "label": "R3: GraphQL query with no address",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "query": "query { drafts(first: 5) { id subject } }"
+        },
+        "js": null
+      },
+      {
+        "label": "R3: GraphQL directive is no address",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "query": "query ($x: Boolean!) { drafts @include(if: $x) { id } }"
+        },
+        "js": null
+      },
+      {
+        "label": "R3: GraphQL address in single quotes is still read",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "query": "mutation { a(to: 'invented@example.com') { id } }"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: allow: an address under a non-GraphQL key stays prose",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "input": {
+          "description": "mutation { createDraft(input: {to: \"invented@example.com\", subject: \"Hi\"}) { id } }"
+        },
+        "js": null
+      },
+      {
+        "label": "R3: a nested to at depth 11 is read",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "gen": {
+          "kind": "nest",
+          "depth": 11,
+          "leaf": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: a nested to past the walk depth is over the limit",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "gen": {
+          "kind": "nest",
+          "depth": 13,
+          "leaf": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3: 5001 Graph recipients are over the node limit",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "gen": {
+          "kind": "wide",
+          "key": "toRecipients",
+          "count": 5001,
+          "item": "ok@example.com"
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3: a JSON-looking string of 100001 characters under a nested key is over the limit",
+        "groups": [
+          "flat",
+          "manage"
+        ],
+        "gen": {
+          "kind": "long_json",
+          "key": "payload",
+          "chars": 100001
+        },
+        "js": "unparseable-recipient"
       }
     ],
     "singles": [
@@ -8555,14 +9445,320 @@
         ]
       },
       {
-        "label": "R2: ms365 create-draft-email is not a calendar tool: body.to stays out of scope",
+        "label": "R2 -> R3: ms365 create-draft-email is not a calendar tool, but a draft-class tool now measures body.to (card cd5dfa13)",
         "tool": "mcp__ms365__create-draft-email",
         "input": {
           "body": {
             "to": "invented@example.com"
           }
         },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: ms365 create-draft-email body.to unknown",
+        "tool": "mcp__ms365__create-draft-email",
+        "input": {
+          "body": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ],
+        "action": "draft"
+      },
+      {
+        "label": "R3: gmail create_draft top-level toRecipients unknown",
+        "tool": "mcp__gmail__create_draft",
+        "input": {
+          "toRecipients": [
+            {
+              "emailAddress": {
+                "address": "invented@example.com"
+              }
+            }
+          ]
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ],
+        "action": "draft"
+      },
+      {
+        "label": "R3: gmail create_draft message.toRecipients unknown",
+        "tool": "mcp__gmail__create_draft",
+        "input": {
+          "message": {
+            "toRecipients": [
+              {
+                "emailAddress": {
+                  "address": "invented@example.com"
+                }
+              }
+            ]
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ],
+        "action": "draft"
+      },
+      {
+        "label": "R3: gmail create_draft body.to unknown",
+        "tool": "mcp__gmail__create_draft",
+        "input": {
+          "body": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ],
+        "action": "draft"
+      },
+      {
+        "label": "R3: gmail create_draft flat to unknown",
+        "tool": "mcp__gmail__create_draft",
+        "input": {
+          "to": "invented@example.com"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ],
+        "action": "draft"
+      },
+      {
+        "label": "R3: ms365 create-draft-email body.to known",
+        "tool": "mcp__ms365__create-draft-email",
+        "input": {
+          "body": {
+            "to": "ok@example.com"
+          }
+        },
+        "js": null,
+        "action": "draft"
+      },
+      {
+        "label": "R3: gmail create_draft top-level toRecipients known",
+        "tool": "mcp__gmail__create_draft",
+        "input": {
+          "toRecipients": [
+            {
+              "emailAddress": {
+                "address": "ok@example.com"
+              }
+            }
+          ]
+        },
+        "js": null,
+        "action": "draft"
+      },
+      {
+        "label": "R3: gmail create_draft message.toRecipients known",
+        "tool": "mcp__gmail__create_draft",
+        "input": {
+          "message": {
+            "toRecipients": [
+              {
+                "emailAddress": {
+                  "address": "ok@example.com"
+                }
+              }
+            ]
+          }
+        },
+        "js": null,
+        "action": "draft"
+      },
+      {
+        "label": "R3: gmail create_draft body.to known",
+        "tool": "mcp__gmail__create_draft",
+        "input": {
+          "body": {
+            "to": "ok@example.com"
+          }
+        },
+        "js": null,
+        "action": "draft"
+      },
+      {
+        "label": "R3: gmail create_draft flat to known",
+        "tool": "mcp__gmail__create_draft",
+        "input": {
+          "to": "ok@example.com"
+        },
+        "js": null,
+        "action": "draft"
+      },
+      {
+        "label": "R3: gmail create_draft deep body.message.to",
+        "tool": "mcp__gmail__create_draft",
+        "input": {
+          "body": {
+            "message": {
+              "to": "invented@example.com"
+            }
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: gmail create_draft replyTo",
+        "tool": "mcp__gmail__create_draft",
+        "input": {
+          "to": "ok@example.com",
+          "replyTo": "invented@example.com"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: gmail create_draft GraphQL query",
+        "tool": "mcp__gmail__create_draft",
+        "input": {
+          "query": "mutation { createDraft(input: {to: \"invented@example.com\", subject: \"Hi\"}) { id } }"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: ms365 create-draft-email with Graph material: an unknown message.replyTo",
+        "tool": "mcp__ms365__create-draft-email",
+        "input": {
+          "body": {
+            "Message": {
+              "toRecipients": [
+                {
+                  "emailAddress": {
+                    "address": "ok@example.com"
+                  }
+                }
+              ],
+              "replyTo": [
+                {
+                  "emailAddress": {
+                    "address": "invented@example.com"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: ms365 create-draft-email with Graph material: a known message.replyTo",
+        "tool": "mcp__ms365__create-draft-email",
+        "input": {
+          "body": {
+            "Message": {
+              "toRecipients": [
+                {
+                  "emailAddress": {
+                    "address": "ok@example.com"
+                  }
+                }
+              ],
+              "replyTo": [
+                {
+                  "emailAddress": {
+                    "address": "also@example.com"
+                  }
+                }
+              ]
+            }
+          }
+        },
         "js": null
+      },
+      {
+        "label": "R3: ms365 create-draft-email with Graph material: an unknown nested body.to beside it",
+        "tool": "mcp__ms365__create-draft-email",
+        "input": {
+          "body": {
+            "Message": {
+              "toRecipients": [
+                {
+                  "emailAddress": {
+                    "address": "ok@example.com"
+                  }
+                }
+              ]
+            }
+          },
+          "meta": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3: an action-classified draft tool (not in the name lists): nested body.to unknown",
+        "tool": "mcp__acme__stage_mail_draft",
+        "input": {
+          "body": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ],
+        "action": "draft"
+      },
+      {
+        "label": "R3: an action-classified draft tool (not in the name lists): nested body.to known",
+        "tool": "mcp__acme__stage_mail_draft",
+        "input": {
+          "body": {
+            "to": "ok@example.com"
+          }
+        },
+        "js": null,
+        "action": "draft"
+      },
+      {
+        "label": "R3: a reader keeps passing: no recipient key",
+        "tool": "mcp__gmail__get_draft",
+        "input": {
+          "draftId": "d1",
+          "query": "mutation { createDraft(input: {to: \"invented@example.com\", subject: \"Hi\"}) { id } }"
+        },
+        "js": null
+      },
+      {
+        "label": "R3: a send tool keeps its send deny, whatever is nested",
+        "tool": "mcp__gmail__send_email",
+        "input": {
+          "to": [
+            "ok@example.com"
+          ],
+          "body": {
+            "to": "invented@example.com"
+          }
+        },
+        "js": "send_email"
       }
     ],
     "gatherer": [
@@ -10185,6 +11381,430 @@
         "addresses": [],
         "unparseable": false,
         "over_limit": true
+      },
+      {
+        "label": "R3: nested body.to",
+        "input": {
+          "body": {
+            "to": "invented@example.com"
+          }
+        },
+        "draft_like": true,
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R3: nested key case ignored",
+        "input": {
+          "payload": {
+            "TO": "invented@example.com",
+            "Cc": "ok@example.com"
+          }
+        },
+        "draft_like": true,
+        "addresses": [
+          "invented@example.com",
+          "ok@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R3: top-level flat keys are not collected",
+        "input": {
+          "to": "invented@example.com",
+          "cc": [
+            "invented@example.com"
+          ],
+          "bcc": 5,
+          "recipients": "Bob",
+          "recipient": {
+            "a": 1
+          },
+          "recipient_email": true
+        },
+        "draft_like": true,
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R3: top-level Graph toRecipients is collected",
+        "input": {
+          "toRecipients": [
+            {
+              "emailAddress": {
+                "address": "invented@example.com",
+                "name": "Anna"
+              }
+            }
+          ]
+        },
+        "draft_like": true,
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R3: top-level ccRecipients / bccRecipients are collected",
+        "input": {
+          "ccRecipients": [
+            {
+              "emailAddress": {
+                "address": "invented@example.com"
+              }
+            }
+          ],
+          "bccRecipients": [
+            {
+              "emailAddress": {
+                "address": "ok@example.com"
+              }
+            }
+          ]
+        },
+        "draft_like": true,
+        "addresses": [
+          "invented@example.com",
+          "ok@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R3: top-level replyTo is collected",
+        "input": {
+          "replyTo": "invented@example.com"
+        },
+        "draft_like": true,
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R3: replyTo spellings reply_to and Reply-To are collected",
+        "input": {
+          "reply_to": "ok@example.com",
+          "meta": {
+            "Reply-To": [
+              "invented@example.com"
+            ]
+          }
+        },
+        "draft_like": true,
+        "addresses": [
+          "invented@example.com",
+          "ok@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R3: message.replyTo Graph items",
+        "input": {
+          "message": {
+            "replyTo": [
+              {
+                "emailAddress": {
+                  "address": "invented@example.com"
+                }
+              }
+            ]
+          }
+        },
+        "draft_like": true,
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R3: nested name without @ is unparseable",
+        "input": {
+          "payload": {
+            "to": "Bob"
+          }
+        },
+        "draft_like": true,
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false,
+        "shown": [
+          "Bob"
+        ]
+      },
+      {
+        "label": "R3: nested number is unparseable",
+        "input": {
+          "payload": {
+            "recipients": [
+              5
+            ]
+          }
+        },
+        "draft_like": true,
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false,
+        "shown": [
+          "5"
+        ]
+      },
+      {
+        "label": "R3: nested null and empty string are nothing",
+        "input": {
+          "payload": {
+            "to": null,
+            "cc": "",
+            "bcc": []
+          }
+        },
+        "draft_like": true,
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R3: a JSON string is walked",
+        "input": {
+          "s": "{\"q\": {\"to\": \"invented@example.com\"}}"
+        },
+        "draft_like": true,
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R3: look-alike keys are no recipients",
+        "input": {
+          "payload": {
+            "tomorrow": "invented@example.com",
+            "total": "invented@example.com",
+            "ccNote": "invented@example.com",
+            "toDo": "invented@example.com",
+            "sender": "invented@example.com",
+            "bcc_policy": "invented@example.com"
+          }
+        },
+        "draft_like": true,
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R3: the same nested keys without draft_like are not collected (default mode)",
+        "input": {
+          "body": {
+            "to": "invented@example.com"
+          },
+          "message": {
+            "toRecipients": [
+              {
+                "emailAddress": {
+                  "address": "invented@example.com"
+                }
+              }
+            ]
+          },
+          "replyTo": "invented@example.com",
+          "query": "mutation { createDraft(input: {to: \"invented@example.com\", subject: \"Hi\"}) { id } }"
+        },
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R3: GraphQL query string: every address",
+        "input": {
+          "query": "mutation { a(to: \"invented@example.com\", cc: \"ok@example.com\") { id } }"
+        },
+        "draft_like": true,
+        "addresses": [
+          "invented@example.com",
+          "ok@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R3: GraphQL keys mutation / graphql / Query, nested too",
+        "input": {
+          "mutation": "mutation { createDraft(input: {to: \"invented@example.com\", subject: \"Hi\"}) { id } }",
+          "a": {
+            "graphql": "mutation { createDraft(input: {to: \"ok@example.com\", subject: \"Hi\"}) { id } }",
+            "b": {
+              "Query": "mutation { createDraft(input: {to: \"also@example.com\", subject: \"Hi\"}) { id } }"
+            }
+          }
+        },
+        "draft_like": true,
+        "addresses": [
+          "also@example.com",
+          "invented@example.com",
+          "ok@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R3: GraphQL string with a directive and no address",
+        "input": {
+          "query": "query { drafts @include(if: true) { id } }"
+        },
+        "draft_like": true,
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R3: GraphQL addresses are lowercased and any quote or brace ends them",
+        "input": {
+          "query": "mutation { a(to: 'Mixed.Case@Example.com') { id } b(cc: {x: \"y@example.com\"}) { id } }"
+        },
+        "draft_like": true,
+        "addresses": [
+          "mixed.case@example.com",
+          "y@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R3: GraphQL key holding a list is read item by item, an object is plain data",
+        "input": {
+          "query": [
+            "mutation { createDraft(input: {to: \"invented@example.com\", subject: \"Hi\"}) { id } }"
+          ],
+          "graphql": {
+            "x": "mutation { createDraft(input: {to: \"ok@example.com\", subject: \"Hi\"}) { id } }"
+          }
+        },
+        "draft_like": true,
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R3: GraphQL string under a non-GraphQL key is prose",
+        "input": {
+          "description": "mutation { createDraft(input: {to: \"invented@example.com\", subject: \"Hi\"}) { id } }"
+        },
+        "draft_like": true,
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R3: GraphQL string beside attendees",
+        "input": {
+          "attendees": [
+            "ok@example.com"
+          ],
+          "query": "mutation { createDraft(input: {to: \"invented@example.com\", subject: \"Hi\"}) { id } }"
+        },
+        "draft_like": true,
+        "addresses": [
+          "invented@example.com",
+          "ok@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R3: walk depth: a nested to at depth 11",
+        "gen": {
+          "kind": "nest",
+          "depth": 11,
+          "leaf": {
+            "to": "invented@example.com"
+          }
+        },
+        "draft_like": true,
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R3: walk depth: a nested to at depth 13 is over the limit",
+        "gen": {
+          "kind": "nest",
+          "depth": 13,
+          "leaf": {
+            "to": "invented@example.com"
+          }
+        },
+        "draft_like": true,
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": true
+      },
+      {
+        "label": "R3: walk nodes: 5001 Graph recipients are over the limit",
+        "gen": {
+          "kind": "wide",
+          "key": "toRecipients",
+          "count": 5001,
+          "item": "ok@example.com"
+        },
+        "draft_like": true,
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": true
+      },
+      {
+        "label": "R3: walk nodes: 5000 Graph recipients are not over the limit",
+        "gen": {
+          "kind": "wide",
+          "key": "toRecipients",
+          "count": 5000,
+          "item": "ok@example.com"
+        },
+        "draft_like": true,
+        "addresses": [
+          "ok@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R3: long JSON string under a nested key is over the limit",
+        "gen": {
+          "kind": "long_json",
+          "key": "payload",
+          "chars": 100001
+        },
+        "draft_like": true,
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": true
+      },
+      {
+        "label": "R3: calendar_like keeps its top-level reading beside draft_like",
+        "input": {
+          "to": "Bob"
+        },
+        "draft_like": true,
+        "calendar_like": true,
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false,
+        "shown": [
+          "Bob"
+        ]
       }
     ],
     "calendar_tools": [

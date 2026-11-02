@@ -42,6 +42,8 @@ export type LedgerGathererRow = Built & {
   shown?: string[]
   // card e057e7bf R2: run the collector in calendar-like mode (the to / cc / bcc ... keys at any depth)
   calendar_like?: boolean
+  // card cd5dfa13 R3: run the collector in draft-like mode (recipient keys at any depth, GraphQL strings)
+  draft_like?: boolean
 }
 // card e057e7bf R2: a tool name and whether the calendar-like predicate (calendarLikeTool /
 // calendar_like_tool, no verb exemption) says the attendee and recipient measurement runs on it

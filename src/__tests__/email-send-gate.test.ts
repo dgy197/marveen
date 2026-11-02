@@ -220,6 +220,14 @@ describe('attendee and nested forward addresses are measured against the recipie
     expect(LR.decisions.filter((r) => 'gen' in r).length).toBeGreaterThanOrEqual(5)
     expect(LR.decisions.filter((r) => r.groups.includes('fallback') && r.label.startsWith('AC9')).length).toBe(5)
     expect(LR.gatherer.length).toBeGreaterThanOrEqual(50)
+    // card cd5dfa13 R3: nested / Graph-shaped recipient keys and GraphQL strings on the draft-class tools
+    const r3 = LR.decisions.filter((r) => r.label.startsWith('R3:'))
+    expect(r3.length).toBeGreaterThanOrEqual(45)
+    expect(r3.filter((r) => r.js === 'unverified-recipient').length).toBeGreaterThanOrEqual(30)
+    expect(r3.filter((r) => r.js === null).length).toBeGreaterThanOrEqual(15)
+    expect(r3.filter((r) => r.js === 'unparseable-recipient').length).toBeGreaterThanOrEqual(6)
+    expect(LR.singles.filter((r) => r.label.startsWith('R3:')).length).toBeGreaterThanOrEqual(15)
+    expect(LR.gatherer.filter((r) => r.draft_like).length).toBeGreaterThanOrEqual(20)
   })
 
   for (const row of LR.decisions) {
@@ -248,7 +256,7 @@ describe('attendee and nested forward addresses are measured against the recipie
   })
   for (const row of LR.gatherer) {
     it(`extendedRecipientValues: ${row.label}`, () => {
-      const r = gateModule.extendedRecipientValues(ledgerInput(row), row.calendar_like === true) as { addresses: string[]; unparseable: string[]; overLimit: boolean }
+      const r = gateModule.extendedRecipientValues(ledgerInput(row), row.calendar_like === true, row.draft_like === true) as { addresses: string[]; unparseable: string[]; overLimit: boolean }
       expect([...new Set(r.addresses)].sort()).toEqual(row.addresses)
       expect(r.unparseable.length > 0, 'unparseable').toBe(row.unparseable)
       expect(r.overLimit, 'overLimit').toBe(row.over_limit)

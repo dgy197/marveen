@@ -1171,10 +1171,15 @@ sys.path.insert(0, ${JSON.stringify(EXTRACT_DIR)})
 import email_extract as ee
 res = []
 for item in json.load(sys.stdin):
-    a, u, o = ee.extended_recipient_values(item["input"], **({"calendar_like": True} if item["cal"] else {}))
+    kw = {}
+    if item["cal"]:
+        kw["calendar_like"] = True
+    if item["draft"]:
+        kw["draft_like"] = True
+    a, u, o = ee.extended_recipient_values(item["input"], **kw)
     res.append([sorted(set(a)), len(u) > 0, bool(o), list(u)])
 print(json.dumps(res))
-`], { encoding: 'utf-8', input: JSON.stringify(LR.gatherer.map((r) => ({ input: ledgerInput(r), cal: r.calendar_like === true }))), stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }).trim()) as Array<[...Out, string[]]>
+`], { encoding: 'utf-8', input: JSON.stringify(LR.gatherer.map((r) => ({ input: ledgerInput(r), cal: r.calendar_like === true, draft: r.draft_like === true }))), stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }).trim()) as Array<[...Out, string[]]>
   } catch (e) {
     pyErr = String((e as { stderr?: string }).stderr || e).split('\n').filter((l) => l.trim()).slice(-2).join(' | ')
   }
@@ -1188,7 +1193,7 @@ print(json.dumps(res))
   LR.gatherer.forEach((row, i) => {
     it(`JS and python give the expected verdict: ${row.label}`, () => {
       const want: Out = [row.addresses, row.unparseable, row.over_limit]
-      const js = gateNs.extendedRecipientValues(ledgerInput(row), row.calendar_like === true) as { addresses: string[]; unparseable: string[]; overLimit: boolean }
+      const js = gateNs.extendedRecipientValues(ledgerInput(row), row.calendar_like === true, row.draft_like === true) as { addresses: string[]; unparseable: string[]; overLimit: boolean }
       expect([[...new Set(js.addresses)].sort(), js.unparseable.length > 0, js.overLimit], 'JS').toEqual(want)
       expect(pyErr, 'python').toBe('')
       expect(pyOut[i]?.slice(0, 3), 'python').toEqual(want)

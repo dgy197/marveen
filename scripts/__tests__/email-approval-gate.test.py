@@ -1339,7 +1339,12 @@ check("ledger e057e7bf: email_extract.extended_recipient_values exists", hasattr
 for row in LR["gatherer"]:
     name = f"ledger e057e7bf collector: {row['label']}"
     try:
-        a, u, o = _ee.extended_recipient_values(lr_input(row), **({"calendar_like": True} if row.get("calendar_like") else {}))
+        kw = {}
+        if row.get("calendar_like"):
+            kw["calendar_like"] = True
+        if row.get("draft_like"):
+            kw["draft_like"] = True
+        a, u, o = _ee.extended_recipient_values(lr_input(row), **kw)
         got = [sorted(set(a)), len(u) > 0, bool(o)]
     except Exception as exc:  # noqa: BLE001 -- a missing function is a failed row, not a crashed suite
         check(name, False, f"{type(exc).__name__}: {exc}")
@@ -1388,8 +1393,8 @@ with tempfile.TemporaryDirectory() as td:
     check("ledger e057e7bf R2: a calendar-like draft with no recipient key passes", code == 0, f"exit={code} err={err[:200]!r}")
     code, _, err = run_gate(st, {"tool_name": "mcp__gmail__draft_email",
                                  "tool_input": {"to": ["known@example.com"], "body": "x", "payload": {"to": ["invented@example.org"]}}})
-    check("ledger e057e7bf R2: a plain mail draft keeps the flat read, a nested to is still out of scope",
-          code == 0, f"exit={code} err={err[:200]!r}")
+    check("ledger cd5dfa13 R3: a plain mail draft now measures a nested to too (was out of scope before R3)",
+          code == 2 and "Nem igazolt cimzett: invented@example.org" in err, f"exit={code} err={err[:200]!r}")
     broken_r2 = copy_hook_tree(os.path.join(td, "lr-r2-broken"))
     break_module(broken_r2, "email_extract.py")
     code, _, err = run_gate(st, inv(payload={"to": ["known@example.com"]}), gate=broken_r2)
@@ -1401,7 +1406,39 @@ with tempfile.TemporaryDirectory() as td:
     code, _, err = run_gate(st, {"tool_name": "mcp__gmail__draft_email",
                                  "tool_input": {"to": ["known@example.com"], "body": "x", "payload": {"to": ["known@example.com"]}}},
                             gate=broken_r2)
-    check("ledger e057e7bf R2: broken extractor -> a plain mail draft with a nested to is decided by its flat read",
+    check("ledger cd5dfa13 R3: broken extractor -> a plain mail draft with a nested to is DENIED, naming the module",
+          code == 2 and "email_extract" in err, f"exit={code} err={err[:200]!r}")
+    code, _, err = run_gate(st, {"tool_name": "mcp__gmail__draft_email",
+                                 "tool_input": {"to": ["known@example.com"], "cc": "known@example.com", "body": "Please reply to this letter, to be sure.", "subject": "T"}},
+                            gate=broken_r2)
+    check("ledger cd5dfa13 R3: broken extractor -> a plain mail draft with flat keys and the words to / reply to in prose passes as before",
+          code == 0, f"exit={code} err={err[:200]!r}")
+
+# card cd5dfa13 R3: the draft tools that reach this hook (gmail create_draft, ms365 create-draft-email) measure the
+# nested and Graph-shaped recipient keys and the addresses of a GraphQL string, as the JS gate does. The singles
+# are the shared vectors (the five measured inputs and the replyTo / GraphQL / ms365 variants).
+with tempfile.TemporaryDirectory() as td:
+    st = ledger_store(td, "lr-r3", 3, True, LR["known"])
+    r3_tools = {"mcp__gmail__create_draft", "mcp__ms365__create-draft-email"}
+    r3_rows = [s for s in LR["singles"] if s["label"].startswith(("R3:", "R2 -> R3:")) and s["tool"] in r3_tools]
+    check("ledger cd5dfa13 R3: the python hook runs at least 15 shared single rows", len(r3_rows) >= 15, f"n={len(r3_rows)}")
+    for s in r3_rows:
+        code, _, err = run_gate(st, {"tool_name": s["tool"], "tool_input": json.loads(json.dumps(s["input"]))})
+        name = f"ledger cd5dfa13 R3 {s['tool']}: {s['label']} -> {s['js'] or 'allow'}"
+        if s["js"] is None:
+            check(name, code == 0, f"exit={code} err={err[:200]!r}")
+        elif s["js"] == "unverified-recipient":
+            check(name, code == 2 and "Nem igazolt cimzett" in err and all(a in err for a in s.get("addresses", [])),
+                  f"exit={code} err={err[:200]!r}")
+        else:
+            check(name, code == 2 and "Nem ertelmezheto cimzett" in err, f"exit={code} err={err[:200]!r}")
+    # a send keeps the ledger on its flat fields only: a nested key is not what a send is levelled on here
+    code, _, err = run_gate(st, mcp_send(to="known@example.com"))
+    check("ledger cd5dfa13 R3: a plain send to a known address is untouched", code == 0, f"exit={code} err={err[:200]!r}")
+    # manage_email search with a query string holding an address is a read, not a recipient
+    code, _, err = run_gate(st, {"tool_name": "mcp__google-workspace__manage_email",
+                                 "tool_input": {"operation": "search", "query": "from:invented@example.org"}})
+    check("ledger cd5dfa13 R3: a manage_email search query with an address is not read as a recipient",
           code == 0, f"exit={code} err={err[:200]!r}")
 
 # card e057e7bf N3: the iterative validity check behind the RecursionError branch accepts exactly what
