@@ -2694,6 +2694,331 @@
       "name": "cards 11f53410/f491b3be: variable assigned AFTER use near miss",
       "cmd": "$s a@b.hu; s=sendmail",
       "expected": false
+    },
+    {
+      "name": "card ccda9c57 P3f: builtin eval of a harmless string near miss",
+      "cmd": "builtin eval 'echo hi'",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P3g: builtin echo sendmail near miss",
+      "cmd": "builtin echo sendmail",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P3h: builtin cd near miss",
+      "cmd": "builtin cd /tmp && ls",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P3i: builtin builtin eval",
+      "cmd": "builtin builtin eval 'sendmail a@b.hu < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P3j: command builtin eval",
+      "cmd": "command builtin eval 'sendmail a@b.hu < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P3k: builtin command eval",
+      "cmd": "builtin command eval 'sendmail a@b.hu < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P3l: builtin -- eval",
+      "cmd": "builtin -- eval 'sendmail a@b.hu < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P3m: builtin eval inside if/then",
+      "cmd": "if true; then builtin eval 'sendmail a@b.hu < m.txt'; fi",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P3n: builtin directly before the sender (fail-closed)",
+      "cmd": "builtin sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P3o: noglob precommand",
+      "cmd": "noglob sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P3p: nocorrect precommand",
+      "cmd": "nocorrect sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P3q: noglob ls near miss",
+      "cmd": "noglob ls *.md",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P6f: single-quoted heredoc marker control",
+      "cmd": "cat <<'EOF'\nsendmail a@b.hu < m.txt\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P6g: double-quoted marker, body to bash",
+      "cmd": "bash <<\"EOF\"\nsendmail a@b.hu < m.txt\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P6h: single-quoted marker, body to sh",
+      "cmd": "sh <<'EOF'\nsendmail a@b.hu < m.txt\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P6i: double-quoted marker, piped to bash",
+      "cmd": "cat <<\"EOF\" | bash\nsendmail a@b.hu < m.txt\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P6j: double-quoted marker, written to a file then run",
+      "cmd": "cat > /tmp/x.sh <<\"EOF\"\nsendmail a@b.hu < m.txt\nEOF\nbash /tmp/x.sh",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P6k: backslash-quoted marker",
+      "cmd": "cat <<\\EOF\nsendmail a@b.hu < m.txt\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P6l: <<- with a double-quoted marker",
+      "cmd": "cat <<-\"EOF\"\nsendmail a@b.hu < m.txt\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P6n: command after the closing line",
+      "cmd": "cat <<\"EOF\"\nhi\nEOF\nsendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P6o: unterminated heredoc (closing line differs) fail-closed",
+      "cmd": "cat <<\"EOF\"\nhi\nEOF2\nsendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P6p: quoted marker, no substitution in the body",
+      "cmd": "cat <<\"EOF\"\n$(sendmail a@b.hu < m.txt)\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P6q: single-quoted marker, no substitution in the body",
+      "cmd": "cat <<'EOF'\n$(sendmail a@b.hu < m.txt)\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P6r: unquoted marker, substitution runs",
+      "cmd": "cat <<EOF\n$(sendmail a@b.hu < m.txt)\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P6s: unquoted marker, backtick runs",
+      "cmd": "cat <<EOF\n`sendmail a@b.hu < m.txt`\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P6t: unquoted marker, harmless substitution near miss",
+      "cmd": "cat <<EOF\nnow: $(date)\nsendmail is prose\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P6u: git commit -F - with a quoted marker",
+      "cmd": "git commit -F - <<\"EOF\"\nfix: sendmail docs\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P6v: git commit -m with a single-quoted heredoc (fleet pattern)",
+      "cmd": "git commit -m \"$(cat <<'EOF'\nfix: sendmail docs\nEOF\n)\"",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P6w: quoted text holding <<\"EOF\" is not a heredoc",
+      "cmd": "echo \"<<\\\"EOF\\\"\"\nsendmail a@b.hu < m.txt\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P6z1: <<<\"EOF\" here-string is not a heredoc",
+      "cmd": "cat <<<\"EOF\"\nsendmail a@b.hu < m.txt\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P6z2: <<<EOF here-string is not a heredoc",
+      "cmd": "cat <<<EOF\nsendmail a@b.hu < m.txt\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P6z3: <<< x here-string control",
+      "cmd": "cat <<< x\nsendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P7k: runtime name from a substitution, no recipient in argv",
+      "cmd": "s=$(echo sendmail); \"$s\" -t < m.txt",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P7l: program word is a substitution",
+      "cmd": "$(echo sendmail) a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P7m: program word is a backtick",
+      "cmd": "`echo sendmail` a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P7n: inherited name inside bash -c",
+      "cmd": "export s=sendmail; bash -c '$s a@b.hu'",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P7o: inherited name inside eval",
+      "cmd": "s=sendmail; eval '$s a@b.hu'",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P7p: two names concatenated",
+      "cmd": "a=send; b=mail; $a$b a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P7q: name holds a directory prefix",
+      "cmd": "d=/usr/sbin; $d/sendmail a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P7r: read makes the name runtime",
+      "cmd": "IFS= read -r s < f; $s a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P7s: for loop variable as program",
+      "cmd": "for s in msmtp; do $s a@b.hu; done",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P7t: printf -v makes the name runtime",
+      "cmd": "printf -v s %s sendmail; $s a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P7u: array element as program",
+      "cmd": "mapfile -t a < f; ${a[0]} a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P7v: default-value expansion with the literal",
+      "cmd": "${s:-sendmail} a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P7w: indirect expansion",
+      "cmd": "s=sendmail; ${!s} a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P7x: split name behind sudo",
+      "cmd": "s=send; sudo ${s}mail a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P7y: split name behind find -exec",
+      "cmd": "s=send; find . -exec ${s}mail a@b.hu \\;",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P7z: prefix assignment over-estimate (fail-closed)",
+      "cmd": "s=sendmail $s a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P7A: name built from base64 (strict R2)",
+      "cmd": "s=$(printf c2VuZG1haWw= | base64 -d); $s -t < m.txt",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P7B: getopts makes the name runtime",
+      "cmd": "getopts ab s; $s a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P7C: nameref declaration",
+      "cmd": "declare -n s=x; $s a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P7D: ordinary python launcher via substitution (deliberate over-block)",
+      "cmd": "PY=$(command -v python3); $PY scripts/foo.py",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P7E: name with several values",
+      "cmd": "s=echo; s=sendmail; $s a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P7F: literal and runtime value = runtime",
+      "cmd": "s=sendmail; read s < f; $s a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P7G: resolved to echo near miss",
+      "cmd": "s=ec; ${s}ho sendmail",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P7H: external name $EDITOR near miss",
+      "cmd": "$EDITOR notes.txt",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P7I: external name $PY near miss",
+      "cmd": "$PY scripts/foo.py --verbose",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P7J: quoted external path near miss",
+      "cmd": "\"$HOME/bin/tool\" --list",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P7K: runtime name not in command position near miss",
+      "cmd": "x=$(date); echo $x sendmail",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P7L: read without a program use near miss",
+      "cmd": "read -r ans; echo \"$ans\"",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P7M: for loop without a program use near miss",
+      "cmd": "for f in *.md; do wc -l \"$f\"; done",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P7N: substitution in an assignment near miss",
+      "cmd": "F=$(mktemp); cat x > $F",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P7O: external name with a recipient flag (today's rule)",
+      "cmd": "$PY scripts/support-mail/send.py --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 P7P: resolved to git near miss",
+      "cmd": "s=git; $s status",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 P7Q: substitution in an argument near miss",
+      "cmd": "x=$(git rev-parse HEAD); git show $x",
+      "expected": false
     }
   ]
 }
