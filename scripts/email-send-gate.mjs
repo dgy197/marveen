@@ -264,13 +264,161 @@ const WORD_BREAK = ' \t\n;&|()<>`'
 // a `#` at the start of a word skips to the end of its line, raw, as the shell
 // does; comments=false reads every word. The same fixes, with the measured cases,
 // as _mask_subshell_markers in hooks/outgoing-copy-gate.py (the python twin).
+// CCDA9C57 (N4b): two readings of a nested construct the lexer used to get wrong.
+// (N) Quotes nested in a double-quoted `$( )` / backtick: the shell parses the inner text afresh, the
+//     tokenizer ended the outer quote at the first inner `"` and cut garbage words. The inner text of
+//     such a substitution is rewritten with its `\` and `"` escaped, so it comes back as ONE word
+//     holding the original inner text. Only a span that holds an unescaped inner `"` is rewritten.
+// (S) The word after the closing `)` of an unquoted `$( )`, `<( )`, `>( )`, a backtick pair or an
+//     arithmetic `$(( ))` / `(( ))` is an ARGUMENT of the same command, but the `;` the mask writes for
+//     the opener makes it a segment of its own. The mask marks the segment that starts right there with
+//     a one-character word (CONT) that segmentsTokens turns into `.cont` on the segment: the word rules
+//     R1/R2 (not the older rules) skip it -- the flat reading (flattenSubstitutions) holds the same
+//     words in their right place. The marker is OURS: the same character in the input is replaced.
+// Mirrors _dq_subst_span / _arith_close / _mask_subshell_markers / _segments_tokens in
+// hooks/outgoing-copy-gate.py.
+const CONT = '\x01'
+const CASE_WORD = /\bcase\b/g
+const NEST_DEPTH = 8
+
+// j = index of the second `(` of `((` / `$((`. The index k of the `)` that matches it when the next
+// character is `)` too (arithmetic), else -1. Quoted text and escaped characters are skipped.
+function arithClose(cmd, j) {
+  const n = cmd.length
+  let depth = 0
+  while (j < n) {
+    const c = cmd[j]
+    if (c === '\\') { j += 2; continue }
+    if (c === "'") {
+      const k = cmd.indexOf("'", j + 1)
+      if (k < 0) return -1
+      j = k + 1
+      continue
+    }
+    if (c === '"') {
+      let k = j + 1
+      while (k < n && cmd[k] !== '"') k += cmd[k] === '\\' ? 2 : 1
+      if (k >= n) return -1
+      j = k + 1
+      continue
+    }
+    if (c === '(') depth++
+    else if (c === ')') {
+      depth--
+      if (depth === 0) return j + 1 < n && cmd[j + 1] === ')' ? j : -1
+    }
+    j++
+  }
+  return -1
+}
+
+// Index past the double quote that closes the double-quoted text starting at j, or null.
+function dqEnd(cmd, j, nest) {
+  const n = cmd.length
+  if (nest > NEST_DEPTH) return null
+  while (j < n) {
+    const c = cmd[j]
+    if (c === '\\') j += 2
+    else if (c === '"') return j + 1
+    else if (c === '$' && cmd.startsWith('$(', j)) {
+      const e = parenEnd(cmd, j + 2, nest + 1)
+      if (e === null) return null
+      j = e[0]
+    } else if (c === '`') {
+      let k = j + 1
+      while (k < n && cmd[k] !== '`') k += cmd[k] === '\\' ? 2 : 1
+      if (k >= n) return null
+      j = k + 1
+    } else j++
+  }
+  return null
+}
+
+// [index past the `)` that closes the `$(` whose inner text starts at j, sawDq] or null. sawDq: the
+// inner text holds an unescaped double quote.
+function parenEnd(cmd, j, nest = 0) {
+  const n = cmd.length
+  let depth = 1
+  let saw = false
+  if (nest > NEST_DEPTH) return null
+  while (j < n) {
+    const c = cmd[j]
+    if (c === '\\') j += 2
+    else if (c === "'") {
+      const k = cmd.indexOf("'", j + 1)
+      if (k < 0) return null
+      j = k + 1
+    } else if (c === '"') {
+      saw = true
+      const e = dqEnd(cmd, j + 1, nest)
+      if (e === null) return null
+      j = e
+    } else if (c === '`') {
+      let k = j + 1
+      while (k < n && cmd[k] !== '`') k += cmd[k] === '\\' ? 2 : 1
+      if (k >= n) return null
+      j = k + 1
+    } else if (c === '(') { depth++; j++ }
+    else if (c === ')') {
+      depth--
+      j++
+      if (depth === 0) return [j, saw]
+    } else j++
+  }
+  return null
+}
+
+const escapeInner = (s) => s.split('\\').join('\\\\').split('"').join('\\"')
+
+// [end, text] for the dollar-paren or backtick substitution at i INSIDE double quotes when its inner
+// text holds an unescaped double quote: text is the substitution with the inner backslashes and
+// double quotes escaped (see (N) above); else null.
+function dqSubstSpan(cmd, i) {
+  const n = cmd.length
+  if (cmd[i] === '`') {
+    let k = i + 1
+    let saw = false
+    while (k < n && cmd[k] !== '`') {
+      if (cmd[k] === '"') saw = true
+      k += cmd[k] === '\\' ? 2 : 1
+    }
+    if (k >= n || !saw) return null
+    return [k + 1, '`' + escapeInner(cmd.slice(i + 1, k)) + '`']
+  }
+  const e = parenEnd(cmd, i + 2)
+  if (e === null || !e[1]) return null
+  return [e[0], '$(' + escapeInner(cmd.slice(i + 2, e[0] - 1)) + ')']
+}
+
+// True when the word `case` sits in cmd[a:b] (a case pattern's `)` is no substitution closer). cases
+// is filled once per call; one binary search per closer keeps a deep nest linear.
+function caseBetween(cases, cmd, a, b) {
+  if (!cases.length) {
+    cases.push(-1)
+    for (const m of cmd.matchAll(CASE_WORD)) cases.push(m.index)
+  }
+  let lo = 0
+  let hi = cases.length
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (cases[mid] < a) lo = mid + 1; else hi = mid }
+  return lo < cases.length && cases[lo] < b
+}
+
 export function maskSubshellMarkers(cmd, comments = true) {
+  cmd = cmd.split(CONT).join('\x02') // the marker is ours alone
   let out = ''
   let q = null
+  const stack = [] // open parentheses outside quotes: [kind, index], kind 'P' group or 'S' substitution
+  const arith = new Map() // index of an arithmetic closing `)` -> true when it is the last one
+  let bt = false // inside an unquoted backtick pair
+  const cases = []
   for (let i = 0; i < cmd.length; i++) {
     const ch = cmd[i]
     if (q) {
       if (ch === '\\' && q === '"' && i + 1 < cmd.length) { out += cmd[i] + cmd[i + 1]; i++; continue }
+      if (q === '"' && (ch === '`' || (ch === '$' && cmd.startsWith('$(', i)))) {
+        const span = dqSubstSpan(cmd, i)
+        if (span !== null) { out += span[1]; i = span[0] - 1; continue }
+      }
       if (ch === q) q = null
       out += ch
       continue
@@ -284,8 +432,15 @@ export function maskSubshellMarkers(cmd, comments = true) {
     if (ch === "'" || ch === '"') { q = ch; out += ch; continue }
     if (ch === '\\' && cmd[i + 1] === '\n') { i++; continue }
     if (ch === '\\' && i + 1 < cmd.length) { out += cmd[i] + cmd[i + 1]; i++; continue }
-    if (ch === '\n' || ch === '`') { out += ';'; continue }
-    if (ch === '$' && cmd[i + 1] === '(') { out += ';'; i++; continue }
+    if (ch === '\n') { out += ';'; continue }
+    if (ch === '`') { out += bt ? '; ' + CONT + ' ' : ';'; bt = !bt; continue }
+    if (ch === '$' && cmd[i + 1] === '(') {
+      if (cmd.startsWith('$((', i)) {
+        const k = arithClose(cmd, i + 2)
+        if (k !== -1) { out += ';( ' + CONT + ' '; arith.set(k, false); arith.set(k + 1, true); i += 2; continue }
+      }
+      stack.push(['S', i]); out += ';'; i++; continue
+    }
     if (ch === '$' && cmd[i + 1] === '$') { out += '$$'; i++; continue }
     if (ch === '$' && cmd[i + 1] === '"') continue
     if (ch === '$' && cmd[i + 1] === "'") {
@@ -294,6 +449,20 @@ export function maskSubshellMarkers(cmd, comments = true) {
         out += "'" + cmd.slice(i + 2, j).split("\\'").join(`'"'"'`) + "'"
         i = j
         continue
+      }
+    }
+    if (ch === '(') {
+      if (cmd.startsWith('((', i)) {
+        const k = arithClose(cmd, i + 1)
+        if (k !== -1) { out += '(( ' + CONT + ' '; arith.set(k, false); arith.set(k + 1, true); i++; continue }
+      }
+      stack.push([i > 0 && (cmd[i - 1] === '<' || cmd[i - 1] === '>') ? 'S' : 'P', i]); out += '('; continue
+    }
+    if (ch === ')') {
+      if (arith.has(i)) { out += arith.get(i) ? ') ' + CONT + ' ' : ')'; continue }
+      if (stack.length) {
+        const [kind, at] = stack.pop()
+        if (kind === 'S' && !caseBetween(cases, cmd, at, i)) { out += '; ' + CONT + ' '; continue }
       }
     }
     out += ch
@@ -385,8 +554,20 @@ export function segmentsTokens(cmd, comments = true) {
   let tok = ''
   let hasTok = false
   let q = null
-  const pushTok = () => { if (hasTok) { cur.push(tok); tok = ''; hasTok = false } }
-  const pushSeg = () => { pushTok(); if (cur.length) { segments.push(cur); cur = [] } }
+  let cont = false
+  const pushTok = () => {
+    if (hasTok) {
+      if (tok === CONT) { if (!cur.length) cont = true } // CCDA9C57 (N4b, S): the segment that starts here continues a command
+      else cur.push(tok)
+      tok = ''
+      hasTok = false
+    }
+  }
+  const pushSeg = () => {
+    pushTok()
+    if (cur.length) { if (cont) cur.cont = true; segments.push(cur); cur = [] }
+    cont = false
+  }
   for (let i = 0; i < s.length; i++) {
     const ch = s[i]
     if (q) {
@@ -828,6 +1009,7 @@ function pythonScriptOperand(rest) {
 // became `python3` and `--to x`. Judged on this form as well, the word is an
 // undecidable script path (or interpreter) like a variable. Quoted text is left
 // alone: a quoted `"$(...)"` already reaches the tokenizer as a `$` word.
+const FLAT_BREAK = ' \t\n\r;&|(){}<>'
 export function flattenSubstitutions(cmd) {
   let out = ''
   let q = null
@@ -835,6 +1017,10 @@ export function flattenSubstitutions(cmd) {
     const ch = cmd[i]
     if (q) {
       if (ch === '\\' && q === '"' && i + 1 < cmd.length) { out += ch + cmd[++i]; continue }
+      if (q === '"' && (ch === '`' || (ch === '$' && cmd.startsWith('$(', i)))) {
+        const span = dqSubstSpan(cmd, i) // CCDA9C57 (N4b, N): quotes nested in a double-quoted substitution
+        if (span !== null) { out += span[1]; i = span[0] - 1; continue }
+      }
       if (ch === q) q = null
       out += ch
       continue
@@ -854,7 +1040,11 @@ export function flattenSubstitutions(cmd) {
         if (c === '(') depth++
         else if (c === ')') depth--
       }
-      out += ' $__SUBST__ '
+      // CCDA9C57 (N4b, root cause F): the placeholder is padded with a space only on a side that already
+      // had a word break; glued to a word (`NAME=pre-$(x)`, `a$(x)b`) it stays one word.
+      const gluedBefore = out.length > 0 && !FLAT_BREAK.includes(out[out.length - 1])
+      const gluedAfter = j < cmd.length && !FLAT_BREAK.includes(cmd[j])
+      out += (gluedBefore ? '' : ' ') + '$__SUBST__' + (gluedAfter ? '' : ' ')
       i = j - 1
       continue
     }
@@ -918,6 +1108,76 @@ function newNames(inherited = null) {
   return { lit, rt }
 }
 
+// CCDA9C57 (N4b, root cause L): a value is literal when, with the plain references ($X, ${X}, ${X:-LIT},
+// ${X-LIT}) cut out, no `$`, backtick, glob or brace is left. The references stay in the stored value
+// and are expanded when the name is USED (expandRefs): a reference to a runtime-valued name makes the
+// use runtime, a name assigned nowhere keeps its text (R3). Mirrors _value_is_literal / _expand_refs.
+function valueIsLiteral(val) {
+  if (!NONLITERAL_VALUE.test(val)) return true
+  const { refs, status } = wordRefs(val)
+  if (status || !refs.length) return false
+  let rest = ''
+  let last = 0
+  for (const r of refs) { rest += val.slice(last, r[0]); last = r[1] }
+  rest += val.slice(last)
+  return !NONLITERAL_VALUE.test(rest)
+}
+
+// { values, resolved } of the plain references in text: every combination, nested values expanded.
+// values is null when a reference names a runtime-valued name, loops back to a name being expanded,
+// or the combinations pass MAX_COMBINATIONS -- the caller counts that as a send. A name assigned
+// nowhere keeps its text (resolved stays false for it) -- except inside a stored value (seen is not
+// empty), where it makes the value runtime: `R=$EDITOR; $R x` stays a send as in N3.
+function expandRefs(text, names, seen = []) {
+  const lit = names ? names.lit : NO_LIT
+  const rt = names ? names.rt : NO_RT
+  const { refs, status } = wordRefs(text)
+  if (status) return { values: null, resolved: false }
+  let out = ['']
+  let last = 0
+  let resolved = false
+  for (const [s, e, name, dflt] of refs) {
+    if (rt.has(name) || seen.includes(name)) return { values: null, resolved: false }
+    let vals = []
+    for (const v of lit.get(name) ?? []) {
+      const sub = expandRefs(v, names, [...seen, name])
+      if (sub.values === null) return { values: null, resolved: false }
+      vals = vals.concat(sub.values)
+    }
+    if (dflt !== null) vals.push(dflt)
+    if (vals.length) resolved = true
+    else if (seen.length) return { values: null, resolved: false } // a stored value built from a name assigned nowhere: runtime, as in N3
+    else vals = [text.slice(s, e)]
+    const piece = text.slice(last, s)
+    out = out.flatMap((o) => vals.map((v) => o + piece + v))
+    if (out.length > MAX_COMBINATIONS) return { values: null, resolved: false }
+    last = e
+  }
+  return { values: out.map((o) => o + text.slice(last)), resolved }
+}
+
+// A name whose stored value refers to a runtime-valued name, to itself, or to a name assigned nowhere in
+// the line is runtime-valued itself, whole-line like every runtime name (in N3 a `$` in a value made the
+// name runtime; only a reference to a LITERAL name of the line is kept literal). Run until nothing
+// changes. Mirrors _finalize_names.
+function finalizeNames(names) {
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const [name, vals] of names.lit) {
+      if (names.rt.has(name)) continue
+      for (const v of vals) {
+        const { refs } = wordRefs(v)
+        if (refs.some((r) => names.rt.has(r[2]) || r[2] === name || (!names.lit.has(r[2]) && r[3] === null))) {
+          names.rt.add(name)
+          changed = true
+          break
+        }
+      }
+    }
+  }
+}
+
 // One NAME=value word into the environment; false when the word is no assignment.
 function recordAssign(names, tok, nameref = false) {
   const m = ASSIGN_ANY.exec(tok)
@@ -926,7 +1186,8 @@ function recordAssign(names, tok, nameref = false) {
   const idx = m[2]
   const plus = m[3]
   const val = m[4]
-  if (nameref || idx || plus || !val || NONLITERAL_VALUE.test(val)) names.rt.add(name)
+  if (!(nameref || idx || plus) && (val === '$' + name || val === '${' + name + '}')) return true // NAME=$NAME changes nothing (N4b)
+  if (nameref || idx || plus || !val || !valueIsLiteral(val)) names.rt.add(name)
   else if (!names.rt.has(name)) {
     let vals = names.lit.get(name)
     if (!vals) { vals = []; names.lit.set(name, vals) }
@@ -1042,7 +1303,7 @@ function wordRefs(word) {
     } else if (/[A-Za-z0-9_]/.test(c)) {
       REF_NAME.lastIndex = i + 1
       const m = REF_NAME.exec(word)
-      if (m[0] === '__SUBST__') status = Math.max(status, 1)
+      if (m[0].startsWith('__SUBST__')) status = Math.max(status, 1) // also the glued form `$__SUBST__b` (flattenSubstitutions)
       else refs.push([i, REF_NAME.lastIndex, m[0], null])
       i = REF_NAME.lastIndex
     } else if (c.charCodeAt(0) > 127) {
@@ -1057,40 +1318,20 @@ function wordRefs(word) {
 function runtimeWordSends(h, depth, names) {
   const word = h[0]
   if (!word.includes('$') && !word.includes('`')) return false
-  const lit = names ? names.lit : NO_LIT
   const rt = names ? names.rt : NO_RT
+  const strict = wordRules // CCDA9C57 (N4b, H2): off for the stdin DATA of a script file -- R1 only, no R2
   const { refs, status } = wordRefs(word)
-  if (status === 2 || refs.some((r) => rt.has(r[2]))) return true
+  if (status === 2 || refs.some((r) => rt.has(r[2]))) return strict
   if (status === 1) {
     // the one carve-out of the strict rule: an existing golden row (FLEETTOFLAG1025, `$(which fleet)
     // message post --to <agent>`) keeps the address rule for a SUBSTITUTED program word -- the same
     // exception as for any undecidable program: every --to value a known agent, no `@` on the line
-    return !fleetToExempt(h.slice(1))
+    return strict && !fleetToExempt(h.slice(1))
   }
-  const cands = []
-  let total = 1
-  let resolved = false
-  for (const r of refs) {
-    const vals = [...(lit.get(r[2]) ?? [])]
-    if (r[3] !== null) vals.push(r[3])
-    if (vals.length) {
-      resolved = true
-      total *= vals.length
-      if (total > MAX_COMBINATIONS) return true
-    }
-    cands.push(vals) // empty = the name is assigned nowhere: its text stays (R3)
-  }
+  const { values: words, resolved } = expandRefs(word, names) // CCDA9C57 (N4b): nested values expand too
+  if (words === null) return strict
   if (!resolved) return false
-  let words = ['']
-  let last = 0
-  refs.forEach((r, k) => {
-    const piece = word.slice(last, r[0])
-    const vals = cands[k].length ? cands[k] : [word.slice(r[0], r[1])]
-    words = words.flatMap((w) => vals.map((v) => w + piece + v))
-    last = r[1]
-  })
-  for (const w0 of words) {
-    const w = w0 + word.slice(last)
+  for (const w of words) {
     const toks = [...w.split(IFS_SPLIT).filter(Boolean), ...h.slice(1)]
     if (commandHeads(toks, 1).some((h2) => headIsSend(h2, depth, names))) return true
   }
@@ -1098,9 +1339,10 @@ function runtimeWordSends(h, depth, names) {
 }
 
 function segmentIsSend(toksIn, depth, names = null) {
+  const cont = toksIn.cont === true // CCDA9C57 (N4b, S): a continuation is no command start: R1/R2 skip it
   for (const h of commandHeads(foldSubstValues(toksIn))) {
     if (headIsSend(h, depth, names)) return true
-    if (h && h.length && runtimeWordSends(h, depth, names)) return true
+    if (h && h.length && !cont && runtimeWordSends(h, depth, names)) return true
   }
   return false
 }
@@ -1240,7 +1482,9 @@ export function buildWrapperDepthMsg() {
 const HEREDOC_SENDER_ARGV = /['"](?:[^'"\s]*\/)?(?:sendmail|msmtp|swaks|send\.py)(?=['"\s])/
 const heredocBodySends = (body) =>
   CODE_SEND.test(body) || CODE_SEND_MODULE.test(body) || (CODE_EXECISH.test(body) && HEREDOC_SENDER_ARGV.test(body))
-const HEREDOC_SHELL = /(?:^|[\s;&|(])(?:\S*\/)?(?:bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)\b[^\n<]*$/i
+// CCDA9C57 (N4b, root cause H1): the shell is a WHOLE word -- `\b` took a path component such as
+// `scripts/hooks/bash-egress-parser.mjs` on the opener line for a shell and judged a JS body as a script.
+const HEREDOC_SHELL = /(?:^|[\s;&|(])(?:\S*\/)?(?:bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)(?=[\s;&|)<]|$)[^\n<]*$/i
 const HEREDOC_INTERP = /(?:^|[\s;&|(])(?:\S*\/)?(python3?(?:\.\d+)?|node|tsx|ts-node|deno|bun)\b[^\n<]*$/i
 const HEREDOC_PIPE = /\|\s*(?:\S*\/)?(python3?(?:\.\d+)?|node|tsx|ts-node|deno|bun|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)\b/i
 const HEREDOC_REDIRECT = /(?:^|[\s;&|(])(?:cat|tee)\b[^\n]*?(?:>>?|\btee(?:\s+-a)?)\s*(['"]?)([^\s'"<>;&|]+)\1/
@@ -1300,6 +1544,52 @@ function bodySubstitutions(body) {
   }
   return out
 }
+// CCDA9C57 (N4b, root cause H2): `bash FILE args <<EOF` and `... <<EOF | bash FILE args` run FILE; the
+// heredoc is that script's stdin DATA, not the program. A shell reads the program from stdin only
+// without a script operand (bare `bash`, `bash -s`, `bash -`); `-c STR` is left as before (judged as a
+// shell body). Mirrors _shell_runs_script_file / _after_first_word.
+const SHELL_OPT_WITH_ARG = new Set(['-o', '+o', '-O', '+O', '--rcfile', '--init-file'])
+
+// text without its first word and the separator characters before it.
+function afterFirstWord(text) {
+  const m = /^[\s;&|(]*\S+\s*([\s\S]*)$/.exec(text)
+  return m ? m[1] : ''
+}
+
+// True when the arguments of a shell (the text after the shell word) name a script file.
+function shellRunsScriptFile(rest) {
+  const cut = /[;&|)]/.exec(rest)
+  const words = (cut ? rest.slice(0, cut.index) : rest).split(/\s+/).filter(Boolean)
+  let i = 0
+  while (i < words.length) {
+    const w = words[i]
+    if (w === '-' || w === '-s') return false
+    if (w === '--') return i + 1 < words.length
+    if (SHELL_OPT_WITH_ARG.has(w)) { i += 2; continue }
+    if ((w[0] === '-' || w[0] === '+') && w.length > 1) {
+      if (w[0] === '-' && !w.startsWith('--') && (w.slice(1).includes('s') || w.slice(1).includes('c'))) return false
+      i++
+      continue
+    }
+    return true
+  }
+  return false
+}
+
+// False while the stdin DATA of a script file is judged: R1 (a literal name) reads it, the strict R2 does not.
+let wordRules = true
+
+// A heredoc body handed to a shell: judged as a shell program, one level deeper. When the shell runs a
+// script FILE the body is that script's stdin DATA (H2): the older rules and R1 (a name assigned a
+// literal) still read it, as before this node, but the strict R2 (N3) does not -- prose with a variable
+// that is runtime-valued, or with a braced expression, is no program word. Mirrors _body_sends.
+function bodySends(body, depth, names, isData) {
+  if (!isData) return isSendInvocation(body, depth + 1, names)
+  const prev = wordRules
+  wordRules = false
+  try { return isSendInvocation(body, depth + 1, names) } finally { wordRules = prev }
+}
+
 function heredocProgramSends(cmd, depth = 0, names = null) {
   const written = new Map()
   // CCDA9C57 (D3): the shell runs the substitutions of an UNQUOTED heredoc body, so each is a
@@ -1321,7 +1611,7 @@ function heredocProgramSends(cmd, depth = 0, names = null) {
     if (piped) {
       const pbody = cmd.slice(m.index + m[1].length + 1, m.index + m[0].length - m[2].length)
       if (WRAPPER_SHELL.test(piped[1])) {
-        if (depth < 3 && isSendInvocation(pbody, depth + 1, names)) return true
+        if (depth < 3 && bodySends(pbody, depth, names, shellRunsScriptFile(m[1].slice(piped.index + piped[0].length)))) return true
       } else if (heredocBodySends(pbody)) return true
     }
     const lineStart = cmd.lastIndexOf('\n', m.index - 1) + 1
@@ -1331,7 +1621,8 @@ function heredocProgramSends(cmd, depth = 0, names = null) {
     if (HEREDOC_INTERP.test(head)) {
       if (heredocBodySends(body)) return true
     } else if (HEREDOC_SHELL.test(head) && depth < 3) {
-      if (isSendInvocation(body, depth + 1, names)) return true
+      const sh = HEREDOC_SHELL.exec(head)
+      if (bodySends(body, depth, names, shellRunsScriptFile(afterFirstWord(sh[0])))) return true
     }
   }
   return writtenThenRun(cmd, written, depth, names)
@@ -1445,10 +1736,22 @@ export function isSendInvocation(cmd, depth = 0, inheritedNames = null) {
   }
   let names
   let base = null
+  let bare = null
+  let flat = null
   if (cmd.includes('$') || cmd.includes('`')) { // no `$` or backtick: no program word names a variable, nothing to collect
     names = newNames(inheritedNames)
     for (const segs of readings) if (segs) collectNames(segs, names)
+    // CCDA9C57 (N4b): the flat reading too -- `x=a$(date)b` is a literal `x=a` to the segmenter, but the
+    // name holds a runtime value (`x=a$__SUBST__b` there).
+    bare = stripHeredocBodies(cmd)
+    flat = flattenSubstitutions(bare)
+    if (flat !== bare) {
+      for (const comments of [true, false]) {
+        try { collectNames(segmentsTokens(flat, comments), names) } catch { /* unparseable reading */ }
+      }
+    }
     for (const pm of cmd.matchAll(PARAM_ASSIGN)) names.rt.add(pm[1])
+    finalizeNames(names)
     base = REEXEC.test(cmd) ? null : newNames(inheritedNames) // the literals the caller already holds: the order-reading starts there
   } else {
     names = inheritedNames
@@ -1473,8 +1776,13 @@ export function isSendInvocation(cmd, depth = 0, inheritedNames = null) {
   // flattenSubstitutions): the outer command keeps the word it would run. Read
   // with and without shell comments like the loop above (QUOTEPARITY1018): a
   // send in EITHER reading counts.
-  const flat = flattenSubstitutions(cmd)
-  if (flat === cmd) return false
+  // CCDA9C57 (N4b, root cause Q): a heredoc body is data to this reading (the segmenter cuts it too), so
+  // the substitutions and backticks INSIDE a body must not be flattened.
+  if (flat === null) {
+    bare = stripHeredocBodies(cmd)
+    flat = flattenSubstitutions(bare)
+  }
+  if (flat === bare) return false
   for (const comments of [true, false]) {
     try {
       if (segmentsSend(segmentsTokens(flat, comments), depth, names, base)) return true

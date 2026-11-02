@@ -3189,6 +3189,176 @@
       "name": "card ccda9c57 P9H: prefix assignment list with an empty second name",
       "cmd": "s=sendmail t=; $s a@b.hu",
       "expected": true
+    },
+    {
+      "name": "card ccda9c57 N4L1: root cause L: R holds env -i ... python3 with a reference to a literal name; $R is a literal program",
+      "cmd": "S=/tmp/x; R=\"env -i PATH=/usr/bin:/bin HOME=$S/home /usr/bin/python3 -I -S -B\"; $R t.py 2>&1 | tail -3",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 N4L2: root cause L: a value with a literal reference reaching a sender is still a send (control)",
+      "cmd": "s=sendmail; R=\"$s -t\"; $R a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 N4L3: root cause L: a value that refers to a runtime-valued name is runtime (control)",
+      "cmd": "read s; R=\"$s -t\"; $R a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 N4L4: root cause L: NAME=$NAME on a literal name changes nothing",
+      "cmd": "S=/tmp/x; S=$S; $S/run.sh a b",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 N4L5: root cause L: a value-in-value chain of literal names still reaches a sender (control)",
+      "cmd": "a=sendmail; b=\"$a\"; c=\"$b -t\"; $c a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 N4L6: root cause L: a self-extending value is runtime (fail-closed control)",
+      "cmd": "p=sendmail; p=\"$p x\"; $p a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 N4Q1: root cause Q: a QUOTED heredoc body full of backticks and quotes (a python checker) is data",
+      "cmd": "W=/tmp/w; mkdir -p $W\ncat > $W/check.py <<'EOF'\n# Check that every backticked excerpt is verbatim in its chunk's payload.text.\nimport json, re\nB='/tmp/b/'\nT={}\nfor line in open(B+'chunks.jsonl'):\n    o=json.loads(line); T[o['id'][:8]]=o['payload']['text']\nmd=open(B+'Q6.md').read()\nsec=md.split('## 2.')[1].split('## 3.')[0]\nbad=0; n=0\nfor block in re.split(r'\\n### ', sec)[1:]:\n    cid=block[:8]\n    for ex in re.findall(r'`([^`]+)`', block):\n        n+=1\n        if ex not in T[cid]: bad+=1; print('MISSING', cid, repr(ex))\nprint('checked', n, 'missing', bad)\nEOF\npython3 -I $W/check.py",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 N4Q2: root cause Q: a quoted body with a backtick does not hide a later runtime send (control)",
+      "cmd": "cat > f.py <<'EOF'\nx = '`'\nEOF\ns=$(echo sendmail); $s a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 N4Q3: root cause Q: dollar-paren in a QUOTED heredoc body is text",
+      "cmd": "cat > n.txt <<'EOF'\nuse $(( 1 + 2 )) and $(date) here\nEOF\ncat n.txt",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 N4F1: root cause F: NAME=prefix-$(cmd) is one assignment word, not a program word",
+      "cmd": "BK=store/backups/pre-$(date +%Y%m%d); mkdir -p -m 700 $BK && echo ok",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 N4F2: root cause F: a glued placeholder in a program word is still a send (control)",
+      "cmd": "P=pre-$(date +%Y%m%d); $(echo sendmail)x a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 N4H1: root cause H1: a path component bash-egress-parser.mjs on the opener line is no shell",
+      "cmd": "git show a1b2c3d:scripts/hooks/bash-egress-parser.mjs > p.mjs; cat > t.mjs <<'EOF'\nconsole.log(`deny(${r.reason})`)\nEOF\nnode t.mjs",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 N4H2: root cause H1: a real shell heredoc is still judged (control)",
+      "cmd": "s=$(echo sendmail); bash <<'EOF'\n$s a@b.hu\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 N4H3: root cause H2: heredoc piped to bash FILE args is data",
+      "cmd": "H=$(shasum -a 256 f | cut -c1-8); cat <<EOF | bash scripts/agent-msg.sh brainy fejleszto -\nKesz ($H)\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 N4H4: root cause H2: heredoc as stdin of bash FILE args is data",
+      "cmd": "H=$(shasum -a 256 f | cut -c1-8); bash scripts/agent-msg.sh brainy fejleszto - <<EOF\nKesz ($H)\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 N4H5: root cause H2: heredoc piped to bash -s is a shell program (control)",
+      "cmd": "s=$(echo sendmail); cat <<'EOF' | bash -s\n$s a@b.hu\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 N4H6: root cause H2: heredoc piped to a bare bash is a shell program (control)",
+      "cmd": "s=$(echo sendmail); cat <<'EOF' | bash\n$s a@b.hu\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 N4N1: root cause N: quotes nested in a double-quoted substitution stay one word",
+      "cmd": "for w in a b; do echo \"$w -> $(python3 -c \"print(len(1))\") | $(grep -i x /tmp/h.$$ | tr -d '\\r')\"; done",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 N4N2: root cause N: a nested-quote substitution that sends is still found (control)",
+      "cmd": "echo \"$(echo \"x\"; sendmail a@b.hu)\"",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 N4N3: root cause N: a runtime send after a nested-quote substitution is still found (control)",
+      "cmd": "s=$(echo sendmail); echo \"$(echo \"x\")\"; $s a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 N4N4: root cause N: pwd -P inside a nested-quote assignment is no program word",
+      "cmd": "D=\"$(cd \"$(dirname \"$0\")\" && pwd -P)\"; echo \"$D\"",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 N4S1: root cause S: arguments after an unquoted substitution are no command head",
+      "cmd": "d=$(pwd); echo $(date) $d",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 N4S2: root cause S: arguments after a process substitution are no command head",
+      "cmd": "d=$(pwd); diff <(ls) $d/a",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 N4S3: root cause S: arithmetic expansion is no command group",
+      "cmd": "m=$(date +%M); [ $((10#$m % 2)) -eq 1 ] && echo odd",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 N4S4: root cause S: a separator after the substitution restores the command position (control)",
+      "cmd": "s=$(echo sendmail); echo $(date) && $s a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 N4S5: root cause S: the substituted word as program is a send (control)",
+      "cmd": "s=$(echo sendmail); $s $(date) a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 N4S6: root cause S: a runtime send after an arithmetic expansion statement (control)",
+      "cmd": "s=$(echo sendmail); echo $((1+1)); $s a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 N4S7: root cause S: a runtime word right inside a substitution is still judged (control)",
+      "cmd": "s=$(echo sendmail); echo $($s a@b.hu)",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 N4S8: root cause S: arithmetic command body is no command",
+      "cmd": "i=$(echo 3); (( $i > 2 )) && echo big",
+      "expected": false
+    },
+    {
+      "name": "card ccda9c57 N4S9: root cause S: the assignment prefix before a runtime program word keeps its position (control)",
+      "cmd": "s=$(echo sendmail); A=$(date) $s a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 N4H7: root cause H2: the older rules still read the data body of bash FILE (kept as before the node, lost-0 policy)",
+      "cmd": "cat <<'EOF' | bash scripts/agent-msg.sh brainy fejleszto -\ngraph-mail ledger no-op, ha nincs opt-in\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 N4L7: root cause L: a value built from a name assigned nowhere is runtime, as before (control)",
+      "cmd": "R=$EDITOR; $R x.py",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 N4L8: root cause L: a value built from a literal name AND an outside name is runtime (control)",
+      "cmd": "S=/tmp/x; R=\"$S/bin $HOME\"; $R x.py",
+      "expected": true
+    },
+    {
+      "name": "card ccda9c57 N4F3: root cause F: a name with a glued substitution is runtime-valued (control)",
+      "cmd": "x=a$(date)b; $x a@b.hu",
+      "expected": true
     }
   ]
 }

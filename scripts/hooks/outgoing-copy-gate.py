@@ -30,6 +30,7 @@ mean "let it through". The block message says how to make it inspectable.
 Contract: PreToolUse. Reads the hook payload on stdin, exit 0 = allow,
 exit 2 = block (stderr goes back to the model).
 """
+import bisect
 import functools
 import html
 import json
@@ -307,6 +308,162 @@ def _ansi_c_end(cmd: str, i: int) -> int:
 _WORD_BREAK = " \t\n;&|()<>`"
 
 
+# CCDA9C57 (N4b): two readings of a nested construct the lexer used to get wrong.
+# (N) Quotes nested in a double-quoted `$( )` / backtick: the shell parses the inner text afresh, shlex
+#     ended the outer quote at the first inner `"` and cut garbage words (`) | $(grep ..)`). The inner
+#     text of such a substitution is rewritten with its `\` and `"` escaped, so shlex returns it as ONE
+#     word holding the original inner text. Only a span that holds an unescaped inner `"` is rewritten.
+# (S) The word after the closing `)` of an unquoted `$( )`, `<( )`, `>( )`, a backtick pair or an
+#     arithmetic `$(( ))` / `(( ))` is an ARGUMENT of the same command, but the `;` the mask writes for the
+#     opener makes it a segment of its own. The mask marks the segment that starts right there with a
+#     one-character word (_CONT) that _segments_tokens turns into `.cont` on the segment: the word
+#     rules R1/R2 (not the older rules) skip it -- the flat reading (flatten_substitutions) holds the
+#     same words in their right place. The marker is OURS: the same character in the input is replaced.
+# Mirrored in email-send-gate.mjs (dqSubstSpan / arithClose / maskSubshellMarkers / segmentsTokens).
+_CONT = "\x01"
+_CASE_WORD = re.compile(r"\bcase\b")
+
+
+def _case_between(cases, cmd: str, a: int, b: int) -> bool:
+    """True when the word `case` sits in cmd[a:b] (a case pattern's `)` is no substitution closer).
+    cases is filled once per call; one bisect per closer keeps a deep nest linear."""
+    if not cases:
+        cases.append(-1)
+        cases.extend(m.start() for m in _CASE_WORD.finditer(cmd))
+    k = bisect.bisect_left(cases, a)
+    return k < len(cases) and cases[k] < b
+
+
+class _Seg(list):
+    """A segment (list of words) that continues a command: see (S) above."""
+    cont = True
+
+
+def _arith_close(cmd: str, j: int) -> int:
+    """j = index of the second `(` of `((` / `$((`. The index k of the `)` that matches it when the next
+    character is `)` too (arithmetic), else -1. Quoted text and escaped characters are skipped."""
+    n, depth = len(cmd), 0
+    while j < n:
+        c = cmd[j]
+        if c == "\\":
+            j += 2
+            continue
+        if c == "'":
+            k = cmd.find("'", j + 1)
+            if k < 0:
+                return -1
+            j = k + 1
+            continue
+        if c == '"':
+            k = j + 1
+            while k < n and cmd[k] != '"':
+                k += 2 if cmd[k] == "\\" else 1
+            if k >= n:
+                return -1
+            j = k + 1
+            continue
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return j if j + 1 < n and cmd[j + 1] == ")" else -1
+        j += 1
+    return -1
+
+
+_NEST_DEPTH = 8
+
+
+def _dq_end(cmd: str, j: int, nest: int):
+    """Index past the double quote that closes the double-quoted text starting at j, or None."""
+    n = len(cmd)
+    if nest > _NEST_DEPTH:
+        return None
+    while j < n:
+        c = cmd[j]
+        if c == "\\":
+            j += 2
+        elif c == '"':
+            return j + 1
+        elif c == "$" and cmd.startswith("$(", j):
+            e = _paren_end(cmd, j + 2, nest + 1)
+            if e is None:
+                return None
+            j = e[0]
+        elif c == "`":
+            k = j + 1
+            while k < n and cmd[k] != "`":
+                k += 2 if cmd[k] == "\\" else 1
+            if k >= n:
+                return None
+            j = k + 1
+        else:
+            j += 1
+    return None
+
+
+def _paren_end(cmd: str, j: int, nest: int = 0):
+    """(index past the `)` that closes the `$(` whose inner text starts at j, saw_dq) or None. saw_dq: the
+    inner text holds an unescaped double quote."""
+    n, depth, saw = len(cmd), 1, False
+    if nest > _NEST_DEPTH:
+        return None
+    while j < n:
+        c = cmd[j]
+        if c == "\\":
+            j += 2
+        elif c == "'":
+            k = cmd.find("'", j + 1)
+            if k < 0:
+                return None
+            j = k + 1
+        elif c == '"':
+            saw = True
+            e = _dq_end(cmd, j + 1, nest)
+            if e is None:
+                return None
+            j = e
+        elif c == "`":
+            k = j + 1
+            while k < n and cmd[k] != "`":
+                k += 2 if cmd[k] == "\\" else 1
+            if k >= n:
+                return None
+            j = k + 1
+        elif c == "(":
+            depth += 1
+            j += 1
+        elif c == ")":
+            depth -= 1
+            j += 1
+            if depth == 0:
+                return j, saw
+        else:
+            j += 1
+    return None
+
+
+def _dq_subst_span(cmd: str, i: int):
+    """(end, text) for the dollar-paren or backtick substitution at i INSIDE double quotes when its inner text
+    holds an unescaped double quote: text is the substitution with the inner backslashes and double quotes
+    escaped (see (N) above); else None."""
+    n = len(cmd)
+    if cmd[i] == "`":
+        k, saw = i + 1, False
+        while k < n and cmd[k] != "`":
+            if cmd[k] == '"':
+                saw = True
+            k += 2 if cmd[k] == "\\" else 1
+        if k >= n or not saw:
+            return None
+        return k + 1, "`" + cmd[i + 1:k].replace("\\", "\\\\").replace('"', '\\"') + "`"
+    e = _paren_end(cmd, i + 2)
+    if e is None or not e[1]:
+        return None
+    return e[0], "$(" + cmd[i + 2:e[0] - 1].replace("\\", "\\\\").replace('"', '\\"') + ")"
+
+
 def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
     """Idezojelen KIVULI ujsor/`$(`/backtick -> `;` szeparator, hogy a shlex
     szegmens-hatarkent lassa; idezojelen BELUL a szoveg erintetlen (tartalom).
@@ -332,14 +489,23 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
         newline is not a continuation). comments=False reads every word instead:
         the reading for a shell that does not take `#` as a comment.
     Mirrored in email-send-gate.mjs (maskSubshellMarkers)."""
+    cmd = cmd.replace(_CONT, "\x02")   # the marker is ours alone
     out = []
     q = None  # None | "'" | '"'
     i, n = 0, len(cmd)
+    stack = []     # open parentheses outside quotes: (kind, index), kind "P" group or "S" substitution
+    arith = {}     # index of an arithmetic closing `)` -> True when it is the last one (a continuation follows)
+    bt = False     # inside an unquoted backtick pair
+    cases = []     # the positions of the word `case`, found once on the first substitution closer
     while i < n:
         ch = cmd[i]
         if q:
             if ch == "\\" and q == '"' and i + 1 < n:
                 out.append(cmd[i:i + 2]); i += 2; continue
+            if q == '"' and (ch == "`" or (ch == "$" and cmd.startswith("$(", i))):
+                span = _dq_subst_span(cmd, i)
+                if span is not None:
+                    out.append(span[1]); i = span[0]; continue
             if ch == q:
                 q = None
             out.append(ch); i += 1; continue
@@ -353,10 +519,16 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
             i += 2; continue
         if ch == "\\" and i + 1 < n:
             out.append(cmd[i:i + 2]); i += 2; continue
-        if ch == "\n" or ch == "`":
+        if ch == "\n":
             out.append(";"); i += 1; continue
+        if ch == "`":
+            out.append("; " + _CONT + " " if bt else ";"); bt = not bt; i += 1; continue
         if ch == "$" and i + 1 < n and cmd[i + 1] == "(":
-            out.append(";"); i += 2; continue
+            if cmd.startswith("$((", i):
+                k = _arith_close(cmd, i + 2)
+                if k != -1:
+                    out.append(";( " + _CONT + " "); arith[k] = False; arith[k + 1] = True; i += 3; continue
+            stack.append(("S", i)); out.append(";"); i += 2; continue
         if ch == "$" and i + 1 < n and cmd[i + 1] == "$":
             out.append("$$"); i += 2; continue
         if ch == "$" and i + 1 < n and cmd[i + 1] == '"':
@@ -367,6 +539,19 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
                 out.append("'" + cmd[i + 2:j].replace("\\'", "'\"'\"'") + "'")
                 i = j + 1
                 continue
+        if ch == "(":
+            if cmd.startswith("((", i):
+                k = _arith_close(cmd, i + 1)
+                if k != -1:
+                    out.append("(( " + _CONT + " "); arith[k] = False; arith[k + 1] = True; i += 2; continue
+            stack.append(("S" if i > 0 and cmd[i - 1] in "<>" else "P", i)); out.append("("); i += 1; continue
+        if ch == ")":
+            if i in arith:
+                out.append(") " + _CONT + " " if arith[i] else ")"); i += 1; continue
+            if stack:
+                kind, at = stack.pop()
+                if kind == "S" and not _case_between(cases, cmd, at, i):
+                    out.append("; " + _CONT + " "); i += 1; continue
         out.append(ch); i += 1
     return "".join(out)
 
@@ -454,7 +639,7 @@ def _segments_tokens(cmd: str, comments: bool = True):
     # QUOTEPARITY1018: comments are the mask's job (above); shlex's own '#' rule
     # fires in mid-word and runs to the end of the masked string, so it is off.
     lex.commenters = ""
-    segments, cur = [], []
+    segments, cur, cont = [], [], False
     for tok in lex:
         # SEGSPLIT923: shlex(punctuation_chars) returns a RUN of operator
         # characters as ONE token, so `$(date); sendmail ...` (after the
@@ -466,12 +651,15 @@ def _segments_tokens(cmd: str, comments: bool = True):
         # characters is always an operator sequence, so it separates.
         if tok in ("|", "||", "&", "&&", ";", "(", ")", ";;", "|&") or (tok and set(tok) <= set("();|&")):
             if cur:
-                segments.append(cur)
-            cur = []
+                segments.append(_Seg(cur) if cont else cur)
+            cur, cont = [], False
+        elif tok == _CONT:
+            if not cur:   # CCDA9C57 (N4b, S): the segment that starts here continues a command
+                cont = True
         else:
             cur.append(tok)
     if cur:
-        segments.append(cur)
+        segments.append(_Seg(cur) if cont else cur)
     return segments
 
 
@@ -842,6 +1030,79 @@ def _new_names(inherited=None):
     return ({k: list(v) for k, v in lit.items()}, set(rt))
 
 
+def _value_is_literal(val: str) -> bool:
+    """CCDA9C57 (N4b, root cause L): a value is literal when, with the plain references ($X, ${X},
+    ${X:-LIT}, ${X-LIT}) cut out, no `$`, backtick, glob or brace is left. The references stay in the
+    stored value and are expanded when the name is USED (_expand_refs): a reference to a runtime-valued
+    name makes the use runtime, a name assigned nowhere keeps its text (R3)."""
+    if not _NONLITERAL_VALUE.search(val):
+        return True
+    refs, status = _word_refs(val)
+    if status or not refs:
+        return False
+    rest, last = [], 0
+    for s, e, _n, _d in refs:
+        rest.append(val[last:s])
+        last = e
+    rest.append(val[last:])
+    return not _NONLITERAL_VALUE.search("".join(rest))
+
+
+def _expand_refs(text: str, names, seen=()):
+    """(values, resolved) of the plain references in text: every combination, nested values expanded.
+    values is None when a reference names a runtime-valued name, loops back to a name being expanded,
+    or the combinations pass _MAX_COMBINATIONS -- the caller counts that as a send. A name assigned
+    nowhere keeps its text (resolved stays False for it) -- except inside a stored value (seen is not
+    empty), where it makes the value runtime: `R=$EDITOR; $R x` stays a send as in N3."""
+    lit, rt = names if names else ({}, set())
+    refs, status = _word_refs(text)
+    if status:
+        return None, False
+    out, last, resolved = [""], 0, False
+    for s, e, name, dflt in refs:
+        if name in rt or name in seen:
+            return None, False
+        vals = []
+        for v in lit.get(name, ()):
+            sub, _r = _expand_refs(v, names, seen + (name,))
+            if sub is None:
+                return None, False
+            vals += sub
+        if dflt is not None:
+            vals.append(dflt)
+        if vals:
+            resolved = True
+        elif seen:
+            return None, False   # a stored value built from a name assigned nowhere: runtime, as in N3
+        else:
+            vals = [text[s:e]]
+        out = [o + text[last:s] + v for o in out for v in vals]
+        if len(out) > _MAX_COMBINATIONS:
+            return None, False
+        last = e
+    return [o + text[last:] for o in out], resolved
+
+
+def _finalize_names(names) -> None:
+    """CCDA9C57 (N4b): a name whose stored value refers to a runtime-valued name, to itself, or to a name
+    assigned nowhere in the line is runtime-valued itself, whole-line like every runtime name (in N3 a `$`
+    in a value made the name runtime; only a reference to a LITERAL name of the line is kept literal).
+    Run until nothing changes. Mirrored in email-send-gate.mjs (finalizeNames)."""
+    lit, rt = names
+    changed = True
+    while changed:
+        changed = False
+        for name, vals in lit.items():
+            if name in rt:
+                continue
+            for v in vals:
+                refs, _st = _word_refs(v)
+                if any(r[2] in rt or r[2] == name or (r[2] not in lit and r[3] is None) for r in refs):
+                    rt.add(name)
+                    changed = True
+                    break
+
+
 def _record_assign(names, tok: str, nameref: bool = False) -> bool:
     """One NAME=value word into the environment; False when the word is no assignment."""
     m = _ASSIGN_ANY.fullmatch(tok)
@@ -849,7 +1110,9 @@ def _record_assign(names, tok: str, nameref: bool = False) -> bool:
         return False
     name, idx, plus, val = m.groups()
     lit, rt = names
-    if nameref or idx or plus or not val or _NONLITERAL_VALUE.search(val):
+    if not (nameref or idx or plus) and val in ("$" + name, "${" + name + "}"):
+        return True   # CCDA9C57 (N4b): NAME=$NAME changes nothing (a heredoc body repeats the caller's line)
+    if nameref or idx or plus or not val or not _value_is_literal(val):
         rt.add(name)
     elif name not in rt:
         vals = lit.setdefault(name, [])
@@ -972,7 +1235,7 @@ def _word_refs(word: str):
             i += 2
         elif c.isascii() and (c.isalnum() or c == "_"):
             m = _REF_NAME.match(word, i + 1)
-            if m.group(0) == "__SUBST__":
+            if m.group(0).startswith("__SUBST__"):   # also the glued form `$__SUBST__b` (flatten_substitutions)
                 status = max(status, 1)
             else:
                 refs.append((i, m.end(), m.group(0), None))
@@ -988,36 +1251,22 @@ def _runtime_word_sends(h, depth: int, names) -> bool:
     word = h[0]
     if "$" not in word and "`" not in word:
         return False
-    lit, rt = names if names else ({}, set())
+    rt = names[1] if names else set()
+    strict = _WORD_RULES[0]   # CCDA9C57 (N4b, H2): off for the stdin DATA of a script file -- R1 only, no R2
     refs, status = _word_refs(word)
     if status == 2 or any(r[2] in rt for r in refs):
-        return True
+        return strict
     if status == 1:
         # the one carve-out of the strict rule: an existing golden row (FLEETTOFLAG1025, `$(which fleet)
         # message post --to <agent>`) keeps the address rule for a SUBSTITUTED program word -- the
         # same exception as for any undecidable program: every --to value a known agent, no `@` on the line
-        return not _fleet_to_exempt(h[1:])
-    cands, total, resolved = [], 1, False
-    for _s, _e, name, dflt in refs:
-        vals = list(lit.get(name, ()))
-        if dflt is not None:
-            vals.append(dflt)
-        if vals:
-            resolved = True
-            total *= len(vals)
-            if total > _MAX_COMBINATIONS:
-                return True
-        cands.append(vals)   # empty = the name is assigned nowhere: its text stays (R3)
+        return strict and not _fleet_to_exempt(h[1:])
+    words, resolved = _expand_refs(word, names)   # CCDA9C57 (N4b): nested values expand too
+    if words is None:
+        return strict
     if not resolved:
         return False
-    words = [""]
-    last = 0
-    for (s, e, _name, _d), vals in zip(refs, cands):
-        piece = word[last:s]
-        words = [w + piece + v for w in words for v in (vals or [word[s:e]])]
-        last = e
     for w in words:
-        w += word[last:]
         toks = [x for x in _IFS_SPLIT.split(w) if x] + h[1:]
         if any(_head_is_send(h2, depth, names) for h2 in _command_heads(toks, 1)):
             return True
@@ -1025,10 +1274,11 @@ def _runtime_word_sends(h, depth: int, names) -> bool:
 
 
 def _segment_is_send(toks, depth: int, names=None) -> bool:
+    cont = isinstance(toks, _Seg)   # CCDA9C57 (N4b, S): a continuation is no command start: R1/R2 skip it
     for h in _command_heads(_fold_subst_values(toks)):
         if _head_is_send(h, depth, names):
             return True
-        if h and _runtime_word_sends(h, depth, names):
+        if h and not cont and _runtime_word_sends(h, depth, names):
             return True
     return False
 
@@ -1172,6 +1422,9 @@ def _python_script_operand(rest):
     return None, False, stdin_redirect
 
 
+_FLAT_BREAK = " \t\n\r;&|(){}<>"
+
+
 def flatten_substitutions(cmd: str) -> str:
     """Every unquoted command or process substitution as one undecidable word;
     see flattenSubstitutions in email-send-gate.mjs (the JS twin)."""
@@ -1186,6 +1439,12 @@ def flatten_substitutions(cmd: str) -> str:
                 out.append(ch + cmd[i + 1])
                 i += 2
                 continue
+            if q == '"' and (ch == "`" or (ch == "$" and cmd.startswith("$(", i))):
+                span = _dq_subst_span(cmd, i)   # CCDA9C57 (N4b, N): quotes nested in a double-quoted substitution
+                if span is not None:
+                    out.append(span[1])
+                    i = span[0]
+                    continue
             if ch == q:
                 q = None
             out.append(ch)
@@ -1223,7 +1482,11 @@ def flatten_substitutions(cmd: str) -> str:
                     depth += 1
                 elif c == ")":
                     depth -= 1
-            out.append(" $__SUBST__ ")
+            # CCDA9C57 (N4b, root cause F): the placeholder is padded with a space only on a side that
+            # already had a word break; glued to a word (`NAME=pre-$(x)`, `a$(x)b`) it stays one word.
+            glued_before = bool(out) and out[-1][-1:] not in _FLAT_BREAK
+            glued_after = j < n and cmd[j] not in _FLAT_BREAK
+            out.append(("" if glued_before else " ") + "$__SUBST__" + ("" if glued_after else " "))
             i = j
             continue
         out.append(ch)
@@ -1406,7 +1669,9 @@ def _heredoc_body_sends(body: str) -> bool:
     return bool(_CODE_EXECISH.search(body) and _HEREDOC_SENDER_ARGV.search(body))
 
 
-_HEREDOC_SHELL = re.compile(r"(?:^|[\s;&|(])(?:\S*/)?(?:bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)\b[^\n<]*$", re.I)
+# CCDA9C57 (N4b, root cause H1): the shell is a WHOLE word -- `\b` took a path component such as
+# `scripts/hooks/bash-egress-parser.mjs` on the opener line for a shell and judged a JS body as a script.
+_HEREDOC_SHELL = re.compile(r"(?:^|[\s;&|(])(?:\S*/)?(?:bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)(?=[\s;&|)<]|$)[^\n<]*$", re.I)
 _HEREDOC_INTERP = re.compile(
     r"(?:^|[\s;&|(])(?:\S*/)?(python3?(?:\.\d+)?|node|tsx|ts-node|deno|bun)\b[^\n<]*$", re.I
 )
@@ -1480,6 +1745,59 @@ def _body_substitutions(body: str) -> list:
     return out
 
 
+# CCDA9C57 (N4b, root cause H2): `bash FILE args <<EOF` and `... <<EOF | bash FILE args` run FILE; the heredoc
+# is that script's stdin DATA, not the program. A shell reads the program from stdin only without a script
+# operand (bare `bash`, `bash -s`, `bash -`); `-c STR` is left as before (judged as a shell body).
+_SHELL_OPT_WITH_ARG = frozenset(("-o", "+o", "-O", "+O", "--rcfile", "--init-file"))
+
+
+def _after_first_word(text: str) -> str:
+    """text without its first word and the separator characters before it."""
+    parts = text.lstrip(" \t;&|(").split(None, 1)
+    return parts[1] if len(parts) > 1 else ""
+
+
+def _shell_runs_script_file(rest: str) -> bool:
+    """True when the arguments of a shell (the text after the shell word) name a script file."""
+    cut = re.search(r"[;&|)]", rest)
+    words = (rest[:cut.start()] if cut else rest).split()
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if w in ("-", "-s"):
+            return False
+        if w == "--":
+            return i + 1 < len(words)
+        if w in _SHELL_OPT_WITH_ARG:
+            i += 2
+            continue
+        if w[:1] in ("-", "+") and len(w) > 1:
+            if w[0] == "-" and not w.startswith("--") and ("s" in w[1:] or "c" in w[1:]):
+                return False
+            i += 1
+            continue
+        return True
+    return False
+
+
+_WORD_RULES = [True]   # False while the stdin DATA of a script file is judged: R1 (a literal name) reads it, the strict R2 does not
+
+
+def _body_sends(body: str, depth: int, names, is_data: bool) -> bool:
+    """A heredoc body handed to a shell: judged as a shell program, one level deeper. When the shell runs a
+    script FILE the body is that script's stdin DATA (H2): the older rules and R1 (a name assigned a literal)
+    still read it, as before this node, but the strict R2 (N3) does not -- prose with a variable that is
+    runtime-valued, or with a braced expression, is no program word."""
+    if not is_data:
+        return is_send_invocation(body, _depth=depth + 1, _names=names)
+    prev = _WORD_RULES[0]
+    _WORD_RULES[0] = False
+    try:
+        return is_send_invocation(body, _depth=depth + 1, _names=names)
+    finally:
+        _WORD_RULES[0] = prev
+
+
 def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
     written = {}
     # CCDA9C57 (D3): the shell runs the substitutions of an UNQUOTED heredoc body, so each is
@@ -1501,7 +1819,7 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
         if piped:
             pbody = cmd[m.end(1) + 1:m.end() - len(m.group(2))]
             if _WRAPPER_SHELL.match(piped.group(1)):
-                if depth < 3 and is_send_invocation(pbody, _depth=depth + 1, _names=names):
+                if depth < 3 and _body_sends(pbody, depth, names, _shell_runs_script_file(m.group(1)[piped.end(1):])):
                     return True
             elif _heredoc_body_sends(pbody):
                 return True
@@ -1512,7 +1830,8 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
             if _heredoc_body_sends(body):
                 return True
         elif _HEREDOC_SHELL.search(head) and depth < 3:
-            if is_send_invocation(body, _depth=depth + 1, _names=names):
+            sh = _HEREDOC_SHELL.search(head)
+            if _body_sends(body, depth, names, _shell_runs_script_file(_after_first_word(sh.group(0)))):
                 return True
     return _written_then_run(cmd, written, depth, names)
 
@@ -1639,13 +1958,25 @@ def is_send_invocation(cmd: str, _depth: int = 0, _names=None) -> bool:
             readings.append(_segments_tokens(cmd, comments))
         except ValueError:
             readings.append(None)
+    bare = flat = None
     if "$" in cmd or "`" in cmd:   # no `$` or backtick: no program word names a variable, nothing to collect
         names = _new_names(_names)
         for segs in readings:
             if segs is not None:
                 _collect_names(segs, names)
+        # CCDA9C57 (N4b): the flat reading too -- `x=a$(date)b` is a literal `x=a` to the segmenter, but the
+        # name holds a runtime value (`x=a$__SUBST__b` there).
+        bare = _strip_heredoc_bodies(cmd)
+        flat = flatten_substitutions(bare)
+        if flat != bare:
+            for comments in (True, False):
+                try:
+                    _collect_names(_segments_tokens(flat, comments), names)
+                except ValueError:
+                    pass
         for pm in _PARAM_ASSIGN.finditer(cmd):
             names[1].add(pm.group(1))
+        _finalize_names(names)
         base = None if _REEXEC.search(cmd) else _new_names(_names)   # the literals the caller already holds: the order-reading starts there
     else:
         names, base = _names, None
@@ -1676,8 +2007,13 @@ def is_send_invocation(cmd: str, _depth: int = 0, _names=None) -> bool:
     # the same command with every substitution as one undecidable word
     # (flatten_substitutions): the outer command keeps the word it would run.
     # Read with and without comments too: a send in either reading counts.
-    flat = flatten_substitutions(cmd)
-    if flat == cmd:
+    # CCDA9C57 (N4b, root cause Q): a heredoc body is data to this reading (the segmenter cuts it too),
+    # so the substitutions and backticks INSIDE a body must not be flattened -- a quoted body full of
+    # backticks or `$(` ate the lines after it.
+    if flat is None:
+        bare = _strip_heredoc_bodies(cmd)
+        flat = flatten_substitutions(bare)
+    if flat == bare:
         return False
     for comments in (True, False):
         try:
