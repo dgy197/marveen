@@ -85,7 +85,7 @@ import sys
 # line) and group 2 (the bare WORD, the closing line) keep their numbers for every user of
 # the match (the body is cut at m.end(1) + 1 .. m.end() - len(m.group(2))). Mirrored in
 # email-send-gate.mjs (HEREDOC_RE).
-_HEREDOC = re.compile(r"""(<<-?\s*(?:'(?=\w+')|"(?=\w+")|\\|(?!['"\\]))(\w+)[^\n]*)\n.*?\n\2(?=\s|$)""", re.S)
+_HEREDOC = re.compile(r"""(<<-?\s*(?:'(?=\w+')|"(?=\w+")|\\|(?!['"\\]))(\w+)[^\n]*)\n(?:.*?\n)??\2(?=\s|$)""", re.S)
 # CCDA9C57-R1 (A1): with `<<-` the shell strips LEADING TABS from the closing line, so a TAB-indented marker
 # closes the heredoc (and may be the very first body line). Same groups as _HEREDOC; _heredoc_at picks it.
 _HEREDOC_DASH = re.compile(r"""(<<-\s*(?:'(?=\w+')|"(?=\w+")|\\|(?!['"\\]))(\w+)[^\n]*)\n(?:.*?\n)??\t*\2(?=\s|$)""", re.S)

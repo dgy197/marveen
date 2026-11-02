@@ -113,7 +113,7 @@ const SEND_PATTERNS = [
 // and group 2 (the bare WORD, the closing line) keep their numbers for every user of the match
 // (the body is cut at m.index + m[1].length + 1 .. m.index + m[0].length - m[2].length). Mirrors
 // _HEREDOC in hooks/outgoing-copy-gate.py.
-const HEREDOC_RE = /(<<-?\s*(?:'(?=\w+')|"(?=\w+")|\\|(?!['"\\]))(\w+)[^\n]*)\n[\s\S]*?\n\2(?=\s|$)/g
+const HEREDOC_RE = /(<<-?\s*(?:'(?=\w+')|"(?=\w+")|\\|(?!['"\\]))(\w+)[^\n]*)\n(?:[\s\S]*?\n)??\2(?=\s|$)/g
 // CCDA9C57-R1 (A1): with `<<-` the shell strips LEADING TABS from the closing line, so a TAB-indented marker
 // closes the heredoc (and may be the very first body line). Same groups as HEREDOC_RE; heredocAt picks it.
 // Mirrors _HEREDOC_DASH / _heredoc_at in hooks/outgoing-copy-gate.py.
