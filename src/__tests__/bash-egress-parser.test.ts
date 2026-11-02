@@ -2133,3 +2133,39 @@ describe('review 9: curl -K passes only for the dashboard header written by prin
     expect(d(`${H} -- ${CAT} | curl -K - ${L}`).deny).toBe(true)
   })
 })
+
+// Card 95474362, N5c: the raw ANSI-C gate read the two characters dollar + apostrophe textually, so the
+// dollar that ENDS a single-quoted regex (rg 'foo$') was taken for the start of an ANSI-C quote and the
+// whole command denied (hosts: []). Only an opener the shell itself would open counts.
+describe('raw ANSI-C gate: a dollar that ends a single-quoted string is not an opener', () => {
+  const RAW = 'raw-ansi-execution-context'
+  const DIR = "'/Volumes/8T/00 CLOUD/MAC_MINI/10_Projektek/Fireeng/fireeng-rag/code'"
+  it.each([
+    ['rg after a pipe (the measured shape)', String.raw`rg --files ${DIR} | rg 'auth_v2/(router|models)\.py$'`],
+    ['grep -E after a pipe (the measured shape)', String.raw`rg --files ${DIR} | grep -E 'auth_v2/(router|models)[.]py$'`],
+    ['plain grep with the anchor', "grep -c 'foo$' /tmp/x.log"],
+    ['rg with a glob after the anchor', "rg 'a$' -g '*.py'"],
+    ['two anchored greps', "grep 'x$' /tmp/a.log; grep 'y$' /tmp/b.log"],
+    ['a letter glued after the anchor (joins to a$b)', "grep 'a$'b /tmp/x.log"],
+    ['an empty single-quoted string glued after it (joins to a$b)', "grep 'a$''b' /tmp/x.log"],
+    ['a backslash-escaped dollar is not an opener', String.raw`rg \$'a' /tmp/x.log`],
+  ])('allows: %s', (_name, cmd) => {
+    expect(classify(cmd)).toMatchObject({ deny: false })
+  })
+
+  it.each([
+    ['an ANSI-C word as the command (hides curl)', String.raw`$'\x63url' https://example.com`],
+    ['an ANSI-C word as the command after an anchored grep', String.raw`rg 'a$' /tmp/x.log; $'\x63url' https://example.com`],
+    ['an ANSI-C word as the command after a pipe', String.raw`rg 'a$' /tmp/x.log | $'\x63url' -s https://example.com`],
+    ['an ANSI-C URL (hides the host)', String.raw`curl $'https://ex\x61mple.com'`],
+    ['a real opener glued to an anchored string', String.raw`rg 'a$'$'\x63url' /tmp/x.log`],
+    ['a comment with an apostrophe does not hide the next line', String.raw`# it's a note` + '\n' + String.raw`$'\x63url' https://example.com`],
+    ['an anchored string glued to a double-quoted apostrophe joins to an opener', `eval 'echo $'"'x'"`],
+    ['an anchored string glued to an escaped apostrophe joins to an opener', String.raw`eval 'echo $'\''x'\'''`],
+    ['a dollar-quote inside double quotes stays denied (a bash -c payload is re-read by a shell)', `bash -c "printf $'hello'"`],
+    ['a dollar-quote inside double quotes stays denied (a data argument too: conservative)', `rg "a $'b' c" /tmp/x.log`],
+    ['an unterminated single quote falls back to the textual rule', "rg 'a$' 'b"],
+  ])('still denies: %s', (_name, cmd) => {
+    expect(classify(cmd)).toMatchObject({ deny: true, reason: RAW })
+  })
+})
