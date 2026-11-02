@@ -397,7 +397,7 @@ bad_load("unknown top-level key", {"version": 1, "templates": {}, "extra": 1})
 bad_load("templates not an object", {"version": 1, "templates": []})
 bad_tpl("unknown template key", [L("x")], bogus=1)
 bad_tpl("unknown kind", [L("x")], kind="draft", subject=[L("T")])
-bad_tpl("forward with a subject", [L("x")], kind="forward", subject=[L("T")])
+bad_load("forward with a subject", {"version": 1, "templates": {"t": dict(tpl([L("x")], kind="forward"), subject=[L("T")])}})
 bad_load("send without a subject", {"version": 1, "templates": {"t": {"kind": "send", "valid_until": None, "attachments": {"max": 0}, "body": [L("x")]}}})
 bad_tpl("empty body", [])
 bad_tpl("unknown slot type", [L("a"), S("regex"), L("\n")])
@@ -480,7 +480,7 @@ if t_w is not None:
     timed("8000 separators in one row (over the slot max)", "T\n* Ab" + ", " * 3990 + "\n", None)
     timed("8000 characters without any LF", "T\n* " + "A, " * 2660, None)
     timed("every row broken at the end", "T\n" + ("* Ab" + ", x" * 99 + "\n") * 25 + "* Ab, " + "x" * 400 + "\n", None)
-    timed("a long URL-like candidate run", "T\n* Ab, " + "www" * 100 + "\n", None)
+    timed("a long URL-like candidate run ending in www.", "T\n* Ab, " + "www" * 90 + "www.x\n", None)
 
 t_wb = mk({"t": tpl([{"rep": [L("* "), S("nev", max=40), L(", "), S("sor", max=300), L("\n")], "max": 50}, BLK],
                     kind="forward", valid_until=UNTIL)})[0]
