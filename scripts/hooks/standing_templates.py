@@ -462,9 +462,14 @@ def _recipient_ok(t, addr, env):
     return not t["domain"] or host == t["domain"]
 
 
-def _att_ok(att, items):
+def _att_ok(att, items, deferred=False):
     """items = the attachment list the caller declares ([] = none). An absent list (None) is a mismatch:
-    a caller that cannot see the attachments must not be read as "there are none" (R1 W1)."""
+    a caller that cannot see the attachments must not be read as "there are none" (R1 W1).
+    deferred (card eab94ec4): a peek that cannot measure the files (the graph-mail hook; the CLI
+    measures them in its own consume call) asks only whether the template admits attachments at all
+    (max >= 1); extension, size and count are then decided on the real list."""
+    if deferred is True:
+        return att["max"] >= 1
     if not isinstance(items, list) or len(items) > att["max"]:
         return False
     for a in items:
@@ -494,7 +499,7 @@ def _match(tset, env, addr, kind, bound_ids, now):
         if not _is_bound(t, tid, addr, bound_ids):
             continue
         reason = "nincs ervenyes kotott sablon (fajta, lejarat, cimzett vagy csatolmany nem egyezik)"
-        if t["kind"] != kind or (t["until"] and today > t["until"]) or not _recipient_ok(t, addr, env) or not _att_ok(t["att"], env.get("attachments")):
+        if t["kind"] != kind or (t["until"] and today > t["until"]) or not _recipient_ok(t, addr, env) or not _att_ok(t["att"], env.get("attachments"), env.get("attachments_deferred")):
             continue
         reason = "a szoveg nem illeszkedik a kotott sablonra"
         if "\r" in text and not t["blokk"]:

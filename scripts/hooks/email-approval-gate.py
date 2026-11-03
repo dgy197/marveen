@@ -910,7 +910,9 @@ def standing_template_check(env: dict, addr: str, paths=None, now=None):
     if env.get("account"):
         # R2-3: a harder-mail letter names the mailbox it is sent from; a template carries no account
         return None, "fiok (account) megadasa nem illeszkedhet sablonra"
-    if env.get("attach_flag"):
+    if env.get("attach_flag") and env.get("attachments_deferred") is not True:
+        # (card eab94ec4: only the graph-mail hook's peek sets attachments_deferred; the engine then asks
+        # just whether the template admits attachments, the CLI's consume call decides on measured files)
         # R2-2: the Bash command names --attach in some form. The extractor lists the attachments it could
         # read, but whatever it did not see must not default to "none": the button route decides.
         return None, "csatolmany (--attach) nem illeszkedhet sablonra"
@@ -1714,6 +1716,9 @@ def authorize(env: dict, mode: str, paths=None, consumer="email-approval-gate", 
         return done("refuse", "unreadable", note=prefix, detail=env["unreadable_reason"])
     if not str(env.get("text") or "").strip():
         return done("refuse", "no_text", note=prefix)
+    if mode == "consume" and env.get("attachments_deferred"):
+        # Card eab94ec4: deferral is a peek-only declaration; a consuming caller is measured on its real list.
+        env = {k: v for k, v in env.items() if k != "attachments_deferred"}
     if not env.get("to"):
         return done("refuse", "no_recipient", note=prefix)
 
@@ -2081,6 +2086,9 @@ def main():
     # of sending, so this hook neither spends the approval nor writes the standing
     # trace -- either would burn the right before the letter can leave.
     mode = "peek" if graph_mail else "consume"
+    if tool == "Bash" and graph_mail and mode == "peek" and env.get("attach_flag"):
+        # Card eab94ec4: the CLI is the only sender and measures the real files in its own consume call.
+        env["attachments_deferred"] = True
     # A call that names its original (a connector reply, reply_all or forward) is
     # never a standing-list send, whatever `to` says (PR #2098): decided on the call.
     res = authorize(env, mode, level_info=(level, note), bare_recipients=graph_mail,

@@ -1231,6 +1231,49 @@ with tempfile.TemporaryDirectory() as td:
     code, out, err = run_gate(st, bash_payload(f"npx tsx {GRAPH_REL} send --attach {r22_att} --to {A} --subject '{N_SUBJ}' --body '{N_BODY}'"), NO_DASH)
     check("R2-2 graph-mail send with --attach first: never goes out as standing",
           code == 2 and "jovahagyas nelkul" not in out, f"exit={code} out={out[:160]!r} err={err[:200]!r}")
+    # Card eab94ec4 N2: for a graph-mail command the hook only peeks, and the CLI measures the files in its own
+    # consume call, so --attach no longer closes the standing route by itself: a template that admits attachments
+    # (max >= 1) keeps it; a max-0 template, a non-graph-mail command, a not-live address do not.
+    att_tpls = tpl_file(t_ertesito=tpl_send([{"lit": N_SUBJ}], [{"lit": N_BODY}], [A],
+                                            attachments={"max": 3, "ext": [".pdf"], "max_bytes": 1000000}))
+    st = n3b_store("eab-att-ok", templates=att_tpls)
+    code, out, err = run_gate(st, bash_payload(r22_head + f" --attach {r22_att}"), NO_DASH)
+    check("eab94ec4: graph-mail --attach + fitting template + bound + live -> standing allow (peek)",
+          code == 0 and "allando cimzett" in out, f"exit={code} out={out[:160]!r} err={err[:200]!r}")
+    check("eab94ec4: ... the peek wrote no standing trace and consumed nothing",
+          slog_lines(st) == [] and consumed_rows(st) == [], (slog_lines(st), consumed_rows(st)))
+    st = n3b_store("eab-att-first", templates=att_tpls)
+    code, out, err = run_gate(st, bash_payload(f"npx tsx {GRAPH_REL} send --attach {r22_att} --to {A} --subject '{N_SUBJ}' --body '{N_BODY}'"), NO_DASH)
+    check("eab94ec4: graph-mail with --attach first + fitting template -> standing allow (peek), nothing written",
+          code == 0 and "allando cimzett" in out and slog_lines(st) == [] and consumed_rows(st) == [],
+          f"exit={code} out={out[:160]!r} err={err[:200]!r}")
+    # KNOWN MISMATCH, pinned so a change is noticed: the hook's own graph-mail argv validator
+    # (email_extract._gm_walk) still refuses the "--attach=FILE" form and a repeated --attach before authorize
+    # runs, although the CLI will accept both. Whoever widens the validator flips these two checks.
+    for label, tail, why in (("--attach=FILE", f" --attach={r22_att}", "nem megengedett"),
+                             ("--attach twice", f" --attach {r22_att} --attach {r22_att}", "tobbszor")):
+        st = n3b_store("eab-att-gm-" + why, templates=att_tpls)
+        code, out, err = run_gate(st, bash_payload(r22_head + tail), NO_DASH)
+        check(f"eab94ec4 (known gap): graph-mail {label} is refused by the hook's argv validator ({why})",
+              code == 2 and why in err and "allando cimzett" not in out, f"exit={code} err={err[:200]!r}")
+    st = n3b_store("eab-att-max0")
+    code, out, err = run_gate(st, bash_payload(r22_head + f" --attach {r22_att}"), NO_DASH)
+    check("eab94ec4: graph-mail --attach + template with attachments max 0 -> not standing (button route)",
+          code == 2 and "allando cimzett, a kuldes" not in out and deny_anchor(err) is not None,
+          f"exit={code} out={out[:160]!r} err={err[:200]!r}")
+    st = n3b_store("eab-att-notlive", templates=att_tpls, live=False)
+    code, out, err = run_gate(st, bash_payload(r22_head + f" --attach {r22_att}"), NO_DASH)
+    check("eab94ec4: graph-mail --attach + fitting template + NOT live -> standing_not_live (card 998e7461)",
+          code == 2 and "NINCS ELESITVE" in err and deny_anchor(err) is not None, f"exit={code} out={out[:160]!r} err={err[:300]!r}")
+    st = n3b_store("eab-att-nongraph", templates=att_tpls)
+    code, out, err = run_gate(st, bash_payload(f"python3 scripts/support-mail/send.py --to {A} --subject '{N_SUBJ}' --body '{N_BODY}' --attach {r22_att}"), NO_DASH)
+    check("eab94ec4: non-graph-mail Bash with --attach: R2-2 unchanged (never standing, no deferral)",
+          "allando cimzett" not in out and slog_lines(st) == [] and consumed_rows(st) == [],
+          f"exit={code} out={out[:160]!r} err={err[:200]!r}")
+    st = n3b_store("eab-att-uncovered", templates=att_tpls)
+    code, out, err = run_gate(st, bash_payload(r22_head + f" --attach {os.path.join(r22_dir, 'nincs.pdf')}"), NO_DASH)
+    check("eab94ec4: graph-mail --attach of a missing file: the hook cannot read it -> denied (unreadable), not standing",
+          code == 2 and "allando cimzett" not in out, f"exit={code} out={out[:160]!r} err={err[:200]!r}")
     st = n3b_store("w1-other-tool")
     w1_payload = {"tool_name": "mcp__claude_ai_Gmail__send_message",
                   "tool_input": {"to": [A], "subject": N_SUBJ, "body": N_BODY, "attachments": [{"filename": "irat.pdf", "content": "QUJD"}]}}

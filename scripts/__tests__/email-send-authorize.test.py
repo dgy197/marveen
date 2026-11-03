@@ -1120,6 +1120,82 @@ code, _, err = run_hook(store, bash(cmd))
 check("hook: a bare two-address --to still reaches the approval step (deny with an anchor)",
       code == 2 and anchor_of(err) is not None, err[:300])
 
+# ============================================================================
+print("eab94ec4 N2: attachments in the standing route (consume on the real list; deferral is peek-only)")
+ATT_TEXT = "Értesítő\nSzia! Új irat érkezett."
+att_tpl = tfile(t_ertesito=tpl("send", [{"lit": "Szia! Új irat érkezett."}], subject=[{"lit": "Értesítő"}],
+                               attachments={"max": 3, "ext": [".pdf"], "max_bytes": 1000}))
+att_none = tfile(t_ertesito=tpl("send", [{"lit": "Szia! Új irat érkezett."}], subject=[{"lit": "Értesítő"}]))
+
+
+def a_item(name, size=100):
+    return {"name": name, "sha256": hashlib.sha256(name.encode()).hexdigest(), "size": size}
+
+
+def att_decide(templates, items, mode="consume", **extra):
+    st = standing_store(templates=templates)
+    n_before = len(received)
+    res = decide(st, req(mode=mode, to=(ADDR,), text=ATT_TEXT, attachments=items, **extra))
+    return st, res, len(received) - n_before
+
+
+for label, items, want in (
+        ("1 pdf", [a_item("a.pdf")], True),
+        ("3 pdf", [a_item("a.pdf"), a_item("b.pdf"), a_item("c.pdf")], True),
+        ("4 pdf (over max 3)", [a_item(f"{c}.pdf") for c in "abcd"], False),
+        ("an .exe", [a_item("a.exe")], False),
+        ("x.pdf.exe", [a_item("x.pdf.exe")], False),
+        ("oversize (1001 > 1000)", [a_item("a.pdf", 1001)], False),
+        ("exactly at the size cap", [a_item("a.pdf", 1000)], True),
+        ("upper-case .PDF (the engine lower-cases the name: accepted)", [a_item("A.PDF")], True),
+        ("no extension", [a_item("pdf")], False)):
+    st, res, _ = att_decide(att_tpl, items)
+    check(f"consume, real list, T3-like template: {label} -> {'standing allow' if want else 'refused'}",
+          (res["decision"] == "allow" and res["reason"] == "standing") == want, res)
+st, res, _ = att_decide(att_none, [a_item("a.pdf")])
+check("consume, template with max 0 and 1 real attachment -> not standing", res["reason"] != "standing", res)
+_G = H._load_gate()
+
+
+def direct(templates, items, mode, deferred):
+    """authorize() called as a hook would, with the flag set by the caller (the CLI request cannot carry it)."""
+    st = standing_store(templates=templates)
+    env, _, _ = H.build_env(req(mode=mode, to=(ADDR,), text=ATT_TEXT, attachments=items))
+    if deferred:
+        env["attachments_deferred"] = True
+    n_before = len(received)
+    return st, _G.authorize(env, mode, paths_of(st), bare_recipients=True), len(received) - n_before
+
+
+st, res, _ = att_decide(att_tpl, [a_item("a.exe")], attachments_deferred=True)
+check("a CLI request cannot defer: attachments_deferred in the request is ignored (.exe refused)", res["reason"] != "standing", res)
+for label, items in (("an .exe", [a_item("a.exe")]), ("4 pdf", [a_item(f"{c}.pdf") for c in "abcd"]),
+                     ("oversize", [a_item("a.pdf", 5000)])):
+    st, res, _ = direct(att_tpl, items, "consume", True)
+    check(f"authorize consume ignores attachments_deferred=True: {label} still refused", res["reason"] != "standing", res)
+st, res, _ = direct(att_tpl, [a_item("a.pdf")], "consume", True)
+check("authorize consume with attachments_deferred=True and a fitting list -> standing", res["reason"] == "standing", res)
+st, res, posts = direct(att_tpl, [a_item("a.exe")], "peek", True)
+check("authorize peek with attachments_deferred=True: the template admits attachments -> standing (CLI decides the files)",
+      res["reason"] == "standing", res)
+check("deferred peek writes no standing trace and no daily-log POST",
+      not os.path.exists(os.path.join(st, "email-standing-sends.log")) and posts == 0)
+check("deferred peek consumes no approval row", rows(st) == [], rows(st))
+st, res, _ = direct(att_none, [a_item("a.pdf")], "peek", True)
+check("authorize peek with attachments_deferred=True and a max-0 template -> not standing", res["reason"] != "standing", res)
+# the engine and standing_template_check: the deferral asks only whether attachments are admitted at all
+_gp = paths_of(standing_store(templates=att_tpl))
+_gn = paths_of(standing_store(templates=att_none))
+_gbase = {"to": [ADDR], "cc": [], "bcc": [], "text": ATT_TEXT, "attach_flag": True}
+check("standing_template_check: attach_flag alone (no deferral) -> no template (R2-2 as before)",
+      _G.standing_template_check(dict(_gbase, attachments=[]), ADDR, _gp)[0] is None)
+check("standing_template_check: attach_flag + deferral, template max 3 -> matches",
+      _G.standing_template_check(dict(_gbase, attachments_deferred=True), ADDR, _gp)[0] == "t-ertesito")
+check("standing_template_check: attach_flag + deferral, template max 0 -> no template",
+      _G.standing_template_check(dict(_gbase, attachments_deferred=True), ADDR, _gn)[0] is None)
+check("standing_template_check: only a literal True defers (a truthy string does not)",
+      _G.standing_template_check(dict(_gbase, attachments_deferred="yes"), ADDR, _gp)[0] is None)
+
 print(f"\n{passed} passed, {len(failed)} failed")
 if failed:
     print("FAILED: " + "; ".join(failed))
