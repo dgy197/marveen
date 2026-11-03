@@ -828,8 +828,9 @@ with tempfile.TemporaryDirectory() as td:
               code == 0 and "jovahagyas" in out and "felhasznalva" in out
               and "allando cimzett" not in out, f"exit={code} out={out[:200]!r} err={err2[:200]!r}")
         code, _, err2 = run_gate(store7, mcp_send(to="dani@pelda.hu"))
-        check("keres3 (998e7461): a jovahagyas egyszer-hasznalatos, masodszor megint NINCS ELESITVE",
-              code == 2 and "NINCS ELESITVE" in err2, f"exit={code} err={err2[:200]!r}")
+        check("keres3 (998e7461): a jovahagyas egyszer-hasznalatos, masodszor 'MAR FEL LETT HASZNALVA', nem allando-ut",
+              code == 2 and "MAR FEL LETT HASZNALVA" in err2 and "allando cimzett, a kuldes" not in err2,
+              f"exit={code} err={err2[:200]!r}")
     # ugyanaz a store, ugyanaz a cim, EGYETLEN kulonbseg: a gazda dontese
     activate_standing(store7, "dani@pelda.hu")
     code, out, _ = run_gate(store7, mcp_send(to="dani@pelda.hu"))

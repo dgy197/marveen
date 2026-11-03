@@ -1665,8 +1665,8 @@ def authorize(env: dict, mode: str, paths=None, consumer="email-approval-gate", 
     put in front of a message), owner_gap (None = owner reached), level, exc,
     template_miss (why a standing address's letter left the standing route, or None).
     Reasons: allow -> level3, standing, approval; refuse -> level1, qa_failed,
-    config_invalid, unreadable, no_text, no_recipient, standing_not_live,
-    trace_unwritable, db_unavailable, none, pending, consumed, expired, race,
+    config_invalid, unreadable, no_text, no_recipient, standing_not_live (listed, not
+    live, no approval for this letter; standing and anchor set), trace_unwritable, db_unavailable, none, pending, consumed, expired, race,
     standing_template_mismatch (card 8e800916: a standing address, but the letter is
     not a bound template of an owner-approved file, and it has no approval; the
     anchor is set, detail says which part failed)."""
@@ -1737,6 +1737,7 @@ def authorize(env: dict, mode: str, paths=None, consumer="email-approval-gate", 
             prefix = prefix + f"(az allando ut {hit} cimre ennel a levelnel zarva: {template_miss})\n"
             out.update(note=prefix, template_miss=template_miss)
             hit = None
+    not_live_addr = not_live_detail = None
     if hit:
         out["standing"] = hit
         try:
@@ -1744,7 +1745,14 @@ def authorize(env: dict, mode: str, paths=None, consumer="email-approval-gate", 
         except Exception as exc:  # noqa: BLE001 -- unreachable DB is fail-closed
             return done("refuse", "db_unavailable", exc=repr(exc))
         if not live:
-            return done("refuse", "standing_not_live", detail=live_detail)
+            # Card 998e7461: a listed but not-live address is just an unlisted one for this
+            # letter: the per-letter approval below decides. out["standing"] stays None
+            # unless the verdict is "none" (the hook's `if hit:` branch reads standing
+            # plus any reason it does not name as a standing allow).
+            out["standing"] = None
+            not_live_addr, not_live_detail = hit, live_detail
+            hit = None
+    if hit:
         if mode != "consume":
             return done("allow", "standing")
         # The trace is part of the AUTHORISATION: this is the one allow-path with
@@ -1765,6 +1773,11 @@ def authorize(env: dict, mode: str, paths=None, consumer="email-approval-gate", 
         return done("refuse", "db_unavailable", exc=repr(exc))
     if verdict == "allowed":
         return done("allow", "approval", approval_id=detail)
+    if not_live_addr is not None:
+        if verdict == "none":
+            return done("refuse", "standing_not_live", standing=not_live_addr,
+                        detail=not_live_detail, anchor=anchor)
+        return done("refuse", verdict, approval_id=detail)
     if template_miss is not None:
         # A standing address whose letter did not fit: "no approval" gets its own reason
         # (the button request goes out from it); pending/consumed/expired/race keep theirs.
@@ -2108,7 +2121,11 @@ def main():
                  f'category="{STANDING_CATEGORY}", content_hash=a fenti cim-horgony, '
                  "action_description=melyik cimet es miert. A dontes a gazdae: a sajat "
                  "keresedet NE hagyd jova.\n"
-                 "Addig ez a level a szokasos, level-enkenti jovahagyasi uton mehet.")
+                 "Addig ez a level csak level-enkenti jovahagyassal mehet.\n"
+                 f"Tartalom-horgony (sha256; to+cc+bcc+targy+torzs): {anchor}\n"
+                 "Jovahagyas kerese: POST /api/approvals a sajat agent_id-ddal, "
+                 'category="email_send", content_hash=a fenti tartalom-horgony. '
+                 "Ha a gazda jovahagyja, PONTOSAN ugyanezt a hivast kuldd ujra.")
         if reason == "trace_unwritable":
             deny(prefix +
                  f"email_send level 2: {hit} rajta van az allando cimzett-listan, DE a "
