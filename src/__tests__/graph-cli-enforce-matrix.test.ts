@@ -1,5 +1,5 @@
 import { describe, it, expect, afterAll } from 'vitest'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
@@ -805,6 +805,190 @@ describe('S1: an oversized attachment is refused before the approval is touched'
     expect(r.status, r.stderr).toBe(2)
     expect(count(r, 'sendmail')).toBe(0)
     expect(letterRows(w)[0].consumed_at).toBeNull()
+  }, T)
+})
+
+// --- card eab94ec4 (N1): `send` takes one to three --attach, in argv order ---------------------------------------
+describe('card eab94ec4 N1: repeatable --attach (max 3)', () => {
+  // The anchor for the plain command PLUS an attachment list given here, not parsed from the command
+  // text: the CLI under test must not depend on how the hook's graph-mail parser reads the flags.
+  const ATT_DRIVER = join(BASE, 'anchor-att.py')
+  writeFileSync(
+    ATT_DRIVER,
+    [
+      'import importlib.util, json, os, sys',
+      'hooks, cmd, atts = sys.argv[1:4]',
+      'def load(name, fname):',
+      '    spec = importlib.util.spec_from_file_location(name, os.path.join(hooks, fname))',
+      '    mod = importlib.util.module_from_spec(spec)',
+      '    spec.loader.exec_module(mod)',
+      '    return mod',
+      "ext = load('mx_ext2', 'email_extract.py')",
+      "gate = load('mx_gate2', 'email-approval-gate.py')",
+      "env = ext.collect_email_envelope('Bash', {'command': cmd})",
+      "assert not env.get('unreadable_reason'), env",
+      "env['attachments'] = sorted(json.loads(atts), key=lambda a: (a['name'], a['sha256']))",
+      'print(json.dumps({"anchor": gate.content_anchor(env)}))',
+      '',
+    ].join('\n'),
+  )
+
+  /** Approve the plain command together with these files (the hook sorts attachments by name, then digest). */
+  function approveWith(w: World, plainCommand: string, files: Array<{ name: string; bytes: Buffer }>): void {
+    const atts = files.map((f) => ({ name: f.name, sha256: sha(f.bytes), size: f.bytes.length }))
+    const r = spawnSync('python3', ['-I', ATT_DRIVER, join(w.root, 'scripts', 'hooks'), plainCommand, JSON.stringify(atts)], {
+      encoding: 'utf-8',
+      env: { PATH: '/usr/bin:/bin', LC_ALL: 'en_US.UTF-8', GRAPH_MAIL_OUTBOX_DIR: w.outbox },
+      timeout: 30_000,
+    })
+    expect(r.status, r.stderr).toBe(0)
+    const anchor = (JSON.parse(r.stdout) as { anchor: string }).anchor
+    withDb(w, (d) =>
+      d
+        .prepare(
+          `INSERT INTO approvals (id, agent_id, category, action_description, status, requested_at, resolved_at, resolved_by, content_hash)
+           VALUES (hex(randomblob(6)), 'marveen', 'email_send', 'test letter', 'approved', ${NOW_S}-60, ${NOW_S}, 'owner', ?)`,
+        )
+        .run(anchor),
+    )
+  }
+
+  /** Create the drop directory of this world with these files; returns the directory and the files' bytes. */
+  function drop(w: World, names: string[]): { dir: string; files: Array<{ name: string; bytes: Buffer }> } {
+    const dir = join(w.root, 'store', 'mail-attachments')
+    mkdirSync(dir, { recursive: true })
+    const files = names.map((name, i) => {
+      const bytes = Buffer.from(`%PDF-1.4 fake ${name} ${i} ${'x'.repeat(40 + i)}`)
+      writeFileSync(join(dir, name), bytes)
+      return { name, bytes }
+    })
+    return { dir, files }
+  }
+
+  const sendArgs = (...attach: string[]): string[] => [
+    'scripts/graph-mail.ts', 'send', '--to', TO, '--subject', SUBJ, '--body', BODY, ...attach,
+  ]
+  const sentAttachments = (r: Run): Array<{ name: string; contentBytes: string }> =>
+    (JSON.parse(r.calls.find((c) => c.kind === 'sendmail')?.body ?? '{}') as {
+      message?: { attachments?: Array<{ name: string; contentBytes: string }> }
+    }).message?.attachments ?? []
+
+  it('two attachments (`--attach A --attach=B`): an approval over both matches, and Graph gets both in order from the same bytes', async () => {
+    const w = newWorld()
+    const { dir, files } = drop(w, ['a.pdf', 'b.pdf'])
+    approveWith(w, sendCmd(HEAD), files)
+    const r = await spawnRun(TSX, sendArgs('--attach', join(dir, 'a.pdf'), `--attach=${join(dir, 'b.pdf')}`), w, SEND_OK)
+    expect(r.status, r.stderr).toBe(0)
+    expect(count(r, 'sendmail')).toBe(1)
+    expect(sentAttachments(r).map((a) => [a.name, a.contentBytes])).toEqual(files.map((f) => [f.name, f.bytes.toString('base64')]))
+    expect(letterRows(w)[0].consumed_by).toBe('graph-mail')
+  }, T)
+
+  it('an approval over only ONE of the two files does not let the pair out (the authorizer saw both)', async () => {
+    const w = newWorld()
+    const { dir, files } = drop(w, ['a.pdf', 'b.pdf'])
+    approveWith(w, sendCmd(HEAD), [files[0]])
+    const r = await spawnRun(TSX, sendArgs('--attach', join(dir, 'a.pdf'), '--attach', join(dir, 'b.pdf')), w, SEND_OK)
+    expect(r.status, r.stderr).toBe(2)
+    expect(count(r, 'sendmail')).toBe(0)
+    expect(letterRows(w)[0].consumed_at).toBeNull()
+  }, T)
+
+  it('the Graph attachments keep the argv order (b.pdf before a.pdf, `=` form first)', async () => {
+    const w = newWorld({ level: 3 })
+    const { dir, files } = drop(w, ['a.pdf', 'b.pdf', 'c.pdf'])
+    const bytes = (n: string): Buffer => (files.find((f) => f.name === n) as { bytes: Buffer }).bytes
+    const r = await spawnRun(
+      TSX,
+      sendArgs(`--attach=${join(dir, 'c.pdf')}`, '--attach', join(dir, 'a.pdf'), '--attach', join(dir, 'b.pdf')),
+      w,
+      SEND_OK,
+    )
+    expect(r.status, r.stderr).toBe(0)
+    const sent = sentAttachments(r)
+    expect(sent.map((a) => a.name)).toEqual(['c.pdf', 'a.pdf', 'b.pdf'])
+    expect(sent.map((a) => a.contentBytes)).toEqual([bytes('c.pdf'), bytes('a.pdf'), bytes('b.pdf')].map((b) => b.toString('base64')))
+  }, T)
+
+  it('a fourth attachment: exit 2, nothing sent, no token, the approval stays unspent', async () => {
+    const w = newWorld()
+    const { dir, files } = drop(w, ['a.pdf', 'b.pdf', 'c.pdf', 'd.pdf'])
+    approveWith(w, sendCmd(HEAD), files)
+    const r = await spawnRun(
+      TSX,
+      sendArgs(...files.flatMap((f) => ['--attach', join(dir, f.name)])),
+      w,
+      SEND_OK,
+    )
+    expect(r.status, r.stderr).toBe(2)
+    expect(ownStderr(r.stderr).join('\n')).toMatch(/at most 3 attachments/)
+    expect(ownStderr(r.stderr).join('\n')).toMatch(/spent no approval/)
+    expect(r.calls).toEqual([])
+    expect(letterRows(w)[0].consumed_at).toBeNull()
+  }, T)
+
+  it('the `=` form counts toward the limit of three', async () => {
+    const w = newWorld({ level: 3 })
+    const { dir } = drop(w, ['a.pdf', 'b.pdf', 'c.pdf', 'd.pdf'])
+    const r = await spawnRun(
+      TSX,
+      sendArgs('--attach', join(dir, 'a.pdf'), `--attach=${join(dir, 'b.pdf')}`, `--attach=${join(dir, 'c.pdf')}`, `--attach=${join(dir, 'd.pdf')}`),
+      w,
+      SEND_OK,
+    )
+    expect(r.status, r.stderr).toBe(2)
+    expect(ownStderr(r.stderr).join('\n')).toMatch(/at most 3 attachments/)
+    expect(r.calls).toEqual([])
+  }, T)
+
+  it('the same file twice is refused, also through a symlink inside the drop directory', async () => {
+    const w = newWorld({ level: 3 })
+    const { dir } = drop(w, ['a.pdf'])
+    symlinkSync(join(dir, 'a.pdf'), join(dir, 'link.pdf'))
+    const twice = await spawnRun(TSX, sendArgs('--attach', join(dir, 'a.pdf'), '--attach', join(dir, 'a.pdf')), w, SEND_OK)
+    expect(twice.status, twice.stderr).toBe(2)
+    expect(ownStderr(twice.stderr).join('\n')).toMatch(/attached twice/)
+    expect(twice.calls).toEqual([])
+    const viaLink = await spawnRun(TSX, sendArgs('--attach', join(dir, 'a.pdf'), `--attach=${join(dir, 'link.pdf')}`), w, SEND_OK)
+    expect(viaLink.status, viaLink.stderr).toBe(2)
+    expect(ownStderr(viaLink.stderr).join('\n')).toMatch(/attached twice/)
+    expect(viaLink.calls).toEqual([])
+  }, T)
+
+  it('one file outside the drop directory among valid ones: exit 2, nothing sent', async () => {
+    const w = newWorld({ level: 3 })
+    const { dir } = drop(w, ['a.pdf', 'c.pdf'])
+    const outside = join(w.dir, 'outside.pdf')
+    writeFileSync(outside, 'outside')
+    const r = await spawnRun(TSX, sendArgs('--attach', join(dir, 'a.pdf'), '--attach', outside, '--attach', join(dir, 'c.pdf')), w, SEND_OK)
+    expect(r.status, r.stderr).toBe(2)
+    expect(ownStderr(r.stderr).join('\n')).toMatch(/outside the drop directory/)
+    expect(ownStderr(r.stderr).join('\n')).toMatch(/spent no approval/)
+    expect(r.calls).toEqual([])
+  }, T)
+
+  it('an --attach without a value (last token, or `--attach=`) is refused before anything happens', async () => {
+    const w = newWorld({ level: 3 })
+    const { dir } = drop(w, ['a.pdf'])
+    for (const tail of [['--attach'], ['--attach='], ['--attach', '--html']]) {
+      const r = await spawnRun(TSX, sendArgs('--attach', join(dir, 'a.pdf'), ...tail), w, SEND_OK)
+      expect(r.status, `${tail.join(' ')}: ${r.stderr}`).toBe(2)
+      expect(ownStderr(r.stderr).join('\n')).toMatch(/needs a file name/)
+      expect(r.calls).toEqual([])
+    }
+  }, T)
+
+  it('forward still refuses --attach', async () => {
+    const w = newWorld({ level: 3 })
+    const { dir } = drop(w, ['a.pdf'])
+    const r = await spawnRun(
+      TSX,
+      ['scripts/graph-mail.ts', 'forward', '--id', ID, '--to', STANDING_TO, '--comment', COMMENT, '--orig-subject', FWD_SUBJ, '--attach', join(dir, 'a.pdf')],
+      w,
+      FWD_OK,
+    )
+    expect(r.status, r.stderr).toBe(2)
+    expect(count(r, 'forward')).toBe(0)
   }, T)
 })
 

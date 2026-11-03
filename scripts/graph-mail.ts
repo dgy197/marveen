@@ -5,8 +5,8 @@
 //   tsx scripts/graph-mail.ts verify
 //   tsx scripts/graph-mail.ts list [--unread] [--top N] [--folder inbox|sentitems]
 //   tsx scripts/graph-mail.ts show --id <message id>
-//   tsx scripts/graph-mail.ts send --to a@b.hu[,c@d.hu] --subject "..." --body "..." [--cc ...] [--html] [--attach FILE]
-//   tsx scripts/graph-mail.ts send --to a@b.hu[,c@d.hu] --subject "..." --body-file <outbox>/<name> --body-sha256 <hex> [--cc ...] [--html] [--attach FILE]
+//   tsx scripts/graph-mail.ts send --to a@b.hu[,c@d.hu] --subject "..." --body "..." [--cc ...] [--html] [--attach FILE]...
+//   tsx scripts/graph-mail.ts send --to a@b.hu[,c@d.hu] --subject "..." --body-file <outbox>/<name> --body-sha256 <hex> [--cc ...] [--html] [--attach FILE]...
 //   tsx scripts/graph-mail.ts forward --id <message id> --to <one @fireeng.hu address> --comment "..." --orig-subject "..."
 //   tsx scripts/graph-mail.ts forward --id <message id> --to <one @fireeng.hu address> --comment-file <outbox>/<name> --comment-sha256 <hex> --orig-subject "..."
 //
@@ -104,6 +104,13 @@
 // attachment drop directory (GRAPH_MAIL_ATTACH_DIR, default
 // <repo>/store/mail-attachments); anything outside it is refused. Putting a
 // file there is the deliberate act that authorises sending it.
+// `send` takes --attach once to three times (`--attach FILE` or `--attach=FILE`,
+// repeated, in argv order); a fourth, the same file twice (the same realpath, a
+// symlink to it included) or an --attach without a value is refused (exit 2) before
+// the token and the authorizer, so such a refusal spends no approval. Every file
+// is read once; the authorizer request and the Graph payload carry the same
+// buffers in the same order. Size, extension and name rules of a standing template
+// are the authorizer's job, not checked here. `forward` still refuses --attach.
 //
 // Credentials come from the gitignored marveen-mail-ugyfelkod file (override
 // with MARVEEN_MAIL_CREDS). Send is intentionally CLI-explicit; the sub-agent
@@ -150,8 +157,8 @@ const USAGE = [
   'usage: graph-mail.ts <verify|list|show|send|forward> [options] (see file header)',
   '  list    [--unread] [--top N] [--folder inbox|sentitems]',
   '  show    --id <message id>',
-  '  send    --to a@b.hu[,c@d.hu] --subject "..." --body "..." [--cc ...] [--html] [--attach FILE]',
-  '  send    --to a@b.hu[,c@d.hu] --subject "..." --body-file <outbox>/<name> --body-sha256 <hex> [--cc ...] [--html] [--attach FILE]',
+  '  send    --to a@b.hu[,c@d.hu] --subject "..." --body "..." [--cc ...] [--html] [--attach FILE]... (--attach repeatable, at most 3)',
+  '  send    --to a@b.hu[,c@d.hu] --subject "..." --body-file <outbox>/<name> --body-sha256 <hex> [--cc ...] [--html] [--attach FILE]... (--attach repeatable, at most 3)',
   '          (<outbox> = <repo>/store/mail-outbox, <hex> = shasum -a 256; exactly one of --body / --body-file)',
   '  forward --id <message id> --to <one @fireeng.hu address> --comment "..." --orig-subject "<exact subject>"',
   '  forward --id <message id> --to <one @fireeng.hu address> --comment-file <outbox>/<name> --comment-sha256 <hex>',
@@ -164,7 +171,7 @@ const USAGE = [
  * planted inside the directory cannot reach out of it, and the separator on
  * the prefix check keeps a sibling like `<dir>-evil` from matching.
  */
-function readAttachment(rawPath: string): { name: string; contentBytes: string; sha256: string; size: number } {
+function readAttachment(rawPath: string): { name: string; contentBytes: string; sha256: string; size: number; file: string } {
   const dir = realpathSync(
     resolve(process.env.GRAPH_MAIL_ATTACH_DIR ?? resolve(REPO_ROOT, 'store/mail-attachments')),
   )
@@ -191,7 +198,42 @@ function readAttachment(rawPath: string): { name: string; contentBytes: string; 
     contentBytes: bytes.toString('base64'),
     sha256: createHash('sha256').update(bytes).digest('hex'),
     size: bytes.length,
+    file,
   }
+}
+
+const MAX_SEND_ATTACHMENTS = 3
+
+/**
+ * Pull every `--attach FILE` / `--attach=FILE` out of the send argv, in argv
+ * order, and hand back the rest for parseSendArgv (which accepts neither a
+ * repeated flag nor the `=` form). A real value never starts with "--" (the
+ * parser refuses such values), so an `--attach` token is never somebody else's
+ * value. A missing or empty value is an error.
+ */
+function takeAttachFlags(
+  argv: readonly string[],
+): { ok: true; rest: string[]; files: string[] } | { ok: false; error: string } {
+  const rest: string[] = []
+  const files: string[] = []
+  for (let i = 0; i < argv.length; i++) {
+    const tok = argv[i]
+    if (tok === '--attach') {
+      const value = argv[i + 1]
+      if (value === undefined || value === '' || value.startsWith('--')) {
+        return { ok: false, error: '--attach needs a file name' }
+      }
+      files.push(value)
+      i += 1
+    } else if (tok.startsWith('--attach=')) {
+      const value = tok.slice('--attach='.length)
+      if (value === '') return { ok: false, error: '--attach needs a file name' }
+      files.push(value)
+    } else {
+      rest.push(tok)
+    }
+  }
+  return { ok: true, rest, files }
 }
 
 // The FIRST `--name value` or `--name=value`. The `=` form used to be ignored,
@@ -631,6 +673,12 @@ async function forward(argv: string[]): Promise<number> {
 // bytes that were hashed; the path is never opened again.
 async function send(argv: string[]): Promise<number> {
   const outboxRoot = resolveOutboxRoot(REPO_ROOT)
+  const taken = takeAttachFlags(argv)
+  if (!taken.ok) {
+    console.error(`send: --attach refused: ${taken.error}. Nothing was sent, and this run spent no approval.`)
+    return 2
+  }
+  argv = taken.rest
   const parsed = parseSendArgv(argv, { outboxRoot })
   if (!parsed.ok) {
     console.error(`send: ${parsed.error}. Nothing was sent.\n${USAGE}`)
@@ -651,15 +699,22 @@ async function send(argv: string[]): Promise<number> {
   // Card efa58ad2 (S1): every local, network-free precondition (the attachment
   // read, its size limit) runs BEFORE the authorizer, so a refusal here spends
   // no approval.
-  let attachment: ReturnType<typeof readAttachment> | undefined
-  if (args.attach) {
-    try {
-      attachment = readAttachment(args.attach)
-      assertAttachmentsWithinLimit([attachment])
-    } catch (err) {
-      console.error(`send: --attach refused: ${errorText(err)}. Nothing was sent, and this run spent no approval.`)
-      return 2
+  const attachments: Array<ReturnType<typeof readAttachment>> = []
+  try {
+    if (taken.files.length > MAX_SEND_ATTACHMENTS) {
+      throw new Error(`at most ${MAX_SEND_ATTACHMENTS} attachments, got ${taken.files.length}`)
     }
+    for (const raw of taken.files) {
+      const att = readAttachment(raw)
+      if (attachments.some((a) => a.file === att.file)) {
+        throw new Error(`the same file is attached twice: ${att.file}`)
+      }
+      attachments.push(att)
+    }
+    if (attachments.length > 0) assertAttachmentsWithinLimit(attachments)
+  } catch (err) {
+    console.error(`send: --attach refused: ${errorText(err)}. Nothing was sent, and this run spent no approval.`)
+    return 2
   }
   const envelope = buildSendEnvelope({
     argv,
@@ -667,7 +722,7 @@ async function send(argv: string[]): Promise<number> {
     cc: args.cc,
     subject: args.subject,
     body,
-    attachments: attachment ? [{ name: attachment.name, sha256: attachment.sha256, size: attachment.size }] : undefined,
+    attachments: attachments.length ? attachments.map((a) => ({ name: a.name, sha256: a.sha256, size: a.size })) : undefined,
   })
   // Opt-in verified-recipient ledger, before anything is spent (see LEDGER_PY).
   ledgerCheckOrExit('send', {
@@ -691,7 +746,7 @@ async function send(argv: string[]): Promise<number> {
   }
   try {
     await sendMail({
-      attachments: attachment ? [{ name: attachment.name, contentBytes: attachment.contentBytes }] : undefined,
+      attachments: attachments.length ? attachments.map((a) => ({ name: a.name, contentBytes: a.contentBytes })) : undefined,
       to: args.to.split(','),
       subject: args.subject,
       body,
