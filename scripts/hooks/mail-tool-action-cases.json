@@ -3659,7 +3659,7 @@
     }
   },
   "ledger_recipients": {
-    "_comment": "card e057e7bf N1 (RED first): the recipient ledger measures what a mail-class draft sends to beyond the flat to/cc/bcc/recipients fields: the attendee keys (attendees, requiredattendees, optionalattendees, required_attendees, optional_attendees, invitees, guests; key case ignored) and every key holding forward / redirect (forwardTo, redirectTo, forwardAsAttachmentTo ...), at any depth, JSON strings included. Decision K3: under an attendee key every non-empty element must be exactly one address or address object (a number, a bool, a name without \"@\", an object without an address field, {email: \"\"} deny as unparseable); under a forward key a bool / number / null is skipped, a string must be an address. All addresses are fake (example.com / .org). `known` is the ledger; `groups` name the tools a row runs on (`tools`); `js` is the gateDecision kind (null = allow); `py` the python main-agent hook verdict (default: same as js; \"deny\" = exit 2, any text), only for the groups flat and manage (the python hook never reaches a calendar tool). `gen` rows are built by the tests (nest / wide / long_json). `gatherer` rows pin the collector twins: extendedRecipientValues (JS, scripts/email-send-gate.mjs) and extended_recipient_values (python, scripts/hooks/email_extract.py), returning addresses / unparseable / overLimit (python: a tuple in that order); addresses compare as a sorted set. Read by src/__tests__/mail-tool-action-conformance.test.ts, src/__tests__/email-send-gate.test.ts and scripts/__tests__/email-approval-gate.test.py. R1 (card e057e7bf review round 1): the attendee key list also holds attendee, participants, attendeeEmails, attendee_emails, emailAddresses, organizer, required-attendees and optional-attendees, and to / cc / bcc under an `event` / `events` object are recipients too. `calendar_tools` pins calendarWriterTool (JS) and calendar_writer_tool (python): a tool the matcher routes that has a calendar / invite word in the server or tool name and is not a closed-list reader (get, list, search, find, query, read, watch) gets the attendee measurement whatever its verb. A gatherer row may carry `shown`: the displayed unparseable pieces, equal in both twins. R2 (card e057e7bf review round 2, Brainy decision 7160): `calendar_tools` pins calendarLikeTool (JS) and calendar_like_tool (python): there is NO verb exemption any more; a tool is calendar-like when the server name holds `calendar` or the tool name holds calendar, event, invite, meeting, attendee, guest or appointment (a non-ASCII character stands for any one letter of those words, so it cannot hide a noun), and every such tool gets the attendee and forward measurement plus the to / cc / bcc / toRecipients / ccRecipients / bccRecipients / recipients / recipient / recipient_email keys at ANY depth under any parent. Group `reader` is a calendar reader (list_events). A gatherer row with `calendar_like: true` runs the collector in that mode (extendedRecipientValues(input, true) / extended_recipient_values(input, calendar_like=True)). R3 (card cd5dfa13, security): every draft-class mail tool (`draft` kind, gmail create_draft, ms365 create-draft-email, the action-classified draft names, manage_email send / draft) also measures the recipient keys at ANY depth against the ledger: to, cc, bcc, recipients, recipient, recipient_email, toRecipients, ccRecipients, bccRecipients and replyTo / reply_to / reply-to (key case ignored), Graph {emailAddress: {address}} items included, within the walk limits (over-limit = deny); the TOP-LEVEL flat to / cc / bcc / recipients / recipient / recipient_email keep their own flat reading. A string under a key named query / mutation / graphql is read for addresses with a regex (every address in it is a recipient, unknown = deny). A gatherer row with `draft_like: true` runs the collector in that mode (extendedRecipientValues(input, calendarLike, true) / extended_recipient_values(input, calendar_like=..., draft_like=True)). The decision rows with the groups flat and manage run in the python hook too (kind draft; manage_email with an outbound or unreadable operation). R3 round 1 (card cd5dfa13, security): the draft tools are measured by VALUE SHAPE, not by key name: every string anywhere in the input (any depth, object keys included, escapes decoded: backslash-u / backslash-x, percent, entities, NFKC) that holds an address shape is a recipient candidate and must be in the ledger, EXCEPT a closed list of content / metadata keys (body, text, html, content, subject, signature, snippet, preview, bodyPreview, htmlBody, textBody, message_id, in_reply_to, references, thread_id, internetMessageId; key case, \"_\" and \"-\" ignored; a STRING or a list of strings only, not a string that starts like JSON). A key named query / mutation / graphql / document anywhere removes every exemption. The flat top-level keys (exact, case-sensitive) keep their own path. A value without an address shape under a former recipient key (a date, a number, a bare name) is no longer unparseable. Rows labelled R3-R1 are the review probes A1-A14, G1-G8, O1-O2 and their controls.",
+    "_comment": "card e057e7bf N1 (RED first): the recipient ledger measures what a mail-class draft sends to beyond the flat to/cc/bcc/recipients fields: the attendee keys (attendees, requiredattendees, optionalattendees, required_attendees, optional_attendees, invitees, guests; key case ignored) and every key holding forward / redirect (forwardTo, redirectTo, forwardAsAttachmentTo ...), at any depth, JSON strings included. Decision K3: under an attendee key every non-empty element must be exactly one address or address object (a number, a bool, a name without \"@\", an object without an address field, {email: \"\"} deny as unparseable); under a forward key a bool / number / null is skipped, a string must be an address. All addresses are fake (example.com / .org). `known` is the ledger; `groups` name the tools a row runs on (`tools`); `js` is the gateDecision kind (null = allow); `py` the python main-agent hook verdict (default: same as js; \"deny\" = exit 2, any text), only for the groups flat and manage (the python hook never reaches a calendar tool). `gen` rows are built by the tests (nest / wide / long_json). `gatherer` rows pin the collector twins: extendedRecipientValues (JS, scripts/email-send-gate.mjs) and extended_recipient_values (python, scripts/hooks/email_extract.py), returning addresses / unparseable / overLimit (python: a tuple in that order); addresses compare as a sorted set. Read by src/__tests__/mail-tool-action-conformance.test.ts, src/__tests__/email-send-gate.test.ts and scripts/__tests__/email-approval-gate.test.py. R1 (card e057e7bf review round 1): the attendee key list also holds attendee, participants, attendeeEmails, attendee_emails, emailAddresses, organizer, required-attendees and optional-attendees, and to / cc / bcc under an `event` / `events` object are recipients too. `calendar_tools` pins calendarWriterTool (JS) and calendar_writer_tool (python): a tool the matcher routes that has a calendar / invite word in the server or tool name and is not a closed-list reader (get, list, search, find, query, read, watch) gets the attendee measurement whatever its verb. A gatherer row may carry `shown`: the displayed unparseable pieces, equal in both twins. R2 (card e057e7bf review round 2, Brainy decision 7160): `calendar_tools` pins calendarLikeTool (JS) and calendar_like_tool (python): there is NO verb exemption any more; a tool is calendar-like when the server name holds `calendar` or the tool name holds calendar, event, invite, meeting, attendee, guest or appointment (a non-ASCII character stands for any one letter of those words, so it cannot hide a noun), and every such tool gets the attendee and forward measurement plus the to / cc / bcc / toRecipients / ccRecipients / bccRecipients / recipients / recipient / recipient_email keys at ANY depth under any parent. Group `reader` is a calendar reader (list_events). A gatherer row with `calendar_like: true` runs the collector in that mode (extendedRecipientValues(input, true) / extended_recipient_values(input, calendar_like=True)). R3 (card cd5dfa13, security): every draft-class mail tool (`draft` kind, gmail create_draft, ms365 create-draft-email, the action-classified draft names, manage_email send / draft) also measures the recipient keys at ANY depth against the ledger: to, cc, bcc, recipients, recipient, recipient_email, toRecipients, ccRecipients, bccRecipients and replyTo / reply_to / reply-to (key case ignored), Graph {emailAddress: {address}} items included, within the walk limits (over-limit = deny); the TOP-LEVEL flat to / cc / bcc / recipients / recipient / recipient_email keep their own flat reading. A string under a key named query / mutation / graphql is read for addresses with a regex (every address in it is a recipient, unknown = deny). A gatherer row with `draft_like: true` runs the collector in that mode (extendedRecipientValues(input, calendarLike, true) / extended_recipient_values(input, calendar_like=..., draft_like=True)). The decision rows with the groups flat and manage run in the python hook too (kind draft; manage_email with an outbound or unreadable operation). R3 round 1 (card cd5dfa13, security): the draft tools are measured by VALUE SHAPE, not by key name: every string anywhere in the input (any depth, object keys included, escapes decoded: backslash-u / backslash-x, percent, entities, NFKC) that holds an address shape is a recipient candidate and must be in the ledger, EXCEPT a closed list of content / metadata keys (body, text, html, content, subject, signature, snippet, preview, bodyPreview, htmlBody, textBody, message_id, in_reply_to, references, thread_id, internetMessageId; key case, \"_\" and \"-\" ignored; a STRING or a list of strings only, not a string that starts like JSON). A key named query / mutation / graphql / document anywhere removes every exemption. The flat top-level keys (exact, case-sensitive) keep their own path. A value without an address shape under a former recipient key (a date, a number, a bare name) is no longer unparseable. Rows labelled R3-R1 are the review probes A1-A14, G1-G8, O1-O2 and their controls. R3 round 2 (card cd5dfa13, security): a draft-class call is denied when EITHER of two readings denies: the key reading (the recipient keys to, cc, bcc, recipients, recipient, recipient_email, toRecipients, ccRecipients, bccRecipients, replyTo / reply_to / reply-to at any depth, the flat keys at the top level excepted) AND the value-shape reading. Every \"@\" of a scanned value must be covered by a recognised address: a run whose \"@\" sits at its edge (a quoted local part, an IP literal, a comment, a bare \"@\") is unparseable. The value-shape reading is on iff mailToolAction calls the call a draft (draft_invite, compose_meeting_mail, create_event ...) or a draft branch of the gate decides it; a calendar-like tool the classifier says nothing about (group `insert`, `reader`) keeps the key reading only. Groups: `invite` (draft_invite) and `meetmail` (compose_meeting_mail) are calendar-like names the classifier calls a draft; `insert` (insert_event) is a pure calendar fallback; the python hook runs only flat and manage. Rows labelled R3-R2 are the round-2 probes (V1q-V12 (V1q-V3cm are the B2 shapes), E1-E3, F1-F6) and their controls.",
     "known": [
       "ok@example.com",
       "also@example.com"
@@ -3682,6 +3682,18 @@
       },
       "reader": {
         "name": "mcp__google-calendar__list_events",
+        "base": {}
+      },
+      "insert": {
+        "name": "mcp__google-calendar__insert_event",
+        "base": {}
+      },
+      "invite": {
+        "name": "mcp__mail__draft_invite",
+        "base": {}
+      },
+      "meetmail": {
+        "name": "mcp__mail__compose_meeting_mail",
         "base": {}
       }
     },
@@ -5764,7 +5776,6 @@
       {
         "label": "R2: allow: look-alike keys (tomorrow, total, ccNote, toDo, sender, bcc_policy)",
         "groups": [
-          "fallback",
           "reader"
         ],
         "input": {
@@ -5782,7 +5793,6 @@
       {
         "label": "R2: allow: an address in prose only",
         "groups": [
-          "fallback",
           "reader"
         ],
         "input": {
@@ -6311,7 +6321,7 @@
         ]
       },
       {
-        "label": "R3: a nested name without @ holds no address shape: no recipient (R1, N1)",
+        "label": "R3: a nested name without @ under a recipient key is unparseable (R2: the key reading is back, deny)",
         "groups": [
           "flat",
           "manage"
@@ -6321,10 +6331,10 @@
             "to": "Bob"
           }
         },
-        "js": null
+        "js": "unparseable-recipient"
       },
       {
-        "label": "R3: a nested number holds no address shape: no recipient (R1, N1)",
+        "label": "R3: a nested number under a recipient key is unparseable (R2: the key reading is back, deny)",
         "groups": [
           "flat",
           "manage"
@@ -6334,10 +6344,10 @@
             "to": 5
           }
         },
-        "js": null
+        "js": "unparseable-recipient"
       },
       {
-        "label": "R3: a nested object without an address holds no address shape: no recipient (R1, N1)",
+        "label": "R3: a nested object without an address under a recipient key is unparseable (R2: the key reading is back, deny)",
         "groups": [
           "flat",
           "manage"
@@ -6351,10 +6361,10 @@
             ]
           }
         },
-        "js": null
+        "js": "unparseable-recipient"
       },
       {
-        "label": "R3: two addresses in one nested piece: each one is read, the unknown one denies (R1)",
+        "label": "R3: two addresses in one nested piece are unparseable (R2: the key reading comes first)",
         "groups": [
           "flat",
           "manage"
@@ -6364,10 +6374,7 @@
             "to": "ok@example.com, invented@example.com extra@"
           }
         },
-        "js": "unverified-recipient",
-        "addresses": [
-          "invented@example.com"
-        ]
+        "js": "unparseable-recipient"
       },
       {
         "label": "R3: allow: a top-level flat to with a bare name keeps its flat reading",
@@ -6591,7 +6598,7 @@
         "js": null
       },
       {
-        "label": "R3: GraphQL directive is no address",
+        "label": "R3: a GraphQL directive \"@include\" is an @ no address covers: unparseable (R2, fail-closed)",
         "groups": [
           "flat",
           "manage"
@@ -6599,7 +6606,7 @@
         "input": {
           "query": "query ($x: Boolean!) { drafts @include(if: $x) { id } }"
         },
-        "js": null
+        "js": "unparseable-recipient"
       },
       {
         "label": "R3: GraphQL address in single quotes is still read",
@@ -7052,7 +7059,7 @@
         ]
       },
       {
-        "label": "R3-R1: O1 a nested date-range \"to\" holds no address shape: allow",
+        "label": "R3-R1: O1 a nested date-range \"to\" is a recipient key again: deny (R2 union, accepted over-block)",
         "groups": [
           "flat",
           "manage"
@@ -7066,7 +7073,7 @@
             }
           }
         },
-        "js": null
+        "js": "unparseable-recipient"
       },
       {
         "label": "R3-R1: O2 a Message-ID in reply_to is address-shaped and reply_to is not a content key: measured",
@@ -7260,7 +7267,7 @@
         "js": null
       },
       {
-        "label": "R3-R1: allow: \"@\" without an address shape",
+        "label": "R3-R1: an \"@\" no address covers is unparseable (R2, fail-closed)",
         "groups": [
           "flat",
           "manage"
@@ -7269,10 +7276,10 @@
           "to": "ok@example.com",
           "note": "ping @bob or a @ b or @@ or x@"
         },
-        "js": null
+        "js": "unparseable-recipient"
       },
       {
-        "label": "R3-R1: allow: nested non-address values under former recipient keys",
+        "label": "R3-R1: nested non-address values under recipient keys are unparseable (R2 union)",
         "groups": [
           "flat",
           "manage"
@@ -7291,7 +7298,7 @@
             "reply_to": ""
           }
         },
-        "js": null
+        "js": "unparseable-recipient"
       },
       {
         "label": "R3-R1: percent escape in a prose field",
@@ -7675,7 +7682,7 @@
         "js": "unparseable-recipient"
       },
       {
-        "label": "R3-R1: JSON-in-JSON: a doubled backslash-u escape",
+        "label": "R3-R1: JSON-in-JSON: a doubled backslash-u escape (R2: the key reading finds the name piece first)",
         "groups": [
           "flat",
           "manage"
@@ -7683,10 +7690,7 @@
         "input": {
           "s": "{\"to\": \"invented\\\\u0040example.com\"}"
         },
-        "js": "unverified-recipient",
-        "addresses": [
-          "invented@example.com"
-        ]
+        "js": "unparseable-recipient"
       },
       {
         "label": "R3-R1: JSON-in-JSON twice: a quadrupled backslash-u escape",
@@ -7739,7 +7743,7 @@
         "js": "unverified-recipient"
       },
       {
-        "label": "R3-R1: allow: an ASCII space splits \"x@ y\" (no address shape, no recipient)",
+        "label": "R3-R1: an ASCII space leaves \"x@\" and \"@\" uncovered: unparseable (R2, fail-closed)",
         "groups": [
           "flat",
           "manage"
@@ -7747,6 +7751,403 @@
         "input": {
           "to": "ok@example.com",
           "note": "mail me @ home or invented@ example.com"
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3-R2: V1q sendTo with a quoted local part",
+        "groups": [
+          "flat",
+          "manage",
+          "invite",
+          "meetmail"
+        ],
+        "input": {
+          "to": "ok@example.com",
+          "sendTo": "\"x\"@example.org"
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3-R2: V2ip sendTo with an IP literal",
+        "groups": [
+          "flat",
+          "manage",
+          "invite",
+          "meetmail"
+        ],
+        "input": {
+          "to": "ok@example.com",
+          "sendTo": "x@[192.0.2.1]"
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3-R2: V3cm sendTo with a comment before the @",
+        "groups": [
+          "flat",
+          "manage",
+          "invite",
+          "meetmail"
+        ],
+        "input": {
+          "to": "ok@example.com",
+          "sendTo": "x(c)@example.org"
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3-R2: V4 nested Graph address with a quoted local part",
+        "groups": [
+          "flat",
+          "manage",
+          "invite",
+          "meetmail"
+        ],
+        "input": {
+          "message": {
+            "toRecipients": [
+              {
+                "emailAddress": {
+                  "address": "\"x\"@example.org"
+                }
+              }
+            ]
+          }
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3-R2: V5 nested Graph address with an IP literal",
+        "groups": [
+          "flat",
+          "manage",
+          "invite",
+          "meetmail"
+        ],
+        "input": {
+          "message": {
+            "toRecipients": [
+              {
+                "emailAddress": {
+                  "address": "x@[192.0.2.1]"
+                }
+              }
+            ]
+          }
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3-R2: V5b nested Graph recipient with a comment before the @",
+        "groups": [
+          "flat",
+          "manage",
+          "invite",
+          "meetmail"
+        ],
+        "input": {
+          "message": {
+            "toRecipients": [
+              "x(c)@example.org"
+            ]
+          }
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3-R2: V6 nested to holding a bare name",
+        "groups": [
+          "flat",
+          "manage",
+          "invite",
+          "meetmail"
+        ],
+        "input": {
+          "message": {
+            "to": "Evil Person"
+          }
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3-R2: V6b nested cc and replyTo holding bare names",
+        "groups": [
+          "flat",
+          "manage",
+          "invite",
+          "meetmail"
+        ],
+        "input": {
+          "message": {
+            "cc": "Evil Person"
+          },
+          "x": {
+            "replyTo": "Evil"
+          }
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3-R2: E1 a bare \"@\" in a free field",
+        "groups": [
+          "flat",
+          "manage",
+          "invite",
+          "meetmail"
+        ],
+        "input": {
+          "to": "ok@example.com",
+          "note": "meet @ noon"
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3-R2: E2 a leading @ in a free field",
+        "groups": [
+          "flat",
+          "manage",
+          "invite",
+          "meetmail"
+        ],
+        "input": {
+          "to": "ok@example.com",
+          "note": "cc @bob please"
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3-R2: E3 a trailing @ in a free field",
+        "groups": [
+          "flat",
+          "manage",
+          "invite",
+          "meetmail"
+        ],
+        "input": {
+          "to": "ok@example.com",
+          "note": "write to invented@"
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3-R2: V10b draft_invite: a GraphQL string holding an address",
+        "groups": [
+          "flat",
+          "manage",
+          "invite",
+          "meetmail"
+        ],
+        "input": {
+          "query": "mutation{createDraft(to:\"invented@example.com\")}"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3-R2: V9 compose_meeting_mail: an address under a key off the closed list",
+        "groups": [
+          "flat",
+          "manage",
+          "invite",
+          "meetmail"
+        ],
+        "input": {
+          "to": "ok@example.com",
+          "sendTo": "invented@example.com"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3-R2: V11 draft_invite: a Graph recipient item",
+        "groups": [
+          "flat",
+          "manage",
+          "invite",
+          "meetmail"
+        ],
+        "input": {
+          "message": {
+            "toRecipients": [
+              {
+                "emailAddress": {
+                  "address": "invented@example.com"
+                }
+              }
+            ]
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3-R2: V12 the union: a key-read address beside a value-shape address",
+        "groups": [
+          "flat",
+          "manage",
+          "invite",
+          "meetmail"
+        ],
+        "input": {
+          "to": "ok@example.com",
+          "payload": {
+            "to": [
+              "also@example.com"
+            ],
+            "other": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3-R2: F1 pure calendar fallback: an address under a key off the closed list is prose",
+        "groups": [
+          "insert",
+          "reader"
+        ],
+        "input": {
+          "to": "ok@example.com",
+          "sendTo": "invented@example.com"
+        },
+        "js": null
+      },
+      {
+        "label": "R3-R2: F2 pure calendar fallback: a GraphQL string is prose",
+        "groups": [
+          "insert",
+          "reader"
+        ],
+        "input": {
+          "query": "mutation{createDraft(to:\"invented@example.com\")}"
+        },
+        "js": null
+      },
+      {
+        "label": "R3-R2: F3 pure calendar fallback: a nested to holding a bare name is read by key",
+        "groups": [
+          "insert",
+          "reader"
+        ],
+        "input": {
+          "message": {
+            "to": "Evil Person"
+          }
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3-R2: F4 pure calendar fallback: a Graph recipient item is read by key",
+        "groups": [
+          "insert",
+          "reader"
+        ],
+        "input": {
+          "message": {
+            "toRecipients": [
+              {
+                "emailAddress": {
+                  "address": "invented@example.com"
+                }
+              }
+            ]
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3-R2: F5 a create_event the classifier calls a draft: an address in the description is measured",
+        "groups": [
+          "fallback"
+        ],
+        "input": {
+          "description": "ask invented@example.com about it",
+          "summary": "sync"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3-R2: F6 a create_event the classifier calls a draft: look-alike keys are measured",
+        "groups": [
+          "fallback"
+        ],
+        "input": {
+          "payload": {
+            "tomorrow": "invented@example.com"
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ]
+      },
+      {
+        "label": "R3-R2: C1 a ledger-known address under a free key and in a Graph item",
+        "groups": [
+          "flat",
+          "manage",
+          "invite",
+          "meetmail"
+        ],
+        "input": {
+          "to": "ok@example.com",
+          "sendTo": "also@example.com",
+          "message": {
+            "toRecipients": [
+              {
+                "emailAddress": {
+                  "address": "also@example.com"
+                }
+              }
+            ]
+          }
+        },
+        "js": null
+      },
+      {
+        "label": "R3-R2: C2 an @ only inside content keys (body, subject, signature)",
+        "groups": [
+          "flat",
+          "manage",
+          "invite",
+          "meetmail"
+        ],
+        "input": {
+          "to": "ok@example.com",
+          "body": "see you @ 10, write @home or x@",
+          "subject": "@mention",
+          "signature": "a @ b"
+        },
+        "js": null
+      },
+      {
+        "label": "R3-R2: C3 a known address in an event attendee list",
+        "groups": [
+          "flat",
+          "manage",
+          "invite",
+          "meetmail"
+        ],
+        "input": {
+          "to": "ok@example.com",
+          "attendees": [
+            "also@example.com"
+          ]
         },
         "js": null
       }
@@ -11129,7 +11530,7 @@
         ]
       },
       {
-        "label": "R3-R1: O1 a nested date-range \"to\" holds no address shape: allow",
+        "label": "R3-R1: O1 a nested date-range \"to\" is a recipient key again: deny (R2 union, accepted over-block)",
         "tool": "mcp__gmail__create_draft",
         "input": {
           "to": "ok@example.com",
@@ -11140,7 +11541,7 @@
             }
           }
         },
-        "js": null
+        "js": "unparseable-recipient"
       },
       {
         "label": "R3-R1: O2 a Message-ID in reply_to is address-shaped and reply_to is not a content key: measured",
@@ -11357,15 +11758,12 @@
         "js": "send_email"
       },
       {
-        "label": "R3-R1: JSON-in-JSON: a doubled backslash-u escape",
+        "label": "R3-R1: JSON-in-JSON: a doubled backslash-u escape (R2: the key reading finds the name piece first)",
         "tool": "mcp__gmail__create_draft",
         "input": {
           "s": "{\"to\": \"invented\\\\u0040example.com\"}"
         },
-        "js": "unverified-recipient",
-        "addresses": [
-          "invented@example.com"
-        ]
+        "js": "unparseable-recipient"
       },
       {
         "label": "R3-R1: JSON-in-JSON twice: a quadrupled backslash-u escape",
@@ -11406,13 +11804,248 @@
         "js": "unverified-recipient"
       },
       {
-        "label": "R3-R1: allow: an ASCII space splits \"x@ y\" (no address shape, no recipient)",
+        "label": "R3-R1: an ASCII space leaves \"x@\" and \"@\" uncovered: unparseable (R2, fail-closed)",
         "tool": "mcp__gmail__create_draft",
         "input": {
           "to": "ok@example.com",
           "note": "mail me @ home or invented@ example.com"
         },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3-R2: V1q sendTo with a quoted local part",
+        "tool": "mcp__gmail__create_draft",
+        "input": {
+          "to": "ok@example.com",
+          "sendTo": "\"x\"@example.org"
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3-R2: V2ip sendTo with an IP literal",
+        "tool": "mcp__gmail__create_draft",
+        "input": {
+          "to": "ok@example.com",
+          "sendTo": "x@[192.0.2.1]"
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3-R2: V3cm sendTo with a comment before the @",
+        "tool": "mcp__gmail__create_draft",
+        "input": {
+          "to": "ok@example.com",
+          "sendTo": "x(c)@example.org"
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3-R2: V4 nested Graph address with a quoted local part",
+        "tool": "mcp__gmail__create_draft",
+        "input": {
+          "message": {
+            "toRecipients": [
+              {
+                "emailAddress": {
+                  "address": "\"x\"@example.org"
+                }
+              }
+            ]
+          }
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3-R2: V5 nested Graph address with an IP literal",
+        "tool": "mcp__gmail__create_draft",
+        "input": {
+          "message": {
+            "toRecipients": [
+              {
+                "emailAddress": {
+                  "address": "x@[192.0.2.1]"
+                }
+              }
+            ]
+          }
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3-R2: V5b nested Graph recipient with a comment before the @",
+        "tool": "mcp__gmail__create_draft",
+        "input": {
+          "message": {
+            "toRecipients": [
+              "x(c)@example.org"
+            ]
+          }
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3-R2: V6 nested to holding a bare name",
+        "tool": "mcp__gmail__create_draft",
+        "input": {
+          "message": {
+            "to": "Evil Person"
+          }
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3-R2: V6b nested cc and replyTo holding bare names",
+        "tool": "mcp__gmail__create_draft",
+        "input": {
+          "message": {
+            "cc": "Evil Person"
+          },
+          "x": {
+            "replyTo": "Evil"
+          }
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3-R2: E1 a bare \"@\" in a free field",
+        "tool": "mcp__gmail__create_draft",
+        "input": {
+          "to": "ok@example.com",
+          "note": "meet @ noon"
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3-R2: E2 a leading @ in a free field",
+        "tool": "mcp__gmail__create_draft",
+        "input": {
+          "to": "ok@example.com",
+          "note": "cc @bob please"
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3-R2: E3 a trailing @ in a free field",
+        "tool": "mcp__gmail__create_draft",
+        "input": {
+          "to": "ok@example.com",
+          "note": "write to invented@"
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3-R2: V10b draft_invite: a GraphQL string holding an address",
+        "tool": "mcp__mail__draft_invite",
+        "input": {
+          "query": "mutation{createDraft(to:\"invented@example.com\")}"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ],
+        "action": "draft"
+      },
+      {
+        "label": "R3-R2: V9 compose_meeting_mail: an address under a key off the closed list",
+        "tool": "mcp__mail__compose_meeting_mail",
+        "input": {
+          "to": "ok@example.com",
+          "sendTo": "invented@example.com"
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ],
+        "action": "draft"
+      },
+      {
+        "label": "R3-R2: V11 draft_invite: a Graph recipient item",
+        "tool": "mcp__mail__draft_invite",
+        "input": {
+          "message": {
+            "toRecipients": [
+              {
+                "emailAddress": {
+                  "address": "invented@example.com"
+                }
+              }
+            ]
+          }
+        },
+        "js": "unverified-recipient",
+        "addresses": [
+          "invented@example.com"
+        ],
+        "action": "draft"
+      },
+      {
+        "label": "R3-R2: V6 compose_meeting_mail: a nested to holding a bare name",
+        "tool": "mcp__mail__compose_meeting_mail",
+        "input": {
+          "message": {
+            "to": "Evil Person"
+          }
+        },
+        "js": "unparseable-recipient",
+        "action": "draft"
+      },
+      {
+        "label": "R3-R2: F1 pure calendar fallback: an address under a key off the closed list is prose",
+        "tool": "mcp__google-calendar__insert_event",
+        "input": {
+          "to": "ok@example.com",
+          "sendTo": "invented@example.com"
+        },
         "js": null
+      },
+      {
+        "label": "R3-R2: F3 pure calendar fallback: a nested to holding a bare name is read by key",
+        "tool": "mcp__google-calendar__insert_event",
+        "input": {
+          "message": {
+            "to": "Evil Person"
+          }
+        },
+        "js": "unparseable-recipient"
+      },
+      {
+        "label": "R3-R2: C1 a ledger-known address under a free key and in a Graph item",
+        "tool": "mcp__gmail__create_draft",
+        "input": {
+          "to": "ok@example.com",
+          "sendTo": "also@example.com",
+          "message": {
+            "toRecipients": [
+              {
+                "emailAddress": {
+                  "address": "also@example.com"
+                }
+              }
+            ]
+          }
+        },
+        "js": null
+      },
+      {
+        "label": "R3-R2: C2 an @ only inside content keys (body, subject, signature)",
+        "tool": "mcp__gmail__create_draft",
+        "input": {
+          "to": "ok@example.com",
+          "body": "see you @ 10, write @home or x@",
+          "subject": "@mention",
+          "signature": "a @ b"
+        },
+        "js": null
+      },
+      {
+        "label": "R3-R2: C1 draft_invite with a ledger-known address",
+        "tool": "mcp__mail__draft_invite",
+        "input": {
+          "to": "ok@example.com",
+          "sendTo": "also@example.com"
+        },
+        "js": null,
+        "action": "draft"
       }
     ],
     "gatherer": [
@@ -13181,7 +13814,7 @@
         "over_limit": false
       },
       {
-        "label": "R3: a nested name without @ holds no address shape (R1, N1)",
+        "label": "R3: a nested name under a recipient key is unparseable (R2: the key reading is back, deny)",
         "input": {
           "payload": {
             "to": "Bob"
@@ -13189,11 +13822,11 @@
         },
         "draft_like": true,
         "addresses": [],
-        "unparseable": false,
+        "unparseable": true,
         "over_limit": false
       },
       {
-        "label": "R3: a nested number holds no address shape (R1, N1)",
+        "label": "R3: a nested number under a recipient key is unparseable (R2: the key reading is back, deny)",
         "input": {
           "payload": {
             "recipients": [
@@ -13203,7 +13836,7 @@
         },
         "draft_like": true,
         "addresses": [],
-        "unparseable": false,
+        "unparseable": true,
         "over_limit": false
       },
       {
@@ -13307,13 +13940,13 @@
         "over_limit": false
       },
       {
-        "label": "R3: GraphQL string with a directive and no address",
+        "label": "R3: GraphQL string with a directive: the @ is uncovered, unparseable (R2)",
         "input": {
           "query": "query { drafts @include(if: true) { id } }"
         },
         "draft_like": true,
         "addresses": [],
-        "unparseable": false,
+        "unparseable": true,
         "over_limit": false
       },
       {
@@ -13679,7 +14312,7 @@
         "over_limit": false
       },
       {
-        "label": "R3-R1: \"@\" without an address shape",
+        "label": "R3-R1: an \"@\" no address covers is unparseable (R2)",
         "input": {
           "a": "@bob",
           "b": "x@",
@@ -13688,7 +14321,7 @@
         },
         "draft_like": true,
         "addresses": [],
-        "unparseable": false,
+        "unparseable": true,
         "over_limit": false
       },
       {
@@ -13704,7 +14337,7 @@
         "over_limit": false
       },
       {
-        "label": "R3-R1: nested date-range to holds no address shape",
+        "label": "R3-R1: nested date-range to is a recipient key again: unparseable (R2 union)",
         "input": {
           "f": {
             "date": {
@@ -13715,11 +14348,11 @@
         },
         "draft_like": true,
         "addresses": [],
-        "unparseable": false,
+        "unparseable": true,
         "over_limit": false
       },
       {
-        "label": "R3-R1: nested non-string values under former recipient keys",
+        "label": "R3-R1: nested non-string values under recipient keys are unparseable (R2 union)",
         "input": {
           "p": {
             "to": 5,
@@ -13734,7 +14367,7 @@
         },
         "draft_like": true,
         "addresses": [],
-        "unparseable": false,
+        "unparseable": true,
         "over_limit": false
       },
       {
@@ -13821,7 +14454,7 @@
         "over_limit": false
       },
       {
-        "label": "R3-R1: JSON-in-JSON: a doubled backslash-u escape",
+        "label": "R3-R1: JSON-in-JSON: a doubled backslash-u escape (R2: the key reading adds the name piece)",
         "input": {
           "a": "{\"to\": \"x\\\\u0040e.com\"}"
         },
@@ -13829,7 +14462,7 @@
         "addresses": [
           "x@e.com"
         ],
-        "unparseable": false,
+        "unparseable": true,
         "over_limit": false
       },
       {
@@ -13864,6 +14497,214 @@
           "a": "\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"
         },
         "draft_like": true,
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R3-R2: V1q sendTo with a quoted local part",
+        "input": {
+          "to": "ok@example.com",
+          "sendTo": "\"x\"@example.org"
+        },
+        "draft_like": true,
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "R3-R2: V2ip sendTo with an IP literal",
+        "input": {
+          "to": "ok@example.com",
+          "sendTo": "x@[192.0.2.1]"
+        },
+        "draft_like": true,
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "R3-R2: V3cm sendTo with a comment before the @",
+        "input": {
+          "to": "ok@example.com",
+          "sendTo": "x(c)@example.org"
+        },
+        "draft_like": true,
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "R3-R2: V4 nested Graph address with a quoted local part",
+        "input": {
+          "message": {
+            "toRecipients": [
+              {
+                "emailAddress": {
+                  "address": "\"x\"@example.org"
+                }
+              }
+            ]
+          }
+        },
+        "draft_like": true,
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "R3-R2: V5 nested Graph address with an IP literal",
+        "input": {
+          "message": {
+            "toRecipients": [
+              {
+                "emailAddress": {
+                  "address": "x@[192.0.2.1]"
+                }
+              }
+            ]
+          }
+        },
+        "draft_like": true,
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "R3-R2: V5b nested Graph recipient with a comment before the @",
+        "input": {
+          "message": {
+            "toRecipients": [
+              "x(c)@example.org"
+            ]
+          }
+        },
+        "draft_like": true,
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "R3-R2: V6 nested to holding a bare name",
+        "input": {
+          "message": {
+            "to": "Evil Person"
+          }
+        },
+        "draft_like": true,
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "R3-R2: V6b nested cc and replyTo holding bare names",
+        "input": {
+          "message": {
+            "cc": "Evil Person"
+          },
+          "x": {
+            "replyTo": "Evil"
+          }
+        },
+        "draft_like": true,
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "R3-R2: E1 a bare \"@\" in a free field",
+        "input": {
+          "to": "ok@example.com",
+          "note": "meet @ noon"
+        },
+        "draft_like": true,
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "R3-R2: E2 a leading @ in a free field",
+        "input": {
+          "to": "ok@example.com",
+          "note": "cc @bob please"
+        },
+        "draft_like": true,
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "R3-R2: E3 a trailing @ in a free field",
+        "input": {
+          "to": "ok@example.com",
+          "note": "write to invented@"
+        },
+        "draft_like": true,
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "R3-R2: C1 a ledger-known address under a free key",
+        "input": {
+          "sendTo": "also@example.com"
+        },
+        "draft_like": true,
+        "addresses": [
+          "also@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R3-R2: C2 an @ only inside content keys",
+        "input": {
+          "body": "see you @ 10",
+          "subject": "@mention x@"
+        },
+        "draft_like": true,
+        "addresses": [],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R3-R2: U1 the union: the key reading and the value-shape reading find the same Graph address",
+        "input": {
+          "message": {
+            "toRecipients": [
+              {
+                "emailAddress": {
+                  "address": "invented@example.com"
+                }
+              }
+            ]
+          }
+        },
+        "draft_like": true,
+        "addresses": [
+          "invented@example.com"
+        ],
+        "unparseable": false,
+        "over_limit": false
+      },
+      {
+        "label": "R3-R2: U2 calendar_like alone keeps the key reading: a nested to holding a bare name",
+        "input": {
+          "message": {
+            "to": "Evil Person"
+          }
+        },
+        "calendar_like": true,
+        "addresses": [],
+        "unparseable": true,
+        "over_limit": false
+      },
+      {
+        "label": "R3-R2: U3 calendar_like alone: an address under a free key is not read",
+        "input": {
+          "sendTo": "invented@example.com"
+        },
+        "calendar_like": true,
         "addresses": [],
         "unparseable": false,
         "over_limit": false

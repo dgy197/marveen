@@ -234,6 +234,20 @@ describe('attendee and nested forward addresses are measured against the recipie
     for (const id of [...Array.from({ length: 14 }, (_, i) => `A${i + 1}`), ...Array.from({ length: 8 }, (_, i) => `G${i + 1}`), 'O1', 'O2']) {
       expect(r1.some((r) => r.label.startsWith(`R3-R1: ${id} `)), id).toBe(true)
     }
+    // card cd5dfa13 R3 round 2: a draft call is denied when the key reading OR the value-shape reading denies, every "@"
+    // must be covered by a recognised address, and the value-shape reading follows the classifier (draft_invite,
+    // compose_meeting_mail), not the calendar-like name (rows labelled R3-R2:)
+    const r2 = LR.decisions.filter((r) => r.label.startsWith('R3-R2:'))
+    expect(r2.length).toBeGreaterThanOrEqual(30)
+    expect(r2.filter((r) => r.js === 'unparseable-recipient').length).toBeGreaterThanOrEqual(15)
+    expect(r2.filter((r) => r.js === 'unverified-recipient').length).toBeGreaterThanOrEqual(8)
+    expect(r2.filter((r) => r.js === null).length).toBeGreaterThanOrEqual(3)
+    for (const id of ['V1q', 'V2ip', 'V3cm', 'V4', 'V5', 'V5b', 'V6', 'V9', 'V10b', 'V11', 'F1', 'F3', 'C1', 'C2']) {
+      expect(r2.some((r) => r.label.startsWith(`R3-R2: ${id} `)), id).toBe(true)
+    }
+    for (const g of ['insert', 'invite', 'meetmail']) expect(Object.keys(LR.tools), g).toContain(g)
+    expect(LR.singles.filter((r) => r.label.startsWith('R3-R2:')).length).toBeGreaterThanOrEqual(18)
+    expect(LR.gatherer.filter((r) => r.label.startsWith('R3-R2:')).length).toBeGreaterThanOrEqual(14)
   })
 
   for (const row of LR.decisions) {
