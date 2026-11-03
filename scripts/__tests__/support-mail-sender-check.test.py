@@ -276,6 +276,63 @@ with tempfile.TemporaryDirectory() as td:
     r = bash(root, SEND)
     check("standing, not yet live: refused, naming the address anchor",
           refused(r) and "NINCS ELESITVE" in r[2], f"rc={r[0]} err={r[2][-200:]!r}")
+
+    # Card d0577b87: a listed but not-live standing address is an unlisted one for this
+    # letter: the per-letter email_send approval decides, no standing trace is written.
+    import re
+
+    def nl_project(name):
+        nl_root = make_project(os.path.join(td, name), level=2)
+        with open(os.path.join(nl_root, "store", "email-standing-recipients.json"), "w") as fh:
+            json.dump({"recipients": ["a@example.com"]}, fh)
+        bind_templates(nl_root, SEND_TEMPLATES)
+        return nl_root
+
+    def content_anchor_of(err):
+        m = re.search(r"Tartalom-horgony \(sha256\): ([0-9a-f]{64})", err)
+        return m.group(1) if m else None
+
+    def no_standing_trace(nl_root):
+        p = os.path.join(nl_root, "store", "email-standing-sends.log")
+        return not os.path.exists(p) or not open(p, encoding="utf-8").read().strip()
+
+    root = nl_project("l2-nl-1")
+    r = bash(root, SEND)
+    c_anchor = content_anchor_of(r[2])
+    check("standing, not live, no approval: refused, NINCS ELESITVE kept, the content anchor is named",
+          refused(r) and "NINCS ELESITVE" in r[2] and c_anchor is not None
+          and c_anchor != anchor_of(r[2]), f"rc={r[0]} err={r[2][-300:]!r}")
+    approve(root, c_anchor or "0" * 64, aid="pl-1")
+    r = bash(root, SEND)
+    check("standing, not live, per-letter approval: the checks pass", passed(r), f"rc={r[0]} err={r[2][-300:]!r}")
+    check("standing, not live: the per-letter approval was consumed", consumed(root, "pl-1"))
+    check("standing, not live: no standing trace was written", no_standing_trace(root))
+    check("standing, not live: no approval-free note", "jovahagyas nelkul mehet" not in r[2], r[2][-200:])
+    r = bash(root, SEND)
+    check("standing, not live: the same letter again is refused (consumed)", refused(r), f"rc={r[0]}")
+
+    for label, status, resolved_sql, aid in (("PENDING", "pending", "NULL", "pl-p"),
+                                             ("EXPIRED", "approved", f"{NOW_S} - 100000", "pl-e")):
+        root = nl_project("l2-nl-" + aid)
+        c_anchor = content_anchor_of(bash(root, SEND)[2])
+        approval_row(root, c_anchor or "0" * 64, aid, status, resolved_sql)
+        r = bash(root, SEND)
+        check(f"standing, not live, {label} per-letter approval: refused", refused(r), f"rc={r[0]}")
+        check(f"standing, not live, {label} approval: not consumed", not consumed(root, aid))
+
+    root = nl_project("l2-nl-other")
+    other_anchor = content_anchor_of(bash(root, SEND.replace("'Tárgy'", "'Masik targy'"))[2])
+    approve(root, other_anchor or "1" * 64, aid="pl-o")
+    r = bash(root, SEND)
+    check("standing, not live: an approval for a different letter does not cover this one",
+          refused(r) and not consumed(root, "pl-o"), f"rc={r[0]}")
+
+    root = nl_project("l2-nl-cat")
+    c_anchor = content_anchor_of(bash(root, SEND)[2])
+    approve(root, c_anchor or "0" * 64, aid="pl-c", category="email_standing_recipient")
+    r = bash(root, SEND)
+    check("standing, not live: an email_standing_recipient approval on the content anchor does not count",
+          refused(r) and not consumed(root, "pl-c"), f"rc={r[0]}")
     approve(root, hashlib.sha256(b"a@example.com").hexdigest(), aid="st-1", category="email_standing_recipient")
     r = bash(root, SEND)
     check("standing and live: the checks pass without a per-letter approval (the owner CC is not in the view)",
