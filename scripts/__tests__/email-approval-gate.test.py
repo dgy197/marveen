@@ -810,6 +810,26 @@ with tempfile.TemporaryDirectory() as td:
     check("keres3: a deny megadja a cim-horgonyt, hogy az elesites KERHETO legyen",
           "email_standing_recipient" in err and anchor_from_stderr(err) is not None,
           f"err={err[:400]!r}")
+    # card 998e7461: a listed, not-live address falls to the per-letter approval
+    m = re.search(r"Tartalom-horgony \(sha256[^)]*\): ([0-9a-f]{64})", err)
+    content_anchor = m.group(1) if m else None
+    check("keres3 (998e7461): a NINCS ELESITVE deny a tartalom-horgonyt es a level-enkenti utat is megadja",
+          content_anchor is not None and content_anchor != anchor_from_stderr(err)
+          and 'category="email_send"' in err and "jovahagyasi uton" not in err,
+          f"err={err[:600]!r}")
+    if content_anchor:
+        approve(store7, "0" * 64)  # approval for ANOTHER letter does not help
+        code, _, err2 = run_gate(store7, mcp_send(to="dani@pelda.hu"))
+        check("keres3 (998e7461): masik levelre szolo jovahagyas nem enged at",
+              code == 2 and "NINCS ELESITVE" in err2, f"exit={code} err={err2[:200]!r}")
+        approve(store7, content_anchor)
+        code, out, err2 = run_gate(store7, mcp_send(to="dani@pelda.hu"))
+        check("keres3 (998e7461): nincs elesitve, de a levelre szolo jovahagyas megvan -> exit 0, jovahagyas-uzenet",
+              code == 0 and "jovahagyas" in out and "felhasznalva" in out
+              and "allando cimzett" not in out, f"exit={code} out={out[:200]!r} err={err2[:200]!r}")
+        code, _, err2 = run_gate(store7, mcp_send(to="dani@pelda.hu"))
+        check("keres3 (998e7461): a jovahagyas egyszer-hasznalatos, masodszor megint NINCS ELESITVE",
+              code == 2 and "NINCS ELESITVE" in err2, f"exit={code} err={err2[:200]!r}")
     # ugyanaz a store, ugyanaz a cim, EGYETLEN kulonbseg: a gazda dontese
     activate_standing(store7, "dani@pelda.hu")
     code, out, _ = run_gate(store7, mcp_send(to="dani@pelda.hu"))

@@ -576,6 +576,17 @@ describe('standing recipient', () => {
     expect(count(r, 'sendmail')).toBe(0)
     expect(standingLog(w)).toBe('')
   }, T)
+
+  it('listed, not live, with a valid approval for the letter: it goes out on the approval, spent, no standing trace (card 998e7461)', async () => {
+    const w = newWorld({ standing: [STANDING_TO] })
+    const cmd = sendCmd(HEAD, STANDING_TO)
+    approve(w, cmd)
+    const r = await runShape(SHAPES[0], w, cmd, SEND_OK)
+    expect(r.status, r.stderr).toBe(0)
+    expect(count(r, 'sendmail')).toBe(1)
+    expect(letterRows(w).map((x) => x.consumed_by)).toEqual(['graph-mail'])
+    expect(standingLog(w)).toBe('')
+  }, T)
 })
 
 // --- standing recipients: only a letter that fits a bound, owner-approved template (card 8e800916, N5a) ------

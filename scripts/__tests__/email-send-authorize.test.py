@@ -467,6 +467,65 @@ res = decide(store, sreq)
 check("listed but not activated -> refuse standing_not_live, nothing written",
       res["decision"] == "refuse" and res["reason"] == "standing_not_live"
       and not os.path.exists(os.path.join(store, "email-standing-sends.log")) and len(received) == n0, res)
+# card 998e7461: a listed but not-live address falls to the per-letter approval
+s_anchor = anchor_for(sreq)
+store = standing_store(live=False)
+aid = approve(store, s_anchor)
+res = decide(store, dict(sreq, mode="peek"))
+check("not-live + approved approval, peek -> allow 'approval', still unconsumed, standing None",
+      res["decision"] == "allow" and res["reason"] == "approval" and res["approval_id"] == aid
+      and res["standing"] is None and rows(store)[0][0] is None, res)
+res = decide(store, sreq)
+check("not-live + approved approval, consume -> allow 'approval', approval consumed, standing None",
+      res["decision"] == "allow" and res["reason"] == "approval" and res["approval_id"] == aid
+      and res["standing"] is None and rows(store)[0][0] is not None, res)
+check("not-live + approval allow writes no standing log line and no daily-log POST",
+      not os.path.exists(os.path.join(store, "email-standing-sends.log")) and len(received) == n0)
+res = decide(store, sreq)
+check("not-live: the same approval a second time -> refuse consumed, standing None",
+      res["decision"] == "refuse" and res["reason"] == "consumed" and res["standing"] is None, res)
+store = standing_store(live=False)
+approve(store, s_anchor, status="pending")
+res = decide(store, sreq)
+check("not-live + pending approval -> refuse pending, standing None",
+      res["decision"] == "refuse" and res["reason"] == "pending" and res["standing"] is None, res)
+store = standing_store(live=False)
+approve(store, s_anchor, resolved_ago=1900)
+res = decide(store, sreq)
+check("not-live + expired approval -> refuse expired, standing None",
+      res["decision"] == "refuse" and res["reason"] == "expired" and res["standing"] is None, res)
+store = standing_store(live=False)
+approve(store, "0" * 64)
+res = decide(store, sreq)
+check("not-live + approval for a DIFFERENT anchor -> refuse standing_not_live, standing set, anchor set",
+      res["decision"] == "refuse" and res["reason"] == "standing_not_live" and res["standing"] == ADDR
+      and res["anchor"] == s_anchor and rows(store)[0][0] is None, res)
+# SAFETY INVARIANT (card 998e7461): the hook main reads `standing` + a reason it does not
+# name as a standing ALLOW. So over every verdict a not-live address can reach, standing is
+# set only together with standing_not_live, and never with allow / approval / none / pending ...
+inv_ok, inv_seen = True, []
+for variant in ("none", "allowed", "pending", "consumed", "expired", "db_gone"):
+    for md in ("consume", "peek"):
+        store = standing_store(live=False)
+        if variant == "allowed":
+            approve(store, s_anchor)
+        elif variant == "pending":
+            approve(store, s_anchor, status="pending")
+        elif variant == "consumed":
+            approve(store, s_anchor, consumed=1)
+        elif variant == "expired":
+            approve(store, s_anchor, resolved_ago=1900)
+        elif variant == "db_gone":
+            os.remove(os.path.join(store, "claudeclaw.db"))
+        res = decide(store, dict(sreq, mode=md))
+        inv_seen.append((variant, md, res["decision"], res["reason"], res["standing"]))
+        if res["standing"] is not None:
+            if not (res["decision"] == "refuse" and res["reason"] in ("standing_not_live", "db_unavailable")):
+                inv_ok = False
+        if res["decision"] == "allow" and res["reason"] != "approval":
+            inv_ok = False
+check("safety invariant: a not-live address never returns standing set with a reason the hook "
+      "would read as a standing allow", inv_ok, inv_seen)
 store = standing_store()
 os.mkdir(os.path.join(store, "email-standing-sends.log"))  # the log path is a directory: not writable
 res = decide(store, sreq)
