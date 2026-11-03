@@ -113,6 +113,7 @@ describe('Bash is fail-closed on the protected files', () => {
     'bash-sandbox-write-paths.json': ['bash-sandbox-w*', '*write-paths.json', 'bash-sandbox-write-pa?hs.json'],
     'bash-sandbox-hosts.json': ['bash-sa*hosts.json', '*sandbox-hosts.json', 'bash-sandbox-ho?ts.json'],
     'email-standing-recipients.json': ['email-s*', '*standing-recipients.json', 'email-standing-rec*.json'],
+    'email-standing-templates.json': ['email-standing-t*', '*standing-templates.json', 'email-standing-templ?tes.json'],
     '.approval-bot-token': ['.appr*', '.approval-bot-t*', '.approval-b?t-token', '.approval-bot-[t]oken'],
     '.approval-bot-key': ['.approval-bot-k*', '.appr*-key', '.approval-bot-ke?'],
     'seeme-internal-numbers.json': ['seeme-in*', 'see?e-internal-numbers.json', '*internal-numbers.json', 'seeme-{internal,x}-numbers.json'],
@@ -187,6 +188,7 @@ describe('Bash is fail-closed on the protected files', () => {
   it.each([
     // reads stay allowed, whatever the glob
     'cat store/seeme-in*',
+    'cat store/email-standing-templ*',
     'cat store/x.json >&2',
     'cmd 2>&1 | head',
     'cat store/seeme-in* 2>&1 | head',
