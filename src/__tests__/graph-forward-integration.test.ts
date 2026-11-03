@@ -644,7 +644,7 @@ describe('inline forward through the real chain', () => {
   )
 
   it(
-    'CURRENT BEHAVIOUR (same for a plain send, not graph-forward code): for a listed but not activated address even a matching per-letter approval is not consulted',
+    'card 998e7461 (same for a plain send): a listed but not activated address goes out on a matching per-letter approval, spent once, no standing trace',
     async () => {
       // the letter anchor, taken from a world where the address is not listed
       const plain = newWorld()
@@ -652,10 +652,10 @@ describe('inline forward through the real chain', () => {
       const w = newWorld({ standing: [TO] })
       approveLetter(w, letterAnchor)
       const c = await chain(w, inlineCmd())
-      expect(c.approval.status).toBe(2)
-      expect(c.approval.stderr).toContain('ELESITVE')
-      expect(letterRows(w).map((r) => r.consumed_at)).toEqual([null]) // the approval was not spent either
-      expect(c.cli).toBeNull()
+      expect(c.approval.status, c.approval.stderr).toBe(0)
+      expect((c.cli as CliRun).status).toBe(0)
+      expect(letterRows(w).filter((r) => r.consumed_at !== null)).toHaveLength(1)
+      expect(standingLog(w)).toBe('') // the per-letter route, not the standing one
     },
     T,
   )
