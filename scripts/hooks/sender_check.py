@@ -33,7 +33,8 @@ What is checked, in this order:
   2. the email_send level, with the main agent's approval gate's OWN reader,
      standing list and anchor (email-approval-gate.py, loaded by path the way
      credential-gate.py loads it): level 1 refuses; level 2 sends to a live
-     standing recipient (one explicit `to`, no explicit cc, the text a bound
+     standing recipient (a listed address not yet live goes the per-letter
+     way, card d0577b87; one explicit `to`, no explicit cc, the text a bound
      template of the owner-approved templates file -- standing_template_check,
      card 8e800916 -- the trace written first) or consumes the one approved,
      unused, in-window approval whose
@@ -203,6 +204,7 @@ def check(letter):
             notes.append(f"{hit}: a kezbesitett boritek nem csak ez az egy cim, igy nem allando-cimzett level")
             hit = None
     template_id = template_miss = None
+    not_live_addr = not_live_detail = None
     if hit:
         # Card 8e800916: the same decision as the hook, on the same view (what the caller
         # typed), before the address activation: only a bound template from an
@@ -225,12 +227,12 @@ def check(letter):
             raise Refused(f"{hit} rajta van az allando cimzett-listan, de az elesitese nem "
                           f"ellenorizheto ({exc!r}); fail-closed")
         if not live:
-            # The same decision as the hook: a listed address that the owner
-            # has not made live is refused, with the address anchor to ask for.
-            raise Refused(f"email_send level 2: {hit} szerepel az allando cimzett-listan, DE NINCS "
-                          f"ELESITVE ({live_detail}). Cim-horgony (sha256): {gate.standing_anchor(hit)}; "
-                          f"elesites kerese: POST /api/approvals, category=\"{gate.STANDING_CATEGORY}\". "
-                          "A dontes a gazdae: a sajat keresedet NE hagyd jova.")
+            # Card d0577b87, as the hook (card 998e7461): a listed but not-live address is
+            # just an unlisted one for this letter: the per-letter approval below decides.
+            # No standing trace, no approval-free note.
+            not_live_addr, not_live_detail = hit, live_detail
+            hit = None
+    if hit:
         try:
             owner_gap = gate.standing_trace(hit, env, None, template_id)
         except OSError as exc:
@@ -255,6 +257,15 @@ def check(letter):
         "none": "ehhez a levelhez NINCS jovahagyas",
     }
     reason = reasons[verdict]
+    if not_live_addr is not None and verdict == "none":
+        # The old standing-not-live text word for word, plus the per-letter way out.
+        raise Refused(f"email_send level 2: {not_live_addr} szerepel az allando cimzett-listan, DE NINCS "
+                      f"ELESITVE ({not_live_detail}). Cim-horgony (sha256): {gate.standing_anchor(not_live_addr)}; "
+                      f"elesites kerese: POST /api/approvals, category=\"{gate.STANDING_CATEGORY}\". "
+                      "A dontes a gazdae: a sajat keresedet NE hagyd jova. "
+                      "Addig ez a level csak level-enkenti jovahagyassal mehet. "
+                      f"Tartalom-horgony (sha256): {anchor}; kerese: POST /api/approvals, "
+                      f"category=\"email_send\", content_hash={anchor}.")
     if template_miss is not None and verdict == "none":
         reason = ("a cimzett allando cimzett, de ez a level NEM az allando uton megy (standing_template_mismatch): "
                   "allando uton csak a cimhez kotott, rogzitett sablonu level mehet, a gazda altal jovahagyott "
