@@ -8,7 +8,9 @@ import { join } from 'node:path'
 // Not a test file itself: no tests run from here.
 
 // `reader` (card e057e7bf R2): a calendar reader (list_events); the python hook never reaches it
-export type LedgerGroup = 'flat' | 'fallback' | 'manage' | 'reader'
+// card cd5dfa13 R2: `invite` (draft_invite) and `meetmail` (compose_meeting_mail) are calendar-like names the classifier calls a
+// draft; `insert` (insert_event) is a pure calendar fallback (the classifier says nothing). The python hook reaches none of them.
+export type LedgerGroup = 'flat' | 'fallback' | 'manage' | 'reader' | 'insert' | 'invite' | 'meetmail'
 type Gen =
   | { kind: 'nest'; depth: number; leaf: unknown }
   | { kind: 'wide'; key: string; count: number; item: string }

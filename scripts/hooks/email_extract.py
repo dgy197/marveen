@@ -687,6 +687,12 @@ _EVENT_RECIPIENT_KEYS = frozenset({"to", "cc", "bcc"})
 _CALENDAR_RECIPIENT_KEYS = frozenset({"to", "cc", "bcc", "recipients", "recipient", "recipient_email",
                                       "torecipients", "ccrecipients", "bccrecipients",
                                       "replyto", "reply_to", "reply-to"})
+# Card cd5dfa13 (R2): the key reading of a calendar-like or draft-class call (ff62df96 behaviour, kept so that no call the
+# parent denied is allowed): a string (or a list of strings) under one of these keys, key case ignored, at any depth, is
+# free text that may hold a GraphQL mutation: every address found in it is a recipient (unknown = deny). The address
+# shape is the BARE_ADDRESS class of recipient_ledger.py, also stopping at a brace, an equals sign and a single quote.
+_GRAPHQL_KEYS = frozenset({"query", "mutation", "graphql"})
+_GRAPHQL_ADDRESS = re.compile(r"""[^ \t\r\n\f\v"'<>()\[\]{}\\,;:=@]+@[^ \t\r\n\f\v"'<>()\[\]{}\\,;:=@]+""")
 # Card cd5dfa13 (R1): a DRAFT-class call (`draft_like`) is measured by VALUE SHAPE, not by key name. Every string anywhere
 # in the input (any depth, object keys included; a JSON-in-JSON string is just text) that holds an email-address shape,
 # after its escapes are decoded, is a recipient candidate and must be in the ledger. Key lists never converged (to, To,
@@ -704,9 +710,10 @@ _SHAPE_CONTENT_KEYS = frozenset({"body", "text", "html", "content", "subject", "
 _SHAPE_GRAPHQL_KEYS = frozenset({"query", "mutation", "graphql", "document"})
 _SHAPE_FLAT_TOP_KEYS = frozenset({"to", "cc", "bcc", "recipients", "recipient", "recipient_email"})
 # A run is the text between separators (whitespace, quotes, brackets, backslash, comma, semicolon, colon, equals sign);
-# it is a candidate when it holds an "@" with a non-"@" character on both sides. Linear (no leading-class backtracking).
+# it is a candidate when it holds an "@" at all. R2: EVERY "@" of a scanned value must be covered by a recognised address,
+# so a run whose "@" sits at its edge (a quoted local part, an IP literal, a comment before the "@") is unparseable
+# (fail-closed), never dropped. Linear (no leading-class backtracking).
 _SHAPE_RUN = re.compile(r"""[^ \t\r\n\f\v"'<>()\[\]{}\\,;:=]+""")
-_SHAPE_HAS_AT = re.compile(r"[^@]@+[^@]")
 # \uXXXX, \u{X}, \xHH (one or more backslashes: a JSON-in-JSON string doubles them), a backslash before an @, %HH
 # (ASCII only), &#N; &#xH; &commat; &amp;: decoded (and NFKC-normalized) until stable. The lookbehind keeps a long
 # run of backslashes linear (the match starts only at the first backslash of a run).
@@ -725,6 +732,8 @@ _UNPARSEABLE_SHOWN_MAX = 200
 _WALK_NEUTRAL, _WALK_ATTENDEE, _WALK_FORWARD = 0, 1, 2
 # An object under an `event` / `events` key: read as a plain object, except that its to / cc / bcc are recipients.
 _WALK_EVENT = 3
+# A string (or a list of strings) under a GraphQL key: read for addresses with _GRAPHQL_ADDRESS.
+_WALK_GRAPHQL = 4
 _recipient_ledger_parse_cache = []
 
 
@@ -985,10 +994,7 @@ def _shape_scan_string(s: str, parse, addresses, unparseable) -> bool:
     for run in _SHAPE_RUN.findall(d):
         if "@" not in run:
             continue
-        run = run.rstrip(".!?")
-        if not _SHAPE_HAS_AT.search(run):
-            continue
-        a, u = parse(run)
+        a, u = parse(run.rstrip(".!?"))
         addresses.extend(a)
         unparseable.extend(_shown_recipient_value(p) for p in u)
     return False
@@ -1066,8 +1072,11 @@ def extended_recipient_values(tool_input, parse_addresses=None, calendar_like=Fa
     from the sibling file on first need when omitted.
     calendar_like (review round 2): also read the _CALENDAR_RECIPIENT_KEYS at any depth under any parent as
     attendee keys (no verb is exempt); default False: the collector is as before.
-    draft_like (card cd5dfa13, R1): besides the walk above, every address-shaped string anywhere in the input is a
-    recipient (_shape_walk: by value shape, content keys excepted); default False: as before."""
+    draft_like (card cd5dfa13, R2): the UNION of two readings, a call is denied when either denies. The walk above also
+    reads the _CALENDAR_RECIPIENT_KEYS at any depth (the flat keys at the top level excepted) and the addresses of a
+    _GRAPHQL_KEYS string (so does calendar_like), and every address-shaped
+    string anywhere in the input is a recipient (_shape_walk: by value shape, content keys excepted, every "@" covered);
+    default False: as before."""
     addresses, unparseable = [], []
     over = ([], [], True)
     if tool_input is None:
@@ -1084,6 +1093,12 @@ def extended_recipient_values(tool_input, parse_addresses=None, calendar_like=Fa
             stack.append((x, depth + 1, _WALK_FORWARD))
         elif calendar_like and key in _CALENDAR_RECIPIENT_KEYS:
             stack.append((x, depth + 1, _WALK_ATTENDEE))
+        # card cd5dfa13 (R2): a draft-class call is read by key AND by value shape (_shape_walk below): the recipient keys
+        # at any depth, except the flat keys at the top level (their own path measures them)
+        elif draft_like and key in _CALENDAR_RECIPIENT_KEYS and not (depth == 0 and key in _SHAPE_FLAT_TOP_KEYS):
+            stack.append((x, depth + 1, _WALK_ATTENDEE))
+        elif (calendar_like or draft_like) and key in _GRAPHQL_KEYS and isinstance(x, (str, list, tuple)):
+            stack.append((x, depth + 1, _WALK_GRAPHQL))
         elif isinstance(x, (str, dict, list, tuple)):
             stack.append((x, depth + 1, _WALK_EVENT if key in _EVENT_KEYS else _WALK_NEUTRAL))
 
@@ -1094,6 +1109,14 @@ def extended_recipient_values(tool_input, parse_addresses=None, calendar_like=Fa
         if v is None:
             continue
         if isinstance(v, str):
+            if mode == _WALK_GRAPHQL:
+                for piece in _GRAPHQL_ADDRESS.findall(v):
+                    if parse is None:
+                        parse = _recipient_ledger_parse()
+                    a, u = parse(piece)
+                    addresses.extend(a)
+                    unparseable.extend(_shown_recipient_value(p) for p in u)
+                continue
             if _FORWARD_JSON_START.match(v):
                 if _js_length_over(v, _FORWARD_JSON_MAX_CHARS):
                     return over
@@ -1134,7 +1157,7 @@ def extended_recipient_values(tool_input, parse_addresses=None, calendar_like=Fa
                 if mode not in (_WALK_NEUTRAL, _WALK_EVENT) or isinstance(x, (str, dict, list, tuple)):
                     stack.append((x, depth + 1, mode))
             continue
-        if mode in (_WALK_NEUTRAL, _WALK_EVENT):
+        if mode in (_WALK_NEUTRAL, _WALK_EVENT, _WALK_GRAPHQL):
             for k, x in v.items():
                 nodes += 1
                 if nodes > _FORWARD_WALK_MAX_NODES:
@@ -1173,7 +1196,7 @@ def extended_recipient_values(tool_input, parse_addresses=None, calendar_like=Fa
         if not found or bad:
             unparseable.append(_shown_recipient_value(v))
     if draft_like:
-        # card cd5dfa13 (R1): the value-shape reading of the whole input, after the key-based walk above
+        # card cd5dfa13 (R2): the value-shape reading of the whole input, besides the key-based walk above
         def shape_parse(run):
             nonlocal parse
             if parse is None:

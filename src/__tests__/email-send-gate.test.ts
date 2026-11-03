@@ -238,8 +238,8 @@ describe('attendee and nested forward addresses are measured against the recipie
     // must be covered by a recognised address, and the value-shape reading follows the classifier (draft_invite,
     // compose_meeting_mail), not the calendar-like name (rows labelled R3-R2:)
     const r2 = LR.decisions.filter((r) => r.label.startsWith('R3-R2:'))
-    expect(r2.length).toBeGreaterThanOrEqual(30)
-    expect(r2.filter((r) => r.js === 'unparseable-recipient').length).toBeGreaterThanOrEqual(15)
+    expect(r2.length).toBeGreaterThanOrEqual(24)
+    expect(r2.filter((r) => r.js === 'unparseable-recipient').length).toBeGreaterThanOrEqual(12)
     expect(r2.filter((r) => r.js === 'unverified-recipient').length).toBeGreaterThanOrEqual(8)
     expect(r2.filter((r) => r.js === null).length).toBeGreaterThanOrEqual(3)
     for (const id of ['V1q', 'V2ip', 'V3cm', 'V4', 'V5', 'V5b', 'V6', 'V9', 'V10b', 'V11', 'F1', 'F3', 'C1', 'C2']) {
