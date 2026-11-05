@@ -782,6 +782,21 @@ check("Q2: the repo-absolute CLI path is derived from the hook file's place and 
 check("Q2: another repo-absolute-looking path is denied",
       EX.classify_graph_mail("npx tsx /Users/x/other/scripts/graph-mail.ts list")[0] == "deny"
       and EX.classify_graph_mail(f"npx tsx {REPO}/x/scripts/graph-mail.ts list")[0] == "deny")
+print("card 20e1d282: list --since takes a strict date or ISO-time, nothing else")
+_LS = "npx tsx scripts/graph-mail.ts list"
+for _c in (f"{_LS}", f"{_LS} --unread --top 5 --folder sentitems",
+           f"{_LS} --since 2026-11-04",
+           f"{_LS} --since 2026-11-04T06:00:00+01:00 --unread --top 200",
+           f"{_LS} --since 2026-11-04T06:00Z",
+           f"{_LS} --since 2026-11-04T06:00-05:30 --folder inbox"):
+    check(f"list since: read: {_c[30:]}", EX.classify_graph_mail(_c)[0] == "read", str(EX.classify_graph_mail(_c)))
+for _c in (f"{_LS} --since 'x; rm'", f"{_LS} --since yesterday", f"{_LS} --since",
+           f"{_LS} --since 2026-11-04T06:00", f"{_LS} --since '2026-11-04 06:00'",
+           f"{_LS} --since 2026-11-04 --since 2026-11-05", f"{_LS} --since=2026-11-04"):
+    _r = EX.classify_graph_mail(_c)
+    check(f"list since: deny: {_c[30:]}", _r[0] == "deny", str(_r))
+_r = EX.classify_graph_mail(f"{_LS} --since yesterday")
+check("list since: the deny reason names the accepted shapes", _r[0] == "deny" and "--since YYYY-MM-DD" in (_r[2] or ""), str(_r))
 B4_DENY = [
     "npx tsx scripts/graph-mai?.ts send --to evil@evil.com --subject s --body b",
     "npx tsx scripts/gr*.ts send --to evil@evil.com --subject s --body b",
