@@ -2692,6 +2692,28 @@ const GATE_MSG =
   '(10/8, 172.16/12, 192.168/16, *.local) szabadok. Kulso tartalmat ' +
   'a quarantine-reader sub-ugynokon at kerj le; ha ez egy vendor-API hivas vagy jovahagyott letoltes, a hosztot ' +
   'a gazda veheti fel a store/egress-vendor-hosts.json listara.'
+// The text inside the deny's parentheses. A deny with hosts keeps "hoszt: <hosts>"; one without (the
+// raw-ansi and loop-unbounded branches, parser errors) names the construction instead of an empty
+// "(hoszt: )" (card 39a64ca5). Message only: the decision is made by classify(), untouched.
+const DENY_PREFIXES = ['heredoc-', 'function-', 'env-S-', 'launched-shell-', 'shell-c-']
+export function denyReasonText(r) {
+  const hosts = (r?.hosts ?? []).filter((h) => typeof h === 'string' && h.trim() !== '')
+  if (hosts.length > 0) return `hoszt: ${hosts.join(', ')}`
+  let base = typeof r?.reason === 'string' && r.reason !== '' ? r.reason : ''
+  if (base === '') return 'ok: ismeretlen'
+  const chain = []
+  for (let stripped = true; stripped;) {
+    stripped = false
+    for (const p of DENY_PREFIXES) {
+      if (base.startsWith(p) && base.length > p.length) { chain.push(p.slice(0, -1)); base = base.slice(p.length); stripped = true; break }
+    }
+  }
+  let name
+  if (base === 'raw-ansi-execution-context') name = "$'...' (ANSI-C idezes) vegrehajthato helyen -- heredoc-torzsben es idezett szovegben is szamit, pl. '^X$' utan aposztrof; ird a szoveget fajlba (Write), es azt futtasd"
+  else if (base.endsWith('loop-unbounded')) name = 'curl/wget korlatlan ciklusban, a celhoszt nem olvashato ki'
+  else name = base.replace(/\s+/g, ' ').slice(0, 120)
+  return `ok: ${[...chain, name].join(' -> ')}`
+}
 function isInvokedDirectly() {
   try { return realpathSync(fileURLToPath(import.meta.url)) === (process.argv[1] ? realpathSync(process.argv[1]) : '') } catch { return false }
 }
@@ -2738,7 +2760,7 @@ if (isInvokedDirectly()) {
       mkdirSync(dirname(BLOCK_LOG), { recursive: true })
       appendFileSync(BLOCK_LOG, JSON.stringify({ ts: new Date().toISOString(), cwd: process.cwd(), reason: r.reason, hosts: r.hosts }) + '\n')
     } catch { /* the deny still stands; a log failure must not turn it into an allow */ }
-    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `${GATE_MSG} (hoszt: ${r.hosts.join(', ')})` } }))
+    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `${GATE_MSG} (${denyReasonText(r)})` } }))
   }
   process.exit(0)
 }
