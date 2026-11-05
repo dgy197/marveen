@@ -3,6 +3,8 @@
 import { describe, it, expect } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 const HOOK_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'hooks', 'bash-egress-parser.mjs')
@@ -10,7 +12,9 @@ const { denyReasonText } = await import(pathToFileURL(HOOK_PATH).href)
 
 function runHook(command: string): { permissionDecision?: string; permissionDecisionReason?: string } | null {
   const input = JSON.stringify({ tool_name: 'Bash', tool_input: { command } })
-  const stdout = execFileSync(process.execPath, [HOOK_PATH], { input, encoding: 'utf8' })
+  // The hook appends every deny to its block log: keep that out of the tree's store/.
+  const env = { ...process.env, BASH_EGRESS_BLOCK_LOG: join(mkdtempSync(join(tmpdir(), 'egress-deny-reason-')), 'blocks.jsonl') }
+  const stdout = execFileSync(process.execPath, [HOOK_PATH], { input, encoding: 'utf8', env })
   if (stdout.trim() === '') return null
   return JSON.parse(stdout).hookSpecificOutput
 }
