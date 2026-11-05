@@ -88,6 +88,69 @@ describe('collectPages', () => {
     const fetchPage = vi.fn(async () => ({ value: msgs(50, 'a'), '@odata.nextLink': `${BASE}.evil.example/x` }))
     await expect(collectPages(fetchPage, 100)).rejects.toThrowError(/graph-mail: refusing nextLink/)
   })
+  // The mocks below end the chain after a few calls so a missing guard fails the
+  // assertion instead of hanging the run.
+  it('throws on an empty page that still has a nextLink, and does not fetch it', async () => {
+    const fetchPage = vi.fn(async (url: string | null) =>
+      url === null
+        ? { value: [] as GraphMessage[], '@odata.nextLink': `${BASE}/next?page=1` }
+        : { value: msgs(1, 'b') },
+    )
+    await expect(collectPages(fetchPage, 100)).rejects.toThrowError(/graph-mail: empty page with a nextLink/)
+    expect(fetchPage).toHaveBeenCalledTimes(1)
+  })
+  it('throws on a nextLink that repeats the previous one, and does not fetch it again', async () => {
+    const fetchPage = vi.fn(async () => {
+      const calls = fetchPage.mock.calls.length
+      return calls <= 3
+        ? { value: msgs(1, `r${calls}`), '@odata.nextLink': `${BASE}/next?page=1` }
+        : { value: msgs(1, 'end') }
+    })
+    await expect(collectPages(fetchPage, 100)).rejects.toThrowError(/graph-mail: repeated nextLink/)
+    expect(fetchPage).toHaveBeenCalledTimes(2)
+  })
+  it('caps the pages at ceil(max / 50) + 2 fetches', async () => {
+    const fetchPage = vi.fn(async () => {
+      const calls = fetchPage.mock.calls.length
+      return calls <= 8
+        ? { value: msgs(1, `c${calls}`), '@odata.nextLink': `${BASE}/next?page=${calls}` }
+        : { value: msgs(1, 'end') }
+    })
+    await expect(collectPages(fetchPage, 120)).rejects.toThrowError(/graph-mail: nextLink page cap exceeded/)
+    expect(fetchPage).toHaveBeenCalledTimes(5)
+  })
+  it('throws on a nextLink that climbs out of /v1.0 with dot segments, and does not fetch it', async () => {
+    const fetchPage = vi.fn(async (url: string | null) =>
+      url === null
+        ? { value: msgs(1, 'a'), '@odata.nextLink': `${BASE}/../beta/x` }
+        : { value: msgs(1, 'b') },
+    )
+    await expect(collectPages(fetchPage, 100)).rejects.toThrowError(/graph-mail: refusing nextLink/)
+    expect(fetchPage).toHaveBeenCalledTimes(1)
+  })
+  it.each([
+    ['a port', 'https://graph.microsoft.com:444/v1.0/x'],
+    ['userinfo', 'https://a:b@graph.microsoft.com/v1.0/x'],
+    ['plain http', 'http://graph.microsoft.com/v1.0/x'],
+  ])('throws on a nextLink with %s, and does not fetch it', async (_label, link) => {
+    const fetchPage = vi.fn(async (url: string | null) =>
+      url === null
+        ? { value: msgs(1, 'a'), '@odata.nextLink': link }
+        : { value: msgs(1, 'b') },
+    )
+    await expect(collectPages(fetchPage, 100)).rejects.toThrowError(/graph-mail: refusing nextLink/)
+    expect(fetchPage).toHaveBeenCalledTimes(1)
+  })
+  it('hands the normalised href of a valid nextLink to fetchPage', async () => {
+    const fetchPage = vi.fn(async (url: string | null) =>
+      url === null
+        ? { value: msgs(1, 'a'), '@odata.nextLink': `${BASE}/me/./messages?x=1` }
+        : { value: msgs(1, 'b') },
+    )
+    const out = await collectPages(fetchPage, 100)
+    expect(out).toHaveLength(2)
+    expect(fetchPage).toHaveBeenNthCalledWith(2, `${BASE}/me/messages?x=1`)
+  })
 })
 
 describe('listTotal', () => {
