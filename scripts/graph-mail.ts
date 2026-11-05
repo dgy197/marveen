@@ -3,7 +3,7 @@
 // hand (smoke test, quick read, one-off send or forward) without writing code.
 //
 //   tsx scripts/graph-mail.ts verify
-//   tsx scripts/graph-mail.ts list [--unread] [--top N] [--folder inbox|sentitems]
+//   tsx scripts/graph-mail.ts list [--unread] [--top N] [--since YYYY-MM-DD|ISO] [--folder inbox|sentitems]
 //   tsx scripts/graph-mail.ts show --id <message id>
 //   tsx scripts/graph-mail.ts send --to a@b.hu[,c@d.hu] --subject "..." --body "..." [--cc ...] [--html] [--attach FILE]...
 //   tsx scripts/graph-mail.ts send --to a@b.hu[,c@d.hu] --subject "..." --body-file <outbox>/<name> --body-sha256 <hex> [--cc ...] [--html] [--attach FILE]...
@@ -132,6 +132,7 @@ import {
   forwardMail,
   getMessage,
   listMessages,
+  parseSince,
   sendMail,
   verifyAccess,
 } from '../src/graph-mail.js'
@@ -155,7 +156,7 @@ const REPO_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 
 const USAGE = [
   'usage: graph-mail.ts <verify|list|show|send|forward> [options] (see file header)',
-  '  list    [--unread] [--top N] [--folder inbox|sentitems]',
+  '  list    [--unread] [--top N] [--since YYYY-MM-DD|ISO] [--folder inbox|sentitems]',
   '  show    --id <message id>',
   '  send    --to a@b.hu[,c@d.hu] --subject "..." --body "..." [--cc ...] [--html] [--attach FILE]... (--attach repeatable, at most 3)',
   '  send    --to a@b.hu[,c@d.hu] --subject "..." --body-file <outbox>/<name> --body-sha256 <hex> [--cc ...] [--html] [--attach FILE]... (--attach repeatable, at most 3)',
@@ -778,6 +779,7 @@ async function main(): Promise<number> {
     case 'list': {
       const msgs = await listMessages({
         top: flag('top') ? Number(flag('top')) : undefined,
+        since: flag('since') ? parseSince(flag('since')!) : undefined,
         folder: flag('folder'),
         unreadOnly: has('unread'),
       })

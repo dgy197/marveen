@@ -2657,7 +2657,7 @@ def _gm_head(cmd):
 
 
 _GM_FLAGS = {
-    "list": {"--unread": 0, "--top": 1, "--folder": 1},
+    "list": {"--unread": 0, "--top": 1, "--folder": 1, "--since": 1},
     "show": {"--id": 1},
     "send": {"--to": 1, "--cc": 1, "--subject": 1, "--body": 1, "--body-file": 1,
              "--body-sha256": 1, "--html": 0, "--attach": 1},
@@ -2670,8 +2670,12 @@ _GM_SEND_REGEX = tuple((f, re.compile(r"--" + re.escape(f) + r"[= ]+(\"([^\"]*)\
                        for f in _GM_SEND_REGEX_FLAGS)
 _GM_HTML_SWITCH = re.compile(r"(?:^|[ \t'\"])--html(?=$|[ \t'\"=])")
 _GM_TOP_RE = re.compile(r"[0-9]{1,3}\Z")
+# Same shapes as parseSince in src/graph-mail.ts: a date, or a time with Z / +HH:MM / -HH:MM.
+_GM_SINCE_RE = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?(?:Z|[+-][0-9]{2}:[0-9]{2}))?\Z")
 GM_HELP = ("Helyes alakok (egy sorban, `npx tsx scripts/graph-mail.ts` utan, operator, valtozo es "
-           "ujsor nelkul): verify | list [--unread] [--top N] [--folder inbox|sentitems] | show --id <id> | "
+           "ujsor nelkul): verify | list [--unread] [--top N] [--since YYYY-MM-DD|ISO-ido Z vagy +HH:MM] "
+           "[--folder inbox|sentitems] | show --id <id> | "
            "send --to <cim> --subject '<targy>' --body '<egysoros szoveg>' [--cc <cim>] [--html] "
            "[--attach '<abszolut ut>'] (vagy --body-file <kimeno-mappa>/<nev> --body-sha256 <hex> a --body "
            "helyett) | forward --id <id> --to <cim>@fireeng.hu --comment-file <kimeno-mappa>/<nev> "
@@ -2802,6 +2806,8 @@ def classify_graph_mail(cmd):
     if verb == "list":
         if "--top" in vals and not _GM_TOP_RE.match(vals["--top"]):
             return ("deny", None, "a --top 1-3 szamjegy lehet")
+        if "--since" in vals and not _GM_SINCE_RE.match(vals["--since"]):
+            return ("deny", None, "a --since YYYY-MM-DD vagy ISO-ido (Z vagy +HH:MM) lehet")
         if "--folder" in vals and vals["--folder"] not in ("inbox", "sentitems"):
             return ("deny", None, "a --folder inbox vagy sentitems lehet")
         return ("read", None, None)

@@ -68,8 +68,10 @@ export interface SendMailOptions {
 export const MAX_TOTAL_ATTACHMENT_BASE64_BYTES = 3 * 1024 * 1024
 
 export interface ListMessagesOptions {
-  /** How many messages to return (Graph $top). Default 10, capped at 50. */
+  /** Max messages returned in total. Default 10 (MAX_LIST_TOTAL with `since`), clamped to [1, MAX_LIST_TOTAL]. */
   top?: number
+  /** Only messages received at or after this UTC ISO instant (see parseSince). */
+  since?: string
   /** Well-known folder id, e.g. 'inbox' (default) or 'sentitems'. */
   folder?: string
   /** Only unread messages (Graph $filter isRead eq false). */
@@ -226,22 +228,134 @@ function toRecipientList(addrs: string | string[]): Array<{ emailAddress: { addr
     .map((address) => ({ emailAddress: { address } }))
 }
 
-/** List messages from the scoped mailbox (default: 10 newest from Inbox). */
-export async function listMessages(options: ListMessagesOptions = {}): Promise<GraphMessage[]> {
-  const top = Math.min(Math.max(options.top ?? 10, 1), 50)
-  const folder = options.folder ?? 'inbox'
+/** Hard cap on the total number of messages one `list` call returns. */
+export const MAX_LIST_TOTAL = 500
+/** Largest Graph $top per page. */
+const LIST_PAGE_SIZE = 50
+
+const SINCE_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/
+const SINCE_TIME_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?(Z|[+-]\d{2}:\d{2})$/
+
+/** Offset of Europe/Budapest from UTC, in minutes, at the given instant. */
+function budapestOffsetMinutes(at: Date): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Europe/Budapest',
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: 'numeric',
+    second: 'numeric',
+  }).formatToParts(at)
+  const n = (t: string): number => Number(parts.find((p) => p.type === t)?.value)
+  const asUtc = Date.UTC(n('year'), n('month') - 1, n('day'), n('hour'), n('minute'), n('second'))
+  return Math.round((asUtc - Math.floor(at.getTime() / 1000) * 1000) / 60000)
+}
+
+/**
+ * Parse the `--since` value into a UTC ISO string. Accepts ONLY `YYYY-MM-DD`
+ * or `YYYY-MM-DDTHH:MM[:SS]` followed by `Z`, `+HH:MM` or `-HH:MM`; anything
+ * else (and impossible dates such as 2026-02-30, checked by round-trip) throws.
+ * A bare date means 00:00 Europe/Budapest of that day (DST-aware, computed via
+ * Intl, independent of the process time zone).
+ */
+export function parseSince(raw: string): string {
+  const bad = (): Error => new Error(`graph-mail: invalid --since (want YYYY-MM-DD or ISO time with Z/+HH:MM): ${JSON.stringify(String(raw).slice(0, 60))}`)
+  const d = SINCE_DATE_RE.exec(raw)
+  if (d) {
+    const [y, mo, da] = [Number(d[1]), Number(d[2]), Number(d[3])]
+    const probe = new Date(Date.UTC(y, mo - 1, da))
+    if (probe.getUTCFullYear() !== y || probe.getUTCMonth() !== mo - 1 || probe.getUTCDate() !== da) throw bad()
+    // Offset at local midnight: guess with the offset at UTC midnight, then re-measure once.
+    const guess = new Date(probe.getTime() - budapestOffsetMinutes(probe) * 60000)
+    const off = budapestOffsetMinutes(guess)
+    return new Date(probe.getTime() - off * 60000).toISOString()
+  }
+  const t = SINCE_TIME_RE.exec(raw)
+  if (!t) throw bad()
+  const [y, mo, da, h, mi] = [Number(t[1]), Number(t[2]), Number(t[3]), Number(t[4]), Number(t[5])]
+  const s = t[6] === undefined ? 0 : Number(t[6])
+  const probe = new Date(Date.UTC(y, mo - 1, da, h, mi, s))
+  if (
+    probe.getUTCFullYear() !== y || probe.getUTCMonth() !== mo - 1 || probe.getUTCDate() !== da ||
+    probe.getUTCHours() !== h || probe.getUTCMinutes() !== mi || probe.getUTCSeconds() !== s
+  ) throw bad()
+  let offMin = 0
+  if (t[7] !== 'Z') {
+    const oh = Number(t[7].slice(1, 3))
+    const om = Number(t[7].slice(4, 6))
+    if (oh > 23 || om > 59) throw bad()
+    offMin = (t[7][0] === '-' ? -1 : 1) * (oh * 60 + om)
+  }
+  return new Date(probe.getTime() - offMin * 60000).toISOString()
+}
+
+/** The query string of one list page. The $orderby property leads the $filter, as Graph requires. */
+export function buildListQuery(opts: { pageSize: number; unreadOnly?: boolean; sinceIso?: string }): string {
   const params = new URLSearchParams({
-    $top: String(top),
+    $top: String(opts.pageSize),
     $orderby: 'receivedDateTime desc',
     $select: 'id,subject,from,toRecipients,receivedDateTime,bodyPreview,isRead,webLink',
   })
-  if (options.unreadOnly) params.set('$filter', 'isRead eq false')
-  const res = await graphFetch(`${mailboxPath()}/mailFolders/${encodeURIComponent(folder)}/messages?${params}`)
-  if (!res.ok) {
-    throw new Error(`graph-mail: listMessages failed (${res.status} ${await res.text()})`)
+  const filters: string[] = []
+  if (opts.sinceIso) filters.push(`receivedDateTime ge ${opts.sinceIso}`)
+  if (opts.unreadOnly) filters.push('isRead eq false')
+  if (filters.length) params.set('$filter', filters.join(' and '))
+  return params.toString()
+}
+
+interface ListPage {
+  value?: GraphMessage[]
+  '@odata.nextLink'?: string
+}
+
+/**
+ * Follow `@odata.nextLink` until `max` messages are collected or the pages run
+ * out. A nextLink is followed ONLY when it starts with `${GRAPH_BASE}/`; the
+ * bearer token must never go to another host.
+ */
+export async function collectPages(
+  fetchPage: (url: string | null) => Promise<ListPage>,
+  max: number,
+): Promise<GraphMessage[]> {
+  const out: GraphMessage[] = []
+  let url: string | null = null
+  for (;;) {
+    const page: ListPage = await fetchPage(url)
+    out.push(...(page.value ?? []))
+    if (out.length >= max) return out.slice(0, max)
+    const next = page['@odata.nextLink']
+    if (!next) return out
+    if (!next.startsWith(`${GRAPH_BASE}/`)) {
+      throw new Error('graph-mail: refusing nextLink outside the Graph base URL')
+    }
+    url = next
   }
-  const json = (await res.json()) as { value?: GraphMessage[] }
-  return json.value ?? []
+}
+
+/**
+ * List messages from the scoped mailbox. `top` is the max total returned
+ * (default 10, or MAX_LIST_TOTAL with `since`; clamped to [1, MAX_LIST_TOTAL]).
+ */
+export async function listMessages(options: ListMessagesOptions = {}): Promise<GraphMessage[]> {
+  const top = Math.min(Math.max(options.top ?? (options.since ? MAX_LIST_TOTAL : 10), 1), MAX_LIST_TOTAL)
+  const folder = options.folder ?? 'inbox'
+  const first = `${mailboxPath()}/mailFolders/${encodeURIComponent(folder)}/messages`
+  let fetched = 0
+  return collectPages(async (url) => {
+    const pageSize = Math.min(top - fetched, LIST_PAGE_SIZE)
+    const path = url === null
+      ? `${first}?${buildListQuery({ pageSize, unreadOnly: options.unreadOnly, sinceIso: options.since })}`
+      : url.slice(GRAPH_BASE.length)
+    const res = await graphFetch(path)
+    if (!res.ok) {
+      throw new Error(`graph-mail: listMessages failed (${res.status} ${await res.text()})`)
+    }
+    const json = (await res.json()) as ListPage
+    fetched += json.value?.length ?? 0
+    return json
+  }, top)
 }
 
 /**
