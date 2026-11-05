@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { MAX_LIST_TOTAL, buildListQuery, collectPages, parseSince } from '../graph-mail.js'
+import { MAX_LIST_TOTAL, buildListQuery, collectPages, listTotal, parseSince } from '../graph-mail.js'
 import type { GraphMessage } from '../graph-mail.js'
 
 const BASE = 'https://graph.microsoft.com/v1.0'
@@ -87,5 +87,21 @@ describe('collectPages', () => {
   it('throws on a look-alike prefix of the Graph base', async () => {
     const fetchPage = vi.fn(async () => ({ value: msgs(50, 'a'), '@odata.nextLink': `${BASE}.evil.example/x` }))
     await expect(collectPages(fetchPage, 100)).rejects.toThrowError(/graph-mail: refusing nextLink/)
+  })
+})
+
+describe('listTotal', () => {
+  it('defaults to 10, or MAX_LIST_TOTAL with since, and clamps to [1, MAX_LIST_TOTAL]', () => {
+    expect(listTotal(undefined, undefined)).toBe(10)
+    expect(listTotal(undefined, '2026-11-04T23:00:00.000Z')).toBe(MAX_LIST_TOTAL)
+    expect(listTotal(0, undefined)).toBe(1)
+    expect(listTotal(999, undefined)).toBe(MAX_LIST_TOTAL)
+    expect(listTotal(120, '2026-11-04T23:00:00.000Z')).toBe(120)
+  })
+
+  it('a non-numeric --top (NaN) falls back to the default, never an unbounded total', () => {
+    expect(listTotal(Number('abc'), undefined)).toBe(10)
+    expect(listTotal(Number('abc'), '2026-11-04T23:00:00.000Z')).toBe(MAX_LIST_TOTAL)
+    expect(listTotal(Infinity, undefined)).toBe(10)
   })
 })

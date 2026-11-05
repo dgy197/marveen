@@ -335,11 +335,18 @@ export async function collectPages(
 }
 
 /**
- * List messages from the scoped mailbox. `top` is the max total returned
- * (default 10, or MAX_LIST_TOTAL with `since`; clamped to [1, MAX_LIST_TOTAL]).
+ * The total a list call returns: `top` (default 10, or MAX_LIST_TOTAL with
+ * `since`), clamped to [1, MAX_LIST_TOTAL].
  */
+export function listTotal(top: number | undefined, since: string | undefined): number {
+  // A non-numeric --top (NaN) falls back to the default: NaN would disable every bound below.
+  const want = top !== undefined && Number.isFinite(top) ? top : since ? MAX_LIST_TOTAL : 10
+  return Math.min(Math.max(Math.floor(want), 1), MAX_LIST_TOTAL)
+}
+
+/** List messages from the scoped mailbox, at most listTotal(top, since) of them. */
 export async function listMessages(options: ListMessagesOptions = {}): Promise<GraphMessage[]> {
-  const top = Math.min(Math.max(options.top ?? (options.since ? MAX_LIST_TOTAL : 10), 1), MAX_LIST_TOTAL)
+  const top = listTotal(options.top, options.since)
   const folder = options.folder ?? 'inbox'
   const first = `${mailboxPath()}/mailFolders/${encodeURIComponent(folder)}/messages`
   let fetched = 0

@@ -33,6 +33,7 @@ const STUB_GRAPH_MAIL = [
   'export function assertAttachmentsWithinLimit() {}',
   'export async function ensureToken() {}',
   'export async function listMessages() { return [] }',
+  'export function parseSince(s) { return s }',
   "export async function verifyAccess() { return { mailbox: 'stub', messageCount: 0 } }",
   `export async function getMessage() { return { id: 'x', subject: process.env.STUB_SUBJECT ?? ${JSON.stringify(FWD_SUBJECT)} } }`,
   // Fault injection for the token-leak tests: a foreign fetch error that echoes the token.
