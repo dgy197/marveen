@@ -312,25 +312,51 @@ interface ListPage {
 
 /**
  * Follow `@odata.nextLink` until `max` messages are collected or the pages run
- * out. A nextLink is followed ONLY when it starts with `${GRAPH_BASE}/`; the
- * bearer token must never go to another host.
+ * out. A nextLink is followed ONLY when, once parsed, it is https on the Graph
+ * origin (no port, no userinfo) under `/v1.0/` and its normalised href starts
+ * with `${GRAPH_BASE}/`; the bearer token must never go to another host or path.
+ * The next fetch gets the normalised href. The walk always ends: at most
+ * ceil(max / LIST_PAGE_SIZE) + 2 fetches, an empty page with a nextLink and a
+ * repeated nextLink both throw.
  */
 export async function collectPages(
   fetchPage: (url: string | null) => Promise<ListPage>,
   max: number,
 ): Promise<GraphMessage[]> {
   const out: GraphMessage[] = []
+  const maxFetches = Math.ceil(max / LIST_PAGE_SIZE) + 2
+  const followed = new Set<string>()
+  const graphOrigin = new URL(GRAPH_BASE).origin
   let url: string | null = null
-  for (;;) {
+  for (let fetches = 0; ; fetches++) {
     const page: ListPage = await fetchPage(url)
+    const before = out.length
     out.push(...(page.value ?? []))
     if (out.length >= max) return out.slice(0, max)
     const next = page['@odata.nextLink']
     if (!next) return out
-    if (!next.startsWith(`${GRAPH_BASE}/`)) {
+    let u: URL
+    try {
+      u = new URL(next)
+    } catch {
       throw new Error('graph-mail: refusing nextLink outside the Graph base URL')
     }
-    url = next
+    if (
+      u.protocol !== 'https:' ||
+      u.origin !== graphOrigin ||
+      u.username !== '' ||
+      u.password !== '' ||
+      u.port !== '' ||
+      !u.pathname.startsWith('/v1.0/') ||
+      !u.href.startsWith(`${GRAPH_BASE}/`)
+    ) {
+      throw new Error('graph-mail: refusing nextLink outside the Graph base URL')
+    }
+    if (out.length === before) throw new Error('graph-mail: empty page with a nextLink')
+    if (followed.has(u.href)) throw new Error('graph-mail: repeated nextLink')
+    if (fetches + 1 >= maxFetches) throw new Error('graph-mail: nextLink page cap exceeded')
+    followed.add(u.href)
+    url = u.href
   }
 }
 
