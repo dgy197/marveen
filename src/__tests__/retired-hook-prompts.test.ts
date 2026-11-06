@@ -18,9 +18,15 @@ const TPL = load('settings.json.template') as { hooks: Hooks }
 const RETIRED = load('retired-hook-prompts.json') as { PreCompact: string[] }
 const CURRENT = agentPrompt(TPL.hooks, 'PreCompact') as string
 // Newest first: the prompt before SKILL_QUARANTINE (SKILLAPPROVALOFF1101), the one before PR-C, the review-era one.
-const PRE_SWITCH = RETIRED.PreCompact[0]!
-const PRE_PRC = RETIRED.PreCompact[1]!
-const REVIEW_ERA = RETIRED.PreCompact[2]!
+// Local (card bb81ffdf, Brainy 8368): our template adds a fourth step (the episode memory), and the newest retired
+// entry is our four-step prompt whose step 4 was a raw curl; the upstream entries follow it in their own order.
+const PRE_EPISODE = RETIRED.PreCompact[0]!
+const PRE_SWITCH = RETIRED.PreCompact[1]!
+const PRE_PRC = RETIRED.PreCompact[2]!
+const REVIEW_ERA = RETIRED.PreCompact[3]!
+// The current prompt without our local step 4: what upstream's three-step chain is measured against.
+const LOCAL_STEP4_AT = CURRENT.indexOf('\n\n## 4. Epizód-emlék')
+const CURRENT_THREE_STEP = CURRENT.slice(0, LOCAL_STEP4_AT).replace('Négy dolgot csinálj:', 'Három dolgot csinálj:')
 const QUARANTINE_OLD = 'A gazda jóváhagyásáig karanténban vár; ha a név már él, cserejavaslat lesz, és jóváhagyáskor a régi változat mentésre kerül.'
 const QUARANTINE_NEW = 'Hogy azonnal élesedik (a scan és az audit akkor is lefut), vagy a gazda jóváhagyásáig karanténban vár, azt a SKILL_QUARANTINE kapcsoló dönti el, a válasz live mezője megmondja; ha a név már él, cserejavaslat lesz, és élesedéskor a régi változat mentésre kerül.'
 const fixture = (f: string) => readFileSync(join(PROJECT_ROOT, 'src', '__tests__', 'fixtures', f), 'utf-8')
@@ -102,9 +108,19 @@ describe('the shipped retired list', () => {
     expect(PRE_SWITCH).toContain(QUARANTINE_OLD)
     expect(CURRENT).not.toContain(QUARANTINE_OLD)
     expect(CURRENT).toContain(QUARANTINE_NEW)
-    expect(PRE_SWITCH.replace(QUARANTINE_OLD, QUARANTINE_NEW)).toBe(CURRENT)
+    expect(LOCAL_STEP4_AT).toBeGreaterThan(0)
+    expect(PRE_SWITCH.replace(QUARANTINE_OLD, QUARANTINE_NEW)).toBe(CURRENT_THREE_STEP)
     // and the PR-C line pass of the entry before it gives exactly the prompt before the switch
     expect(afterHelperPass(PRE_PRC)).toBe(PRE_SWITCH)
+  })
+
+  it('its newest entry is our four-step prompt whose episode step was a raw curl; the current one sends it through the helper (bb81ffdf)', () => {
+    expect(PRE_EPISODE).toContain('## 4. Epizód-emlék')
+    expect(PRE_EPISODE).toContain('$(cat ')
+    expect(CURRENT).toContain('## 4. Epizód-emlék')
+    expect(CURRENT.slice(LOCAL_STEP4_AT)).not.toContain('$(cat ')
+    expect(CURRENT.slice(LOCAL_STEP4_AT)).not.toMatch(/^curl /m)
+    expect(CURRENT.slice(LOCAL_STEP4_AT)).toContain('marveen-api.sh')
   })
 
   it('its entry before that is the prompt before PR-C (one shared api-payload.txt), then the one the review found', () => {
