@@ -84,6 +84,18 @@ describe('marveen-api.sh: what each verb sends', () => {
     expect(JSON.parse(s.body)).toEqual({ agent_id: 'dani', content: 'tartalom `backtick` és $(nem fut)\n', category: 'warm', keywords: 'k1, k2' })
   })
 
+  it('memory-save --sector: sends the sector field for an allowed value, refuses any other and sends nothing', async () => {
+    const f = file('ep.txt', '[Epizód 2026-11-06] Cél: x\n')
+    const r = await run(['memory-save', 'dani', 'cold', 'epizod, episodic', f, '--sector', 'episodic'])
+    expect(r.code).toBe(0)
+    expect(JSON.parse(seen[0].body)).toEqual({ agent_id: 'dani', content: '[Epizód 2026-11-06] Cél: x\n', category: 'cold', keywords: 'epizod, episodic', sector: 'episodic' })
+    const n = seen.length
+    const bad = await run(['memory-save', 'dani', 'cold', 'k', file('ep2.txt', 'x'), '--sector', "episodic'; drop"])
+    expect(bad.code).toBe(2)
+    expect((await run(['memory-save', 'dani', 'cold', 'k', file('ep3.txt', 'x'), '--sector', 'other'])).code).toBe(2)
+    expect(seen).toHaveLength(n)
+  })
+
   it('skill-propose: POST with the SKILL.md and the reason from files, the reason optional', async () => {
     const md = '---\nname: my-skill\n---\ntartalom `backtick` és $(nem fut)\n'
     const mdFile = file('s.md', md)

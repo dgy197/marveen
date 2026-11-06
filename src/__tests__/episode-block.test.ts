@@ -130,18 +130,21 @@ describe('episodePrecompactStep and the template', () => {
     expect(prompt).toContain('Négy dolgot csinálj')
   })
 
-  it('the step sends via stdin heredoc with a curl time limit and leaves no /tmp file', () => {
-    expect(step).toContain('curl -s --max-time 10 -X POST')
-    expect(step).toContain('--data-binary @-')
-    expect(step).toContain("<<'EPIZOD_JSON_3E9F'")
+  it('the step goes through the helper from a Write-tool file: no raw curl, no token read, no heredoc (VOICETOKENLEAK1101)', () => {
+    expect(step).toContain('{{PROJECT_ROOT}}/scripts/marveen-api.sh memory-save SAJAT_NEVED cold "epizod, episodic, ugynok:SAJAT_NEVED, ÉÉÉÉ-HH-NN" api-epizod.txt --sector episodic')
+    expect(step).toContain('Write eszközzel')
+    expect(step).not.toContain('curl')
+    expect(step).not.toContain('$(')
+    expect(step).not.toContain('.dashboard-token')
+    expect(step).not.toContain('Authorization')
+    expect(step).not.toContain('<<')
     expect(step).not.toContain('/tmp/')
-    expect(step).not.toContain(' -d ')
   })
 
   it('names the six fields and the silent-skip rule', () => {
     for (const f of EPISODE_FIELDS) expect(step).toContain(f)
     expect(step).toContain('hagyd ki szó nélkül')
-    expect(step).toContain('"sector":"episodic"')
+    expect(step).toContain('--sector episodic')
   })
 
   it('the timeout still covers the longer prompt', () => {
@@ -172,14 +175,15 @@ describe('runner wiring', () => {
 
 describe('B8: the heredoc delimiter cannot be closed by episode text', () => {
   it('uses the unique delimiter and asks for single-line JSON, never the bare JSON delimiter', () => {
+    // the PreCompact step no longer has a heredoc (helper + file); only the context-guard handoff step still does
     for (const out of [
-      episodePrecompactStep({ webPort: 3420, projectRoot: '/x' }),
       episodeHandoffStep({ webPort: 3420, projectRoot: '/x', agentName: 'brainy' }),
     ]) {
       expect(out).toContain("<<'EPIZOD_JSON_3E9F'")
       expect(out).toContain('EGYETLEN sorban')
       expect(out).not.toContain("<<'JSON'")
     }
+    expect(episodePrecompactStep({ webPort: 3420, projectRoot: '/x' })).toContain('EGYETLEN sorban')
   })
   it('a body line that is only JSON does not end the heredoc', () => {
     const body = '{"content":"cél: x"}\nJSON\necho B8_PWNED'

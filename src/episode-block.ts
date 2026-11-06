@@ -89,9 +89,9 @@ export function episodePrecompactStep(opts: EpisodeStepOpts): string {
     return (
       `## 4. Epizód-emlék (hat mező)\n` +
       `A tömörítés előtt ments EGY epizód-emléket az eddigi munkamenetről, mindig ugyanazzal a hat mezővel: ${EPISODE_FIELDS.join(' / ')}. ${FIELD_RULES}\n\n` +
-      `Egyetlen Bash-hívásban küldd el, a JSON-t idézett heredoc-kal (<<'EPIZOD_JSON_3E9F'; a JSON EGYETLEN sorban álljon, utána egy külön sorban csak ez: EPIZOD_JSON_3E9F) adva a curl-nek, ideiglenes fájl nélkül:\n` +
-      `${curlLine(opts)}\n\n` +
-      `A JSON alakja: ${payloadShape(who)}\n\n` +
+      `Előbb a Write eszközzel írd a munkamappádba az api-epizod.txt fájlba, EGYETLEN sorban: [Epizód ÉÉÉÉ-HH-NN] ${EPISODE_FIELDS.map((f) => `${f}: ...`).join(' | ')}\n` +
+      `Utána küldd el a segéddel (kategória cold, szektor episodic):\n` +
+      `bash ${opts.projectRoot}/scripts/marveen-api.sh memory-save ${who} cold "epizod, episodic, ugynok:${who}, ÉÉÉÉ-HH-NN" api-epizod.txt --sector episodic\n\n` +
       `Ha csak beszélgetés volt, és nincs mit rögzíteni, hagyd ki. Ha a mentés hibázik (nem jön vissza id), hagyd ki szó nélkül.`
     )
   } catch {

@@ -45,6 +45,8 @@ CARD_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 # the status set belongs to the server; this only keeps the value one plain token
 STATUS_RE = re.compile(r'^[a-z][a-z_]{1,31}$')
 PRIORITIES = ('low', 'normal', 'high', 'urgent')
+# memory-save --sector: the two values of the memories.sector CHECK constraint, nothing else can be sent
+SECTORS = ('semantic', 'episodic')
 # a card's assignee: an agent name, or the owner's name as the board holds it ("Szabolcs"); letters (any script),
 # digits, space, '.', '-', '_'; a JSON value in the body, never a path or a shell word
 ASSIGNEE_RE = re.compile(r'^[^\W_][\w .-]{0,63}$')
@@ -54,7 +56,7 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   message-close <id> [--result-file <file>] [--no-notify] [--failed]
   directive-verify <msg-id>
   memory-search <agent> <query> [--category hot|warm|cold|shared] [--strict] [--date <expr>] [--since <day>] [--until <day>] [--limit <n>]
-  memory-save <agent> <hot|warm|cold|shared> <keywords> <content-file>
+  memory-save <agent> <hot|warm|cold|shared> <keywords> <content-file> [--sector semantic|episodic]
   memory-list <agent> <hot|warm|cold|shared> [--limit <n>]
   memory-move <memory-id> <hot|warm|cold|shared> <updated-by>
   memory-update <memory-id> <updated-by> <content-file>
@@ -396,9 +398,14 @@ def build_request(verb, args):
             q['limit'] = check(limit, ID_RE, 'limit')
         return 'GET', '/api/memories?' + urllib.parse.urlencode(q), None, headers, {'search_header': True}
     if verb == 'memory-save':
+        sector = take_opt(args, '--sector')
         agent, category, keywords, content_file = positional(args, 4, verb)
         check(agent, NAME_RE, 'agent name')
         body = {'agent_id': agent, 'content': read_text(content_file), 'category': check_category(category), 'keywords': keywords}
+        if sector is not None:
+            if sector not in SECTORS:
+                fail_usage(f'invalid sector: {sector!r} (one of {", ".join(SECTORS)})')
+            body['sector'] = sector
         if not body['content'].strip():
             fail_usage('memory-save: the content is empty')
         headers['X-Agent-Id'] = agent
