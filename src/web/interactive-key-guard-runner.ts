@@ -374,7 +374,7 @@ export function defaultRuntimeGuardDeps(): RuntimeGuardDeps {
     statePath: join(STORE_DIR, 'interactive-key-guard-runner.json'),
     auditPath: join(STORE_DIR, 'interactive-key-guard-audit.jsonl'),
     sendToMain: (text) => { createAgentMessage('system', MAIN_AGENT_ID, text) },
-    notifyOwner: notifyChannel,
+    notifyOwner: async (text) => { await notifyChannel(text) },
     claimOwnerAlert: claimMainOwnerAlert,
     recordEvent: recordGuardEvent,
   }

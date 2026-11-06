@@ -44,6 +44,22 @@ export function writeEnvFileFresh(envPath: string, content: string): void {
   atomicWriteFileSync(envPath, content, { mode: ENV_FILE_MODE })
 }
 
+const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+// .env is line-based and its values are written unquoted, so a line break (or
+// NUL) in a value, or a key that is not a plain env name, would add a line of
+// the caller's choosing. Every .env writer runs this before touching the file
+// (FLEETIMPORTENVKEY1021, ENVINJECT1028).
+export function assertEnvEntry(key: string, value: string): void {
+  if (!ENV_KEY_RE.test(key)) throw new Error(`refusing to write .env: ${JSON.stringify(key)} is not an env key name`)
+  if (!isSingleLineEnvValue(value)) throw new Error(`refusing to write .env: the value of ${key} holds a line break or NUL`)
+}
+
+/** True when `value` can be one .env value: no CR, LF or NUL. The channel .env writers check this too (ENVTEAMSNAME1028). */
+export function isSingleLineEnvValue(value: string): boolean {
+  return !/[\r\n\0]/.test(value)
+}
+
 // Update (or append) the given keys in .env, preserving every other line,
 // comment, and the original ordering. Used by fleet import to mirror the
 // main-agent identity takeover into .env: the dashboard resolves identity via

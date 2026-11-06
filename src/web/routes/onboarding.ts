@@ -18,8 +18,9 @@ import {
 } from '../channel-monitor.js'
 import { liveProbeAuth, stampTokenVerified, looksLikeSetupToken } from '../claude-credentials-guard.js'
 import { ENV_KEY_RE, InvalidEnvEntryError } from '../../env-entry.js'
-import { json, readBody } from '../http-helpers.js'
+import { json, readBodyOrRefuse } from '../http-helpers.js'
 import { isManagedSettingsReady, getManagedSettingsSudoCommand } from './agents.js'
+import { mayActAsOwner, OWNER_SESSION_REQUIRED } from './auth.js'
 import type { RouteContext } from './types.js'
 
 const execFileAsync = promisify(execFile)
@@ -331,7 +332,9 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
   // restartNeeded instead.
   if (path === '/api/onboarding/identity' && method === 'POST') {
     let body: { agentName?: string; ownerName?: string } = {}
-    try { body = JSON.parse((await readBody(req)).toString()) as typeof body } catch { /* empty */ }
+    const raw = await readBodyOrRefuse(req, res)
+    if (!raw) return true
+    try { body = JSON.parse(raw.toString()) as typeof body } catch { /* empty */ }
     const agentName = (body.agentName ?? '').trim()
     const ownerName = (body.ownerName ?? '').trim()
     if (!agentName || !ownerName) { json(res, { error: 'agentName es ownerName szukseges.', reason: 'missing' }, 400); return true }
@@ -401,14 +404,25 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
   // Store a Claude setup-token (OAuth) or API key. The value is NEVER logged or
   // echoed back -- only { ok, verified }. Zero owner/access-config clobber.
   if (path === '/api/onboarding/claude-auth' && method === 'POST') {
+    // It replaces the credential the whole fleet runs on, so the shared
+    // dashboard token alone is not enough once a dashboard login exists
+    // (the first-run wizard runs before that, and is unaffected).
+    if (!mayActAsOwner(ctx.auth, req)) {
+      json(res, OWNER_SESSION_REQUIRED, 403)
+      return true
+    }
     let body: { token?: string; apiKey?: string } = {}
-    try { body = JSON.parse((await readBody(req)).toString()) as typeof body } catch { /* empty */ }
+    const raw = await readBodyOrRefuse(req, res)
+    if (!raw) return true
+    try { body = JSON.parse(raw.toString()) as typeof body } catch { /* empty */ }
     const token = (body.token ?? '').trim()
     const apiKey = (body.apiKey ?? '').trim()
     if (!token && !apiKey) { json(res, { error: 'token vagy apiKey szukseges.', reason: 'missing' }, 400); return true }
     // Whole-value shape checks (053f4e66): the value lands verbatim in .env.
     if (token && !looksLikeSetupToken(token)) { json(res, { error: 'A setup-token formatuma nem stimmel (sk-ant-oat01-...).', reason: 'bad-token' }, 400); return true }
     if (apiKey && !API_KEY_RE.test(apiKey)) { json(res, { error: 'Az API-kulcs formatuma nem stimmel (sk-ant-api03-...).', reason: 'bad-key' }, 400); return true }
+    // One line only: .env is line-based (ENVINJECT1028). Refused before the live probe and any write.
+    if (/[\r\n\0]/.test(token + apiKey)) { json(res, { error: 'A token/kulcs nem tartalmazhat sortorest.', reason: token ? 'bad-token' : 'bad-key' }, 400); return true }
 
     // Read BEFORE persisting: on a fresh install the channels session is
     // booted by the installer/service unit with NO credentials, so if the

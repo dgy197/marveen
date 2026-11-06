@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import {
   parseEnvelopePayload, computeContentAnchor, canonicalAnchorJson, envelopeBinding, isEnvelopeBound,
+  contentAnchor, parseEnvelope, envelopeOfPayload, verifiedEnvelope, envelopeText, canonicalJson,
   type AnchorFields, type EnvelopeAttachment,
 } from '../approval-envelope.js'
 
@@ -311,5 +312,166 @@ describe('envelopeBinding / isEnvelopeBound', () => {
     const good = computeContentAnchor(env)!
     const other = JSON.stringify({ envelope_v: 1, ...env, subject: 'Egészen más tárgy' })
     expect(isEnvelopeBound({ category: 'email_send', content_hash: good, action_payload: other })?.subject).toBe('Egészen más tárgy')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// v1.46.1 merge: the cases of upstream's src/__tests__/approval-envelope.test.ts (Slack-reaction path, APPROVALSLACK1030
+// (2)), ported onto this install's strict v1 design. Upstream's module threw in canonicalJson and took a flat
+// {to, cc, text, render?, account?, reply_to?, body_format?} envelope inside {"envelope": {...}}; here the payload IS the
+// v1 envelope and everything the strict parse or the anchor cannot hold is null / not verified. Every case that had to
+// change is marked "ADAPTED" with the reason.
+type Vec = AnchorFields & Record<string, unknown>
+
+const UP_VECTORS: Record<string, Vec> = {
+  plain: { to: ['a@example.com'], cc: [], text: 'Tárgy: Szia\n\nRövid levél.' },
+  accents_emoji: { to: ['tüttő.sára@example.hu'], cc: ['b@example.com'], text: 'Árvíztűrő tükörfúrógép 🚀 “idézet” — ok' },
+  control_chars: { to: ['a@example.com'], cc: [], text: 'tab\there\r\nback\\slash "quote" \u0001\u001f\u007f end' },
+  with_bcc: { to: ['a@example.com'], cc: [], bcc: ['hidden@example.com'], text: 'x' },
+  empty_optionals_left_out: { to: ['a@example.com'], cc: [], bcc: [], render: '', attachments: [], text: 'x' },
+  // ADAPTED: upstream had render: 'html' and attachments without size; the strict anchor holds no render and needs a size.
+  html_and_attachments: { to: ['a@example.com'], cc: ['c@example.com'], text: 'x', html_sha256: 'ab'.repeat(32),
+    attachments: [{ name: 'számla.pdf', sha256: 'cd'.repeat(32), size: 1234 }, { name: 'b.txt', sha256: 'ef'.repeat(32), size: 0 }] },
+  no_recipients: { to: [], cc: [], text: '' },
+}
+
+// Upstream's harder-mail vector: the gate hashes account, reply_to, body_format and render; the strict module holds none of them.
+const HARDER_MAIL: Vec = { to: ['a@example.com'], cc: [], text: 'x', account: 'info@example.hu', reply_to: ['INBOX', 4242], body_format: 'html' }
+
+describe('upstream surface (v1.46.1): contentAnchor agrees with the python gate', () => {
+  it('every shared vector gives the same anchor on both sides', () => {
+    const names = Object.keys(UP_VECTORS)
+    const py = pythonAnchors(names.map(n => UP_VECTORS[n]!))
+    names.forEach((n, i) => expect(contentAnchor(UP_VECTORS[n]!), n).toBe(py[i]))
+  })
+
+  it('an empty optional field is left out, as Python leaves a falsy one out', () => {
+    expect(contentAnchor(UP_VECTORS['empty_optionals_left_out']!)).toBe(contentAnchor({ to: ['a@example.com'], cc: [], text: 'x' }))
+  })
+
+  it('each field the anchor covers changes it', () => {
+    const base = UP_VECTORS['html_and_attachments']!
+    // ADAPTED: render, account, reply_to and body_format variants dropped (not anchored here, see the harder-mail case).
+    const variants: Vec[] = [
+      { ...base, to: ['z@example.com'] }, { ...base, cc: [] }, { ...base, bcc: ['x@example.com'] }, { ...base, text: 'y' },
+      { ...base, html_sha256: 'aa'.repeat(32) }, { ...base, attachments: [] },
+    ]
+    for (const v of variants) expect(contentAnchor(v)).not.toBe(contentAnchor(base))
+  })
+
+  it('ADAPTED (harder-mail fields): the python anchor covers account/reply_to/body_format, the strict one does not, so such a letter never binds', () => {
+    // Upstream pinned equality here. The strict anchor omits those fields, so it can only MISS the gate's hash (no
+    // buttons, no Slack reaction), never bind a different letter; and the strict parse refuses the fields outright.
+    const [py] = pythonAnchors([HARDER_MAIL])
+    expect(py).toMatch(/^[0-9a-f]{64}$/)
+    expect(contentAnchor(HARDER_MAIL)).not.toBe(py)
+    expect(parseEnvelope({ envelope_v: 1, ...HARDER_MAIL })).toBeNull()
+    const payload = JSON.stringify({ envelope_v: 1, ...HARDER_MAIL })
+    expect(verifiedEnvelope({ category: 'email_send', action_payload: payload, content_hash: py! })).toBeNull()
+  })
+
+  it('canonical JSON sorts keys and uses no spaces, as json.dumps(sort_keys, separators) does', () => {
+    expect(canonicalJson({ b: [1, 'x'], a: { d: 'é', c: '"' } })).toBe('{"a":{"c":"\\"","d":"é"},"b":[1,"x"]}')
+  })
+
+  it('ADAPTED (no throw): canonicalJson returns null where upstream threw', () => {
+    for (const bad of [undefined, null, 1.5, -1, true, () => 1, Symbol('x'), { a: 'x\ud800' }]) {
+      expect(canonicalJson(bad), String(bad)).toBeNull()
+    }
+  })
+})
+
+describe('upstream surface (v1.46.1): parseEnvelope takes only what the strict parse takes', () => {
+  it('ADAPTED: takes the v1 shape (envelope_v, size, no render/account/reply_to/body_format); upstream\'s flat shapes are refused', () => {
+    const html = UP_VECTORS['html_and_attachments']!
+    expect(parseEnvelope({ envelope_v: 1, ...html })).toEqual({ envelope_v: 1, ...html, bcc: [] })
+    // Upstream accepted these two; the strict parse refuses them (no envelope_v / unknown fields / attachments without size).
+    expect(parseEnvelope(HARDER_MAIL)).toBeNull()
+    expect(parseEnvelope({ to: ['a@example.com'], cc: [], text: 'x' })).toBeNull()
+    expect(parseEnvelope({ ...html, render: 'html' })).toBeNull()
+  })
+
+  it('refuses an unknown field, a wrong type, a float, a lone surrogate, a malformed attachment', () => {
+    const bad: unknown[] = [
+      null, [], 'x', {}, { to: 'a@example.com', cc: [], text: 'x' }, { to: [], cc: [], text: 1 },
+      { to: [], cc: [], text: 'x', extra: 1 }, { to: [], cc: [], text: 'x', reply_to: ['INBOX', 1.5] },
+      { to: [], cc: [], text: 'bad \uD800 surrogate' }, { to: [], cc: [], text: 'x', attachments: [{ name: 'a' }] },
+      { to: [], cc: [], text: 'x', attachments: [{ name: 'a', sha256: 'b', extra: 'c' }] }, { to: [1], cc: [], text: 'x' },
+    ]
+    for (const b of bad) expect(parseEnvelope(b), JSON.stringify(b)).toBeNull()
+    // The same list with a valid v1 frame must stay refused too (the frame alone is not what made them null).
+    for (const b of bad) if (b && typeof b === 'object' && !Array.isArray(b)) expect(parseEnvelope({ envelope_v: 1, ...(b as object) }), JSON.stringify(b)).toBeNull()
+  })
+
+  it('refuses a value that is not plain JSON data, and the upstream {"envelope": ...} wrapper', () => {
+    const ok = { envelope_v: 1, to: ['a@example.com'], cc: [], text: 'x' }
+    expect(parseEnvelope(ok)).toEqual({ ...ok, bcc: [] })
+    expect(parseEnvelope({ ...ok, bcc: undefined })).toBeNull()
+    expect(parseEnvelope({ ...ok, text: new String('x') })).toBeNull()
+    expect(parseEnvelope({ ...ok, to: [new Date(0)] })).toBeNull()
+    expect(parseEnvelope({ ...ok, cc: [Number.NaN] })).toBeNull()
+    const cyclic: Record<string, unknown> = { ...ok }
+    cyclic['self'] = cyclic
+    expect(parseEnvelope(cyclic)).toBeNull()
+    expect(parseEnvelope({ envelope: ok })).toBeNull()
+    expect(envelopeOfPayload(JSON.stringify({ envelope: ok }))).toBeNull()
+  })
+})
+
+describe('upstream surface (v1.46.1): verifiedEnvelope, the letter only when its anchor is the request\'s hash', () => {
+  // ADAPTED: the payload is the v1 envelope itself, not {"envelope": {...}}.
+  const env = UP_VECTORS['accents_emoji']!
+  const payload = JSON.stringify({ envelope_v: 1, ...env })
+  const hash = contentAnchor(env)!
+
+  it('an email_send request whose envelope anchors to its content_hash', () => {
+    expect(verifiedEnvelope({ category: 'email_send', action_payload: payload, content_hash: hash })).toEqual({ envelope_v: 1, ...env, bcc: [] })
+  })
+
+  it('no letter: another hash, no hash, no envelope, a broken payload, another category', () => {
+    expect(verifiedEnvelope({ category: 'email_send', action_payload: payload, content_hash: 'f'.repeat(64) })).toBeNull()
+    expect(verifiedEnvelope({ category: 'email_send', action_payload: payload, content_hash: null })).toBeNull()
+    expect(verifiedEnvelope({ category: 'email_send', action_payload: JSON.stringify({ note: 'x' }), content_hash: hash })).toBeNull()
+    expect(verifiedEnvelope({ category: 'email_send', action_payload: '{not json', content_hash: hash })).toBeNull()
+    expect(verifiedEnvelope({ category: 'email_send', action_payload: null, content_hash: hash })).toBeNull()
+    expect(verifiedEnvelope({ category: 'data_delete', action_payload: payload, content_hash: hash })).toBeNull()
+    expect(envelopeOfPayload('[]')).toBeNull()
+  })
+
+  it('ADAPTED (fail closed, never throws): upstream\'s wrapped payload, odd inputs and a hash of the wrong shape are all null', () => {
+    const wrapped = JSON.stringify({ envelope: { envelope_v: 1, ...env } })
+    expect(verifiedEnvelope({ category: 'email_send', action_payload: wrapped, content_hash: hash })).toBeNull()
+    // Upstream's flat, un-versioned envelope never verifies, even with its own correct anchor.
+    expect(verifiedEnvelope({ category: 'email_send', action_payload: JSON.stringify({ envelope: env }), content_hash: hash })).toBeNull()
+    expect(verifiedEnvelope({ category: 'email_send', action_payload: JSON.stringify(env), content_hash: hash })).toBeNull()
+    expect(verifiedEnvelope({ category: 'email_send', action_payload: payload, content_hash: hash.toUpperCase() })).toBeNull()
+    expect(verifiedEnvelope({ category: 'email_send', action_payload: '', content_hash: hash })).toBeNull()
+    expect(() => verifiedEnvelope({ category: 5, action_payload: 7, content_hash: {} } as never)).not.toThrow()
+    expect(verifiedEnvelope({ category: 5, action_payload: 7, content_hash: {} } as never)).toBeNull()
+  })
+
+  it('agrees with envelopeBinding / isEnvelopeBound on every request', () => {
+    const reqs = [
+      { category: 'email_send', action_payload: payload, content_hash: hash },
+      { category: 'email_send', action_payload: payload, content_hash: 'f'.repeat(64) },
+      { category: 'email_send', action_payload: null, content_hash: hash },
+      { category: 'data_delete', action_payload: payload, content_hash: hash },
+    ]
+    for (const r of reqs) expect(verifiedEnvelope(r)).toEqual(isEnvelopeBound(r))
+  })
+})
+
+describe('upstream surface (v1.46.1): envelopeText shows every field the anchor covers and the whole body', () => {
+  it('shows recipients, bcc, html digest, attachments, the full text and the anchor', () => {
+    const html = parseEnvelope({ envelope_v: 1, ...UP_VECTORS['html_and_attachments']! })!
+    const t = envelopeText(html, 'h'.repeat(64))
+    // ADAPTED: an attachment line also carries its size (the anchor covers it), so the closing parenthesis moved.
+    for (const s of ['Címzett: a@example.com', 'Másolat: c@example.com', `HTML sha256: ${'ab'.repeat(32)}`,
+      `számla.pdf (sha256 ${'cd'.repeat(32)}, 1234 bájt)`, 'Szöveg:\nx', `Horgony (sha256): ${'h'.repeat(64)}`]) expect(t).toContain(s)
+    // ADAPTED: no "Megjelenítés:" line, the strict envelope has no render field.
+    expect(t).not.toContain('Megjelenítés')
+    const withBcc = parseEnvelope({ envelope_v: 1, ...UP_VECTORS['with_bcc']! })!
+    expect(envelopeText(withBcc, 'h')).toContain('Titkos másolat: hidden@example.com')
+    expect(envelopeText(parseEnvelope({ envelope_v: 1, ...UP_VECTORS['plain']! })!, 'h')).not.toContain('Titkos másolat')
   })
 })

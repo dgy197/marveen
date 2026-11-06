@@ -269,3 +269,69 @@ export function isEnvelopeBound(approval: BindableApproval): EnvelopeV1 | null {
   const b = envelopeBinding(approval)
   return b.bound ? b.envelope : null
 }
+
+// ---------------------------------------------------------------------------
+// Upstream v1.46.1 surface (Slack-owner reaction path, src/web/approval-slack-route.ts).
+//
+// Upstream wrote its own flat module here (parseEnvelope, contentAnchor, verifiedEnvelope, envelopeText, with a
+// throwing canonicalJson and a {"envelope": {...}} payload). This install keeps ITS strict design above as the one
+// source of truth: the names below are thin adapters ON TOP of it, so the Slack route and the Telegram buttons bind
+// a letter by the very same rule. Where upstream was looser it is NOT honoured: wherever the strict parse or the
+// anchor yields null / unbound, these return null (fail closed) and never throw.
+
+/** The letter as upstream's callers name it: the strict v1 envelope. */
+export type MailEnvelope = EnvelopeV1
+
+/** content_anchor of email-approval-gate.py for the fields this module can anchor, or null (unhashable). */
+export function contentAnchor(env: AnchorFields): string | null {
+  return computeContentAnchor(env)
+}
+
+// Plain JSON data only (no undefined, class instance, Date, NaN, cycle): parseEnvelope goes through the string parser,
+// and a JSON round trip must not turn a non-string into a string or drop a key the strict parse would have refused.
+function isPlainJsonData(v: unknown, depth = 0): boolean {
+  if (v === null || typeof v === 'string' || typeof v === 'boolean') return true
+  if (typeof v === 'number') return Number.isFinite(v)
+  if (depth > 16) return false
+  if (Array.isArray(v)) return v.every(x => isPlainJsonData(x, depth + 1))
+  if (!isPlainObject(v)) return false
+  const proto = Object.getPrototypeOf(v)
+  if (proto !== Object.prototype && proto !== null) return false
+  return Object.values(v).every(x => isPlainJsonData(x, depth + 1))
+}
+
+/** The envelope in an already-parsed value, strictly as parseEnvelopePayload reads it, or null. */
+export function parseEnvelope(raw: unknown): MailEnvelope | null {
+  if (!isPlainObject(raw) || !isPlainJsonData(raw)) return null
+  try {
+    return parseEnvelopePayload(JSON.stringify(raw))
+  } catch {
+    return null
+  }
+}
+
+/** The envelope an action_payload carries (the payload IS the v1 envelope), or null. */
+export function envelopeOfPayload(actionPayload: string | null | undefined): MailEnvelope | null {
+  return parseEnvelopePayload(actionPayload)
+}
+
+/** The letter an email_send request is for, ONLY when it is bound to its content_hash (envelopeBinding), else null. */
+export function verifiedEnvelope(r: BindableApproval): MailEnvelope | null {
+  try {
+    return isEnvelopeBound(r)
+  } catch {
+    return null
+  }
+}
+
+/** The letter as the owner reads it before deciding: every field the anchor covers, the full text. */
+export function envelopeText(env: MailEnvelope, contentHash: string): string {
+  const lines = [`Címzett: ${env.to.join(', ') || '(nincs)'}`, `Másolat: ${env.cc.join(', ') || '-'}`]
+  if (env.bcc && env.bcc.length > 0) lines.push(`Titkos másolat: ${env.bcc.join(', ')}`)
+  if (env.html_sha256) lines.push(`HTML sha256: ${env.html_sha256}`)
+  if (env.attachments && env.attachments.length > 0) {
+    lines.push(`Csatolmány: ${env.attachments.map(a => `${a.name} (sha256 ${a.sha256}, ${a.size} bájt)`).join(', ')}`)
+  }
+  lines.push('Szöveg:', env.text, `Horgony (sha256): ${contentHash}`)
+  return lines.join('\n')
+}
