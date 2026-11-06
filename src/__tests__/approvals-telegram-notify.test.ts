@@ -30,6 +30,12 @@ vi.mock('../config.js', async (importOriginal) => {
   }
 })
 
+// card bb81ffdf (BE): a passthrough spy, so one test can make the Slack DM step throw.
+vi.mock('../notify.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../notify.js')>()
+  return { ...real, sendOwnerSlackDm: vi.fn(real.sendOwnerSlackDm) }
+})
+
 vi.mock('../owner-chat.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../owner-chat.js')>()
   // The live access.json must never decide a test: the read is replaced, the
@@ -80,6 +86,7 @@ vi.mock('../db.js', async (importOriginal) => {
 
 import { PROJECT_ROOT } from '../config.js'
 import { readChannelToken } from '../channel-provider.js'
+import { sendOwnerSlackDm } from '../notify.js'
 import { initDatabase, getDb, getApproval, getPendingMessages, setApprovalCallbackNonceHashes } from '../db.js'
 import { logger } from '../logger.js'
 import {
@@ -983,22 +990,30 @@ describe('the POST never waits for the queue', () => {
 })
 
 describe('suppressed before any send (unchanged behaviour)', () => {
-  it('no TELEGRAM_BOT_TOKEN: nothing sent, the in-band fallback is immediate', async () => {
+  // BE-16 (Brainy 8335/8336): the fallback is the first step of the queued task, measured after it settles.
+  it('no TELEGRAM_BOT_TOKEN: nothing sent, the in-band fallback comes from the queued task', async () => {
     state.token = ''
     const { id } = await postBound()
-    // Synchronous, as before: no need to wait for the queue.
-    expect(fallbacks().map(m => m.content)).toEqual([expect.stringContaining('[OWNER_UNREACHED no-token]')])
     await ownerNotificationsSettled()
+    expect(fallbacks().map(m => m.content)).toEqual([expect.stringContaining('[OWNER_UNREACHED no-token]')])
     expect(calls).toHaveLength(0)
     expect(storedHashes(id)).toEqual(UNBOUND)
   })
 
-  it('no owner chat: nothing sent, the in-band fallback is immediate', async () => {
+  it('no owner chat: nothing sent, the in-band fallback comes from the queued task', async () => {
     state.allowedChatId = ''
     state.accessJson = null
     await postBound()
-    expect(fallbacks().map(m => m.content)).toEqual([expect.stringContaining('[OWNER_UNREACHED no-owner-chat]')])
     await ownerNotificationsSettled()
+    expect(fallbacks().map(m => m.content)).toEqual([expect.stringContaining('[OWNER_UNREACHED no-owner-chat]')])
+    expect(calls).toHaveLength(0)
+  })
+
+  it('a throw outside the branch catches (the Slack DM step) still falls back in-band, once (card bb81ffdf BE)', async () => {
+    vi.mocked(sendOwnerSlackDm).mockRejectedValueOnce(new Error('loadSetting exploded'))
+    await postBound()
+    await ownerNotificationsSettled()
+    expect(fallbacks().map(m => m.content)).toEqual([expect.stringContaining('[OWNER_UNREACHED send-failed]')])
     expect(calls).toHaveLength(0)
   })
 })

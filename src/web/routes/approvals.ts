@@ -285,7 +285,7 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
     : buildOwnerApprovalText(approval)
   // One queued task for the whole body, enqueued synchronously: ownerNotificationsSettled() then covers every
   // branch (an enqueue made after an await would escape the promise the tests wait on).
-  enqueueOwnerNotification(approval.id, async () => {
+  const task = async (): Promise<void> => {
     // APPROVALSLACK1030 (2): the owner decides with a Slack reaction the server itself checks, when this request may
     // (approval-slack-route.ts); otherwise the normal DM below, saying the decision is on the dashboard.
     if (!informative && reactionsOn(reactionDeps.setting)) {
@@ -412,6 +412,16 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
     logger.warn({ approvalId: approval.id, provider: CHANNEL_PROVIDER, reason: r.reason, informative },
       'approval owner notification FAILED -- the request is only visible on the dashboard')
     if (!informative) fallbackInBand(approval, 'send-failed')
+  }
+  // card bb81ffdf (BE): a throw outside the branch-level catches (loadSetting, slackTargetFor, ownerDmVerdict, the
+  // reaction route) must not leave the owner unnotified: the queue backstop only logs, so fall back in-band here.
+  enqueueOwnerNotification(approval.id, async () => {
+    try {
+      await task()
+    } catch (err) {
+      logger.warn({ err, approvalId: approval.id, informative }, 'approval owner notification FAILED (threw) -- in-band fallback')
+      if (!informative) fallbackInBand(approval, 'send-failed')
+    }
   })
 }
 
