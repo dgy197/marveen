@@ -97,7 +97,10 @@ async function post(path: string, body: unknown) {
     },
   }
   const url = new URL(`http://localhost:3420${path}`)
-  await tryHandleOnboarding({ req, res, path, method: 'POST', url } as RouteContext)
+  // The owner's session (card bb81ffdf): since v1.46.1 /api/onboarding/claude-auth refuses a caller that may not act
+  // as the owner before it reads the body; this file tests the value format behind that gate, not the gate itself.
+  const auth = { kind: 'session', user: 'owner' } as RouteContext['auth']
+  await tryHandleOnboarding({ req, res, path, method: 'POST', url, auth } as RouteContext)
   return out
 }
 

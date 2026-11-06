@@ -70,18 +70,22 @@ describe('message-close section: what it says (ACKONCLOSE927)', () => {
     expect(body).toMatch(/`--notify` csak\s+`true` vagy `false` lehet[\s\S]{0,40}valódi JSON booleant/)
   })
 
-  it('the example closes without the ack through the helper (VOICETOKENLEAK1101 PR-A1)', () => {
-    expect(body).toMatch(/marveen-api\.sh message-close <id> --no-notify/)
-    expect(body).toMatch(/--result-file \S+api-eredmeny\.txt/)
-    expect(body).not.toContain('$(cat')
-    expect(body).not.toContain('Authorization')
+  // Local rule (card bb81ffdf, BE-17): the marveen-api.sh recipe is the strict profile's only.
+  it('the strict example closes without the ack through the helper (VOICETOKENLEAK1101 PR-A1)', () => {
+    const strict = buildMessageCloseBody(true)
+    expect(strict).toMatch(/marveen-api\.sh message-close <id> --no-notify/)
+    expect(strict).toMatch(/--result-file \S+api-eredmeny\.txt/)
+    expect(strict).not.toContain('$(cat')
+    expect(strict).not.toContain('Authorization')
   })
 
-  it('the curl fallback (a profile that denies the helper) sends a real JSON boolean false, not the string', () => {
-    const curl = buildMessageCloseBody(false)
-    expect(curl).toContain(`'{"status":"done","notify":false}'`)
-    expect(curl).not.toContain('"notify":"false"')
-    expect(curl).toMatch(/string 400-at kap/)
+  // Local deviation from upstream (card bb81ffdf, BE-17): there is no raw curl fallback. A profile that denies the
+  // helper gets the signed agent-msg-close.sh recipe, so no token reaches a command line and the close stays signed.
+  it('no curl fallback: the non-helper branch is the signed close helper, with no token on a command line', () => {
+    const plain = buildMessageCloseBody(false)
+    expect(plain).toContain('agent-msg-close.sh <id> done --notify false')
+    expect(plain).not.toMatch(/curl -s -X PUT/)
+    expect(plain).not.toContain('Authorization: Bearer')
   })
 
   it('says a second close of a closed message is a 409 that needs no retry or report', () => {
@@ -115,12 +119,6 @@ describe('message-close section: what it says (ACKONCLOSE927)', () => {
     const strict = buildMessageCloseBody(true)
     expect(strict).toContain('marveen-api.sh message-close <id> --no-notify')
     expect(strict).not.toContain('agent-msg-close.sh')
-  })
-
-  it('the curl fallback is a PUT on the message id, with the bearer token', () => {
-    const curl = buildMessageCloseBody(false)
-    expect(curl).toMatch(/curl -s -X PUT \S+\/api\/messages\/<id>/)
-    expect(curl).toMatch(/Authorization: Bearer \$\(cat /)
   })
 })
 

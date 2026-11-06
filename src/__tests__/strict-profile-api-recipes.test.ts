@@ -230,7 +230,8 @@ describe('a non-strict agent gets the helper recipes in the generated blocks', (
     const file = startBlocks('plain-b')
     const own = join(tmpRoot, 'agents', 'plain-b')
     const files = [...new Set([...file.matchAll(/\S+\.txt\b/g)].map((m) => m[0]))].sort()
-    expect(files).toEqual(['api-eredmeny', 'api-jovahagyas', 'api-memoria', 'api-naplo', 'api-uzenet'].map((k) => join(own, `${k}.txt`)))
+    // card bb81ffdf, BE-17: a non-strict message-close block is the signed agent-msg-close.sh recipe and names no payload file
+    expect(files).toEqual(['api-jovahagyas', 'api-memoria', 'api-naplo', 'api-uzenet'].map((k) => join(own, `${k}.txt`)))
   })
 
   // Dani 65347, Samu 65350: every recipe kind names ITS OWN file, everywhere the recipes are generated (the creation
@@ -248,7 +249,8 @@ describe('a non-strict agent gets the helper recipes in the generated blocks', (
       // message-close names its result file in the sentence next to it
       const results = [...text.matchAll(/--result-file (\S+?)`/g)].map((m) => m[1]!)
       expect(results.length, name).toBeGreaterThan(0)
-      for (const r of results) expect(r, name).toMatch(/\/api-eredmeny\.txt$/)
+      // card bb81ffdf, BE-17: a non-strict message-close block is the signed agent-msg-close.sh recipe and names no payload file (<fájl>)
+      for (const r of results) expect(r, name).toMatch(name === 'plain-k' ? /^<fájl>$|\/api-eredmeny\.txt$/ : /\/api-eredmeny\.txt$/)
       for (const line of helperLines(text)) {
         const verb = line.slice(HELPER_CMD.length + 1).split(' ')[0]!
         const files = [...line.matchAll(/api-([a-z]+)\.txt/g)].map((m) => m[1])
@@ -266,7 +268,7 @@ describe('a non-strict agent gets the helper recipes in the generated blocks', (
     stageAgent('plain-o', null)
     const file = startBlocks('plain-o')
     const parts = file.split('<!-- BEGIN GENERATED: ').slice(1).filter((p) => /api-[a-z]+\.txt/.test(p))
-    expect(parts.length).toBe(4) // autonomy (message + approval), message-close, agent-id, api-helper (PR-A2)
+    expect(parts.length).toBe(3) // autonomy (message + approval), agent-id, api-helper (PR-A2); card bb81ffdf, BE-17: a non-strict message-close block is the signed agent-msg-close.sh recipe and names no payload file
     for (const p of parts) expect(p, p.slice(0, 40)).toContain(S.ONE_FILE_ONE_SEND)
     const autonomy = parts.find((p) => p.startsWith('autonomy-wiring'))!
     expect(autonomy.split(S.ONE_FILE_ONE_SEND).length - 1).toBe(2)
@@ -278,7 +280,8 @@ describe('a non-strict agent gets the helper recipes in the generated blocks', (
     S.ensureMessageCloseSection('agent-a')
     const file = readFileSync(join(tmpRoot, 'CLAUDE.md'), 'utf-8')
     expect(file).toContain(`${HELPER_CMD} message agent-a agent-a ${join(tmpRoot, 'api-uzenet.txt')}`)
-    expect(file).toContain(`--result-file ${join(tmpRoot, 'api-eredmeny.txt')}`)
+    // card bb81ffdf, BE-17: a non-strict message-close block is the signed agent-msg-close.sh recipe and names no payload file
+    expect(file).toContain('agent-msg-close.sh <id> done --notify false')
     expect(file).not.toContain('$(cat')
     expect(readFileSync(join(REPO, '.gitignore'), 'utf-8').split('\n')).toContain('/api-*.txt')
   })
@@ -295,6 +298,11 @@ describe('a non-strict agent gets the helper recipes in the generated blocks', (
       const file = startBlocks('denied-h')
       expect(file).not.toContain('marveen-api.sh')
       for (const part of file.split('<!-- BEGIN GENERATED: ').slice(1)) {
+        // card bb81ffdf, BE-17: the message-close block is the signed close helper here too, never a curl recipe
+        if (part.startsWith('message-close ')) {
+          expect(part, part.slice(0, 60)).toContain('scripts/agent-msg-close.sh')
+          continue
+        }
         expect(part, part.slice(0, 60)).toContain('Authorization: Bearer $(cat ')
       }
       const said = warn.mock.calls.filter((c) => String(c[1]).includes('deny scripts/marveen-api.sh'))

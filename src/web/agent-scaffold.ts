@@ -3823,7 +3823,10 @@ const closeHelper = join(PROJECT_ROOT, 'scripts', 'agent-msg-close.sh')
 // `helper`: the recipe goes through scripts/marveen-api.sh (agentUsesApiHelper), the token never on a
 // command line (VOICETOKENLEAK1101 PR-A1); otherwise through the signed scripts/agent-msg-close.sh
 // (card f137f980), never a raw curl PUT.
-export function buildMessageCloseBody(helper = true, name: string = MAIN_AGENT_ID): string {
+// Local rule (card bb81ffdf, BE-17, Brainy 8336): the helper recipe is for the STRICT profile only (its allow-list);
+// every other agent, a profile that denies the helper included, gets the signed agent-msg-close.sh recipe. That
+// helper refuses on a bad or missing key file instead of sending unsigned, and there is no raw curl fallback.
+export function buildMessageCloseBody(helper = false, name: string = MAIN_AGENT_ID): string {
   return [
     '## Üzenet lezárása: bejövő riportnál `notify:false`',
     '',
@@ -3871,7 +3874,7 @@ export function ensureMessageCloseSection(name: string): void {
     : join(agentDir(name), 'CLAUDE.md')
   if (!existsSync(claudeMdPath)) return
 
-  const block = `${MSGCLOSE_BEGIN}\n${buildMessageCloseBody(agentUsesApiHelper(name), name)}\n${MSGCLOSE_END}`
+  const block = `${MSGCLOSE_BEGIN}\n${buildMessageCloseBody(agentRunsStrict(name), name)}\n${MSGCLOSE_END}`
 
   let existing: string
   try {
