@@ -1280,7 +1280,7 @@ describe('apv: email-approval buttons (345f34e2)', () => {
     expect(text).not.toContain('marveenApprovalCallback')
     // kbd and apv share the perm-regex anchor: a moved one skips both (each loudly), every other anchor only apv
     const kbd = name === 'perm regex' ? 'anchor-missing:callback perm regex' : 'patched'
-    expect(readState(state).files[0].patches).toEqual({ d4: 'patched', fwd: 'patched', evid: 'patched', kbd, apv: `anchor-missing:${name}` })
+    expect(readState(state).files[0].patches).toEqual({ d4: 'patched', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'patched', kbd, apv: `anchor-missing:${name}`, invis: 'patched' })
   })
 
   it('a plugin that already has one of the block\'s names: nothing inserted, loudly', () => {
@@ -1349,7 +1349,7 @@ describe('apv: email-approval buttons (345f34e2)', () => {
     expect(r.status).toBe(0)
     expect(r.stderr).toContain(`LOUD: source-unusable:${why} in`)
     expect(readFileSync(server, 'utf-8')).not.toContain(APV)
-    expect(readState(state).files[0].patches).toEqual({ d4: 'patched', fwd: 'patched', evid: 'patched', kbd: 'patched', apv: `source-unusable:${why}` })
+    expect(readState(state).files[0].patches).toEqual({ d4: 'patched', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'patched', kbd: 'patched', apv: `source-unusable:${why}`, invis: 'patched' })
   })
 
   it('the denylist covers the whole source, comments included; prefixed names, comments and closers pass', () => {
@@ -1369,7 +1369,7 @@ describe('apv: email-approval buttons (345f34e2)', () => {
       'export async function marveenApprovalCallback() { await marveenApvHelper() }',
       '',
     ].join('\n')))
-    expect(ok.stderr).toMatch(/patched .*\(d4, fwd, evid, kbd, apv\)/)
+    expect(ok.stderr).toMatch(/patched .*\(d4, fwd, evid, quote, silent, kbd, apv, invis\)/)
     copyFileSync(FIXTURE, server)
     const bad = runWith(scratchInstall("// an import-free module\nexport async function marveenApprovalCallback() {}\n"))
     expect(bad.stderr).toContain('LOUD: source-unusable:denied import in')
@@ -1822,7 +1822,9 @@ describe('invis: invisible characters (invis1024)', () => {
       writeFileSync(state, JSON.stringify({ at: 0, root: join(dir, 'cache'), files: [
         { version: '0.0.7', status: 'patched', patches: { d4: 'already', fwd: 'already', evid: 'already', quote: 'already', kbd: 'already', invis: 'anchor-missing:channel content' } },
       ] }))
-      expect(telegramPluginPatchStatus(state)).toBe('HIÁNYZIK (láthatatlan karakterek): 0.0.7 (anchor-missing:channel content) · a bejövő szövegben maradnak a láthatatlan karakterek, a modell látja őket')
+      // The fixture file carries no apv marker and the state records no apv entry, so system-status (correctly) also
+      // reports the apv patch as missing; this test is about the invis line, which follows it.
+      expect(telegramPluginPatchStatus(state)).toBe('HIÁNYZIK (jóváhagyás-gombok): 0.0.7 (a fájl az indítás óta cserélődött) · a levél-jóváhagyás gombjai nem működnek, dönts a dashboardon; HIÁNYZIK (láthatatlan karakterek): 0.0.7 (anchor-missing:channel content) · a bejövő szövegben maradnak a láthatatlan karakterek, a modell látja őket')
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })
 })

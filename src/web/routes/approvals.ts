@@ -283,7 +283,9 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
   let text = informative
     ? buildOwnerChatApprovedText(approval, chatApprovedMessageId)
     : buildOwnerApprovalText(approval)
-  void (async () => {
+  // One queued task for the whole body, enqueued synchronously: ownerNotificationsSettled() then covers every
+  // branch (an enqueue made after an await would escape the promise the tests wait on).
+  enqueueOwnerNotification(approval.id, async () => {
     // APPROVALSLACK1030 (2): the owner decides with a Slack reaction the server itself checks, when this request may
     // (approval-slack-route.ts); otherwise the normal DM below, saying the decision is on the dashboard.
     if (!informative && reactionsOn(reactionDeps.setting)) {
@@ -334,7 +336,8 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
         return
       }
       const token = TELEGRAM_BOT_TOKEN
-      enqueueOwnerNotification(approval.id, async () => {
+      // Inline: this already runs inside the queued task (a nested enqueue would escape the settled promise).
+      {
         try {
           if (informative) {
             // Already approved in the chat: a plain informative note, no buttons,
@@ -376,7 +379,7 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
           logger.warn({ err, approvalId: approval.id, informative }, 'approval owner notification FAILED -- the request is only visible on the dashboard')
           if (!informative) fallbackInBand(approval, 'send-failed')
         }
-      })
+      }
       return
     }
 
@@ -409,7 +412,7 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
     logger.warn({ approvalId: approval.id, provider: CHANNEL_PROVIDER, reason: r.reason, informative },
       'approval owner notification FAILED -- the request is only visible on the dashboard')
     if (!informative) fallbackInBand(approval, 'send-failed')
-  })()
+  })
 }
 
 // Approval notifications go out one at a time, in arrival order (an
