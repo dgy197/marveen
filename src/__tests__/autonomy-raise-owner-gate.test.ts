@@ -6,6 +6,19 @@ import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
 import type http from 'node:http'
 import { Readable } from 'node:stream'
 
+// Our install-level switches (card 053f4e66, 89df7a00) are OFF by default and read from the install's .env
+// only. This suite pins upstream's behaviour of the routes they guard, so the needed ones are opened in a
+// throwaway .env (set before any app module loads: env.ts reads CLAUDECLAW_ENV_DIR at import). The switch
+// refusals themselves are pinned in the credential/code-exec admin suites.
+await vi.hoisted(async () => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'autonomy-raise-owner-gate-')))
+  fs.writeFileSync(path.join(dir, '.env'), 'BEARER_CREDENTIAL_ADMIN_ENABLED=1\n')
+  process.env.CLAUDECLAW_ENV_DIR = dir
+})
+
 const h = vi.hoisted(() => ({ file: '', writes: 0 }))
 vi.mock('node:fs', async (orig) => {
   const real = await orig<typeof import('node:fs')>()

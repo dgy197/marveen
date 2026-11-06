@@ -3,11 +3,24 @@
 // key (the Bridge), offers the password login on the first owner refusal (403 owner_session_required, Samu 65968), with
 // "Later". Real resolveAuth, sessions and keys for the
 // server; the shipped web/app.js function, evaluated from the file, for the client.
-import { describe, it, expect, beforeAll, beforeEach } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
 import type http from 'node:http'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
+
+// Our install-level switches (card 053f4e66, 89df7a00) are OFF by default and read from the install's .env
+// only. This suite pins upstream's behaviour of the routes they guard, so the needed ones are opened in a
+// throwaway .env (set before any app module loads: env.ts reads CLAUDECLAW_ENV_DIR at import). The switch
+// refusals themselves are pinned in the credential/code-exec admin suites.
+await vi.hoisted(async () => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-owner-login-offer-')))
+  fs.writeFileSync(path.join(dir, '.env'), 'BEARER_CREDENTIAL_ADMIN_ENABLED=1\n')
+  process.env.CLAUDECLAW_ENV_DIR = dir
+})
 import { initDatabase, getDb, getDashboardUser } from '../db.js'
 import { resolveAuth, SESSION_COOKIE_NAME } from '../web/auth-gate.js'
 import { tryHandleAuth } from '../web/routes/auth.js'
