@@ -247,7 +247,11 @@ const CODE_SEND = /\bsmtplib\b|SMTP\s*\(|\bsendMail\s*\(|\bforwardMail\s*\(|\bse
 // Naive-shape exec heuristic (msg 14298): process-spawn AND a known mailer
 // name together in one interpreter code string. Covers the accidental shapes;
 // see the STATED LIMIT in the header for what it deliberately does not claim.
-const CODE_EXECISH = /\bsubprocess\b|os\.system|\bpopen\b|child_process|\bexec[A-Za-z]*\s*\(|\bspawn[A-Za-z]*\s*\(/i
+const CODE_EXECISH = /\bsubprocess\b|os\.system|\bpopen\b|child_process|\bexec[A-Za-z]*\s*\(|\bspawn[A-Za-z]*\s*\(|\beval\s*\(|\bcompile\s*\(|\bFunction\s*\(/i
+// card bb81ffdf (BE2-B1): code that runs a STRING as code (twin of _CODE_RUNS_STRING in outgoing-copy-gate.py).
+// The prose masker blanks string literals with whitespace, so exec("import smtplib\n...") would hide the send
+// from the masked scan; when such a runner is in the code, the send markers are also read on the raw text.
+const CODE_RUNS_STRING = /\bexec\s*\(|\beval\s*\(|\bcompile\s*\(|\bFunction\s*\(|\brunpy\b/i
 const CODE_SENDER_LIT = /sendmail|msmtp|swaks|send\.py/i
 // Issue #1853 (stylnet): the support-mail sender LOADED AS A MODULE (`import send`,
 // `from send import main`, runpy, __import__/import_module, a spec built from send.py).
@@ -406,10 +410,11 @@ export function maskProseLiterals(text, lang) {
 }
 // The masking language of an interpreter: python, a JS runtime, else none.
 const langOf = (prog) => (PYTHON.test(basename(prog)) ? 'py' : NODEISH.test(basename(prog)) ? 'js' : null)
+const stringCodeSends = (masked, raw) => CODE_RUNS_STRING.test(masked) && (CODE_SEND.test(raw) || CODE_SEND_MODULE.test(raw))
 const codeStringSends = (code, lang = null) => {
   const masked = maskProseLiterals(code, lang)
   return CODE_SEND.test(masked) || CODE_SEND_MODULE.test(masked) || webMailSends(masked) ||
-    (CODE_EXECISH.test(masked) && CODE_SENDER_LIT.test(code))
+    stringCodeSends(masked, code) || (CODE_EXECISH.test(masked) && CODE_SENDER_LIT.test(code))
 }
 
 // Index of the quote that closes the ANSI-C string opened by `$'` at i, or -1.
@@ -1739,7 +1744,8 @@ const HEREDOC_SENDER_ARGV = /['"](?:[^'"\s]*\/)?(?:sendmail|msmtp|swaks|send\.py
 // MAILGATEHEREDOCFP1027 (upstream): a send marker that only sits in a prose literal or comment is masked
 const heredocBodySends = (body, lang = null) => {
   const masked = maskProseLiterals(body, lang)
-  return CODE_SEND.test(masked) || CODE_SEND_MODULE.test(masked) || (CODE_EXECISH.test(masked) && HEREDOC_SENDER_ARGV.test(body))
+  return CODE_SEND.test(masked) || CODE_SEND_MODULE.test(masked) || stringCodeSends(masked, body) ||
+    (CODE_EXECISH.test(masked) && HEREDOC_SENDER_ARGV.test(body))
 }
 // CCDA9C57 (N4b, root cause H1): the shell is a WHOLE word -- `\b` took a path component such as
 // `scripts/hooks/bash-egress-parser.mjs` on the opener line for a shell and judged a JS body as a script.

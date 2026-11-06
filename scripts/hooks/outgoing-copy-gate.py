@@ -197,9 +197,18 @@ _CODE_SEND_MODULE = re.compile(
     r"|\bforwardMail\s+as\b|\[\s*['\"]forwardMail['\"]\s*\]"
 )
 _CODE_EXECISH = re.compile(
-    r"\bsubprocess\b|os\.system|\bpopen\b|child_process|\bexec[A-Za-z]*\s*\(|\bspawn[A-Za-z]*\s*\(",
+    r"\bsubprocess\b|os\.system|\bpopen\b|child_process|\bexec[A-Za-z]*\s*\(|\bspawn[A-Za-z]*\s*\("
+    r"|\beval\s*\(|\bcompile\s*\(|\bFunction\s*\(",
     re.I,
 )
+# card bb81ffdf (BE2-B1): code that runs a STRING as code. The prose masker blanks string literals with
+# whitespace, so `exec("import smtplib\n...")` or `eval(compile("...", "x", "exec"))` would hide the send
+# from the masked scan. When such a runner is in the code, the send markers are also read on the raw text.
+_CODE_RUNS_STRING = re.compile(r"\bexec\s*\(|\beval\s*\(|\bcompile\s*\(|\bFunction\s*\(|\brunpy\b", re.I)
+
+
+def _string_code_sends(masked: str, raw: str) -> bool:
+    return bool(_CODE_RUNS_STRING.search(masked) and (_CODE_SEND.search(raw) or _CODE_SEND_MODULE.search(raw)))
 _CODE_SENDER_LIT = re.compile(r"sendmail|msmtp|swaks|send\.py", re.I)
 
 
@@ -376,6 +385,8 @@ def _mask_prose_literals(text: str, lang) -> str:
 def _code_string_sends(code: str, lang=None) -> bool:
     masked = _mask_prose_literals(code, lang)
     if _CODE_SEND.search(masked) or _CODE_SEND_MODULE.search(masked) or _web_mail_sends(masked):
+        return True
+    if _string_code_sends(masked, code):
         return True
     return bool(_CODE_EXECISH.search(masked) and _CODE_SENDER_LIT.search(code))
 # Token-ELEJERE horgonyzott cel-minta: egy URL-argumentum vagy csupasz
@@ -1954,7 +1965,7 @@ _HEREDOC_SENDER_ARGV = re.compile(r"""['"](?:[^'"\s]*/)?(?:sendmail|msmtp|swaks|
 
 def _heredoc_body_sends(body: str, lang=None) -> bool:
     masked = _mask_prose_literals(body, lang)
-    if _CODE_SEND.search(masked) or _CODE_SEND_MODULE.search(masked):
+    if _CODE_SEND.search(masked) or _CODE_SEND_MODULE.search(masked) or _string_code_sends(masked, body):
         return True
     return bool(_CODE_EXECISH.search(masked) and _HEREDOC_SENDER_ARGV.search(body))
 

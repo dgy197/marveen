@@ -114,6 +114,12 @@
    "lang": "py",
    "input": "s = 'árvíztűrő tükörfúrógép 🚀 smtplib'\n",
    "expected": "s = '                                '\n"
+  },
+  {
+   "name": "py: BE2-B1 the string a runner executes is blanked too (the gate reads the raw text then)",
+   "lang": "py",
+   "input": "exec(\"import smtplib\\ns = smtplib.SMTP('h')\\ns.send_message(m)\")\n",
+   "expected": "exec(\"                                                        \")\n"
   }
  ]
 }

@@ -3864,6 +3864,26 @@
       "name": "MAILGATEAPIB1027 a grep for mail stays no send",
       "cmd": "grep -rn 'mail -s' scripts/",
       "expected": false
+    },
+    {
+      "name": "BE2-B1 exec of a string literal that holds the send is a send",
+      "cmd": "python3 -c 'exec(\"import smtplib\\ns = smtplib.SMTP(\\\"h\\\")\\ns.send_message(m)\")'",
+      "expected": true
+    },
+    {
+      "name": "BE2-B1 eval(compile(...)) of a string literal that holds the send is a send",
+      "cmd": "python3 -c 'eval(compile(\"import smtplib; smtplib.SMTP(\\\"h\\\").send_message(m)\", \"x\", \"exec\"))'",
+      "expected": true
+    },
+    {
+      "name": "BE2-B1 control: the word exec and smtplib in prose only stay no send",
+      "cmd": "python3 -c 'print(\"we do not exec anything, smtplib is only named here\")'",
+      "expected": false
+    },
+    {
+      "name": "BE2-B1 control: a heredoc whose prose names exec and smtplib stays no send",
+      "cmd": "python3 - <<'PY'\n# exec( and smtplib are only words in this comment\nprint(\"no exec here, smtplib is text\")\nPY",
+      "expected": false
     }
   ]
 }
