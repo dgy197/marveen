@@ -715,7 +715,7 @@ const DIR_WRITERS = new Set(['cp', 'mv', 'ln', 'install', 'rsync', 'tar', 'bsdta
 
 // A glob, brace or unresolved word that can expand onto a protected name.
 function protectedPatternWord(text, ctx) {
-  const src = String(text).replace(/\\\r?\n/g, '').replace(/\$\{IFS\}|\$IFS\b/g, '')
+  const src = joinShellLines(String(text)).replace(/\$\{IFS\}|\$IFS\b/g, '')
   // An unresolved expansion is read as any text. One that STARTS a word may be an
   // absolute path, so that word has no known parent directory.
   const words = src.replace(UNRESOLVED_EXPANSION_RX, UNRESOLVED).replace(/[\\'"]/g, '').split(/[\s;&|<>()]+/).filter(Boolean)
@@ -4557,21 +4557,20 @@ function decide(toolName, toolInput, opts = {}) {
     // check above still ran on the full command, so a tmux/at reference or a protected write OUTSIDE such a body is
     // unaffected (F9 stays DENY).
     const nameSafeCommand = stripFleetMessageBodies(safeCommand)
-    for (const segs of [splitSegments(nameSafeCommand), maskedSegments(nameSafeCommand)]) {
-      // each reading follows the cds on its own, from the caller's cwd (protectedCtx.cwds keeps every cwd passed)
-      protectedCtx.cwd = protectedCtx.cwds[0]
+    const nameReadings = [splitSegments(nameSafeCommand), maskedSegments(nameSafeCommand)]
+    // ORDER OF THE THREE STORE CHECKS (card bb81ffdf, v1.46.1 merge). Each one denies on its own, so the order
+    // changes only WHICH reason a denied command gets, never whether it is denied. The protected-store checks
+    // run first, over every segment of both readings, then the egress-allowlist check: since v1.46.1 the
+    // allowlist check also reads globs and unresolved words (protectedMention), so run first it took over
+    // the reason of a plain protected-store write (`rm store/*`, `: ${x:=v}` before a write) and told the
+    // agent about the allowlist instead of the file it named.
+    // 1. The other store files that gate the sub-agent (c556a35a): matched by name only.
+    for (const segs of nameReadings) {
       for (const seg of segs) {
-        // The other store files that gate the sub-agent (c556a35a) first: they are matched by
-        // name only, so a segment that names one of them gets that file's message even when
-        // the allowlist check below would also deny it on an unresolved word (`> $TARGET`).
         if (!protectedStoreBashSegmentAllowed(seg)) return { deny: true, reason: 'protected-store-file' }
-        // the egress allowlist and the extra hooks: a plain read only (EGRESSSELFEDIT824)
-        if (!allowlistBashSegmentAllowed(seg, protectedCtx)) return { deny: true, reason: 'egress-allowlist' }
-        cwdAfterSegment(seg, protectedCtx)
-        if (!protectedCtx.cwds.includes(protectedCtx.cwd)) protectedCtx.cwds.push(protectedCtx.cwd)
       }
     }
-    // ...including a glob that reaches one without spelling it (card bba8ca34 R1, B3). Judged on the
+    // 2. ...including a glob that reaches one without spelling it (card bba8ca34 R1, B3). Judged on the
     // segments the SHELL sees (a `|` inside a quoted regex does not split), not on the naive cut: a
     // `grep -E "a|b" store/*.json` must stay a read. When the quoting cannot be resolved the naive cut
     // is used instead (doubt scans more).
@@ -4579,6 +4578,16 @@ function decide(toolName, toolInput, opts = {}) {
     try { globSegs = shellSegments(safeCommand, opts) } catch { /* unresolvable: the naive cut below */ }
     for (const seg of (globSegs ? globSegs.map((g) => g.text) : naiveSegs)) {
       if (!protectedStoreGlobSegmentAllowed(seg, { cdStore })) return { deny: true, reason: 'protected-store-file' }
+    }
+    // 3. The egress allowlist and the extra hooks: a plain read only (EGRESSSELFEDIT824).
+    for (const segs of nameReadings) {
+      // each reading follows the cds on its own, from the caller's cwd (protectedCtx.cwds keeps every cwd passed)
+      protectedCtx.cwd = protectedCtx.cwds[0]
+      for (const seg of segs) {
+        if (!allowlistBashSegmentAllowed(seg, protectedCtx)) return { deny: true, reason: 'egress-allowlist' }
+        cwdAfterSegment(seg, protectedCtx)
+        if (!protectedCtx.cwds.includes(protectedCtx.cwd)) protectedCtx.cwds.push(protectedCtx.cwd)
+      }
     }
     // The scheduler check is the ANCHORED one -- it fires on what sits at a
     // segment START -- so it is the one a fake segment boundary can mislead, and

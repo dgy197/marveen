@@ -35,6 +35,7 @@
 import { readFileSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { splitSegments, maskedSegments, stripDataPayloads } from './self-pace-gate.mjs'
+import { joinShellLines } from './shell-line-join.mjs'
 
 // SQL-shaped write patterns anchored on the kanban tables. Anchoring on the
 // verb+table pair (not on the binary name) is what catches heredoc bodies and
@@ -99,7 +100,7 @@ export function gateDecision(toolName, toolInput) {
     }
   }
   // The helper's verbs, on the command the shell sees: a backslash-newline is joined BEFORE the words are split.
-  for (const seg of splitSegments(stripDataPayloads(command.replace(/\\\r?\n/g, '')))) {
+  for (const seg of splitSegments(stripDataPayloads(joinShellLines(command)))) {
     const plain = dequote(seg)
     if (KANBAN_HELPER_WRITE_RX.test(plain) || KANBAN_RUNNER_WRITE_RX.test(plain)) {
       return { deny: true, reason: 'kanban-helper-write' }

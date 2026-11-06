@@ -351,14 +351,22 @@ describe('self-pace-gate: review round 2', () => {
     }
   })
 
-  it('ALLOWS a heredoc next to . or source used as data, and next to fish --command', () => {
+  it('ALLOWS a here-string next to fish --command', () => {
+    expect(deny("fish --command='echo ok' <<< 'crontab -r'")).toBe(false)
+  })
+
+  // Local deviation from upstream (card bb81ffdf, v1.46.1 merge): upstream allows these three, our gate denies
+  // them. Our heredoc rule is inverted (card 6f27c86a): a body is data only when its owner provably does not run
+  // it, and git is no data consumer (a repository hook can run the commit message body, see
+  // governance-gates.test.ts "KEEPS a quoted heredoc body owned by git commit -F -"); fish reads a heredoc on stdin
+  // as code after --command. The stricter reading is kept.
+  it('DENIES a scheduler word in a heredoc owned by git or by fish --command (local inverted heredoc rule)', () => {
     for (const cmd of [
       "git -C . commit -F - <<'EOF'\nfix: x\n\ncrontab entries are now blocked\nEOF",
       "git log --grep source <<'EOF'\ncrontab -r\nEOF",
       "fish --command 'echo ok' <<'EOF'\ncrontab -r\nEOF",
-      "fish --command='echo ok' <<< 'crontab -r'",
     ]) {
-      expect(deny(cmd), cmd).toBe(false)
+      expect(deny(cmd), cmd).toBe(true)
     }
   })
 
