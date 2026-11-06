@@ -188,7 +188,10 @@ async function callImport(opts: { apply?: string | null; agentId?: string; body?
       return req
     },
   }
-  const ctx = { req, res, path: '/api/fleet/import', method: 'POST', url } as RouteContext
+  // The owner's login session: passes the owner check (upstream) and is not code-exec gated, so
+  // only this card's FLEET_IMPORT_APPLY_ENABLED switch decides.
+  const auth = { kind: 'session', user: 'owner' } as RouteContext['auth']
+  const ctx = { req, res, path: '/api/fleet/import', method: 'POST', url, auth } as RouteContext
   const handled = await tryHandleFleet(ctx)
   return { handled, ...out, bodyRead: () => bodyRead }
 }

@@ -409,7 +409,7 @@ describe('approval callback redaction', () => {
       vi.spyOn(logger, lvl).mockImplementation(((...args: unknown[]) => { logged.push(args) }) as never)
     }
     const max = processBatch([cbUpdate(400, apvData)])
-    expect(max).toBe(400)
+    expect(max).toEqual({ offset: 400, stalled: false })
 
     const db = initIngestDb(':memory:')
     const ev = db.prepare('SELECT * FROM incoming_events WHERE update_id = 400').get() as any

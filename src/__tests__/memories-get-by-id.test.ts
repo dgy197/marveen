@@ -115,7 +115,7 @@ describe('GET /api/memories/:id: has_embedding', () => {
     await tryHandleMemories(ctx)
     expect(Object.keys(getBody()).sort()).toEqual([
       'accessed_at', 'agent_id', 'category', 'content', 'created_at', 'has_embedding',
-      'id', 'keywords', 'length', 'updated_at', 'updated_by', 'version',
+      'id', 'keywords', 'length', 'retracted_at', 'supersedes', 'updated_at', 'updated_by', 'version',
     ])
   })
 

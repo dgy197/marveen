@@ -21,6 +21,8 @@ vi.mock('node:os', async (orig) => {
 })
 // The dashboard-login count the credential gate reads (0 = first run, before any login exists).
 const U = vi.hoisted(() => ({ users: 0 }))
+// Passes the whole-value setup-token shape check (looksLikeSetupToken: sk-ant-oat01- + 40 or more [A-Za-z0-9_-]).
+const GOOD_TOKEN = 'sk-ant-oat01-' + 'a'.repeat(48)
 vi.mock('../db.js', async (orig) => {
   const a = await orig<typeof import('../db.js')>()
   return { ...a, countDashboardUsers: () => U.users }
@@ -95,7 +97,7 @@ describe('onboarding .env writes are single-line (ENVINJECT1028)', () => {
 describe('claude-auth needs the owner once a dashboard login exists (ENVINJECT1028)', () => {
   it('the shared token alone is refused after the first login, nothing is probed or written', async () => {
     U.users = 1
-    const r = await post('/api/onboarding/claude-auth', { token: 'sk-ant-oat01-abc' })
+    const r = await post('/api/onboarding/claude-auth', { token: GOOD_TOKEN })
     expect(r.status).toBe(403)
     expect(r.json.code).toBe('owner_session_required')
     expect(readFileSync(envFile, 'utf-8')).toBe('MAIN_AGENT_ID=marveen\n')
@@ -103,20 +105,20 @@ describe('claude-auth needs the owner once a dashboard login exists (ENVINJECT10
   })
 
   it('the first-run wizard (no login yet) still saves with the token', async () => {
-    const r = await post('/api/onboarding/claude-auth', { token: 'sk-ant-oat01-abc' })
+    const r = await post('/api/onboarding/claude-auth', { token: GOOD_TOKEN })
     expect(r.status).toBe(200)
     expect(existsSync(probeLog)).toBe(true)
-    expect(readFileSync(envFile, 'utf-8')).toMatch(/^CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-abc$/m)
+    expect(readFileSync(envFile, 'utf-8').split('\n')).toContain(`CLAUDE_CODE_OAUTH_TOKEN=${GOOD_TOKEN}`)
   })
 
   it('an owner session saves after the first login', async () => {
     U.users = 1
-    const r = await post('/api/onboarding/claude-auth', { token: 'sk-ant-oat01-abc' }, { kind: 'session' })
+    const r = await post('/api/onboarding/claude-auth', { token: GOOD_TOKEN }, { kind: 'session' })
     expect(r.status).toBe(200)
   })
 
   it('no auth context at all is refused', async () => {
-    const r = await post('/api/onboarding/claude-auth', { token: 'sk-ant-oat01-abc' }, null)
+    const r = await post('/api/onboarding/claude-auth', { token: GOOD_TOKEN }, null)
     expect(r.status).toBe(403)
   })
 })
@@ -124,7 +126,16 @@ describe('claude-auth needs the owner once a dashboard login exists (ENVINJECT10
 describe('every onboarding .env write goes through the single-line check (ENVINJECT1028)', () => {
   it('setEnvKey checks the entry before it reads or writes the file', () => {
     const src = readFileSync(new URL('../web/routes/onboarding.ts', import.meta.url), 'utf-8')
-    expect(src).toContain('function setEnvKey(key: string, value: string): void {\n  assertEnvEntry(key, value)\n')
+    // Our side validates inline (card 053f4e66 / ENVINJECT1028): both refusals sit before the read and the write.
+    const start = src.indexOf('function setEnvKey(key: string, value: string): void {\n')
+    expect(start).toBeGreaterThan(-1)
+    const body = src.slice(start, src.indexOf('\n}\n', start))
+    const keyCheck = body.indexOf("throw new InvalidEnvEntryError(String(key), 'key')")
+    const valueCheck = body.indexOf("throw new InvalidEnvEntryError(key, 'value')")
+    expect(keyCheck).toBeGreaterThan(-1)
+    expect(valueCheck).toBeGreaterThan(keyCheck)
+    expect(body.indexOf('readFileSync')).toBeGreaterThan(valueCheck)
+    expect(body.indexOf('atomicWriteFileSync')).toBeGreaterThan(valueCheck)
   })
 
   it('assertEnvEntry refuses a line break, a NUL and a non-identifier key', async () => {

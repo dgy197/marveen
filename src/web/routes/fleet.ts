@@ -66,12 +66,6 @@ export async function tryHandleFleet(ctx: RouteContext): Promise<boolean> {
 
   if (path === '/api/fleet/import' && method === 'POST') {
     const apply = ctx.url.searchParams.get('apply') === 'true'
-    // Before the body is read: a refused apply does no work at all.
-    if (apply && !mayActAsOwner(ctx.auth, req)) {
-      json(res, OWNER_SESSION_REQUIRED, 403)
-      return true
-    }
-
     // Refuse before anything else: no body read, no password check, no importFleet.
     if (apply && !isFleetImportApplyEnabled()) {
       logger.warn(
@@ -79,6 +73,12 @@ export async function tryHandleFleet(ctx: RouteContext): Promise<boolean> {
         'Fleet import apply refused: disabled on this install',
       )
       json(res, { error: `Fleet import (apply=true) ki van kapcsolva ezen a telepítésen (${FLEET_IMPORT_APPLY_ENV}).` }, 403)
+      return true
+    }
+
+    // Owner session next, also before the body is read: a refused apply does no work at all.
+    if (apply && !mayActAsOwner(ctx.auth, req)) {
+      json(res, OWNER_SESSION_REQUIRED, 403)
       return true
     }
 

@@ -8,6 +8,22 @@ import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
 import type http from 'node:http'
 import { Readable } from 'node:stream'
 
+// Our install-level switches (card 053f4e66, 89df7a00) are OFF by default and read from the install's .env
+// only. This suite pins upstream's owner-session gate, so the switches are opened in a throwaway .env
+// (set before any app module loads: env.ts reads CLAUDECLAW_ENV_DIR at import). The switch refusals
+// themselves are pinned in fleet-import-apply-gate.test.ts and the credential/code-exec admin suites.
+await vi.hoisted(async () => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-owner-gate-')))
+  fs.writeFileSync(
+    path.join(dir, '.env'),
+    'FLEET_IMPORT_APPLY_ENABLED=1\nBEARER_CODE_EXEC_ADMIN_ENABLED=1\nBEARER_CREDENTIAL_ADMIN_ENABLED=1\n',
+  )
+  process.env.CLAUDECLAW_ENV_DIR = dir
+})
+
 const h = vi.hoisted(() => ({
   imports: [] as Array<{ raw: string; apply: boolean; vaultPassword?: string }>,
   exports: [] as Array<{ vaultPassword?: string }>,
