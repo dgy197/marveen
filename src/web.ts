@@ -612,7 +612,8 @@ export function startWebServer(port = 3420): http.Server {
   const approvalTimeoutInterval = startApprovalTimeoutSweeper()
   // Credit gate (card fec6335f): with CREDIT_GATE_MODE missing or `off` (the
   // default) this only records the mode -- no table, no file, no timer.
-  const creditGateInterval = startCreditGateRuntime({ webOnly })
+  // card bb81ffdf (BE-25): a second instance with its services off (servicesOff) must not start the gate either.
+  const creditGateInterval = startCreditGateRuntime({ webOnly: webOnly || servicesOff })
   // Headless runs (card fec6335f, N4a): close or re-attach the runs a previous
   // dashboard left behind. Nothing happens unless the gate runs.
   const headlessRuntime = startHeadlessRuntime()

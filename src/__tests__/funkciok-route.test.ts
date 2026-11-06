@@ -307,7 +307,7 @@ describe('S2-A: /api/funkciok/:slug/decisions', () => {
     const code = web.split('\n').filter((l) => !l.trim().startsWith('//')).join('\n')
     const gate = code.indexOf('if (isBlockedCrossOriginWrite(')
     expect(gate).toBeGreaterThan(-1)
-    expect(gate).toBeLessThan(code.indexOf('resolveAuth(req, url, path, method'))
+    expect(gate).toBeLessThan(code.indexOf('gateRequest(req, res, url, path, method'))
     expect(gate).toBeLessThan(code.indexOf('if (await tryHandleFunkciok(routeCtx)) return'))
     expect(code.slice(gate, gate + 700)).toMatch(/writeHead\(403/)
   })

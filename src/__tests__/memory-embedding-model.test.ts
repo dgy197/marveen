@@ -95,8 +95,10 @@ describe('embedding_model column', () => {
   it('a vector of text edited during the embedding is not written back', async () => {
     const raced = seed('before', null, null as unknown as string)
     const ok = seed('untouched', null, null as unknown as string)
-    vi.stubGlobal('fetch', vi.fn(async () => {
-      getDb().prepare("UPDATE memories SET content = 'after edit' WHERE id = ? AND content = 'before'").run(raced)
+    // Our backfill walks the newest row first and re-reads each row's text right before its call (card MN7), so the
+    // edit must land during the raced row's OWN call (its request carries 'before'), not during the other row's.
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: { body?: unknown }) => {
+      if (String(init?.body ?? '').includes('before')) getDb().prepare("UPDATE memories SET content = 'after edit' WHERE id = ? AND content = 'before'").run(raced)
       return { json: async () => ({ embedding: VECTOR }) }
     }))
     const r = await backfillEmbeddings()

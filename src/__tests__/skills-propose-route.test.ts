@@ -2,9 +2,22 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest'
 import type http from 'node:http'
 import { Readable } from 'node:stream'
-import { mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+
+// Our install-level switch BEARER_CREDENTIAL_ADMIN_ENABLED is OFF by default and read from the install's .env only.
+// R5 needs a dashboard owner, which the shared token creates only with the switch on, so it is opened in a throwaway
+// .env (set before any app module loads: env.ts reads CLAUDECLAW_ENV_DIR at import). The off state is pinned below.
+const envDir = await vi.hoisted(async () => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'skills-propose-env-')))
+  fs.writeFileSync(path.join(dir, '.env'), 'BEARER_CREDENTIAL_ADMIN_ENABLED=1\n')
+  process.env.CLAUDECLAW_ENV_DIR = dir
+  return dir
+})
 
 const tmpHome = mkdtempSync(join(tmpdir(), 'skills-propose-home-'))
 const tmpRoot = mkdtempSync(join(tmpdir(), 'skills-propose-root-'))
@@ -94,5 +107,17 @@ describe('POST /api/skills/propose', () => {
     const a = await call('POST', `/api/skills/pending/${r.body.id}/approve`, { hash }, TOKEN)
     expect(a.status).toBe(403)
     expect(existsSync(join(GLOBAL, 'good-skill'))).toBe(false)
+  })
+
+  it('R5-off: BEARER_CREDENTIAL_ADMIN_ENABLED in its default (off) state, the shared token cannot create the owner (bearer_credential_admin_off), nothing is created', async () => {
+    const envFile = join(envDir, '.env')
+    const on = readFileSync(envFile, 'utf8')
+    writeFileSync(envFile, '')
+    try {
+      const u = await call('POST', '/api/auth/users', { username: 'owner', password: 'super-secret-pw' }, TOKEN, tryHandleAuth)
+      expect(u.status).toBe(403)
+      expect(u.body.code).toBe('bearer_credential_admin_off')
+      expect(getDb().prepare('SELECT COUNT(*) AS n FROM dashboard_users').get()).toEqual({ n: 0 })
+    } finally { writeFileSync(envFile, on) }
   })
 })

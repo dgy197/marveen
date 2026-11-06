@@ -26,7 +26,9 @@ const HELPERS = slice('async function readActionReply(', '\n// === Agents API ==
 const SCHEDULE_ROW = slice('function makeScheduleRow(task) {', '\nfunction renderScheduleList(')
 const SAVE_MEMORY = slice('async function saveMemoryFromModal() {', "\ndocument.getElementById('saveMemBtn')")
 const SEND_CHAT = slice('async function sendChatMessage(toAgent) {', "\ndocument.getElementById('chatRefreshBtn')")
-const RESOLVE_APPROVAL = slice('async function _resolveApproval(id, decision) {', '\n}\n') + '\n}\n'
+// Our credit-gate guard that _resolveApproval calls first (web/app.js, credit_gate_ approvals decide on Telegram only).
+const TELEGRAM_ONLY = slice('function _approvalIsTelegramOnly(a) {', '\n}\n') + '\n}\n'
+const RESOLVE_APPROVAL =slice('async function _resolveApproval(id, decision) {', '\n}\n') + '\n}\n'
 
 function dict(lang: 'hu' | 'en'): Record<string, string> {
   const win: { _i18n?: Record<string, Record<string, string>> } = {}
@@ -246,7 +248,7 @@ async function resolveApproval(reply: Reply, lang: 'hu' | 'en') {
   const toasts: string[] = []
   const fn = new Function(
     'fetch', 't', 'showToast', '_approvalsAll', '_renderApprovalsStats', '_renderApprovalsTable',
-    `${HELPERS}\n${RESOLVE_APPROVAL}\nreturn _resolveApproval`,
+    `${HELPERS}\n${TELEGRAM_ONLY}\n${RESOLVE_APPROVAL}\nreturn _resolveApproval`,
   )(fetch, makeT(lang), (m: string) => { toasts.push(m) }, [], () => {}, () => {}) as (id: number, d: string) => Promise<void>
   await fn(5, 'approved')
   return toasts

@@ -712,7 +712,7 @@ describe('wiring', () => {
   it('web.ts imports the runner and starts it next to the other runners (not on a web-only instance), and clears it on close', () => {
     const web = readFileSync(join(ROOT, 'src', 'web.ts'), 'utf-8')
     expect(web).toContain("import { startInteractiveKeyGuardRunner } from './web/interactive-key-guard-runner.js'")
-    expect(web).toMatch(/const interactiveKeyGuardInterval = webOnly \? undefined : startInteractiveKeyGuardRunner\(\)/)
+    expect(web).toMatch(/const interactiveKeyGuardInterval = servicesOff \? undefined : startInteractiveKeyGuardRunner\(\)/)
     expect(web).toMatch(/clearInterval\(interactiveKeyGuardInterval\)/)
   })
 

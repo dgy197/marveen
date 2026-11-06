@@ -661,7 +661,7 @@ describe('wiring (a runner that is never started is a silent no-op)', () => {
   it('db.ts has no unconditional vector write left, and updateMemory nudges', () => {
     const src = read('src/db.ts')
     const writes = src.match(/SET embedding = \?[^'"`]*/g) ?? []
-    expect(writes).toEqual(['SET embedding = ? WHERE id = ? AND content = ? AND keywords IS ?'])
+    expect(writes).toEqual(['SET embedding = ?, embedding_model = ? WHERE id = ? AND content = ? AND keywords IS ?'])
     const update = src.slice(src.indexOf('export function updateMemory('), src.indexOf('// --- Daily logs ---'))
     expect(update).toContain('if (embeddedTextChanged) requestEmbeddingRefresh()')
   })
