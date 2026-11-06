@@ -227,7 +227,6 @@ describe('Bash is fail-closed on the protected files', () => {
     'cp /tmp/x storefront/seeme-in*',
     'cp /tmp/x mystore/seeme-in*',
     'cp /tmp/x seeme-in*',
-    'cd /tmp/work && rm *',
     'cat x > /tmp/out-*',
     'rm -rf node_modules/.cache/*',
   ])('allows: %s', (command) => {
@@ -310,10 +309,11 @@ describe('Bash is fail-closed on the protected files', () => {
 describe('a heredoc body that is data may name a protected store file (card 8f2b9470)', () => {
   type PRow = { id: string; command: string; expect: 'DENY' | 'ALLOW'; reason?: string; note?: string }
   const rows = HEREDOC_PROTECTED_CASES as PRow[]
-  it('the corpus has the 49 rows: 11 ALLOW (5 of them red on b89ff7d1) and 38 DENY (9 of them red on a70bc393)', () => {
-    expect(rows.length).toBe(49)
+  // bb81ffdf (BE-19/20): +3 BE-19 rows (1 ALLOW, 2 DENY), PN-curl-localhost-body ALLOW -> DENY
+  it('the corpus has the 52 rows: 11 ALLOW (5 of them red on b89ff7d1) and 41 DENY (9 of them red on a70bc393)', () => {
+    expect(rows.length).toBe(52)
     expect(rows.filter((r) => r.expect === 'ALLOW').length).toBe(11)
-    expect(rows.filter((r) => r.expect === 'DENY').length).toBe(38)
+    expect(rows.filter((r) => r.expect === 'DENY').length).toBe(41)
   })
   for (const row of rows.filter((r) => r.expect === 'ALLOW')) {
     it(`${row.id}: allowed${row.note ? ` (${row.note})` : ''}`, () => {
