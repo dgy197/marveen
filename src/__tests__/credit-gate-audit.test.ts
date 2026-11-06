@@ -988,7 +988,7 @@ describe('the runtime delivers what the tick wrote', () => {
     const fresh = new Database(join(x.dir, 'fresh.sqlite'))
     const { deps, sent } = makeDeps({ now: () => x.now })
     try {
-      const interval = startCreditGateRuntime({ webOnly: false, modeValue: 'enforce', db: fresh, storeDir: x.storeDir, now: () => x.now, notify: deps })
+      const interval = startCreditGateRuntime({ servicesOff: false, modeValue: 'enforce', db: fresh, storeDir: x.storeDir, now: () => x.now, notify: deps })
       expect(interval).toBeDefined()
       clearInterval(interval)
       expect(getCreditGateRuntime().gate).not.toBeNull()
@@ -1011,7 +1011,7 @@ describe('the runtime delivers what the tick wrote', () => {
     harnesses.push(x)
     const fresh = new Database(join(x.dir, 'fresh2.sqlite'))
     try {
-      const interval = startCreditGateRuntime({ webOnly: false, modeValue: 'shadow', db: fresh, storeDir: x.storeDir, now: () => x.now })
+      const interval = startCreditGateRuntime({ servicesOff: false, modeValue: 'shadow', db: fresh, storeDir: x.storeDir, now: () => x.now })
       clearInterval(interval)
       await new Promise((r) => setTimeout(r, 20))
       const rows = fresh.prepare('SELECT notify_state FROM credit_gate_events').all() as Array<{ notify_state: string | null }>

@@ -390,7 +390,7 @@ class Dashboard {
     let interval: NodeJS.Timeout | undefined
     try {
       interval = startCreditGateRuntime({
-        webOnly: false,
+        servicesOff: false,
         modeValue: mode,
         storeDir: this.storeDir,
         now: () => this.clock,

@@ -959,7 +959,7 @@ describe('runtime: the real calibration source and processor are wired in', () =
     ownerApproved('credit_gate_calibration', calPayload(LB1, [P2('200.00')]))
     mocked.allowedChatId = OWNER
     try {
-      const interval = startCreditGateRuntime({ webOnly: false, modeValue: 'enforce', db: getDb(), storeDir: h.storeDir, now: () => h.now })
+      const interval = startCreditGateRuntime({ servicesOff: false, modeValue: 'enforce', db: getDb(), storeDir: h.storeDir, now: () => h.now })
       clearInterval(interval)
       const rt = getCreditGateRuntime()
       expect(rt.calibrations).not.toBeNull()
@@ -974,7 +974,7 @@ describe('runtime: the real calibration source and processor are wired in', () =
   it('without a configured owner nothing is processed: HOLD owner_unset', () => {
     const id = ownerApproved('credit_gate_calibration', calPayload(LB1, [P2('200.00')]))
     try {
-      clearInterval(startCreditGateRuntime({ webOnly: false, modeValue: 'enforce', db: getDb(), storeDir: h.storeDir, now: () => h.now }))
+      clearInterval(startCreditGateRuntime({ servicesOff: false, modeValue: 'enforce', db: getDb(), storeDir: h.storeDir, now: () => h.now }))
       expect(h.state()).toMatchObject({ state: 'HOLD', reason: 'owner_unset' })
       expect(getApproval(id)!.consumed_at).toBeNull()
     } finally {
@@ -1323,7 +1323,7 @@ describe('LOW-A / BE-3c P9: the owner comes from .env ALLOWED_CHAT_ID only, neve
     mocked.accessJson = JSON.stringify({ allowFrom: [STRANGER] })
     const id = ownerApproved('credit_gate_calibration', calPayload(LB1, [P2('200.00')]), STRANGER)
     try {
-      clearInterval(startCreditGateRuntime({ webOnly: false, modeValue: 'enforce', db: getDb(), storeDir: h.storeDir, now: () => h.now }))
+      clearInterval(startCreditGateRuntime({ servicesOff: false, modeValue: 'enforce', db: getDb(), storeDir: h.storeDir, now: () => h.now }))
       expect(h.state()).toEqual({ state: 'HOLD', reason: 'owner_unset' })
       expect(getApproval(id)!.consumed_at).toBeNull()
       expect((getDb().prepare('SELECT owner_id FROM credit_calibration_state WHERE id = 1').get() as { owner_id: string | null }).owner_id).toBeNull()

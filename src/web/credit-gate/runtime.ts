@@ -53,7 +53,7 @@ export interface CreditGateRuntime {
 }
 
 export interface StartOptions {
-  readonly webOnly: boolean
+  readonly servicesOff: boolean
   /** The CREDIT_GATE_MODE value; omitted = read from .env. */
   readonly modeValue?: string | null
   readonly db?: Database.Database
@@ -123,7 +123,7 @@ export function startCreditGateRuntime(opts: StartOptions): NodeJS.Timeout | und
   const storeDir = opts.storeDir ?? STORE_DIR
   current = { mode, gate: null, storeDir, db: opts.db ?? null, startError: null }
   if (mode.mode === 'off') return undefined
-  if (opts.webOnly) {
+  if (opts.servicesOff) {
     logger.info({ mode: mode.mode }, 'Credit gate not started on a web-only instance')
     current = { ...current, startError: 'web_only' }
     return undefined

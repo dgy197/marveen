@@ -162,7 +162,7 @@ describe('off mode (the default): today\'s behaviour', () => {
     try {
       const before = readdirSync(dir).sort()
       for (const v of [undefined, '', '  ', 'off']) {
-        const interval = startCreditGateRuntime({ webOnly: false, modeValue: v ?? null, db, storeDir: join(dir, 'store') })
+        const interval = startCreditGateRuntime({ servicesOff: false, modeValue: v ?? null, db, storeDir: join(dir, 'store') })
         expect(interval).toBeUndefined()
         expect(getCreditGateRuntime()).toMatchObject({ mode: { mode: 'off' }, gate: null })
       }
@@ -179,7 +179,7 @@ describe('off mode (the default): today\'s behaviour', () => {
     const src = readFileSync(join(__dirname, '..', 'web.ts'), 'utf8')
     expect(src).toMatch(/import \{ tryHandleCreditGate \} from '\.\/web\/routes\/credit-gate\.js'/)
     expect(src).toMatch(/if \(await tryHandleCreditGate\(routeCtx\)\) return/)
-    expect(src).toMatch(/const creditGateInterval = startCreditGateRuntime\(\{ webOnly \}\)/)
+    expect(src).toMatch(/const creditGateInterval = startCreditGateRuntime\(\{ servicesOff \}\)/)
     expect(src).toMatch(/if \(creditGateInterval\) clearInterval\(creditGateInterval\)/)
     // No other credit-gate entry point in web.ts (no tick, no schema call of its own).
     expect(src).not.toMatch(/applyCreditGateSchema|new CreditGate|\.tick\(/)
@@ -192,7 +192,7 @@ describe('enforce and shadow runtime start', () => {
     try {
       const fresh = new Database(join(x.dir, 'fresh.sqlite'))
       try {
-        const interval = startCreditGateRuntime({ webOnly: false, modeValue: 'enforce', db: fresh, storeDir: x.storeDir, now: () => x.now })
+        const interval = startCreditGateRuntime({ servicesOff: false, modeValue: 'enforce', db: fresh, storeDir: x.storeDir, now: () => x.now })
         expect(interval).toBeDefined()
         clearInterval(interval)
         const rt = getCreditGateRuntime()
@@ -211,7 +211,7 @@ describe('enforce and shadow runtime start', () => {
   it('a web-only instance never runs the gate: reservations are refused, not waved through', async () => {
     const x = new Harness()
     try {
-      expect(startCreditGateRuntime({ webOnly: true, modeValue: 'enforce', db: x.db, storeDir: x.storeDir })).toBeUndefined()
+      expect(startCreditGateRuntime({ servicesOff: true, modeValue: 'enforce', db: x.db, storeDir: x.storeDir })).toBeUndefined()
       expect(await request('POST', '/api/credit-gate/reservations', BATCH)).toMatchObject({ status: 409, body: { reason: 'gate_not_running' } })
       expect(await request('GET', '/api/credit-gate/status')).toMatchObject({ status: 200, body: { mode: 'enforce', state: 'CLOSED', reason: 'gate_not_running' } })
       expect(existsSync(x.stopPath)).toBe(false)

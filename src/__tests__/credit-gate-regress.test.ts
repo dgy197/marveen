@@ -321,7 +321,7 @@ describe('finding 7: off mode in production (no db) names the gate\'s own STOP b
   it('BE-3 P3: the gate\'s STOP is "gate", a human one "human"', () => {
     harness({ cal: null })
     h.gate.tick()
-    expect(startCreditGateRuntime({ webOnly: false, modeValue: 'off', storeDir: h.storeDir })).toBeUndefined()
+    expect(startCreditGateRuntime({ servicesOff: false, modeValue: 'off', storeDir: h.storeDir })).toBeUndefined()
     expect(getCreditGateRuntime().db).toBeNull()
     expect(inactiveStatus(getCreditGateRuntime()).stop).toMatchObject({ present: true, owner: 'gate' })
     unlinkSync(h.stopPath)
@@ -427,7 +427,7 @@ describe('round 2, LOW 3: the schema upgrade swallows only "duplicate column"', 
     applyPreRound1GateSchema(h.db)
     const bad = failingAlterDb(h.db)
     expect(() => applyGateSchema(bad)).toThrow(/disk I\/O error/)
-    expect(startCreditGateRuntime({ webOnly: false, modeValue: 'enforce', db: bad, storeDir: h.storeDir })).toBeUndefined()
+    expect(startCreditGateRuntime({ servicesOff: false, modeValue: 'enforce', db: bad, storeDir: h.storeDir })).toBeUndefined()
     expect(getCreditGateRuntime()).toMatchObject({ gate: null, startError: 'start_failed' })
     expect(inactiveStatus(getCreditGateRuntime())).toMatchObject({ state: 'CLOSED', reason: 'gate_not_running' })
   })

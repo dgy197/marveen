@@ -1331,7 +1331,7 @@ describe('the runtime: startCreditGateRuntime wires the dispatcher and the enfor
   it('an owner-approved enforce approval opens the gate on the runtime\'s first run', () => {
     mocked.allowedChatId = OWNER
     const id = ownerApproved('credit_gate_enforce', enforcePayload(h.hash()))
-    const interval = startCreditGateRuntime({ webOnly: false, modeValue: 'enforce', db: getDb(), storeDir: h.storeDir, now: () => h.now })
+    const interval = startCreditGateRuntime({ servicesOff: false, modeValue: 'enforce', db: getDb(), storeDir: h.storeDir, now: () => h.now })
     try {
       expect(getApproval(id)!.consumed_at).not.toBeNull()
       expect(h.periods()).toHaveLength(1)
