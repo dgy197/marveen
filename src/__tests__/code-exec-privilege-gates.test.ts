@@ -111,6 +111,7 @@ const snapshot = () => ({ agent: tree(agentDirPath()), skillsDir: tree(join(agen
 function setEnv(lines: string | null): void {
   writeFileSync(ENV_PATH, 'MAIN_AGENT_ID=mainbot\n' + (lines === null ? '' : `${lines}\n`))
 }
+const OWNER_REQUIRED_BODY = { error: expect.any(String), code: 'owner_session_required' }
 const EXEC_ON = 'BEARER_CODE_EXEC_ADMIN_ENABLED=1'
 
 type Handler = 'agents' | 'fleetq' | 'skills' | 'fleet'
@@ -183,7 +184,10 @@ describe('switch off: 403 before the body is read, target files byte-identical',
         const skillBefore = tree(globalSkillDir)
         const res = await call(r.handler, r.method, r.url, auth, r.body)
         expect(res.status).toBe(403)
-        expect(res.json()).toEqual(EXEC_OFF_BODY)
+        // Card bb81ffdf: upstream's owner-session gate (mayActAsOwner) now runs BEFORE the code-exec gate on
+        // fleet.import apply, so a token or device key is refused with owner_session_required (still 403, still
+        // before the body is read). Stricter than the code-exec refusal, which stays pinned for the other routes.
+        expect(res.json()).toEqual(r.action === 'fleet.import' ? OWNER_REQUIRED_BODY : EXEC_OFF_BODY)
         expect(res.bodyRead).toBe(false)
         expect(snapshot()).toEqual(before)
         expect(tree(globalSkillDir)).toEqual(skillBefore)
@@ -237,12 +241,13 @@ describe('switch on: today\'s response, audited', () => {
     ])
   })
 
-  it('fleet.import apply: token with the apply switch and the code-exec switch -> not 403 on the gate', async () => {
+  it('fleet.import apply: token with both switches on -> owner_session_required (card bb81ffdf: upstream owner gate first)', async () => {
     setEnv(`${EXEC_ON}\nFLEET_IMPORT_APPLY_ENABLED=1`)
     const res = await call('fleet', 'POST', '/api/fleet/import?apply=true', TOKEN, { not: 'a fleet' })
-    expect(res.status).not.toBe(403)
-    expect(res.bodyRead).toBe(true)
-    expect(auditRows()[0]).toEqual({ actor: 'token', new_value: 'fleet.import fleet' })
+    expect(res.status).toBe(403)
+    expect(res.json()).toEqual(OWNER_REQUIRED_BODY)
+    expect(res.bodyRead).toBe(false)
+    expect(auditRows()).toEqual([])
   })
 })
 

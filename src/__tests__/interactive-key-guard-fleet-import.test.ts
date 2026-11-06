@@ -146,7 +146,8 @@ describe('POST /api/fleet/import?apply=true with the policy key in the identity 
       req.emit('data', Buffer.from(fleet({ agentId: 'atlas', identity: { ...IDENTITY, INTERACTIVE_ANTHROPIC_KEY_POLICY: 'allow' } })))
       req.emit('end')
     })
-    expect(await tryHandleFleet({ req, res, path: url.pathname, method: 'POST', url } as any)).toBe(true)
+    // Card bb81ffdf: upstream's owner gate (mayActAsOwner) refuses a ctx without auth, so the test is the owner.
+    expect(await tryHandleFleet({ req, res, path: url.pathname, method: 'POST', url, auth: { kind: 'session', user: 'owner' } } as any)).toBe(true)
     return out
   }
 

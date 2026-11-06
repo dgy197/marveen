@@ -97,6 +97,9 @@ vi.mock('../db.js', async (orig) => {
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 H.root = mkdtempSync(join(tmpdir(), 'ikg-paths-'))
 H.dummy = ['sk', 'ant', 'TEST', 'DUMMY', randomBytes(6).toString('hex')].join('-')
+// Card bb81ffdf: upstream (#2419/#2422) refuses a worker start when PROJECT_ROOT is a temp dir (a second instance).
+// This harness runs on a scratch root, so the test opts in the way the product does; the guard code is untouched.
+process.env.MARVEEN_ALLOW_SECOND_INSTANCE_SERVICES = '1'
 process.env.CLAUDECLAW_ENV_DIR = join(H.root, 'envdir')
 mkdirSync(join(H.root, 'envdir'), { recursive: true })
 mkdirSync(join(H.root, 'store'), { recursive: true })

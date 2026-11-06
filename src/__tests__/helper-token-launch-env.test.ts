@@ -9,7 +9,11 @@ describe('the launch command tells marveen-api.sh which token to read', () => {
   it('the piece is built from helperTokenEnv for this agent and sits in the launch command, before the claude call', () => {
     expect(SRC).toContain('const helperTokenEnvPiece = helperTokenEnv(name, shSingleQuote)')
     const cmd = SRC.slice(SRC.indexOf('const buildLaunchCmd = '))
-    const line = cmd.slice(0, cmd.indexOf('\n'))
+    // Card bb81ffdf: the fec6335f guard put an assert after the template, so buildLaunchCmd is a block now;
+    // the launch string is the `const cmd = ` line inside it.
+    const start = cmd.indexOf('const cmd = ')
+    expect(start).toBeGreaterThan(-1)
+    const line = cmd.slice(start, cmd.indexOf('\n', start))
     expect(line).toContain('${claudeConfigEnv}${helperTokenEnvPiece}')
     expect(line.indexOf('${helperTokenEnvPiece}')).toBeLessThan(line.indexOf('${claudeBin()}'))
   })

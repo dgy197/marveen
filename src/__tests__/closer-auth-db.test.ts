@@ -67,11 +67,13 @@ describe('closer_auth migration', () => {
     getDb().exec('ALTER TABLE agent_messages DROP COLUMN closer_auth')
     expect(columns().map((c) => c.name)).not.toContain('closer_auth')
 
+    // Card bb81ffdf: upstream adds columns after closer_auth (remote_ref ...), so the re-added column lands
+    // last: the set of columns is what must be unchanged, not their order.
     initDatabase(file)
-    expect(columns().map((c) => c.name)).toEqual(first)
+    expect(columns().map((c) => c.name).sort()).toEqual([...first].sort())
     initDatabase(file) // and again: still exactly one
     expect(columns().filter((c) => c.name === 'closer_auth')).toHaveLength(1)
-    expect(columns().map((c) => c.name)).toEqual(first)
+    expect(columns().map((c) => c.name).sort()).toEqual([...first].sort())
 
     expect(raw(keep)).toEqual({ status: 'pending', result: null, closer_auth: null })
     expect(raw(done)).toEqual({ status: 'done', result: 'old result', closer_auth: null })

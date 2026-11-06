@@ -418,7 +418,9 @@ describe('what the owner is shown for an external_message', () => {
     expect(outside.filter(l => l.startsWith('A kérő leírása (nem hitelesített):')).length).toBe(1)
     expect(outside.filter(l => l.startsWith('Lejárat:')).length).toBe(1)
     expect(outside.filter(l => l.startsWith('Döntés:')).length).toBe(1)
-    expect(outside[outside.length - 1]).toMatch(/^Döntés: Dashboard/)
+    // Card bb81ffdf: upstream's text ends with the Approvals page URL (APPROVALSLACK1030) after the Döntés line.
+    expect(outside[outside.length - 2]).toMatch(/^Döntés: Dashboard/)
+    expect(outside[outside.length - 1]).toMatch(/\/#approvals$/)
     expect(lines.filter(l => l.includes('vége ---') && !l.startsWith('│ '))).toEqual([])
   })
 

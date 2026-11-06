@@ -33,9 +33,8 @@ vi.mock('../web/agent-scaffold.js', async (orig) => ({
 const q = await import('../web/skill-quarantine.js')
 const { tryHandleSkills } = await import('../web/routes/skills.js')
 const { tryHandleSettings } = await import('../web/routes/settings.js')
-const { tryHandleAuth } = await import('../web/routes/auth.js')
 const { SETTINGS_REGISTRY } = await import('../config-registry.js')
-const { initDatabase, getDb } = await import('../db.js')
+const { initDatabase, getDb, createDashboardUser } = await import('../db.js')
 const { _clearSessionCacheForTest } = await import('../web/auth-sessions.js')
 type Auth = import('../web/routes/types.js').RouteContext['auth']
 
@@ -356,7 +355,9 @@ describe('the switch itself', () => {
   const resetIt = (auth: Auth) => call('DELETE', '/api/settings/SKILL_QUARANTINE', undefined, auth, tryHandleSettings)
 
   it('S9: once a login exists, turning it OFF (set or reset) takes the owner session; turning it ON does not', async () => {
-    await call('POST', '/api/auth/users', { username: 'owner', password: 'super-secret-pw' }, TOKEN, tryHandleAuth)
+    // Card bb81ffdf: the user-create route refuses a bare token while BEARER_CREDENTIAL_ADMIN_ENABLED is off (our default),
+    // so the owner login is seeded directly; this test pins the settings gate, not user creation.
+    createDashboardUser('owner', 'hash')
     sw.value = '1'
     expect((await setIt('0', TOKEN)).status).toBe(403)
     expect((await resetIt(TOKEN)).status).toBe(403)
