@@ -230,13 +230,21 @@ describe('Bash is fail-closed on the protected files', () => {
     'cd /tmp/work && rm *',
     'cat x > /tmp/out-*',
     'rm -rf node_modules/.cache/*',
-    // a pipe inside a quoted regex is not a segment cut; du and find without an action only read
+  ])('allows: %s', (command) => {
+    expect(decide('Bash', { command }).deny).toBe(false)
+  })
+  // DELIBERATELY DENIED (card bb81ffdf, BE-20, Brainy 8342): from the install root (store/ right under the cwd)
+  // these read-only store/* commands were allowed on our side before v1.46.1. Since v1.46.1 the egress-allowlist
+  // check reads globs and unresolved words (protectedMention): a glob under store/ can reach the allowlist file,
+  // and the naive cut splits a quoted `a|b`. The stricter upstream reading is kept on purpose.
+  it.each([
+    'cd /tmp/work && rm *',
     'grep -E "a|b" store/*.json',
     'du -sk store/*',
     "cd store && find . -name '*.json' | head",
     "/opt/run-sandboxed.sh bash -c 'cd /x && grep -rln -E \"A|B\" store/*.json 2>/dev/null | head'",
-  ])('allows: %s', (command) => {
-    expect(decide('Bash', { command }).deny).toBe(false)
+  ])('denies on purpose from the install root: %s', (command) => {
+    expect(decide('Bash', { command })).toEqual({ deny: true, reason: 'egress-allowlist' })
   })
   it('the glob check alone: a reader passes, a writer does not', () => {
     expect(protectedStoreGlobSegmentAllowed('ls store/*')).toBe(true)

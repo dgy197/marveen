@@ -2316,7 +2316,7 @@ function ownsFleetMessage(ctx, h) {
   return tokens.slice(2).includes('-') // `bash <root>/scripts/agent-msg.sh <from> <to> -`
 }
 
-export function stripFleetMessageBodies(command) {
+export function stripFleetMessageBodies(command, { quotedOnly = false } = {}) {
   const ctx = shellContext(String(command ?? ''))
   const { text, heredocs, exact } = ctx
   if (!exact || !heredocs.length) return text
@@ -2325,6 +2325,7 @@ export function stripFleetMessageBodies(command) {
   let last = 0
   for (const h of heredocs) {
     if (h.bodyEnd === h.termEnd) continue // unterminated
+    if (quotedOnly && !h.quoted) continue // an unquoted tag: the shell expands the body, so it is code
     if (!ownsFleetMessage(ctx, h)) continue
     out += text.slice(last, h.bodyStart)
     last = h.bodyEnd
@@ -4620,7 +4621,11 @@ function decide(toolName, toolInput, opts = {}) {
       const inner = decide('Bash', { command: body }, { ...opts, depth: depth + 1 })
       if (inner.deny) return { deny: true, reason: inner.reason ?? 'shell-code' }
     }
-    const scan = scanShellCode(rawCommand)
+    // A fleet messaging helper's body is message data, not code (card 8f2b9470), so the recursive scan does not
+    // decide it again -- but only with a QUOTED tag (no $( ) or backtick expansion in the body) and only for the
+    // lone `bash <root>/scripts/agent-msg.sh|agent-msg-close.sh ... -` call (ownsFleetMessage: nothing before it,
+    // nothing after the terminator). An unquoted tag keeps the body in the scan (card bb81ffdf, BE-19, Brainy 8342).
+    const scan = scanShellCode(stripFleetMessageBodies(rawCommand, { quotedOnly: true }))
     for (const code of scan.codes) {
       if (code.ansi) return { deny: true, reason: 'shell-code' }
       if (depth >= 4) return { deny: true, reason: 'shell-code-depth' }

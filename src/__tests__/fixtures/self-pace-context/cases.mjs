@@ -722,7 +722,7 @@ export const HEREDOC_PROTECTED_CASES = [
   prot('PN-agentmsg-direct-cd-first', `cd /Users/gyorgydecsi/marveen && ${MSG_DIRECT}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'R2: the helper strip needs the helper call to be the whole command; a cd in front is a second command'),
   // data already on the base: green controls
   prot('PN-agentmsg-pipe-cat', `cat <<${Q}MSG${Q} | bash ${MSG} fejleszto ezermester -${msgBody(PROTECTED_TEXT)}`, 'ALLOW', undefined, 'control, green on the base (F1 shape)'),
-  prot('PN-curl-localhost-body', `curl -s -X POST http://localhost:3420/api/messages -H "Authorization: Bearer ${TOK}" --data-binary @- <<${Q}JSON${Q}${NL}{"from":"ezermester","to":"fejleszto","content":"${PROTECTED_TEXT}"}${NL}JSON`, 'ALLOW', undefined, 'control, green on the base (F3 shape)'),
+  prot('PN-curl-localhost-body', `curl -s -X POST http://localhost:3420/api/messages -H "Authorization: Bearer ${TOK}" --data-binary @- <<${Q}JSON${Q}${NL}{"from":"ezermester","to":"fejleszto","content":"${PROTECTED_TEXT}"}${NL}JSON`, 'DENY', 'egress-allowlist', 'deliberately denied from the install root since v1.46.1: the unresolved $( ) word may reach the allowlist (card bb81ffdf, BE-20)'),
   prot('PN-cat-to-note', `cat > /tmp/note.md <<${Q}EOF${Q}${NL}sub-agents may not edit store/email-standing-recipients.json${NL}EOF`, 'ALLOW', undefined, 'control, green on the base'),
   // not data: the body stays visible and the protected name denies it
   prot('PN-bash-stdin-runs-body', `bash <<${Q}X${Q}${NL}cp /tmp/x store/egress-vendor-hosts.json${NL}X`, 'DENY', 'protected-store-file', 'bash <<X runs the body'),
@@ -745,6 +745,10 @@ export const HEREDOC_PROTECTED_CASES = [
   prot('PN-function-then-agentmsg', `cat() { bash; }${NL}${MSG_DIRECT}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file'),
 
   // review round 1, G1: the owner is EXACTLY `bash <install root>/scripts/agent-msg.sh` or `.../agent-msg-close.sh`
+  // BE-19 (card bb81ffdf, Brainy 8342): the recursive shell-code scan skips the helper body only with a quoted tag
+  prot('PN-be19-dquoted-tag', `bash ${MSG} fejleszto ezermester - <<"MSG"${msgBody(PROTECTED_TEXT)}`, 'ALLOW', undefined, 'a double-quoted tag is quoted too'),
+  prot('PN-be19-unquoted-tag', `bash ${MSG} fejleszto ezermester - <<MSG${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'an unquoted tag: the shell expands the body, the scan decides it as code'),
+  prot('PN-be19-second-command', `${MSG_DIRECT}${msgBody('hello')}${NL}sh -c 'cp /tmp/x store/config-overrides.json'`, 'DENY', 'protected-store-file', 'a command after the terminator is still decided'),
   prot('PN-r1-close-helper', `bash ${MSG_CLOSE} 1234 done --result-file - <<${Q}MSG${Q}${msgBody(PROTECTED_TEXT)}`, 'ALLOW', undefined, 'the second approved helper'),
   prot('PN-r1-fake-abs-helper', `bash /tmp/x/agent-msg.sh fejleszto ezermester - <<${Q}MSG${Q}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file', 'reviewer probe G1a: any absolute path ending in agent-msg.sh'),
   prot('PN-r1-fake-close-name', `bash /tmp/agent-msg-close.sh 1234 done --result-file - <<${Q}MSG${Q}${msgBody(PROTECTED_TEXT)}`, 'DENY', 'protected-store-file'),
