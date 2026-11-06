@@ -101,6 +101,44 @@ describe('first-run setup (no dashboard user yet): the token still imports and e
   })
 })
 
+describe('the install switches in their default (off) state refuse the shared token', () => {
+  // The suite opens the switches in a throwaway .env; here the .env is put back to the default for one test.
+  async function withEnv(lines: string, fn: () => Promise<void>) {
+    const { readFileSync, writeFileSync } = await import('node:fs')
+    const envFile = `${process.env.CLAUDECLAW_ENV_DIR}/.env`
+    const on = readFileSync(envFile, 'utf8')
+    writeFileSync(envFile, lines)
+    try { await fn() } finally { writeFileSync(envFile, on) }
+  }
+
+  it('FLEET_IMPORT_APPLY_ENABLED off: an applied import is refused (403) and nothing is imported', async () => {
+    await withEnv('', async () => {
+      const r = await applyImport(TOKEN_AUTH)
+      expect(r.status).toBe(403)
+      expect(String(r.json().error)).toContain('FLEET_IMPORT_APPLY_ENABLED')
+      expect(h.imports).toEqual([])
+    })
+  })
+
+  it('BEARER_CODE_EXEC_ADMIN_ENABLED off (import switch on): an applied import is refused with bearer_code_exec_admin_off', async () => {
+    await withEnv('FLEET_IMPORT_APPLY_ENABLED=1\n', async () => {
+      const r = await applyImport(TOKEN_AUTH)
+      expect(r.status).toBe(403)
+      expect(r.json().code).toBe('bearer_code_exec_admin_off')
+      expect(h.imports).toEqual([])
+    })
+  })
+
+  it('BEARER_CREDENTIAL_ADMIN_ENABLED off: the shared token cannot create the first dashboard user (bearer_credential_admin_off)', async () => {
+    await withEnv('', async () => {
+      const r = await addUser(TOKEN_AUTH, 'owner')
+      expect(r.status).toBe(403)
+      expect(r.json().code).toBe('bearer_credential_admin_off')
+      expect(getDashboardUser('owner')).toBeFalsy()
+    })
+  })
+})
+
 describe('once a login exists, the token cannot apply an import or export the vault', () => {
   beforeEach(async () => {
     expect((await addUser(TOKEN_AUTH, 'owner')).status).toBe(201)

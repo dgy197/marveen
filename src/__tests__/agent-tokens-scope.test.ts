@@ -654,6 +654,34 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
     expect(main.json.status).toBe('approved')
   })
 
+  it('the three install switches in their default (off) state refuse the main token, and nothing is written', async () => {
+    const envFile = join(process.env.CLAUDECLAW_ENV_DIR!, '.env')
+    const on = readFileSync(envFile, 'utf-8')
+    const applyBody = { schemaVersion: 1, agents: [], scheduledTasks: [{ dirName: 'kapcsolo-nelkuli-feladat', skillMd: 'x', config: {} }] }
+    try {
+      // FLEET_IMPORT_APPLY_ENABLED off
+      writeFileSync(envFile, '')
+      const f = await call('POST', '/api/fleet/import?apply=true', MAIN_TOKEN, applyBody)
+      expect(f.status).toBe(403)
+      expect(String(f.json.error)).toContain('FLEET_IMPORT_APPLY_ENABLED')
+      // BEARER_CODE_EXEC_ADMIN_ENABLED off (import switch on)
+      writeFileSync(envFile, 'FLEET_IMPORT_APPLY_ENABLED=1\n')
+      const c = await call('POST', '/api/fleet/import?apply=true', MAIN_TOKEN, applyBody)
+      expect(c.status).toBe(403)
+      expect(c.json.code).toBe('bearer_code_exec_admin_off')
+      // BEARER_CREDENTIAL_ADMIN_ENABLED off
+      writeFileSync(envFile, '')
+      const k = await call('POST', '/api/auth/device-keys', MAIN_TOKEN, { name: 'kapcsolo-nelkuli-kulcs' })
+      expect(k.status).toBe(403)
+      expect(k.json.code).toBe('bearer_credential_admin_off')
+      const u = await call('POST', '/api/auth/users', MAIN_TOKEN, { username: 'kapcsolo-nelkuli', password: 'Hosszu-jelszo-2026' })
+      expect(u.status).toBe(403)
+      expect(u.json.code).toBe('bearer_credential_admin_off')
+    } finally { writeFileSync(envFile, on) }
+    expect(listDashboardUsers()).toHaveLength(0)
+    expect(existsSync(join(SCHEDULED_TASKS_DIR, 'kapcsolo-nelkuli-feladat'))).toBe(false)
+  })
+
   // The denylist draft's bypasses. Each must be 403 'agent-token-scope' for a
   // sub-agent token AND still reach its handler with the main token (the
   // main-token calls use bodies that stop at the handler's own validation, or

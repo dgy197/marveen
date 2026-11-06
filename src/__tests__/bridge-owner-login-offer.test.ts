@@ -117,6 +117,28 @@ function makeOffer(env: { token: string; status: Record<string, unknown> | null;
   return { offer, shown, fetched, store }
 }
 
+describe('BEARER_CREDENTIAL_ADMIN_ENABLED in its default (off) state', () => {
+  it('the shared token cannot create a dashboard user (bearer_credential_admin_off), nothing is created', async () => {
+    const { writeFileSync } = await import('node:fs')
+    const envFile = `${process.env.CLAUDECLAW_ENV_DIR}/.env`
+    const on = readFileSync(envFile, 'utf8')
+    getDb().exec('DELETE FROM auth_sessions; DELETE FROM dashboard_users')
+    _clearSessionCacheForTest()
+    writeFileSync(envFile, '')
+    try {
+      const out = { status: 0, body: '' }
+      const res: any = { writeHead(s: number) { out.status = s; return res }, setHeader() {}, end(d?: string) { if (d) out.body += d } }
+      const req = Readable.from([Buffer.from(JSON.stringify({ username: 'first', password: 'super-secret-pw' }))]) as unknown as http.IncomingMessage
+      req.headers = {}
+      const url = new URL('http://127.0.0.1:3420/api/auth/users')
+      await tryHandleAuth({ req, res, path: url.pathname, method: 'POST', url, auth: { kind: 'token' } } as RouteContext)
+      expect(out.status).toBe(403)
+      expect(JSON.parse(out.body).code).toBe('bearer_credential_admin_off')
+      expect(getDashboardUser('first')).toBeFalsy()
+    } finally { writeFileSync(envFile, on) }
+  })
+})
+
 describe('the offer on opening the Bridge (web/app.js offerOwnerLoginOnce)', () => {
   const bridge = { authenticated: true, method: 'device', login_available: true, owner_session: false }
 

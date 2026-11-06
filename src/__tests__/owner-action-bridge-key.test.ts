@@ -275,6 +275,21 @@ describe('on the real routes', () => {
     expect((await hit(tryHandleAuth, 'POST', '/api/auth/users', withCookie, { username: 'third', password: 'super-secret-pw' })).status).toBe(403)
   })
 
+  it('BEARER_CREDENTIAL_ADMIN_ENABLED off (default): the shared token alone cannot create a dashboard user (bearer_credential_admin_off), nothing is created', async () => {
+    const { writeFileSync } = await import('node:fs')
+    const envFile = `${process.env.CLAUDECLAW_ENV_DIR}/.env`
+    const on = readFileSync(envFile, 'utf8')
+    getDb().exec('DELETE FROM auth_sessions; DELETE FROM dashboard_users')
+    _clearSessionCacheForTest()
+    writeFileSync(envFile, '')
+    try {
+      const r = await hit(tryHandleAuth, 'POST', '/api/auth/users', { authorization: `Bearer ${TOKEN}` }, { username: 'first', password: 'super-secret-pw' })
+      expect(r.status).toBe(403)
+      expect(r.code).toBe('bearer_credential_admin_off')
+      expect(getDashboardUser('first')).toBeFalsy()
+    } finally { writeFileSync(envFile, on) }
+  })
+
   it('R5: Bridge enrolment and operator access pass their kind gate and owner gate with key + cookie (then validation); the key alone is refused', async () => {
     const key = keyOf()
     const withCookie = { authorization: `Bearer ${key}`, cookie: cookieHeader(), 'content-type': 'application/json' }

@@ -96,6 +96,21 @@ describe('first-run setup (no dashboard user yet): the token still raises', () =
   })
 })
 
+describe('BEARER_CREDENTIAL_ADMIN_ENABLED in its default (off) state', () => {
+  it('the shared token cannot create the first dashboard user (bearer_credential_admin_off), nothing is created', async () => {
+    const { readFileSync, writeFileSync } = await import('node:fs')
+    const envFile = `${process.env.CLAUDECLAW_ENV_DIR}/.env`
+    const on = readFileSync(envFile, 'utf8')
+    writeFileSync(envFile, '')
+    try {
+      const r = await addUser(TOKEN_AUTH, 'owner')
+      expect(r.status).toBe(403)
+      expect(r.json().code).toBe('bearer_credential_admin_off')
+      expect(getDashboardUser('owner')).toBeFalsy()
+    } finally { writeFileSync(envFile, on) }
+  })
+})
+
 describe('once a login exists, the token cannot raise a level', () => {
   beforeEach(async () => {
     expect((await addUser(TOKEN_AUTH, 'owner')).status).toBe(201)
