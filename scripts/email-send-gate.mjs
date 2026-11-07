@@ -3597,6 +3597,8 @@ const HDR_LB = /[\x00\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]/
 const HDR_LITERAL_ESCAPE = /\\+(?:[rnvf]|0)|&newline;/i
 const HDR_ENCODED_WORD = /=\?[^?]*\?[BbQq]\?[^?]*\?=/
 const HDR_B64_RUN = /[A-Za-z0-9+/_-]{24,}={0,2}/g
+// What may sit between two runs of one folded base64 text: CR, LF, space, tab (R1-E2).
+const HDR_B64_GAP = /^[\r\n \t]+$/
 // A header line at the start of the decoded text or after any line-break character.
 const HDR_LINE = /(?:^|[\n\r\x0b\x0c\x1c-\x1e\x85])(?:resent-)?(?:to|cc|bcc|from|sender|reply-to|subject)[ \t]*:/i
 const HDR_B64_RUN_MAX = 65536
@@ -3629,19 +3631,41 @@ function hdrThreadingOnly(x) {
   return true
 }
 
-// A reason when a base64 / base64url run (24+ characters, padding optional) of s is over the decode cap or decodes to
+// A reason when t (base64 / base64url, padding already stripped) is over the decode cap or decodes to bytes that hold a
+// header line; else null. total: { n } the decoded bytes so far.
+function hdrB64Check(t, total) {
+  const size = Math.floor((t.length * 3) / 4)
+  total.n += size
+  if (size > HDR_B64_RUN_MAX || total.n > HDR_B64_TOTAL_MAX) return 'a base64 run above the decode cap'
+  t = t.replace(/-/g, '+').replace(/_/g, '/')
+  if (t.length % 4 === 1) t = t.slice(0, -1)
+  t += '='.repeat((4 - (t.length % 4)) % 4)
+  if (HDR_LINE.test(Buffer.from(t, 'base64').toString('latin1'))) return 'a base64 run that decodes to a mail header line'
+  return null
+}
+
+// A reason when a base64 / base64url run (24+ characters, padding optional) of s, or the concatenation of adjacent runs
+// separated only by CR / LF / space / tab (a folded base64 text, split at any width), is over the decode cap or decodes to
 // bytes that hold a header line; else null. total: { n } the decoded bytes so far.
 function hdrB64Scan(s, total) {
+  let chain = []
+  let prevEnd = 0
   for (const m of s.matchAll(HDR_B64_RUN)) {
-    let t = m[0].replace(/=+$/, '')
-    const size = Math.floor((t.length * 3) / 4)
-    total.n += size
-    if (size > HDR_B64_RUN_MAX || total.n > HDR_B64_TOTAL_MAX) return 'a base64 run above the decode cap'
-    t = t.replace(/-/g, '+').replace(/_/g, '/')
-    if (t.length % 4 === 1) t = t.slice(0, -1)
-    t += '='.repeat((4 - (t.length % 4)) % 4)
-    if (HDR_LINE.test(Buffer.from(t, 'base64').toString('latin1'))) return 'a base64 run that decodes to a mail header line'
+    const t = m[0].replace(/=+$/, '')
+    const why = hdrB64Check(t, total)
+    if (why) return why
+    if (chain.length && HDR_B64_GAP.test(s.slice(prevEnd, m.index))) {
+      chain.push(t)
+    } else {
+      if (chain.length > 1) {
+        const w2 = hdrB64Check(chain.join(''), total)
+        if (w2) return w2
+      }
+      chain = [t]
+    }
+    prevEnd = m.index + m[0].length
   }
+  if (chain.length > 1) return hdrB64Check(chain.join(''), total)
   return null
 }
 
