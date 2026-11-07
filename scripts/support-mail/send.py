@@ -10,11 +10,12 @@ runtime (never stored/printed). --html sends the body as an HTML alternative.
 Exit 3 = refused, nothing sent (the reason on stderr, "KULDES MEGTAGADVA: ..."):
 the checks of scripts/hooks/sender_check.py on the exact letter this run
 delivers -- the email_send level (level 1; level 2 without a matching unused
-approval or a live standing recipient), and, when the install turned the
+approval or a live standing recipient), a line break or an RFC 2047 encoded
+word in --to / --cc / --subject (card 4407c5bb: it would open a header line), and, when the install turned the
 recipient ledger on for the main agent, an address not in
 store/verified-recipients.json. Checked before the vault or SMTP is touched.
 """
-import sys, os, ssl, smtplib, argparse, imaplib, time
+import sys, os, ssl, smtplib, argparse, imaplib, time, re
 from email.message import EmailMessage
 from email.utils import getaddresses
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -50,6 +51,28 @@ if os.environ.get("SUPPORT_OWNER_CC") and os.environ.get("SUPPORT_OWNER_CC") != 
     print("FIGYELEM: a SUPPORT_OWNER_CC kornyezeti valtozot a kuldo nem olvassa, csak a projekt "
           ".env-jet (" + (f"ott: {OWNER_CC}" if OWNER_CC else "ott nincs beallitva, a level gazda-CC nelkul megy")
           + "). Allitsd be a .env-ben.", file=sys.stderr)
+
+
+# Card 4407c5bb (N3): --to, --cc and --subject go into single-line header fields. A line break there opens a new header
+# line (a hidden Bcc:), and an RFC 2047 encoded word can be decoded into one by a lenient reader. This sender refuses
+# both itself (exit 3, before the body is read, before the vault or SMTP): the hook only sees a command line, not a
+# script that spawns this file. The line-break set is the one of the gate twins (header_injection_reason in
+# scripts/hooks/email_extract.py): NUL, LF, CR, VT, FF, FS, GS, RS, NEL, LS, PS.
+_HEADER_LINE_BREAK = re.compile("[\x00\n\r\x0b\x0c\x1c-\x1e\x85" + chr(0x2028) + chr(0x2029) + "]")
+_HEADER_ENCODED_WORD = re.compile(r"=\?[^?]*\?[BbQq]\?[^?]*\?=")
+
+
+def header_field_problem(flag, value):
+    """Why a --to / --cc / --subject value cannot go into a header field, or None. The value is shown escaped and cut
+    to 60 characters, never raw."""
+    if not isinstance(value, str):
+        return None
+    shown = value[:60].encode("unicode_escape").decode("ascii")
+    if _HEADER_LINE_BREAK.search(value):
+        return f"{flag} sortorest tartalmaz (uj fejlecsort nyilhatna): {shown}"
+    if _HEADER_ENCODED_WORD.search(value):
+        return f"{flag} RFC 2047 kodolt szot (=?charset?B/Q?...?=) tartalmaz: {shown}"
+    return None
 
 
 def envelope_recipients(to, cc=None):
@@ -111,6 +134,13 @@ def main():
     # kimondott --cc-t nem dob el. Ha nincs beallitva OWNER_CC, nincs mit ejteni.
     if a.no_owner_cc and OWNER_CC and a.cc == OWNER_CC:
         a.cc = None
+    # Own refusal, before the body is read and before the message is built (EmailMessage would raise a ValueError
+    # on some of these and let an encoded word through on others): exit 3, nothing sent.
+    for flag, value in (("--to", a.to), ("--cc", a.cc), ("--subject", a.subject)):
+        problem = header_field_problem(flag, value)
+        if problem:
+            print(f"KULDES MEGTAGADVA: {problem}", file=sys.stderr)
+            sys.exit(3)
     body = a.body if a.body is not None else sys.stdin.read()
 
     msg = EmailMessage()

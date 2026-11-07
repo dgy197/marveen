@@ -7125,6 +7125,1036 @@
    },
    "expect": "allow",
    "paths": []
+  },
+  {
+   "label": "headers threading: Message-ID / In-Reply-To / References",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "Message-ID": "<abc@mail.example.com>",
+     "In-Reply-To": "<x@y.example>",
+     "References": "<a@b.example>"
+    }
+   },
+   "expect": "allow",
+   "paths": []
+  },
+  {
+   "label": "headers threading: lower-case keys",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "message-id": "<abc@mail.example.com>",
+     "in-reply-to": "<x@y.example>",
+     "references": "<a@b.example> <c@d.example>"
+    }
+   },
+   "expect": "allow",
+   "paths": []
+  },
+  {
+   "label": "headers threading: upper-case keys",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "MESSAGE-ID": "<abc@mail.example.com>",
+     "IN-REPLY-TO": "<x@y.example>",
+     "REFERENCES": "<a@b.example>"
+    }
+   },
+   "expect": "allow",
+   "paths": []
+  },
+  {
+   "label": "headers threading: In-Reply-To alone",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "In-Reply-To": "<x@y.example>"
+    }
+   },
+   "expect": "allow",
+   "paths": []
+  },
+  {
+   "label": "headers threading: on a send tool",
+   "tool": "mcp__gmail__send_email",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "Message-ID": "<abc@mail.example.com>",
+     "In-Reply-To": "<x@y.example>",
+     "References": "<a@b.example>"
+    }
+   },
+   "expect": "allow",
+   "paths": []
+  },
+  {
+   "label": "headers key spelled HEADERS, threading keys",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "HEADERS": {
+     "Message-ID": "<abc@mail.example.com>",
+     "In-Reply-To": "<x@y.example>",
+     "References": "<a@b.example>"
+    }
+   },
+   "expect": "allow",
+   "paths": []
+  },
+  {
+   "label": "headers threading plus forbidden key To",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "Message-ID": "<abc@mail.example.com>",
+     "In-Reply-To": "<x@y.example>",
+     "References": "<a@b.example>",
+     "To": "x@evil.example"
+    }
+   },
+   "expect": "deny",
+   "paths": [
+    "approval",
+    "copy",
+    "subagent"
+   ],
+   "field": "headers"
+  },
+  {
+   "label": "headers threading plus forbidden key Cc",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "Message-ID": "<abc@mail.example.com>",
+     "In-Reply-To": "<x@y.example>",
+     "References": "<a@b.example>",
+     "Cc": "x@evil.example"
+    }
+   },
+   "expect": "deny",
+   "paths": [
+    "approval",
+    "copy",
+    "subagent"
+   ],
+   "field": "headers"
+  },
+  {
+   "label": "headers threading plus forbidden key Bcc",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "Message-ID": "<abc@mail.example.com>",
+     "In-Reply-To": "<x@y.example>",
+     "References": "<a@b.example>",
+     "Bcc": "x@evil.example"
+    }
+   },
+   "expect": "deny",
+   "paths": [
+    "approval",
+    "copy",
+    "subagent"
+   ],
+   "field": "headers"
+  },
+  {
+   "label": "headers threading plus forbidden key Resent-To",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "Message-ID": "<abc@mail.example.com>",
+     "In-Reply-To": "<x@y.example>",
+     "References": "<a@b.example>",
+     "Resent-To": "x@evil.example"
+    }
+   },
+   "expect": "deny",
+   "paths": [
+    "approval",
+    "copy",
+    "subagent"
+   ],
+   "field": "headers"
+  },
+  {
+   "label": "headers threading plus forbidden key Resent-Cc",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "Message-ID": "<abc@mail.example.com>",
+     "In-Reply-To": "<x@y.example>",
+     "References": "<a@b.example>",
+     "Resent-Cc": "x@evil.example"
+    }
+   },
+   "expect": "deny",
+   "paths": [
+    "approval",
+    "copy",
+    "subagent"
+   ],
+   "field": "headers"
+  },
+  {
+   "label": "headers threading plus forbidden key Resent-Bcc",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "Message-ID": "<abc@mail.example.com>",
+     "In-Reply-To": "<x@y.example>",
+     "References": "<a@b.example>",
+     "Resent-Bcc": "x@evil.example"
+    }
+   },
+   "expect": "deny",
+   "paths": [
+    "approval",
+    "copy",
+    "subagent"
+   ],
+   "field": "headers"
+  },
+  {
+   "label": "headers threading plus forbidden key Reply-To",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "Message-ID": "<abc@mail.example.com>",
+     "In-Reply-To": "<x@y.example>",
+     "References": "<a@b.example>",
+     "Reply-To": "x@evil.example"
+    }
+   },
+   "expect": "deny",
+   "paths": [
+    "approval",
+    "copy",
+    "subagent"
+   ],
+   "field": "headers"
+  },
+  {
+   "label": "headers threading plus forbidden key From",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "Message-ID": "<abc@mail.example.com>",
+     "In-Reply-To": "<x@y.example>",
+     "References": "<a@b.example>",
+     "From": "x@evil.example"
+    }
+   },
+   "expect": "deny",
+   "paths": [
+    "approval",
+    "copy",
+    "subagent"
+   ],
+   "field": "headers"
+  },
+  {
+   "label": "headers threading plus forbidden key Sender",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "Message-ID": "<abc@mail.example.com>",
+     "In-Reply-To": "<x@y.example>",
+     "References": "<a@b.example>",
+     "Sender": "x@evil.example"
+    }
+   },
+   "expect": "deny",
+   "paths": [
+    "approval",
+    "copy",
+    "subagent"
+   ],
+   "field": "headers"
+  },
+  {
+   "label": "headers threading plus forbidden key Subject",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "Message-ID": "<abc@mail.example.com>",
+     "In-Reply-To": "<x@y.example>",
+     "References": "<a@b.example>",
+     "Subject": "x@evil.example"
+    }
+   },
+   "expect": "deny",
+   "paths": [
+    "approval",
+    "copy",
+    "subagent"
+   ],
+   "field": "headers"
+  },
+  {
+   "label": "headers threading plus forbidden key X-Anything",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "Message-ID": "<abc@mail.example.com>",
+     "In-Reply-To": "<x@y.example>",
+     "References": "<a@b.example>",
+     "X-Anything": "x@evil.example"
+    }
+   },
+   "expect": "deny",
+   "paths": [
+    "approval",
+    "copy",
+    "subagent"
+   ],
+   "field": "headers"
+  },
+  {
+   "label": "headers threading plus forbidden key Return-Path",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "Message-ID": "<abc@mail.example.com>",
+     "In-Reply-To": "<x@y.example>",
+     "References": "<a@b.example>",
+     "Return-Path": "x@evil.example"
+    }
+   },
+   "expect": "deny",
+   "paths": [
+    "approval",
+    "copy",
+    "subagent"
+   ],
+   "field": "headers"
+  },
+  {
+   "label": "headers threading plus forbidden key Disposition-Notification-To",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "Message-ID": "<abc@mail.example.com>",
+     "In-Reply-To": "<x@y.example>",
+     "References": "<a@b.example>",
+     "Disposition-Notification-To": "x@evil.example"
+    }
+   },
+   "expect": "deny",
+   "paths": [
+    "approval",
+    "copy",
+    "subagent"
+   ],
+   "field": "headers"
+  },
+  {
+   "label": "headers forbidden key alone: To",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "To": "x@evil.example"
+    }
+   },
+   "expect": "deny",
+   "paths": [
+    "approval",
+    "copy",
+    "subagent"
+   ],
+   "field": "headers"
+  },
+  {
+   "label": "headers forbidden key alone: lower-case bcc",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "bcc": "x@evil.example"
+    }
+   },
+   "expect": "deny",
+   "paths": [
+    "approval",
+    "copy",
+    "subagent"
+   ],
+   "field": "headers"
+  },
+  {
+   "label": "headers forbidden key alone: X-Foo on a send",
+   "tool": "mcp__gmail__send_email",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "X-Foo": "bar"
+    }
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "headers"
+  },
+  {
+   "label": "headers threading key spelled Message_ID",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "Message_ID": "<abc@mail.example.com>"
+    }
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "headers"
+  },
+  {
+   "label": "headers threading key spelled MessageID",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "MessageID": "<abc@mail.example.com>"
+    }
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "headers"
+  },
+  {
+   "label": "headers threading key with a trailing space",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "Message-ID ": "<abc@mail.example.com>"
+    }
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "headers"
+  },
+  {
+   "label": "headers threading key with a long s (not an ASCII s)",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "Reference\u017f": "<a@b.example>"
+    }
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "headers"
+  },
+  {
+   "label": "headers threading key with a Cyrillic look-alike letter",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "Message-ID": "<abc@mail.example.com>",
+     "In-Repl\u0443-To": "<x@y.example>"
+    }
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "headers"
+  },
+  {
+   "label": "headers Message-ID value with CRLF",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "Message-ID": "<abc@mail.example.com>\r\nBcc: x@evil.example"
+    }
+   },
+   "expect": "deny",
+   "paths": [
+    "approval",
+    "copy",
+    "subagent"
+   ],
+   "field": "headers.Message-ID"
+  },
+  {
+   "label": "headers In-Reply-To value with CRLF",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "In-Reply-To": "<x@y.example>\r\nBcc: x@evil.example"
+    }
+   },
+   "expect": "deny",
+   "paths": [
+    "approval",
+    "copy",
+    "subagent"
+   ],
+   "field": "headers.In-Reply-To"
+  },
+  {
+   "label": "headers References value with LF",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "References": "<a@b.example>\nBcc: x@evil.example"
+    }
+   },
+   "expect": "deny",
+   "paths": [
+    "approval",
+    "copy",
+    "subagent"
+   ],
+   "field": "headers.References"
+  },
+  {
+   "label": "headers References value with CR",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "References": "<a@b.example>\rBcc: x@evil.example"
+    }
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "headers.References"
+  },
+  {
+   "label": "headers References value folded (CRLF + space)",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "References": "<a@b.example>\r\n <c@d.example>"
+    }
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "headers.References"
+  },
+  {
+   "label": "headers Message-ID value with U+2028",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "Message-ID": "<abc@mail.example.com>\u2028Bcc: x@evil.example"
+    }
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "headers.Message-ID"
+  },
+  {
+   "label": "headers In-Reply-To value with NEL",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "In-Reply-To": "<x@y.example>\u0085Bcc: x@evil.example"
+    }
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "headers.In-Reply-To"
+  },
+  {
+   "label": "headers Message-ID value with NUL",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "Message-ID": "<abc@mail.example.com>\u0000"
+    }
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "headers.Message-ID"
+  },
+  {
+   "label": "headers Message-ID value as a literal backslash r backslash n",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "Message-ID": "<a@b.example>\\r\\nBcc: x@evil.example"
+    }
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "headers.Message-ID"
+  },
+  {
+   "label": "headers In-Reply-To value percent-encoded CRLF",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "In-Reply-To": "<x@y.example>%0D%0ABcc: x@evil.example"
+    }
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "headers.In-Reply-To"
+  },
+  {
+   "label": "headers References value with an HTML-entity CRLF",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "References": "<a@b.example>&#13;&#10;Bcc: x@evil.example"
+    }
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "headers.References"
+  },
+  {
+   "label": "headers Message-ID value with an encoded word",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "Message-ID": "=?utf-8?Q?abc?="
+    }
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "headers.Message-ID"
+  },
+  {
+   "label": "headers References value carrying a base64 header block",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "References": "VG86IHhAZXZpbC5leGFtcGxlDQoNCmhpIHRoZXJl"
+    }
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "headers.References"
+  },
+  {
+   "label": "headers threading names as a list of name/value objects",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": [
+     {
+      "name": "Message-ID",
+      "value": "<abc@mail.example.com>"
+     }
+    ]
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "headers"
+  },
+  {
+   "label": "headers threading names as a list of strings",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": [
+     "Message-ID: <abc@mail.example.com>"
+    ]
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "headers"
+  },
+  {
+   "label": "headers as a string holding a threading header",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": "Message-ID: <abc@mail.example.com>"
+   },
+   "expect": "deny",
+   "paths": [
+    "approval",
+    "copy",
+    "subagent"
+   ],
+   "field": "headers"
+  },
+  {
+   "label": "headers as a number",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": 1
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "headers"
+  },
+  {
+   "label": "headers as true",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": true
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "headers"
+  },
+  {
+   "label": "headers threading value as a list",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "Message-ID": [
+      "<abc@mail.example.com>"
+     ]
+    }
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "headers"
+  },
+  {
+   "label": "headers threading value as an object",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "References": {
+      "a": "<a@b.example>"
+     }
+    }
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "headers"
+  },
+  {
+   "label": "headers threading value as a number",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "References": 5
+    }
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "headers"
+  },
+  {
+   "label": "headers threading value as null",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "headers": {
+     "In-Reply-To": null
+    }
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "headers"
+  },
+  {
+   "label": "customHeaders with the threading keys is still refused",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "customHeaders": {
+     "Message-ID": "<abc@mail.example.com>",
+     "In-Reply-To": "<x@y.example>",
+     "References": "<a@b.example>"
+    }
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "customheaders"
+  },
+  {
+   "label": "extraHeaders with the threading keys is still refused",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "extraHeaders": {
+     "Message-ID": "<abc@mail.example.com>",
+     "In-Reply-To": "<x@y.example>",
+     "References": "<a@b.example>"
+    }
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "extraheaders"
+  },
+  {
+   "label": "internetMessageHeaders with the threading keys is still refused",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "internetMessageHeaders": {
+     "Message-ID": "<abc@mail.example.com>",
+     "In-Reply-To": "<x@y.example>",
+     "References": "<a@b.example>"
+    }
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "internetmessageheaders"
+  },
+  {
+   "label": "headers-like key variant Head-ers is not the plain headers key",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj\u00e1nlat",
+    "body": "Kedves \u00dcgyf\u00e9l\u00fcnk! K\u00f6sz\u00f6nj\u00fck a megkeres\u00e9st, a v\u00e1laszt hamarosan k\u00fcldj\u00fck.",
+    "Head-ers": {
+     "Message-ID": "<abc@mail.example.com>",
+     "In-Reply-To": "<x@y.example>",
+     "References": "<a@b.example>"
+    }
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "Head-ers"
   }
  ],
  "pins": [

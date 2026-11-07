@@ -6088,8 +6088,10 @@
             "Reply-To": "invented@example.com"
           }
         },
-        "js": "unverified-recipient",
-        "addresses": [
+        "note": "deny kept, now refused earlier as header injection (card 4407c5bb); the python hook decides it in its ledger gate first",
+        "js": "header-injection",
+        "py": "unverified-recipient",
+        "py_addresses": [
           "invented@example.com"
         ]
       },
@@ -7471,8 +7473,10 @@
             "Message-ID": "<abc@mail.example.com>"
           }
         },
-        "js": "unverified-recipient",
-        "addresses": [
+        "note": "deny kept, now refused earlier as header injection (card 4407c5bb); the python hook decides it in its ledger gate first",
+        "js": "header-injection",
+        "py": "unverified-recipient",
+        "py_addresses": [
           "invented@example.com"
         ]
       },
@@ -7679,7 +7683,9 @@
           "to": "ok@example.com",
           "note": "&amp;amp;amp;amp;amp;amp;amp;amp;amp;"
         },
-        "js": "unparseable-recipient"
+        "note": "deny kept, now refused earlier as header injection (card 4407c5bb); the python hook decides it in its ledger gate first",
+        "js": "header-injection",
+        "py": "unparseable-recipient"
       },
       {
         "label": "R3-R1: JSON-in-JSON: a doubled backslash-u escape (R2: the key reading finds the name piece first)",
@@ -11689,8 +11695,10 @@
             "Message-ID": "<abc@mail.example.com>"
           }
         },
-        "js": "unverified-recipient",
-        "addresses": [
+        "note": "deny kept, now refused earlier as header injection (card 4407c5bb); the python hook decides it in its ledger gate first",
+        "js": "header-injection",
+        "py": "unverified-recipient",
+        "py_addresses": [
           "invented@example.com"
         ]
       },

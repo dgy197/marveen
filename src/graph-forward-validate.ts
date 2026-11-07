@@ -68,6 +68,28 @@ export function isBareAddressList(value: unknown): boolean {
   return typeof value === 'string' && value !== '' && value.split(',').every(isBareAddress)
 }
 
+// Card 4407c5bb (N3): a single-line header field (a subject, a recipient list) must hold no line break and no RFC 2047
+// encoded word. The hook only sees a command line; a script that spawns this CLI is not seen, so the CLI itself refuses
+// (gate-enforce-at-executor), before the authorizer and before any network call. The line-break set is the one of the
+// gate twins (header_injection_reason in scripts/hooks/email_extract.py, headerInjectionReason in
+// scripts/email-send-gate.mjs): NUL, LF, CR, VT, FF, FS, GS, RS, NEL, LS, PS; the encoded-word regex is the same too.
+const HEADER_LINE_BREAK_RE = /[\x00\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]/
+const HEADER_ENCODED_WORD_RE = /=\?[^?]*\?[BbQq]\?[^?]*\?=/
+
+/**
+ * The reason a value of a single-line header field is refused, or null. The value is shown through quoteForDisplay
+ * (every invisible character as a \uXXXX escape), never raw, and cut to 80 characters.
+ */
+export function headerFieldProblem(flag: string, value: string): string | null {
+  if (HEADER_LINE_BREAK_RE.test(value)) {
+    return `${flag} must be a single line: a line break would open a new header line, got ${tokenForError(value)}`
+  }
+  if (HEADER_ENCODED_WORD_RE.test(value)) {
+    return `${flag} must not hold an RFC 2047 encoded word (=?charset?B/Q?...?=), got ${tokenForError(value)}`
+  }
+  return null
+}
+
 const MESSAGE_ID_RE = /^[A-Za-z0-9_=+/-]{16,512}$/
 
 /**
@@ -236,6 +258,14 @@ export function parseForwardArgv(
   const id = seen.get('id') as string
   const to = seen.get('to') as string
   const origSubject = seen.get('origSubject') as string
+  // Card 4407c5bb (N3): the subject (and the recipient) go into header fields: no line break, no encoded word.
+  for (const [flag, value] of [
+    ['--orig-subject', origSubject],
+    ['--to', to],
+  ] as const) {
+    const problem = headerFieldProblem(flag, value)
+    if (problem) return { ok: false, error: problem }
+  }
   if (!isGraphMessageId(id)) {
     return { ok: false, error: `--id is not a Graph message id: ${tokenForError(id)}` }
   }
@@ -394,6 +424,17 @@ export function parseSendArgv(
     .filter(([, key]) => (seen.get(key) ?? '') === '')
     .map(([flag]) => flag)
   if (absent.length > 0) return { ok: false, error: `missing ${absent.join(', ')}` }
+
+  // Card 4407c5bb (N3): the subject and the recipient lists go into header fields: no line break, no encoded word.
+  for (const [flag, key] of [
+    ['--subject', 'subject'],
+    ['--to', 'to'],
+    ['--cc', 'cc'],
+  ] as const) {
+    if (!seen.has(key)) continue
+    const problem = headerFieldProblem(flag, seen.get(key) as string)
+    if (problem) return { ok: false, error: problem }
+  }
 
   for (const [flag, key] of [
     ['--to', 'to'],

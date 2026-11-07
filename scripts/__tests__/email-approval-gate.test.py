@@ -961,13 +961,19 @@ with tempfile.TemporaryDirectory() as td:
         finally:
             con.close()
 
-    def refused_as_mismatch(label, st, payload, code_out_err=None):
+    def refused_as_mismatch(label, st, payload, code_out_err=None, earlier_reason=None):
         """exit 2, the new reason named, the anchor printed, and no 'goes without approval' text anywhere.
-        The trace check is "no NEW line": a store may hold the line of an earlier allowed control send."""
+        The trace check is "no NEW line": a store may hold the line of an earlier allowed control send.
+        earlier_reason: the letter is refused by a check that runs BEFORE the template match (no anchor is issued then);
+        the first check then reads that reason instead."""
         before = slog_lines(st) if code_out_err is None else []
         code, out, err = code_out_err or run_gate(st, payload)
-        check(f"N3b {label}: DENIED with {MISMATCH} and the content anchor",
-              code == 2 and MISMATCH in err and deny_anchor(err) is not None, f"exit={code} err={err[:300]!r}")
+        if earlier_reason is None:
+            check(f"N3b {label}: DENIED with {MISMATCH} and the content anchor",
+                  code == 2 and MISMATCH in err and deny_anchor(err) is not None, f"exit={code} err={err[:300]!r}")
+        else:
+            check(f"N3b {label}: DENIED with {earlier_reason} (earlier than the template match)",
+                  code == 2 and earlier_reason in err, f"exit={code} err={err[:300]!r}")
         check(f"N3b {label}: no systemMessage or text says the letter may go without approval",
               "jovahagyas nelkul" not in out and "jovahagyas nelkul mehet" not in err
               and "allando cimzett, a kuldes" not in out, f"out={out[:200]!r} err={err[:200]!r}")
@@ -1144,8 +1150,10 @@ with tempfile.TemporaryDirectory() as td:
           f"exit={code} out={out[:160]!r}")
     st = n3b_store("n4-two-line-subj", templates=two_line)
     ml_subj = mcp_send(to=A, subject=N_SUBJ + "\nSzia!", body="Új irat érkezett.")
+    # deny kept, now refused earlier as header injection (card 4407c5bb): a line break in the subject never reaches the
+    # template match, so there is no standing_template_mismatch reason and no anchor.
     refused_as_mismatch("N4 a multi-line subject that would rebuild the template text", st, ml_subj,
-                        run_gate(st, ml_subj, NO_DASH))
+                        run_gate(st, ml_subj, NO_DASH), earlier_reason="fejlec-injekcio")
 
     # W1 (slice-2 security review): the MCP branch sees no attachments, HTML flag, from or reply-to, so a send
     # with ANY key besides to / subject / body must never match a template (the CLI and sender_check refuse
@@ -1901,11 +1909,15 @@ with tempfile.TemporaryDirectory() as td:
               for pid in [f"A{n}" for n in range(1, 15)] + [f"G{n}" for n in range(1, 9)] + ["O1", "O2"]))
     for s in r3_rows:
         code, _, err = run_gate(st, {"tool_name": s["tool"], "tool_input": json.loads(json.dumps(s["input"]))})
-        name = f"ledger cd5dfa13 R3 {s['tool']}: {s['label']} -> {s['js'] or 'allow'}"
-        if s["js"] is None:
+        # `py` / `py_addresses` override `js` / `addresses` for a row the JS gate refuses earlier as header injection
+        # (card 4407c5bb): the hook decides it in its ledger gate first, so its reason is the old one.
+        want = s["py"] if "py" in s else s["js"]
+        addrs = s.get("py_addresses", s.get("addresses", []))
+        name = f"ledger cd5dfa13 R3 {s['tool']}: {s['label']} -> {want or 'allow'}"
+        if want is None:
             check(name, code == 0, f"exit={code} err={err[:200]!r}")
-        elif s["js"] == "unverified-recipient":
-            check(name, code == 2 and "Nem igazolt cimzett" in err and all(a in err for a in s.get("addresses", [])),
+        elif want == "unverified-recipient":
+            check(name, code == 2 and "Nem igazolt cimzett" in err and all(a in err for a in addrs),
                   f"exit={code} err={err[:200]!r}")
         else:
             check(name, code == 2 and "Nem ertelmezheto cimzett" in err, f"exit={code} err={err[:200]!r}")

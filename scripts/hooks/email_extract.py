@@ -1094,6 +1094,28 @@ def _hdr_empty(v) -> bool:
     return v is None or (isinstance(v, (str, list, tuple, dict)) and len(v) == 0)
 
 
+_HDR_THREADING_NAMES = frozenset({"message-id", "in-reply-to", "references"})
+
+
+def _hdr_ascii_lower(s: str) -> str:
+    """Lower-case ASCII letters only: no Unicode case folding (the Kelvin sign and the long s must not fold onto k and s),
+    the same as the JS twin."""
+    return "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in s)
+
+
+def _hdr_threading_only(x) -> bool:
+    """True when x is an object whose keys are Message-ID, In-Reply-To and References (ASCII case-insensitive, no other
+    spelling) and whose values are all strings. Anything else (a list, a string, another key, a nested value) is False."""
+    if not isinstance(x, dict):
+        return False
+    for k, v in x.items():
+        if not isinstance(k, str) or not isinstance(v, str):
+            return False
+        if _hdr_ascii_lower(k) not in _HDR_THREADING_NAMES:
+            return False
+    return True
+
+
 def _hdr_b64_scan(s: str, total):
     """A reason when a base64 / base64url run (24+ characters, padding optional) of s is over the decode cap or decodes
     to bytes that hold a header line; else None. total: one-element list, the decoded bytes so far."""
@@ -1168,7 +1190,10 @@ def _header_injection_walk(tool_input):
                 names = {_shape_norm_key(key), _shape_norm_key(dk)}
                 if not _hdr_empty(x):
                     if names & _HDR_HEADERS_KEYS:
-                        return "%s: custom header fields are refused (a hidden Bcc / Resent-To would pass)" % kl
+                        # Decision 6: a plain `headers` object may carry the three threading headers and nothing else;
+                        # the values are then read by this same walk as single-line fields.
+                        if not (_hdr_ascii_lower(key) == "headers" and dk == key and _hdr_threading_only(x)):
+                            return "%s: custom header fields are refused (a hidden Bcc / Resent-To would pass)" % kl
                     if names & _HDR_RAW_KEYS:
                         return "%s: a raw / MIME message body is refused (its To / Cc / Bcc lines are not measured)" % kl
                 stack.append((x, depth + 1, kl, _shape_norm_key(key) in _HDR_BODY_KEYS))
@@ -1195,7 +1220,9 @@ def header_injection_reason(tool_name, tool_input):
     """Why a mail send / draft call is refused for header injection or raw MIME, or None (card 4407c5bb, spec A1-A8).
     Out of scope (not a send or draft): None. Every string value at any depth whose normalized key is not on the closed
     text-body list (_HDR_BODY_KEYS) must hold no line-break character, raw or decoded (_shape_decode, literal \\r \\n),
-    and no RFC 2047 encoded word; a non-empty headers-like or raw / MIME key is refused whatever it holds; a base64 run
+    and no RFC 2047 encoded word; a non-empty headers-like or raw / MIME key is refused whatever it holds, except a plain
+    `headers` object whose keys are only Message-ID, In-Reply-To and References with string values (those values are
+    single-line fields like any other; decision 6); a base64 run
     of 24+ characters in ANY string (body included) that decodes to a header line is refused, and so is one over the
     decode cap. The walk limits are the shared ones; over them is a refusal. Never raises: an exception is a refusal
     (fail closed). Twin: headerInjectionReason in scripts/email-send-gate.mjs."""
@@ -2785,6 +2812,10 @@ def _forbidden_codepoint(text: str):
 # is read by collect_bash_body, by the ONE strict reader). reason: why a deny is one,
 # never quoting a comment or a body.
 _GM_BANNED = (("\x00", "NUL"), ("\r", "CR"), ("\n", "ujsor"),
+              # card 4407c5bb (N3): the rest of the line-break set of header_injection_reason (VT, FF, FS, GS, RS, NEL,
+              # LS, PS): a command text with one of them is a header line break once the CLI value reaches a header.
+              ("\x0b", "VT (fuggoleges tab)"), ("\x0c", "FF (lapdobas)"), ("\x1c", "FS"), ("\x1d", "GS"),
+              ("\x1e", "RS"), ("\x85", "NEL (U+0085)"), (chr(0x2028), "LS (U+2028)"), (chr(0x2029), "PS (U+2029)"),
               ("$", "dollarjel ($: valtozo vagy parancs-behelyettesites)"),
               ("`", "backtick (parancs-behelyettesites)"), ("\\", "backslash"))
 _GM_READ_HEADS = frozenset(("cat", "grep", "head", "tail", "wc", "ls"))

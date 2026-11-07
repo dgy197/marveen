@@ -3612,6 +3612,23 @@ function hdrEmpty(v) {
   return typeof v === 'object' && Object.keys(v).length === 0
 }
 
+const HDR_THREADING_NAMES = new Set(['message-id', 'in-reply-to', 'references'])
+
+// Lower-case ASCII letters only: no Unicode case folding (the Kelvin sign and the long s must not fold onto k and s), the
+// same as the Python twin.
+function hdrAsciiLower(s) { return s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32)) }
+
+// True when x is a plain object whose keys are Message-ID, In-Reply-To and References (ASCII case-insensitive, no other
+// spelling) and whose values are all strings. Anything else (a list, a string, another key, a nested value) is false.
+function hdrThreadingOnly(x) {
+  if (x === null || typeof x !== 'object' || Array.isArray(x)) return false
+  for (const [k, v] of Object.entries(x)) {
+    if (typeof v !== 'string') return false
+    if (!HDR_THREADING_NAMES.has(hdrAsciiLower(k))) return false
+  }
+  return true
+}
+
 // A reason when a base64 / base64url run (24+ characters, padding optional) of s is over the decode cap or decodes to
 // bytes that hold a header line; else null. total: { n } the decoded bytes so far.
 function hdrB64Scan(s, total) {
@@ -3673,7 +3690,13 @@ function headerInjectionWalk(toolInput) {
         if (dk === null) return `${kl}: an escape chain that never settles in a field name`
         const names = [shapeNormKey(key), shapeNormKey(dk)]
         if (!hdrEmpty(x)) {
-          if (names.some((n) => HDR_HEADERS_KEYS.has(n))) return `${kl}: custom header fields are refused (a hidden Bcc / Resent-To would pass)`
+          if (names.some((n) => HDR_HEADERS_KEYS.has(n))) {
+            // Decision 6: a plain `headers` object may carry the three threading headers and nothing else; the values
+            // are then read by this same walk as single-line fields.
+            if (!(hdrAsciiLower(key) === 'headers' && dk === key && hdrThreadingOnly(x))) {
+              return `${kl}: custom header fields are refused (a hidden Bcc / Resent-To would pass)`
+            }
+          }
           if (names.some((n) => HDR_RAW_KEYS.has(n))) return `${kl}: a raw / MIME message body is refused (its To / Cc / Bcc lines are not measured)`
         }
         stack.push([x, depth + 1, kl, HDR_BODY_KEYS.has(shapeNormKey(key))])
@@ -3700,7 +3723,9 @@ function headerInjectionInScope(toolName, toolInput) {
 // Why a mail send / draft call is refused for header injection or raw MIME, or null (card 4407c5bb, spec A1-A8). Out of
 // scope (not a send or draft): null. Every string value at any depth whose normalized key is not on the closed text-body
 // list (HDR_BODY_KEYS) must hold no line-break character, raw or decoded (shapeDecode, literal \r \n), and no RFC 2047
-// encoded word; a non-empty headers-like or raw / MIME key is refused whatever it holds; a base64 run of 24+ characters
+// encoded word; a non-empty headers-like or raw / MIME key is refused whatever it holds, except a plain `headers` object
+// whose keys are only Message-ID, In-Reply-To and References with string values (those values are single-line fields
+// like any other; decision 6); a base64 run of 24+ characters
 // in ANY string (body included) that decodes to a header line is refused, and so is one over the decode cap. The walk
 // limits are the shared ones; over them is a refusal. Never throws: an exception is a refusal (fail closed).
 // Twin: header_injection_reason in scripts/hooks/email_extract.py.
