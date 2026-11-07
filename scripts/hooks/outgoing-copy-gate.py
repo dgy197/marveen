@@ -4299,8 +4299,12 @@ except Exception as _hdr_exc:  # noqa: BLE001 -- the stub refuses a send, passes
             is_send = (_manage_email_outbound(ti.get("operation"))
                        or (isinstance(action, str) and manage_email_op_outbound(action))) and ti.get("draft") is not True
         else:
-            seg = name.rsplit("__", 1)[-1].lower()  # a draft name counts only when it also says send (send_draft)
-            is_send = bool(_HDR_SEND_WORD.search(seg)) and not ("draft" in seg and "send" not in seg)
+            # Every segment after mcp__<server>__ (the whole name otherwise), as the loaded classifier reads them:
+            # mcp__x__send__v2 is a send (card 4407c5bb, BE2-1). A draft segment counts only when it also says send.
+            low = name.lower()
+            segs = (low.split("__")[2:] or [low]) if low.startswith("mcp__") else [low]
+            is_send = any(bool(_HDR_SEND_WORD.search(seg)) and not ("draft" in seg and "send" not in seg)
+                          for seg in segs)
         if not is_send:
             return None
         _gate_log("outgoing-copy-gate: a fejlec-injekcio ellenorzes nem toltheto be, a kuldes tiltva "

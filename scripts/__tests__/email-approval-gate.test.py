@@ -1437,7 +1437,9 @@ with tempfile.TemporaryDirectory() as td:
     st_r1 = make_store(os.path.join(td, "dep-r1e1"), level=3)
     r1_log = os.path.join(st_r1, "email-standing-sends.log")
     for name in ("mcp__server-gmail-autoauth-mcp__send_email", "mcp__gmail__send_draft", "mcp__gmail__v2_reply_all",
-                 "mcp__harder-mail__send_mail", "mcp__x__manage_email"):
+                 "mcp__harder-mail__send_mail", "mcp__x__manage_email",
+                 # BE2-1: a send word in a middle segment, as the loaded classifier reads it
+                 "mcp__x__send__v2", "mcp__x__reply__now"):
         ti = {"to": ["a@b.hu"], "subject": "Teszt targy", "body": "Kedves Ugyfelunk! Torzs."}
         if name.endswith("manage_email"):
             ti["operation"] = "send"
@@ -1447,7 +1449,7 @@ with tempfile.TemporaryDirectory() as td:
               f"exit={code} err={err[:200]!r}")
     r1_text = open(r1_log, encoding="utf-8").read() if os.path.exists(r1_log) else ""
     check("R1-E1: the denied sends left HEADER-CHECK-LOAD-FAILURE lines in the gate's log",
-          r1_text.count("HEADER-CHECK-LOAD-FAILURE") == 5, f"log={r1_text[:300]!r}")
+          r1_text.count("HEADER-CHECK-LOAD-FAILURE") == 7, f"log={r1_text[:300]!r}")
     lines_before = r1_text.count("\n")
     for name, ti in (("mcp__gmail__create_draft", {"to": ["a@b.hu"], "subject": "x", "body": "y"}),
                      ("mcp__gmail__draft_email", {"to": ["a@b.hu"], "subject": "x", "body": "y"}),

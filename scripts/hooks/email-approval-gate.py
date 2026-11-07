@@ -1842,10 +1842,21 @@ _LOCAL_SEND_WORD = re.compile(r"send|reply|forward|fwd", re.I)
 
 
 def _local_send_name(tool: str) -> bool:
-    """A send by the NAME alone, no extractor: the last segment holds send / reply / forward / fwd, and a draft name
-    (create_reply_draft, create_forward_draft) counts only when it also says send (send_draft)."""
-    seg = tool.rsplit("__", 1)[-1].lower()
-    return bool(_LOCAL_SEND_WORD.search(seg)) and not ("draft" in seg and "send" not in seg)
+    """A send by the NAME alone, no extractor: ANY tool segment after the server (mcp__<server>__a__b: a and b; a bare
+    name: the whole name) holds send / reply / forward / fwd, and a draft segment (create_reply_draft,
+    create_forward_draft) counts only when it also says send (send_draft). Every segment, not only the last one, as the
+    loaded classifier reads them: mcp__x__send__v2 is a send (card 4407c5bb, BE2-1)."""
+    return any(bool(_LOCAL_SEND_WORD.search(seg)) and not ("draft" in seg and "send" not in seg)
+               for seg in _tool_name_segments(tool))
+
+
+def _tool_name_segments(tool: str) -> list:
+    """The lower-cased name segments a send word is looked for in: after mcp__<server>__ every __ part, else the name."""
+    name = tool.lower()
+    if name.startswith("mcp__"):
+        parts = name.split("__")[2:]
+        return parts or [name]
+    return [name]
 
 
 def _send_classified(tool: str, kind, tool_input: dict) -> bool:
