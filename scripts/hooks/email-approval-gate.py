@@ -1838,16 +1838,51 @@ def _load_collect_email_envelope():
     return _load_email_extract().collect_email_envelope
 
 
-def _header_injection_or_deny(tool: str, tool_input: dict) -> None:
-    """Deny (exit 2) a mail send / draft call that header_injection_reason refuses (card 4407c5bb). An extractor that
-    does not load is NOT decided here: the levels decide as before (HOOKDEPLOAD1008: level 1 denies, level 3 allows,
-    level 2 meets the extractor's own load deny), so this check adds no new failure mode for a broken install."""
+_LOCAL_SEND_WORD = re.compile(r"send|reply|forward|fwd", re.I)
+
+
+def _local_send_name(tool: str) -> bool:
+    """A send by the NAME alone, no extractor: the last segment holds send / reply / forward / fwd, and a draft name
+    (create_reply_draft, create_forward_draft) counts only when it also says send (send_draft)."""
+    seg = tool.rsplit("__", 1)[-1].lower()
+    return bool(_LOCAL_SEND_WORD.search(seg)) and not ("draft" in seg and "send" not in seg)
+
+
+def _send_classified(tool: str, kind, tool_input: dict) -> bool:
+    """The gate's OWN send classification at the call site, which needs no email_extract (R1-E1): a send kind of the
+    classifier, a manage_email call that is a send, or -- when the classifier did not load (kind "unclassified") -- a
+    send by name (_local_send_name). A draft or an unclassified read is not."""
+    if kind in ("send_email", "connector_send", "send_draft"):
+        return True
+    if kind == "manage_email":
+        return manage_email_is_send(tool_input)
+    if kind == "unclassified":
+        return _local_send_name(tool)
+    return False
+
+
+def _header_injection_or_deny(tool: str, tool_input: dict, send: bool = False) -> None:
+    """Deny (exit 2) a mail send / draft call that header_injection_reason refuses (card 4407c5bb). `send`: the caller's
+    own send classification (_send_classified). A SEND whose extractor does not load (or predates the check) is denied
+    with a reason naming the load failure and a line in the gate's log (R1-E1, Brainy decision 8643): the check that
+    would have refused a hidden Bcc did not run, and a level-3 send must not go out on that. A draft or an unclassified
+    call stays fail-open (HOOKDEPLOAD1008: level 1 denies, level 3 allows, level 2 meets the extractor's own load deny)."""
     try:
         sys.path.insert(0, _HERE)
         import email_extract
         check = email_extract.header_injection_reason
-    except Exception:  # noqa: BLE001 -- the level-2 path names the load failure
-        return
+    except Exception as exc:  # noqa: BLE001 -- the level-2 path names the load failure
+        if not send:
+            return
+        err = repr(exc)
+        try:
+            _standing_log_append("HEADER-CHECK-LOAD-FAILURE: send denied, the header injection check did not load "
+                                 f"(tool={tool[:80]!r}, {err[:200]})")
+        except OSError:
+            pass  # the deny below must not hinge on the log
+        deny("A fejlec-injekcio ellenorzes (scripts/hooks/email_extract.py: header_injection_reason) nem toltheto be "
+             f"({err[:300]}) -- fail-closed: a kuldes nem mehet ki, amig a modul nem javul. "
+             "A hiba a store/email-standing-sends.log-ban is ott van.")
     why = check(tool, tool_input)
     if why:
         deny("A level fejlec-injekcio / nyers MIME gyanu miatt TILTVA, minden szinten es jovahagyassal is: "
@@ -2029,6 +2064,18 @@ def main():
                 # verb (a bare "get") passes in this degraded mode only.
                 endpoint_call = not _named_reader_tool(tool)
             if not endpoint_call:
+                # Card 4407c5bb (BE-B3): a name the prefilter does not match (compose_email, create_message,
+                # new_message, create_email, update_email ...) can still be a send or a draft by its ACTION, and the
+                # header check below is not reached from here: ask the action reader (guarded, like the neighbours)
+                # and run the check when it says send or draft. A read or a label passes as before.
+                try:
+                    sys.path.insert(0, _HERE)
+                    from email_extract import mail_tool_action as _action_reader
+                    action = _action_reader(tool, tool_input)
+                except Exception:  # noqa: BLE001 -- a load failure was already decided by the name test above
+                    action = None
+                if action in ("send", "draft"):
+                    _header_injection_or_deny(tool, tool_input)
                 sys.exit(0)
         kind = scope_kind(tool)
         if kind is None and tool[:5].lower() == "mcp__":
@@ -2063,7 +2110,8 @@ def main():
         # base64 run that decodes to a header line is refused at EVERY level, for sends AND drafts. It sits after the
         # two gates above (they only deny, never allow, so their older reasons stay) and before the draft exit, the
         # level, the standing route and any approval: no allow path comes first.
-        _header_injection_or_deny(tool, tool_input)
+        # R1-E1: a SEND (the gate's own classification, no extractor needed) whose check cannot load is denied loudly.
+        _header_injection_or_deny(tool, tool_input, send=_send_classified(tool, kind, tool_input))
         if kind == "draft":
             sys.exit(0)  # a draft puts nothing on the wire; the level stops SENDS
         # A multiplexer tool is in scope only when the call is a send; a search,

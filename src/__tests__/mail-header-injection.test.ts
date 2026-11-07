@@ -135,6 +135,69 @@ describe('python/JS parity on the shared vectors (A12)', () => {
   })
 })
 
+// Fix round 2, BE-B1: a field of N backslashes must not stall the literal-escape regex (it backtracked O(N^2): 80k took
+// 14.8 s in Python, 160k 11.6 s in JS, against a 10 s hook timeout). Each call must return within 1 s in BOTH twins,
+// with the same verdict.
+describe('a run of backslashes returns fast and gives the same verdict in both twins (BE-B1)', () => {
+  const BS = String.fromCharCode(92)
+  const lengths = [100_000, 200_000]
+  const fields: Array<[string, (v: string) => Record<string, unknown>]> = [
+    ['subject (single-line field)', (v) => ({ to: ['ok@fireeng.hu'], subject: v, body: 'Szia' })],
+    ['body (text-body field)', (v) => ({ to: ['ok@fireeng.hu'], subject: 'Ajanlat', body: v })],
+  ]
+  const tool = 'mcp__gmail__create_draft'
+  // one python process, the clock inside it: [verdict-is-deny, milliseconds] per call
+  function pythonTimed(inputs: unknown[]): Array<[boolean, number]> | string {
+    try {
+      const out = execFileSync(
+        'python3',
+        [
+          '-I',
+          '-c',
+          `
+import json, sys, time
+inputs = json.load(sys.stdin)
+sys.path.insert(0, ${JSON.stringify(HOOKS)})
+import email_extract as m
+res = []
+for inp in inputs:
+    t0 = time.monotonic()
+    r = m.header_injection_reason(${JSON.stringify(tool)}, inp)
+    res.append([bool(r), (time.monotonic() - t0) * 1000])
+print(json.dumps(res))
+`,
+        ],
+        { encoding: 'utf-8', input: JSON.stringify(inputs), maxBuffer: 64 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'], timeout: 120_000 },
+      )
+      return JSON.parse(out.trim())
+    } catch (err) {
+      return `error: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`
+    }
+  }
+  const inputs: Array<[string, Record<string, unknown>]> = []
+  for (const [fname, build] of fields) for (const n of lengths) inputs.push([`${fname}, ${n} backslashes`, build(BS.repeat(n))])
+  const py = pythonTimed(inputs.map(([, i]) => i))
+  inputs.forEach(([label, input], i) => {
+    it(`${label}: under 1 s, same verdict`, () => {
+      expect(Array.isArray(py), `python side: ${String(py)}`).toBe(true)
+      const t0 = performance.now()
+      const j = jsReason(tool, input)
+      const jsMs = performance.now() - t0
+      const [pyDeny, pyMs] = (py as Array<[boolean, number]>)[i]
+      expect(jsMs, 'JS twin took too long').toBeLessThan(1000)
+      expect(pyMs, 'Python twin took too long').toBeLessThan(1000)
+      expect(pyDeny, 'python and JS verdicts differ').toBe(typeof j === 'string')
+    })
+  })
+  it('two backslashes then n in a subject is still refused, in both twins', () => {
+    const input = { to: ['ok@fireeng.hu'], subject: `x${BS}${BS}ny`, body: 'Szia' }
+    expect(typeof jsReason(tool, input)).toBe('string')
+    const p = pythonReasons([[tool, input]])
+    expect(Array.isArray(p), `python side: ${String(p)}`).toBe(true)
+    expect(typeof (p as Array<string | null>)[0]).toBe('string')
+  })
+})
+
 describe('sub-agent hard gate (gateDecision): header injection in a draft is refused', () => {
   for (const c of DOC.cases.filter((x) => x.paths.includes('subagent'))) {
     it(`${c.expect}: ${c.label}`, () => {

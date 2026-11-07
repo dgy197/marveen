@@ -3593,8 +3593,16 @@ const HDR_RAW_KEYS = new Set(['raw', 'rawmessage', 'mime', 'mimecontent', 'mimem
   'eml'])
 // NUL, LF, CR, VT, FF, FS, GS, RS, NEL, LS, PS.
 const HDR_LB = /[\x00\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]/
-// A line break written as text: a backslash before r / n / v / f / 0, or the HTML entity &NewLine;.
-const HDR_LITERAL_ESCAPE = /\\+(?:[rnvf]|0)|&newline;/i
+// A line break written as text: a backslash before r / n / v / f / 0, or the HTML entity &NewLine;. ONE backslash, not a
+// run: a field of N backslashes would backtrack O(N^2), and the match set is the same (a run before n still matches at
+// its last backslash) (card 4407c5bb, BE-B1).
+const HDR_LITERAL_ESCAPE = /\\(?:[rnvf]|0)|&newline;/i
+// The UTF-8 bytes of NEL / LS / PS written as percent escapes: shapeUnescape reads a percent escape as ASCII only, so
+// these stay as text after decoding, and a lenient mail library may decode them to a line break (BE-B4).
+const HDR_PCT_UTF8_LB = /%c2%85|%e2%80%a[89]/i
+// ASCII whitespace stripped from the ends of a key before the headers / raw membership test (BE-B2). Twin: _hdr_key.
+const HDR_KEY_WS = /^[ \t\r\n\x0b\x0c]+|[ \t\r\n\x0b\x0c]+$/g
+const hdrKey = (k) => shapeNormKey(k).replace(HDR_KEY_WS, '')
 const HDR_ENCODED_WORD = /=\?[^?]*\?[BbQq]\?[^?]*\?=/
 const HDR_B64_RUN = /[A-Za-z0-9+/_-]{24,}={0,2}/g
 // What may sit between two runs of one folded base64 text: CR, LF, space, tab (R1-E2).
@@ -3640,7 +3648,9 @@ function hdrB64Check(t, total) {
   t = t.replace(/-/g, '+').replace(/_/g, '/')
   if (t.length % 4 === 1) t = t.slice(0, -1)
   t += '='.repeat((4 - (t.length % 4)) % 4)
-  if (HDR_LINE.test(Buffer.from(t, 'base64').toString('latin1'))) return 'a base64 run that decodes to a mail header line'
+  let dec = Buffer.from(t, 'base64').toString('latin1')
+  while (dec.startsWith('\xef\xbb\xbf')) dec = dec.slice(3) // a UTF-8 BOM before the first header line (BE-B4)
+  if (HDR_LINE.test(dec)) return 'a base64 run that decodes to a mail header line'
   return null
 }
 
@@ -3680,6 +3690,7 @@ function hdrString(s, label, exempt, total) {
     texts = d !== s ? [s, d] : [s]
     for (const t of texts) {
       if (HDR_LB.test(t) || HDR_LITERAL_ESCAPE.test(t)) return `${label}: an encoded line break in a single-line field (${hdrShow(s)})`
+      if (HDR_PCT_UTF8_LB.test(t)) return `${label}: a percent-encoded UTF-8 line break in a single-line field (${hdrShow(s)})`
       if (HDR_ENCODED_WORD.test(t)) return `${label}: an RFC 2047 encoded word (${hdrShow(s)})`
     }
   }
@@ -3712,7 +3723,7 @@ function headerInjectionWalk(toolInput) {
         if (HDR_LB.test(key)) return `${kl}: a line break character in a field name`
         const dk = shapeDecode(key)
         if (dk === null) return `${kl}: an escape chain that never settles in a field name`
-        const names = [shapeNormKey(key), shapeNormKey(dk)]
+        const names = [hdrKey(key), hdrKey(dk)] // the body-key test below stays exact: a stripped key must not exempt
         if (!hdrEmpty(x)) {
           if (names.some((n) => HDR_HEADERS_KEYS.has(n))) {
             // Decision 6: a plain `headers` object may carry the three threading headers and nothing else; the values

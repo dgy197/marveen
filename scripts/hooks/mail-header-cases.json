@@ -8563,6 +8563,553 @@
    "expect": "deny",
    "paths": [],
    "field": "subject"
+  },
+  {
+   "label": "r2-b1: subject of 100000 backslashes / gmail__create_draft",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "body": "Szia"
+   },
+   "expect": "allow",
+   "paths": [],
+   "gen": {
+    "key": "subject",
+    "repeat": [
+     "\\",
+     100000
+    ]
+   }
+  },
+  {
+   "label": "r2-b1: body of 100000 backslashes / gmail__create_draft",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Ajanlat"
+   },
+   "expect": "allow",
+   "paths": [],
+   "gen": {
+    "key": "body",
+    "repeat": [
+     "\\",
+     100000
+    ]
+   }
+  },
+  {
+   "label": "r2-b1: subject of 200000 backslashes / gmail__create_draft",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "body": "Szia"
+   },
+   "expect": "allow",
+   "paths": [],
+   "gen": {
+    "key": "subject",
+    "repeat": [
+     "\\",
+     200000
+    ]
+   }
+  },
+  {
+   "label": "r2-b1: body of 200000 backslashes / gmail__create_draft",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Ajanlat"
+   },
+   "expect": "allow",
+   "paths": [],
+   "gen": {
+    "key": "body",
+    "repeat": [
+     "\\",
+     200000
+    ]
+   }
+  },
+  {
+   "label": "r2-b1: subject with two backslashes then n is still refused",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "x\\\\ny",
+    "body": "Szia"
+   },
+   "expect": "deny",
+   "paths": [
+    "approval"
+   ],
+   "field": "subject"
+  },
+  {
+   "label": "r2-b1: subject with three backslashes then r is still refused",
+   "tool": "mcp__gmail__send_email",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "x\\\\\\ry",
+    "body": "Szia"
+   },
+   "expect": "deny",
+   "paths": [
+    "approval"
+   ],
+   "field": "subject"
+  },
+  {
+   "label": "r2-b2: key 'headers ' with a threading object is refused / gmail__send_email",
+   "tool": "mcp__gmail__send_email",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Ajanlat",
+    "body": "Szia",
+    "headers ": {
+     "Message-ID": "<a@b.example>"
+    }
+   },
+   "expect": "deny",
+   "paths": [
+    "approval"
+   ],
+   "field": "headers"
+  },
+  {
+   "label": "r2-b2: key 'headers ' with a Bcc is refused / gmail__create_draft",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Ajanlat",
+    "body": "Szia",
+    "headers ": {
+     "Bcc": "x@evil.example"
+    }
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "headers"
+  },
+  {
+   "label": "r2-b2: key ' raw' is refused / gmail__send_email",
+   "tool": "mcp__gmail__send_email",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Ajanlat",
+    "body": "Szia",
+    " raw": "QUJD"
+   },
+   "expect": "deny",
+   "paths": [
+    "approval"
+   ],
+   "field": "raw"
+  },
+  {
+   "label": "r2-b2: key 'raw ' is refused / gmail__create_draft",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Ajanlat",
+    "body": "Szia",
+    "raw ": "QUJD"
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "raw"
+  },
+  {
+   "label": "r2-b2: key with a tab before headers is refused / gmail__create_draft",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Ajanlat",
+    "body": "Szia",
+    "\theaders": {
+     "To": "x@evil.example"
+    }
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "headers"
+  },
+  {
+   "label": "r2-b2: key 'body ' is NOT a body key, a line break in it is refused / gmail__create_draft",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Ajanlat",
+    "body ": "a\nb"
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "body"
+  },
+  {
+   "label": "r2-b2: the exact key headers with the threading keys still passes / gmail__create_draft",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Ajanlat",
+    "body": "Szia",
+    "headers": {
+     "Message-ID": "<a@b.example>",
+     "In-Reply-To": "<c@d.example>"
+    }
+   },
+   "expect": "allow",
+   "paths": []
+  },
+  {
+   "label": "r2-b4: subject with NEL upper / gmail__create_draft",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Hi%C2%85Bcc: x@evil.example",
+    "body": "Szia"
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "subject"
+  },
+  {
+   "label": "r2-b4: subject with NEL lower / gmail__create_draft",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Hi%c2%85Bcc: x@evil.example",
+    "body": "Szia"
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "subject"
+  },
+  {
+   "label": "r2-b4: subject with LS upper / gmail__create_draft",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Hi%E2%80%A8Bcc: x@evil.example",
+    "body": "Szia"
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "subject"
+  },
+  {
+   "label": "r2-b4: subject with LS lower / gmail__create_draft",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Hi%e2%80%a8Bcc: x@evil.example",
+    "body": "Szia"
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "subject"
+  },
+  {
+   "label": "r2-b4: subject with PS upper / gmail__create_draft",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Hi%E2%80%A9Bcc: x@evil.example",
+    "body": "Szia"
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "subject"
+  },
+  {
+   "label": "r2-b4: subject with PS lower / gmail__create_draft",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Hi%e2%80%a9Bcc: x@evil.example",
+    "body": "Szia"
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "subject"
+  },
+  {
+   "label": "r2-b4: subject with NEL double-encoded / gmail__create_draft",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Hi%25C2%2585Bcc: x@evil.example",
+    "body": "Szia"
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "subject"
+  },
+  {
+   "label": "r2-b4: subject with a percent-encoded NEL is refused / gmail__send_email",
+   "tool": "mcp__gmail__send_email",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Hi%C2%85Bcc: x@evil.example",
+    "body": "Szia"
+   },
+   "expect": "deny",
+   "paths": [
+    "approval"
+   ],
+   "field": "subject"
+  },
+  {
+   "label": "r2-b4: subject with %C2%A0 (NBSP, not a line break) passes / gmail__create_draft",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Aj%C2%A0nlat",
+    "body": "Szia"
+   },
+   "expect": "allow",
+   "paths": []
+  },
+  {
+   "label": "r2-b4: base64 text whose only header line follows a UTF-8 BOM / gmail__create_draft",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Ajanlat",
+    "body": "Szia 77u/QmNjOiB4QGV2aWwuZXhhbXBsZQ0KWC1BOiBi"
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "body"
+  },
+  {
+   "label": "r2-b4: base64 text with a header line and no BOM (control) / gmail__create_draft",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Ajanlat",
+    "body": "Szia QmNjOiB4QGV2aWwuZXhhbXBsZQ0KWC1BOiBi"
+   },
+   "expect": "deny",
+   "paths": [],
+   "field": "body"
+  },
+  {
+   "label": "r2-b4: base64 text of plain letter text after a BOM passes / gmail__create_draft",
+   "tool": "mcp__gmail__create_draft",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Ajanlat",
+    "body": "Szia 77u/S2VkdmVzIFVneWZlbHVuayBrb3N6b25qdWsgYSBtZWdrZXJlc2VzdA=="
+   },
+   "expect": "allow",
+   "paths": []
+  },
+  {
+   "label": "r2-b3: subject crlf / compose_email (prefilter-miss name)",
+   "tool": "mcp__x__compose_email",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Hi\r\nBcc: x@evil.example",
+    "body": "Szia"
+   },
+   "expect": "deny",
+   "paths": [
+    "approval"
+   ],
+   "field": "subject"
+  },
+  {
+   "label": "r2-b3: clean subject / compose_email (prefilter-miss name)",
+   "tool": "mcp__x__compose_email",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Ajanlat",
+    "body": "Szia"
+   },
+   "expect": "allow",
+   "paths": [
+    "approval"
+   ]
+  },
+  {
+   "label": "r2-b3: subject crlf / create_message (prefilter-miss name)",
+   "tool": "mcp__x__create_message",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Hi\r\nBcc: x@evil.example",
+    "body": "Szia"
+   },
+   "expect": "deny",
+   "paths": [
+    "approval"
+   ],
+   "field": "subject"
+  },
+  {
+   "label": "r2-b3: clean subject / create_message (prefilter-miss name)",
+   "tool": "mcp__x__create_message",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Ajanlat",
+    "body": "Szia"
+   },
+   "expect": "allow",
+   "paths": [
+    "approval"
+   ]
+  },
+  {
+   "label": "r2-b3: subject crlf / new_message (prefilter-miss name)",
+   "tool": "mcp__x__new_message",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Hi\r\nBcc: x@evil.example",
+    "body": "Szia"
+   },
+   "expect": "deny",
+   "paths": [
+    "approval"
+   ],
+   "field": "subject"
+  },
+  {
+   "label": "r2-b3: clean subject / new_message (prefilter-miss name)",
+   "tool": "mcp__x__new_message",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Ajanlat",
+    "body": "Szia"
+   },
+   "expect": "allow",
+   "paths": [
+    "approval"
+   ]
+  },
+  {
+   "label": "r2-b3: subject crlf / create_email (prefilter-miss name)",
+   "tool": "mcp__x__create_email",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Hi\r\nBcc: x@evil.example",
+    "body": "Szia"
+   },
+   "expect": "deny",
+   "paths": [
+    "approval"
+   ],
+   "field": "subject"
+  },
+  {
+   "label": "r2-b3: clean subject / create_email (prefilter-miss name)",
+   "tool": "mcp__x__create_email",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Ajanlat",
+    "body": "Szia"
+   },
+   "expect": "allow",
+   "paths": [
+    "approval"
+   ]
+  },
+  {
+   "label": "r2-b3: subject crlf / update_email (prefilter-miss name)",
+   "tool": "mcp__x__update_email",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Hi\r\nBcc: x@evil.example",
+    "body": "Szia"
+   },
+   "expect": "deny",
+   "paths": [
+    "approval"
+   ],
+   "field": "subject"
+  },
+  {
+   "label": "r2-b3: clean subject / update_email (prefilter-miss name)",
+   "tool": "mcp__x__update_email",
+   "input": {
+    "to": [
+     "ok@fireeng.hu"
+    ],
+    "subject": "Ajanlat",
+    "body": "Szia"
+   },
+   "expect": "allow",
+   "paths": [
+    "approval"
+   ]
   }
  ],
  "pins": [

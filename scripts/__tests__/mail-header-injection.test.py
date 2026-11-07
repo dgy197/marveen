@@ -103,8 +103,23 @@ else:
         else:
             check("fn: " + case["label"], not reason, f"returned {str(reason)[:120]!r}")
 
+# ---- 1b. BE-B1: a run of backslashes returns fast (fix round 2) -------------------------------------------
+# The literal-escape regex used to backtrack O(N^2) on N backslashes (80k took 14.8 s; the hook timeout is 10 s).
+import time  # noqa: E402
+print("== backslash runs: under 1 s")
+if callable(FN):
+    for _field, _build in (("subject", lambda v: {"to": ["ok@fireeng.hu"], "subject": v, "body": "Szia"}),
+                           ("body", lambda v: {"to": ["ok@fireeng.hu"], "subject": "Ajanlat", "body": v})):
+        for _n in (100000, 200000):
+            _t0 = time.monotonic()
+            _r = FN("mcp__gmail__create_draft", _build("\\" * _n))
+            _ms = (time.monotonic() - _t0) * 1000
+            check("fast: %d backslashes in %s (%.1f ms)" % (_n, _field, _ms), _ms < 1000 and not _r, f"{_ms:.0f} ms, reason={_r!r}")
+    _r = FN("mcp__gmail__create_draft", {"to": ["ok@fireeng.hu"], "subject": "x\\\\ny", "body": "Szia"})
+    check("two backslashes then n in a subject is still refused", isinstance(_r, str) and bool(_r), f"returned {_r!r}")
+
 # ---- install fixtures --------------------------------------------------------------------------------
-OK = "ok@fireeng.hu"
+OK ="ok@fireeng.hu"
 TMP = tempfile.mkdtemp(prefix="mail-header-injection-")
 atexit.register(shutil.rmtree, TMP, True)
 
@@ -220,6 +235,49 @@ for case in DOC["cases"]:
         check("copy: " + case["label"], code == 2, f"exit={code} err={err[:160]!r}")
     else:
         check("copy: " + case["label"], code == 0, f"exit={code} err={err[:160]!r}")
+
+# ---- 3b. R1-E1 (Brainy decision 8643): a send whose header check cannot load is refused loudly -------------------
+# The copy gate's stub for header_injection_reason used to return None. It now refuses a call the gate itself
+# classifies as a send (by name or manage_email operation), naming the load failure and writing a gate-log line; a draft
+# keeps None. Runs on a disposable copy of scripts/hooks + scripts/lib with email_extract.py broken.
+print("== copy gate with a broken email_extract.py (R1-E1)")
+BROKEN = os.path.join(TMP, "broken-tree")
+_skip = shutil.ignore_patterns("__pycache__")
+shutil.copytree(HOOKS, os.path.join(BROKEN, "scripts", "hooks"), ignore=_skip)
+shutil.copytree(os.path.join(SCRIPTS, "lib"), os.path.join(BROKEN, "scripts", "lib"), ignore=_skip)
+os.makedirs(os.path.join(BROKEN, "store"))
+shutil.copy(RULES, os.path.join(BROKEN, "store", "outgoing-copy-gate-rules.json"))
+with open(os.path.join(BROKEN, "scripts", "hooks", "email_extract.py"), "a", encoding="utf-8") as _fh:
+    _fh.write("<" * 7 + " Updated upstream\n")  # assembled: this file holds no marker line
+BROKEN_COPY = os.path.join(BROKEN, "scripts", "hooks", "outgoing-copy-gate.py")
+BROKEN_LOG = os.path.join(BROKEN, "store", "outgoing-copy-gate.log")
+_HU = "Kedves Ügyfelünk! Köszönjük a megkeresést, a választ hamarosan küldjük."
+
+
+def run_broken_copy(payload):
+    p = subprocess.run([sys.executable, BROKEN_COPY], input=json.dumps(payload).encode(), capture_output=True,
+                       env=dict(os.environ), timeout=60)
+    return p.returncode, p.stderr.decode()
+
+
+for _name, _ti in (("mcp__gmail__send_email", {"to": [OK], "subject": "Ajanlat", "body": _HU}),
+                   ("mcp__gmail__send_draft", {"draftId": "d1"}),
+                   ("mcp__x__manage_email", {"operation": "send", "to": [OK], "subject": "Ajanlat", "body": _HU})):
+    _code, _err = run_broken_copy({"tool_name": _name, "tool_input": _ti})
+    check("copy gate, broken email_extract.py: %s refused naming the load failure" % _name,
+          _code == 2 and "header_injection_reason" in _err and "nem toltheto be" in _err, f"exit={_code} err={_err[:200]!r}")
+_log = open(BROKEN_LOG, encoding="utf-8").read() if os.path.exists(BROKEN_LOG) else ""
+check("copy gate, broken email_extract.py: the refusals left gate-log lines",
+      _log.count("a fejlec-injekcio ellenorzes nem toltheto be") == 3, f"log={_log[:300]!r}")
+for _name, _ti in (("mcp__gmail__create_draft", {"to": [OK], "subject": "Ajanlat", "body": _HU}),
+                   ("mcp__gmail__draft_email", {"to": [OK], "subject": "Ajanlat", "body": _HU}),
+                   ("mcp__x__manage_email", {"operation": "send", "draft": True, "to": [OK], "subject": "Ajanlat", "body": _HU})):
+    _code, _err = run_broken_copy({"tool_name": _name, "tool_input": _ti})
+    check("copy gate, broken email_extract.py: %s is not refused by the header stub (verdict as before)" % _name,
+          "header_injection_reason" not in _err, f"exit={_code} err={_err[:200]!r}")
+_after = open(BROKEN_LOG, encoding="utf-8").read() if os.path.exists(BROKEN_LOG) else ""
+check("copy gate, broken email_extract.py: no header-stub log line for the drafts",
+      _after.count("a fejlec-injekcio ellenorzes nem toltheto be") == 3, f"log={_after[-300:]!r}")
 
 # ---- 4. pins (denied today, must stay denied) ----------------------------------------------------------
 print(f"== pins: {len(DOC['pins'])}")

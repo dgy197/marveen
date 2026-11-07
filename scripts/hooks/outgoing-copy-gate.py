@@ -4279,13 +4279,35 @@ except Exception:  # noqa: BLE001 -- deliberate fail-closed stub: everything is 
         return True
 
 # Card 4407c5bb (N2): header injection / raw MIME in a mail send or draft call. A separate guarded import, like the
-# ones above. The stub decides nothing: when email_extract.py does not load, the stubs above already take an MCP call
-# for a send that cannot be read, and the approval gate denies the same load failure at level 2.
+# ones above. R1-E1 (Brainy decision 8643): when it does not load, the stub REFUSES a call this gate itself classifies
+# as a send (by the tool name or the manage_email operation, which need no extractor), with a reason naming the load
+# failure and a line in the gate log; a draft or any other call keeps None, as before (the stubs above already take an
+# unreadable MCP call for a send, and the approval gate denies the same load failure at level 2).
 try:
     from email_extract import header_injection_reason  # noqa: E402
-except Exception:  # noqa: BLE001 -- the load failure is refused by the paths above
+except Exception as _hdr_exc:  # noqa: BLE001 -- the stub refuses a send, passes the rest
+    _HDR_ERR = repr(_hdr_exc)
+    _HDR_SEND_WORD = re.compile(r"send|reply|forward|fwd", re.I)
+
     def header_injection_reason(tool_name, tool_input):
-        return None
+        name = tool_name if isinstance(tool_name, str) else ""
+        if re.match(r"mcp__plugin_(?:telegram|discord|slack)[-_]", name):
+            return None  # a channel plugin is never a letter
+        ti = tool_input if isinstance(tool_input, dict) else {}
+        if "manage_email" in name.lower():
+            action = ti.get("action")
+            is_send = (_manage_email_outbound(ti.get("operation"))
+                       or (isinstance(action, str) and manage_email_op_outbound(action))) and ti.get("draft") is not True
+        else:
+            seg = name.rsplit("__", 1)[-1].lower()  # a draft name counts only when it also says send (send_draft)
+            is_send = bool(_HDR_SEND_WORD.search(seg)) and not ("draft" in seg and "send" not in seg)
+        if not is_send:
+            return None
+        _gate_log("outgoing-copy-gate: a fejlec-injekcio ellenorzes nem toltheto be, a kuldes tiltva "
+                  f"(tool={name[:80]!r}, {_HDR_ERR[:200]}).")
+        return ("a level fejlecet nem lehet megvizsgalni: a fejlec-injekcio ellenorzes (scripts/hooks/email_extract.py: "
+                f"header_injection_reason) nem toltheto be ({_HDR_ERR[:300]}) -- fail-closed: a kuldes nem mehet ki, "
+                "amig a modul nem javul")
 
 
 # The pre-r5 test (Python strip() takes Unicode whitespace that the shared ASCII

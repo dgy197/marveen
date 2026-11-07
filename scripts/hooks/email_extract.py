@@ -1071,10 +1071,25 @@ _HDR_RAW_KEYS = frozenset({"raw", "rawmessage", "mime", "mimecontent", "mimemess
                            "eml"})
 # NUL, LF, CR, VT, FF, FS, GS, RS, NEL, LS, PS.
 _HDR_LB = re.compile(r"[\x00\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
-# A line break written as text: a backslash before r / n / v / f / 0, or the HTML entity &NewLine;.
+# A line break written as text: a backslash before r / n / v / f / 0, or the HTML entity &NewLine;. ONE backslash, not a
+# run: a field of N backslashes would backtrack O(N^2) (80k took 14.8 s), and the match set is the same (a run before n
+# still matches at its last backslash) (card 4407c5bb, BE-B1).
 # ASCII-only case folding (re.A): the HTML entity name is ASCII, so a dotless i (U+0131) must not match i, the same as
 # the JS twin (card 4407c5bb, R1-E3).
-_HDR_LITERAL_ESCAPE = re.compile(r"\\+(?:[rnvf]|0)|&newline;", re.I | re.A)
+_HDR_LITERAL_ESCAPE = re.compile(r"\\(?:[rnvf]|0)|&newline;", re.I | re.A)
+# The UTF-8 bytes of NEL / LS / PS written as percent escapes: _shape_unescape reads a percent escape as ASCII only, so
+# these stay as text after decoding, and a lenient mail library may decode them to a line break (BE-B4).
+_HDR_PCT_UTF8_LB = re.compile(r"%c2%85|%e2%80%a[89]", re.I | re.A)
+# ASCII whitespace stripped from the ends of a key before the headers / raw membership test (BE-B2).
+_HDR_KEY_WS = " \t\r\n\x0b\x0c"
+
+
+def _hdr_key(k) -> str:
+    """The normalized key (_shape_norm_key) without ASCII whitespace at either end: 'headers ' and ' raw' are the
+    headers / raw keys for the membership tests. Twin: hdrKey."""
+    return _shape_norm_key(k).strip(_HDR_KEY_WS)
+
+
 _HDR_ENCODED_WORD = re.compile(r"=\?[^?]*\?[BbQq]\?[^?]*\?=")
 _HDR_B64_RUN = re.compile(r"[A-Za-z0-9+/_-]{24,}={0,2}")
 # What may sit between two runs of one folded base64 text: CR, LF, space, tab (R1-E2).
@@ -1131,7 +1146,10 @@ def _hdr_b64_check(t: str, total):
     if len(t) % 4 == 1:
         t = t[:-1]
     t += "=" * (-len(t) % 4)
-    if _HDR_LINE.search(base64.b64decode(t).decode("latin-1")):
+    dec = base64.b64decode(t).decode("latin-1")
+    while dec.startswith("\xef\xbb\xbf"):  # a UTF-8 BOM before the first header line (BE-B4)
+        dec = dec[3:]
+    if _HDR_LINE.search(dec):
         return "a base64 run that decodes to a mail header line"
     return None
 
@@ -1175,6 +1193,8 @@ def _hdr_string(s: str, label: str, exempt: bool, total):
         for t in texts:
             if _HDR_LB.search(t) or _HDR_LITERAL_ESCAPE.search(t):
                 return "%s: an encoded line break in a single-line field (%s)" % (label, _hdr_show(s))
+            if _HDR_PCT_UTF8_LB.search(t):
+                return "%s: a percent-encoded UTF-8 line break in a single-line field (%s)" % (label, _hdr_show(s))
             if _HDR_ENCODED_WORD.search(t):
                 return "%s: an RFC 2047 encoded word (%s)" % (label, _hdr_show(s))
     for t in texts:
@@ -1214,7 +1234,7 @@ def _header_injection_walk(tool_input):
                 dk = _shape_decode(key)
                 if dk is None:
                     return "%s: an escape chain that never settles in a field name" % kl
-                names = {_shape_norm_key(key), _shape_norm_key(dk)}
+                names = {_hdr_key(key), _hdr_key(dk)}  # the body-key test below stays exact: a stripped key must not exempt
                 if not _hdr_empty(x):
                     if names & _HDR_HEADERS_KEYS:
                         # Decision 6: a plain `headers` object may carry the three threading headers and nothing else;
