@@ -11,6 +11,8 @@ Contract (one JSON object on stdin, one JSON line on stdout):
   stdin : {"mode": "consume"|"peek", "tool": "graph-mail", "kind": "send"|"forward",
            "to": [str], "cc": [str], "bcc": [str], "text": str,
            "html_sha256": str?, "attachments": [{"name","sha256","size"}]?,
+           (kind "forward": "attachments" = the original's [{"name","size","contentType","isInline"}],
+            [] = none, absent = unknown -> no standing template can match; FWDATT1107)
            "forward": {"message_id","subject"}?   (kind "forward" only, required there)
            "comment_source"?, "comment_sha256"?, "comment_file"?  (forward trace only)
            "ref": str?   (idempotency key -> approvals.consumed_ref)}
@@ -128,7 +130,24 @@ def build_env(req):
     if html:
         env["html_sha256"] = html
     atts = req.get("attachments")
-    if atts:
+    if kind == "forward":
+        # FWDATT1107: a forward declares the ORIGINAL's attachments, as Graph lists them (name, size,
+        # contentType, isInline; no bytes). [] = none, which is DECLARED (env carries the empty list);
+        # an absent key = unknown, and the standing-template engine reads an absent list as a mismatch.
+        # A non-empty list joins the content anchor (content_anchor hashes env["attachments"]).
+        if atts is not None:
+            if not isinstance(atts, list):
+                raise ValueError("attachments must be a list")
+            norm = []
+            for a in atts:
+                if not (isinstance(a, dict) and isinstance(a.get("name"), str)
+                        and isinstance(a.get("size"), int) and not isinstance(a.get("size"), bool)
+                        and isinstance(a.get("contentType"), str) and isinstance(a.get("isInline"), bool)):
+                    raise ValueError("forward attachment needs name, size, contentType, isInline")
+                norm.append({"name": a["name"], "size": a["size"], "contentType": a["contentType"],
+                             "isInline": a["isInline"]})
+            env["attachments"] = norm
+    elif atts:
         if not isinstance(atts, list):
             raise ValueError("attachments must be a list")
         norm = []

@@ -945,7 +945,15 @@ def standing_template_check(env: dict, addr: str, paths=None, now=None):
         # The CLI authorizer, sender_check and the Bash path put the attachments into env when there are
         # any; absent means none there (they parse the whole letter), so they declare the empty list.
         env = dict(env)
-        env.setdefault("attachments", [])
+        if env.get("forward"):
+            # FWDATT1107: a forward's attachments are the ORIGINAL letter's, which only the CLI can read
+            # (Graph /forward sends them). An absent list is UNKNOWN, never "none": the engine reads it as
+            # a mismatch. The one exception is the hook's own PEEK of a graph-mail forward (it cannot see
+            # the original); the CLI's consume call then decides on the list it measured.
+            if env.get("attachments_forward_peek") is True and not isinstance(env.get("attachments"), list):
+                env["attachments"] = []
+        else:
+            env.setdefault("attachments", [])
     try:
         sys.path.insert(0, _HERE)
         import standing_templates
@@ -1739,6 +1747,9 @@ def authorize(env: dict, mode: str, paths=None, consumer="email-approval-gate", 
     if mode == "consume" and env.get("attachments_deferred"):
         # Card eab94ec4: deferral is a peek-only declaration; a consuming caller is measured on its real list.
         env = {k: v for k, v in env.items() if k != "attachments_deferred"}
+    if mode == "consume" and env.get("attachments_forward_peek"):
+        # FWDATT1107: like attachments_deferred, a peek-only declaration; a consuming caller needs the real list.
+        env = {k: v for k, v in env.items() if k != "attachments_forward_peek"}
     if not env.get("to"):
         return done("refuse", "no_recipient", note=prefix)
 
@@ -2196,6 +2207,10 @@ def main():
     if tool == "Bash" and graph_mail and mode == "peek" and env.get("attach_flag"):
         # Card eab94ec4: the CLI is the only sender and measures the real files in its own consume call.
         env["attachments_deferred"] = True
+    if tool == "Bash" and graph_mail and mode == "peek" and env.get("forward"):
+        # FWDATT1107: the hook cannot see the original's attachments; the CLI measures them in its own
+        # consume call, and an absent list there is a mismatch (standing_template_check).
+        env["attachments_forward_peek"] = True
     # A call that names its original (a connector reply, reply_all or forward) is
     # never a standing-list send, whatever `to` says (PR #2098): decided on the call.
     res = authorize(env, mode, level_info=(level, note), bare_recipients=graph_mail,

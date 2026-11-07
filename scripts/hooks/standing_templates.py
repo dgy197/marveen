@@ -465,6 +465,8 @@ def _recipient_ok(t, addr, env):
 def _att_ok(att, items, deferred=False):
     """items = the attachment list the caller declares ([] = none). An absent list (None) is a mismatch:
     a caller that cannot see the attachments must not be read as "there are none" (R1 W1).
+    FWDATT1107: this includes a forward, whose attachments are the original letter's (Graph /forward
+    sends them): the CLI declares the list it read, and a missing or non-empty list never fits max 0.
     deferred (card eab94ec4): a peek that cannot measure the files (the graph-mail hook; the CLI
     measures them in its own consume call) asks only whether the template admits attachments at all
     (max >= 1); extension, size and count are then decided on the real list."""

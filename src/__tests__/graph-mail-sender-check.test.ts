@@ -48,9 +48,11 @@ const FETCH_STUB = [
   "  if (url.startsWith('https://login.microsoftonline.com/')) kind = 'token'",
   "  else if (method === 'POST' && url.endsWith('/sendMail')) kind = 'sendmail'",
   "  else if (method === 'POST' && url.endsWith('/forward')) kind = 'forward'",
+  "  else if (method === 'GET' && url.includes('/attachments')) kind = 'attachments'",
   "  else if (method === 'GET' && url.includes('/messages/')) kind = 'message'",
   "  appendFileSync(process.env.SC_LOG, JSON.stringify({ kind }) + '\\n')",
-  '  const reply = scenario[kind]',
+  // FWDATT1107: the CLI reads the original's attachments before the authorizer; the default answer is an empty page.
+  '  const reply = scenario[kind] ?? (kind === "attachments" ? { status: 200, body: { value: [] } } : undefined)',
   "  if (!reply) throw new Error('fetch stub: unexpected ' + kind + ' call')",
   "  const text = reply.body === undefined ? null : JSON.stringify(reply.body)",
   "  return new Response(text, { status: reply.status ?? 200, headers: { 'content-type': 'application/json' } })",
@@ -135,7 +137,7 @@ describe('graph-mail.ts and the recipient ledger: off by default', () => {
     expect(r.kinds).toEqual(['token', 'sendmail'])
     const f = run(bare, ['forward', '--id', ID, '--to', 'kovacs@fireeng.hu', '--comment', 'Szia! Kérlek, nézd meg.', '--orig-subject', FWD_SUBJ], FWD_OK)
     expect(f.status, f.stderr).toBe(0)
-    expect(f.kinds).toEqual(['token', 'message', 'forward'])
+    expect(f.kinds).toEqual(['token', 'message', 'attachments', 'forward'])
   })
 
   it('off: a ledger file that would refuse the address is not consulted', () => {
@@ -220,7 +222,7 @@ describe('graph-mail.ts and the recipient ledger, when the install turns it on',
     const fwd = (to: string) => run(root, ['forward', '--id', ID, '--to', to, '--comment', 'Szia! Kérlek, nézd meg.', '--orig-subject', FWD_SUBJ], FWD_OK)
     const ok = fwd('kovacs@fireeng.hu')
     expect(ok.status, ok.stderr).toBe(0)
-    expect(ok.kinds).toEqual(['token', 'message', 'forward'])
+    expect(ok.kinds).toEqual(['token', 'message', 'attachments', 'forward'])
     const no = fwd('nagy@fireeng.hu')
     expect(no.status).toBe(2)
     expect(no.stderr).toContain('REFUSED')

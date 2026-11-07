@@ -34,6 +34,18 @@ export interface EnvelopeAttachment {
   size: number
 }
 
+/**
+ * FWDATT1107: one attachment of the ORIGINAL letter of a forward, as Graph lists it (no bytes,
+ * so no sha256). The forward envelope declares this list: [] = the original has none, an absent
+ * list = unknown (never read as none by the gate).
+ */
+export interface ForwardEnvelopeAttachment {
+  name: string
+  size: number
+  contentType: string
+  isInline: boolean
+}
+
 /** The request the helper reads on stdin (see the helper's module docstring). */
 export interface SendEnvelope {
   kind: 'send' | 'forward'
@@ -43,7 +55,7 @@ export interface SendEnvelope {
   bcc: string[]
   /** subject + body joined by LF in command-line flag order (send), or the comment (forward). */
   text: string
-  attachments?: EnvelopeAttachment[]
+  attachments?: EnvelopeAttachment[] | ForwardEnvelopeAttachment[]
   forward?: { message_id: string; subject: string }
   comment_source?: 'inline' | 'file'
   comment_sha256?: string
@@ -134,6 +146,12 @@ export interface ForwardEnvelopeInput {
   comment: string
   /** For a file comment: its path (<outbox>/<name>) and the sha256 of the bytes that were read. */
   file?: { path: string; sha256: string }
+  /**
+   * FWDATT1107: the original's attachments as the CLI read them (inline images included).
+   * [] = none; undefined = the read failed (UNKNOWN: the envelope then carries no list, and the
+   * gate treats an absent list on a forward as a mismatch of the max-0 standing template).
+   */
+  attachments?: ForwardEnvelopeAttachment[]
 }
 
 export function buildForwardEnvelope(input: ForwardEnvelopeInput, ref: string = newRef('forward')): SendEnvelope {
@@ -144,6 +162,8 @@ export function buildForwardEnvelope(input: ForwardEnvelopeInput, ref: string = 
     bcc: [],
     text: input.comment,
     forward: { message_id: input.id, subject: input.subject },
+    // FWDATT1107: an empty list is declared (the original has none); an unknown list is left out.
+    ...(input.attachments ? { attachments: input.attachments } : {}),
     comment_source: input.file ? 'file' : 'inline',
     comment_sha256: input.file ? input.file.sha256 : sha256Hex(input.comment),
     ...(input.file ? { comment_file: basename(input.file.path) } : {}),

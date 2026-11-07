@@ -284,6 +284,111 @@ describe('getMessage / forwardMail (stubbed fetch)', () => {
     expect(calls).toHaveLength(0)
   })
 
+  // FWDATT1107: the original's attachments, read before the authorizer (inline images included).
+  describe('listMessageAttachments (FWDATT1107)', () => {
+    const ATT = `${GRAPH}/users/${MAILBOX_ENC}/messages/${ID_ENC}/attachments?$select=name,size,contentType,isInline&$top=50`
+    const PDF = { name: 'a.pdf', size: 10, contentType: 'application/pdf', isInline: false }
+    const IMG = { name: 'logo.png', size: 5, contentType: 'image/png', isInline: true }
+    const page = (value: unknown, nextLink?: string): Response =>
+      new Response(JSON.stringify({ value, ...(nextLink ? { '@odata.nextLink': nextLink } : {}) }), { status: 200 })
+
+    it('one page: the exact GET (select + top), the list comes back with the inline image', async () => {
+      stubFetch(() => page([PDF, IMG]))
+      await expect(gm.listMessageAttachments(ID)).resolves.toEqual([PDF, IMG])
+      expect(calls.map((c) => [c.method, c.url])).toEqual([['GET', ATT]])
+      expect(calls[0].auth).toBe(`Bearer ${FAKE_TOKEN}`)
+    })
+
+    it('an empty value is an empty list (the original has no attachments)', async () => {
+      stubFetch(() => page([]))
+      await expect(gm.listMessageAttachments(ID)).resolves.toEqual([])
+    })
+
+    it('follows a nextLink on the Graph origin and concatenates the pages in order', async () => {
+      const next = `${GRAPH}/users/${MAILBOX_ENC}/messages/${ID_ENC}/attachments?$skiptoken=abc`
+      stubFetch((c) => (c.url === ATT ? page([PDF], next) : page([IMG])))
+      await expect(gm.listMessageAttachments(ID)).resolves.toEqual([PDF, IMG])
+      expect(calls).toHaveLength(2)
+      expect(calls[1].auth).toBe(`Bearer ${FAKE_TOKEN}`)
+    })
+
+    it('a nextLink page that fails (500) rejects: the first page alone is NOT the answer', async () => {
+      const next = `${GRAPH}/users/${MAILBOX_ENC}/messages/${ID_ENC}/attachments?$skiptoken=abc`
+      stubFetch((c) =>
+        c.url === ATT ? page([PDF], next) : new Response(JSON.stringify({ error: { code: 'Boom' } }), { status: 500 }),
+      )
+      await expect(gm.listMessageAttachments(ID)).rejects.toThrow('listMessageAttachments failed (500 Boom)')
+    })
+
+    it.each([
+      ['another host', 'https://evil.example/v1.0/x'],
+      ['http', `${GRAPH.replace('https:', 'http:')}/x`],
+      ['userinfo', 'https://u:p@graph.microsoft.com/v1.0/x'],
+      ['a non-v1.0 path', 'https://graph.microsoft.com/beta/x'],
+      ['garbage', 'not a url'],
+    ])('refuses a nextLink on %s (the token never leaves Graph)', async (_l, next) => {
+      stubFetch(() => page([PDF], next))
+      await expect(gm.listMessageAttachments(ID)).rejects.toThrow(/nextLink/)
+      expect(calls).toHaveLength(1)
+    })
+
+    it('a repeated nextLink and an empty page with a nextLink reject', async () => {
+      const next = `${GRAPH}/users/${MAILBOX_ENC}/messages/${ID_ENC}/attachments?$skiptoken=abc`
+      stubFetch(() => page([PDF], next))
+      await expect(gm.listMessageAttachments(ID)).rejects.toThrow(/repeated nextLink/)
+      stubFetch(() => page([], next))
+      await expect(gm.listMessageAttachments(ID)).rejects.toThrow(/empty page/)
+    })
+
+    it.each([404, 403, 500])('a %i answer rejects with GraphRequestError (no list, no retry)', async (status) => {
+      stubFetch(() => new Response(JSON.stringify({ error: { code: 'ErrorItemNotFound' } }), { status }))
+      const err = await gm.listMessageAttachments(ID).catch((e: unknown) => e)
+      expect(err).toBeInstanceOf(gm.GraphRequestError)
+      expect(calls).toHaveLength(1)
+    })
+
+    it('a network error rejects', async () => {
+      stubFetch(() => {
+        throw new TypeError('fetch failed')
+      })
+      await expect(gm.listMessageAttachments(ID)).rejects.toThrow()
+    })
+
+    it.each([
+      ['not JSON', () => new Response('<html>', { status: 200 })],
+      ['no value array', () => new Response(JSON.stringify({}), { status: 200 })],
+      ['value not an array', () => new Response(JSON.stringify({ value: 'x' }), { status: 200 })],
+      ['null body', () => new Response('null', { status: 200 })],
+    ])('malformed response (%s) rejects', async (_l, make) => {
+      stubFetch(make)
+      await expect(gm.listMessageAttachments(ID)).rejects.toThrow(/listMessageAttachments/)
+    })
+
+    it.each([
+      ['no name', { size: 1, isInline: false }],
+      ['string size', { name: 'a', size: '1', isInline: false }],
+      ['negative size', { name: 'a', size: -1, isInline: false }],
+      ['fractional size', { name: 'a', size: 1.5, isInline: false }],
+      ['no isInline', { name: 'a', size: 1 }],
+      ['numeric contentType', { name: 'a', size: 1, isInline: false, contentType: 5 }],
+      ['null entry', null],
+    ])('a malformed entry (%s) rejects: it is never skipped', async (_l, entry) => {
+      stubFetch(() => page([PDF, entry]))
+      await expect(gm.listMessageAttachments(ID)).rejects.toThrow(/malformed attachment entry/)
+    })
+
+    it('a missing contentType becomes an empty string', async () => {
+      stubFetch(() => page([{ name: 'ref', size: 0, isInline: false }]))
+      await expect(gm.listMessageAttachments(ID)).resolves.toEqual([{ name: 'ref', size: 0, contentType: '', isInline: false }])
+    })
+
+    it('refuses a bad message id before any request', async () => {
+      stubFetch(() => page([]))
+      await expect(gm.listMessageAttachments('../xxxxxxxxxxxxxxxxxx')).rejects.toThrow(/message id/)
+      expect(calls).toHaveLength(0)
+    })
+  })
+
   it.each([401, 403, 404, 500])('E5: a %i answer throws GraphRequestError once, without the body and without retry', async (status) => {
     stubFetch(
       () =>
@@ -357,11 +462,13 @@ const FETCH_STUB = [
   "  if (url.startsWith('https://login.microsoftonline.com/')) kind = 'token'",
   "  else if (method === 'POST' && url.endsWith('/forward')) kind = 'forward'",
   "  else if (method === 'GET' && url.includes('/mailFolders/')) kind = 'list'",
+  "  else if (method === 'GET' && url.includes('/attachments')) kind = 'attachments'",
   "  else if (method === 'GET' && url.includes('/messages/')) kind = 'message'",
   "  const auth = new Headers(init.headers || {}).get('authorization')",
   "  const body = kind === 'token' ? null : typeof init.body === 'string' ? init.body : null",
   "  appendFileSync(logPath, JSON.stringify({ kind, method, url, auth, body }) + '\\n')",
-  '  const reply = scenario[kind]',
+  // FWDATT1107: the CLI reads the original's attachments before the authorizer; the default answer is an empty page.
+  '  const reply = scenario[kind] ?? (kind === "attachments" ? { status: 200, body: { value: [] } } : undefined)',
   "  if (!reply) throw new Error('fetch stub: unexpected ' + kind + ' call')",
   "  if (reply.throw === 'abort') throw new DOMException('This operation was aborted', 'AbortError')",
   "  if (reply.throw === 'network') throw new TypeError('fetch failed')",
@@ -557,7 +664,7 @@ describe('graph-mail CLI (subprocess, stubbed fetch, fake credentials)', () => {
       (_name, c) => {
         const r = runCli(good, ['forward', ...c.argv], SUCCESS)
         expect(r.status).toBe(0)
-        expect(kinds(r)).toEqual(['token', 'message', 'forward'])
+        expect(kinds(r)).toEqual(['token', 'message', 'attachments', 'forward'])
       },
     )
   })
@@ -580,6 +687,8 @@ describe('graph-mail CLI (subprocess, stubbed fetch, fake credentials)', () => {
       expect(r.status).toBe(0)
       expect(r.calls.slice(1).map((c) => c.url)).toEqual([
         `${GRAPH}/users/${MAILBOX_ENC}/messages/AAMk%2FAG%2BZ%3D-_xxxxxxxxxx?$select=id,subject`,
+        // FWDATT1107: the attachment list GET carries the same percent-encoded id
+        `${GRAPH}/users/${MAILBOX_ENC}/messages/AAMk%2FAG%2BZ%3D-_xxxxxxxxxx/attachments?$select=name,size,contentType,isInline&$top=50`,
         `${GRAPH}/users/${MAILBOX_ENC}/messages/AAMk%2FAG%2BZ%3D-_xxxxxxxxxx/forward`,
       ])
     })
@@ -618,13 +727,14 @@ describe('graph-mail CLI (subprocess, stubbed fetch, fake credentials)', () => {
       expect(r.calls.map((c) => [c.kind, c.method, c.url])).toEqual([
         ['token', 'POST', 'https://login.microsoftonline.com/00000000-0000-4000-8000-000000000001/oauth2/v2.0/token'],
         ['message', 'GET', `${GRAPH}/users/${MAILBOX_ENC}/messages/${ID_ENC}?$select=id,subject`],
+        ['attachments', 'GET', `${GRAPH}/users/${MAILBOX_ENC}/messages/${ID_ENC}/attachments?$select=name,size,contentType,isInline&$top=50`],
         ['forward', 'POST', `${GRAPH}/users/${MAILBOX_ENC}/messages/${ID_ENC}/forward`],
       ])
-      expect(r.calls[2].body).toBe(
+      expect(r.calls[3].body).toBe(
         `{"comment":"${COMMENT}","toRecipients":[{"emailAddress":{"address":"${TO}"}}]}`,
       )
       expect(r.calls[1].auth).toBe(`Bearer ${FAKE_TOKEN}`)
-      expect(r.calls[2].auth).toBe(`Bearer ${FAKE_TOKEN}`)
+      expect(r.calls[3].auth).toBe(`Bearer ${FAKE_TOKEN}`)
     })
 
     it('a multi-line accented comment and an upper-case address reach Graph unchanged', () => {
@@ -632,7 +742,7 @@ describe('graph-mail CLI (subprocess, stubbed fetch, fake credentials)', () => {
       const args = ['--orig-subject', SUBJECT, '--comment', comment, '--to', 'Kovacs.Bela@FIREENG.HU', '--id', ID]
       const r = runCli(good, ['forward', ...args], SUCCESS)
       expect(r.status).toBe(0)
-      expect(r.calls[2].body).toBe(JSON.stringify({ comment, toRecipients: [{ emailAddress: { address: 'Kovacs.Bela@FIREENG.HU' } }] }))
+      expect(r.calls[3].body).toBe(JSON.stringify({ comment, toRecipients: [{ emailAddress: { address: 'Kovacs.Bela@FIREENG.HU' } }] }))
       expect(cliLines(r.stdout)).toEqual([`forwarded ${ID.slice(0, 16)}... "${SUBJECT}" -> Kovacs.Bela@FIREENG.HU`])
     })
   })
@@ -644,7 +754,7 @@ describe('graph-mail CLI (subprocess, stubbed fetch, fake credentials)', () => {
         forward: { status, body: { error: { code: 'ErrorAccessDenied', message: `echo ${FAKE_TOKEN}` } } },
       })
       expect(r.status).toBe(1)
-      expect(kinds(r)).toEqual(['token', 'message', 'forward'])
+      expect(kinds(r)).toEqual(['token', 'message', 'attachments', 'forward'])
       expect(r.stderr).toContain(`forward failed (${status} ErrorAccessDenied)`)
       expect(r.stderr.includes('check Sent Items')).toBe(status >= 500)
       expect(cliLines(r.stdout)).toEqual([])
@@ -653,7 +763,7 @@ describe('graph-mail CLI (subprocess, stubbed fetch, fake credentials)', () => {
     it.each([['network'], ['abort']] as const)('POST %s: exit 3, outcome unknown, one POST', (kind) => {
       const r = runCli(good, ['forward', ...OK_ARGS], { ...SUCCESS, forward: { throw: kind } })
       expect(r.status).toBe(3)
-      expect(kinds(r)).toEqual(['token', 'message', 'forward'])
+      expect(kinds(r)).toEqual(['token', 'message', 'attachments', 'forward'])
       expect(r.stderr).toContain('kimenet ismeretlen: nézd meg az Elküldött elemeket, ne küldd újra vakon')
       expect(cliLines(r.stdout)).toEqual([])
     })
@@ -690,7 +800,7 @@ describe('graph-mail CLI (subprocess, stubbed fetch, fake credentials)', () => {
       // `good` is a copy of this checkout's real hooks plus the allow-stub authorizer (card efa58ad2).
       const r = runCli(good, ['forward', ...OK_ARGS], SUCCESS)
       expect(r.status).toBe(0)
-      expect(kinds(r)).toEqual(['token', 'message', 'forward'])
+      expect(kinds(r)).toEqual(['token', 'message', 'attachments', 'forward'])
     })
 
     it('environment variables cannot point the check at another tree', () => {
@@ -703,7 +813,7 @@ describe('graph-mail CLI (subprocess, stubbed fetch, fake credentials)', () => {
         OUTGOING_COPY_GATE_RULES: join(decoy, 'rules.json'),
       })
       expect(r.status).toBe(0)
-      expect(kinds(r)).toEqual(['token', 'message', 'forward'])
+      expect(kinds(r)).toEqual(['token', 'message', 'attachments', 'forward'])
     })
 
     it('the same environment does not break a checkout whose gate knows forward', () => {
@@ -712,7 +822,7 @@ describe('graph-mail CLI (subprocess, stubbed fetch, fake credentials)', () => {
         PYTHONHOME: join(BASE, 'nope'),
       })
       expect(r.status).toBe(0)
-      expect(kinds(r)).toEqual(['token', 'message', 'forward'])
+      expect(kinds(r)).toEqual(['token', 'message', 'attachments', 'forward'])
     })
 
     it.each([
@@ -747,7 +857,7 @@ describe('graph-mail CLI (subprocess, stubbed fetch, fake credentials)', () => {
       const r = runCli(good, ['forward', ...OK_ARGS], SUCCESS, { PATH: bin })
       expect(existsSync(marker)).toBe(false)
       expect(r.status).toBe(0)
-      expect(kinds(r)).toEqual(['token', 'message', 'forward'])
+      expect(kinds(r)).toEqual(['token', 'message', 'attachments', 'forward'])
     })
 
     // BE2-1 (card c3c32903): the macOS /usr/bin/python3 is an xcrun shim that follows DEVELOPER_DIR.
@@ -766,7 +876,7 @@ describe('graph-mail CLI (subprocess, stubbed fetch, fake credentials)', () => {
       })
       expect(existsSync(trap.marker)).toBe(false)
       expect(r.status).toBe(0)
-      expect(kinds(r)).toEqual(['token', 'message', 'forward'])
+      expect(kinds(r)).toEqual(['token', 'message', 'attachments', 'forward'])
     })
 
     it('the probe writes no copy-gate log line into the checkout store', () => {

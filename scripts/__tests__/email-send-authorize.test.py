@@ -195,7 +195,12 @@ def req(mode="consume", kind="send", to=("a@b.hu",), text=TEXT, ref="ref-1", **e
          "text": text, "ref": ref}
     if kind == "forward":
         r["forward"] = {"message_id": "AAMkAGFmZXN0MDEyMzQ1Njc4OQ==", "subject": "Ajánlatkérés: Teszt utca 5."}
+        # FWDATT1107: a forward declares the original's attachments; [] = none. attachments=None in
+        # the call removes the key (= unknown), the way the CLI leaves it out after a read error.
+        r["attachments"] = []
     r.update(extra)
+    if "attachments" in r and r["attachments"] is None:
+        del r["attachments"]
     return r
 
 
@@ -1195,6 +1200,78 @@ check("standing_template_check: attach_flag + deferral, template max 0 -> no tem
       _G.standing_template_check(dict(_gbase, attachments_deferred=True), ADDR, _gn)[0] is None)
 check("standing_template_check: only a literal True defers (a truthy string does not)",
       _G.standing_template_check(dict(_gbase, attachments_deferred="yes"), ADDR, _gp)[0] is None)
+
+# ============================================================================
+print("FWDATT1107: a forward's standing route needs a DECLARED attachments list of the original (max 0)")
+FW_TEXT = "Szia! Kérlek, nézd meg."
+PDF = {"name": "ajanlat.pdf", "size": 1234, "contentType": "application/pdf", "isInline": False}
+IMG = {"name": "logo.png", "size": 99, "contentType": "image/png", "isInline": True}
+fa_store = standing_store()
+res = decide(fa_store, fwd(FW_TEXT, attachments=[]))
+check("FWDATT1107 original with zero attachments (declared []) -> the standing route still works",
+      res["decision"] == "allow" and res["reason"] == "standing", res)
+
+store = standing_store()
+res = decide(store, fwd(FW_TEXT, attachments=None))
+check("FWDATT1107 forward envelope WITHOUT an attachments list -> mismatch, never read as empty",
+      res["decision"] == "refuse" and res["reason"] == MISMATCH and slog(store) == [], res)
+
+store = standing_store()
+res = decide(store, fwd(FW_TEXT, attachments=None, attachments_forward_peek=True))
+check("FWDATT1107 a request cannot declare the hook's peek flag itself: still a mismatch",
+      res["decision"] == "refuse" and res["reason"] == MISMATCH, res)
+
+store = standing_store()
+res = decide(store, dict(fwd(FW_TEXT, attachments=None), mode="peek"))
+check("FWDATT1107 the helper's peek of a forward without a list -> mismatch too",
+      res["decision"] == "refuse" and res["reason"] == MISMATCH and slog(store) == [], res)
+
+for label, atts in (("one pdf", [PDF]), ("an inline image only", [IMG]), ("pdf + inline image", [PDF, IMG])):
+    store = standing_store()
+    res = decide(store, fwd(FW_TEXT, attachments=atts))
+    check(f"FWDATT1107 original with {label} -> max-0 template does not match (standing_template_mismatch), nothing sent",
+          res["decision"] == "refuse" and res["reason"] == MISMATCH and slog(store) == [], res)
+
+for label, bad in (("a non-list", "x.pdf"), ("an entry without isInline", [{"name": "a", "size": 1, "contentType": "x"}]),
+                   ("a bool size", [dict(PDF, size=True)]), ("a non-string name", [dict(PDF, name=3)]),
+                   ("a non-dict entry", ["a.pdf"])):
+    res = decide(standing_store(), fwd(FW_TEXT, attachments=bad))
+    check(f"FWDATT1107 malformed forward attachments ({label}) -> refuse bad_request",
+          res["decision"] == "refuse" and res["reason"] == "bad_request", res)
+
+# the approval anchor covers the list: an approval for one list cannot release another
+a_empty = anchor_for(fwd(FW_TEXT, attachments=[]))
+a_none = anchor_for(fwd(FW_TEXT, attachments=None))
+a_pdf = anchor_for(fwd(FW_TEXT, attachments=[PDF]))
+a_pdf2 = anchor_for(fwd(FW_TEXT, attachments=[dict(PDF, size=1235)]))
+a_both = anchor_for(fwd(FW_TEXT, attachments=[PDF, IMG]))
+check("FWDATT1107 the anchor of an empty list equals the list-less anchor (old approvals stay valid)", a_empty == a_none)
+check("FWDATT1107 the anchor changes with the list (name, size, extra inline image)",
+      len({a_empty, a_pdf, a_pdf2, a_both}) == 4)
+store = standing_store(templates=tfile(t_other=tpl("forward", [{"lit": "Szia! Másik."}])))
+approve(store, a_pdf)
+res = decide(store, fwd(FW_TEXT, attachments=[PDF, IMG]))
+check("FWDATT1107 an approval for [pdf] does not release [pdf, inline image]",
+      res["decision"] == "refuse" and res["reason"] in ("none", MISMATCH), res)
+res = decide(store, fwd(FW_TEXT, attachments=[PDF]))
+check("FWDATT1107 the same approval releases exactly the declared [pdf]",
+      res["decision"] == "allow" and res["reason"] == "approval", res)
+
+# the gate engine: the hook's peek flag is the only way a forward without a list reaches the CLI
+_gfw = {"to": [ADDR], "cc": [], "bcc": [], "text": FW_TEXT, "forward": {"message_id": "AAMkAGFmZXN0MDEyMzQ1Njc4OQ==", "subject": "S"}}
+_gfp = paths_of(standing_store())
+check("FWDATT1107 gate: forward env without a list and without the peek flag -> no template",
+      _G.standing_template_check(dict(_gfw), ADDR, _gfp)[0] is None)
+check("FWDATT1107 gate: forward env with a non-empty list -> no template",
+      _G.standing_template_check(dict(_gfw, attachments=[PDF]), ADDR, _gfp)[0] is None)
+check("FWDATT1107 gate: forward env with [] -> template t-tovabbit",
+      _G.standing_template_check(dict(_gfw, attachments=[]), ADDR, _gfp)[0] == "t-tovabbit")
+check("FWDATT1107 gate: the hook's peek flag (literal True) lets a list-less forward reach the CLI",
+      _G.standing_template_check(dict(_gfw, attachments_forward_peek=True), ADDR, _gfp)[0] == "t-tovabbit")
+check("FWDATT1107 gate: only a literal True peek flag admits the hook's list-less forward",
+      _G.standing_template_check(dict(_gfw, attachments_forward_peek="yes"), ADDR, _gfp)[0] is None)
+check("FWDATT1107 gate: the peek flag does not hide a non-empty list",
+      _G.standing_template_check(dict(_gfw, attachments=[PDF], attachments_forward_peek=True), ADDR, _gfp)[0] is None)
 
 print(f"\n{passed} passed, {len(failed)} failed")
 if failed:

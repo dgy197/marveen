@@ -382,10 +382,12 @@ const FETCH_STUB = [
   "  let kind = 'other'",
   "  if (url.startsWith('https://login.microsoftonline.com/')) kind = 'token'",
   "  else if (method === 'POST' && url.endsWith('/forward')) kind = 'forward'",
+  "  else if (method === 'GET' && url.includes('/attachments')) kind = 'attachments'",
   "  else if (method === 'GET' && url.includes('/messages/')) kind = 'message'",
   "  const body = kind === 'token' ? null : typeof init.body === 'string' ? init.body : null",
   '  appendFileSync(logPath, JSON.stringify({ kind, method, url, body }) + "\\n")',
-  '  const reply = scenario[kind]',
+  // FWDATT1107: the CLI reads the original's attachments before the authorizer; the default answer is an empty page.
+  '  const reply = scenario[kind] ?? (kind === "attachments" ? { status: 200, body: { value: [] } } : undefined)',
   "  if (!reply) throw new Error('fetch stub: unexpected ' + kind + ' call')",
   "  const text = reply.body === undefined ? null : typeof reply.body === 'string' ? reply.body : JSON.stringify(reply.body)",
   "  return new Response(text, { status: reply.status ?? 200, headers: { 'content-type': 'application/json' } })",
@@ -402,6 +404,7 @@ interface Reply {
 interface Scenario {
   token?: Reply
   message?: Reply
+  attachments?: Reply
   forward?: Reply
 }
 interface FetchCall {
@@ -552,6 +555,56 @@ describe('test harness self-checks', () => {
 })
 
 // ---------------------------------------------------------------------------
+// FWDATT1107: the standing route carries NO attachment of the original (template attachments max 0)
+// ---------------------------------------------------------------------------
+
+describe('FWDATT1107: a forward to a standing address and the original attachments', () => {
+  const PDF = { name: 'ajanlat.pdf', size: 1234, contentType: 'application/pdf', isInline: false }
+  const IMG = { name: 'logo.png', size: 99, contentType: 'image/png', isInline: true }
+  const withAtt = (reply: Reply): Scenario => ({ ...SUCCESS, attachments: reply })
+
+  it('the original has no attachments: the standing route still sends, and the envelope declared the empty list', async () => {
+    const w = newWorld({ standing: [TO], live: [TO] })
+    const cli = runCli(w, cliArgv(inlineCmd()), withAtt({ status: 200, body: { value: [] } }))
+    expect(cli.status, cli.stderr).toBe(0)
+    expect(kinds(cli)).toEqual(['token', 'message', 'attachments', 'forward'])
+    // the attachments were read BEFORE the forward POST (and with inline images: no filter in the query)
+    expect(cli.calls[2].url).toContain('/attachments?$select=name,size,contentType,isInline')
+  })
+
+  it.each([
+    ['a pdf', [PDF]],
+    ['an inline image only', [IMG]],
+    ['a pdf and an inline image', [PDF, IMG]],
+  ])('the original has %s: no standing send, no POST, the mismatch names the anchor', async (_l, value) => {
+    const w = newWorld({ standing: [TO], live: [TO] })
+    const cli = runCli(w, cliArgv(inlineCmd()), withAtt({ status: 200, body: { value } }))
+    expect(cli.status).toBe(2)
+    expect(kinds(cli)).toEqual(['token', 'message', 'attachments'])
+    expect(cli.stderr).toContain('standing_template_mismatch')
+    expect(cli.stderr).toContain('anchor (content_hash of the email_send approval')
+    expect(standingLog(w)).toBe('')
+  })
+
+  it.each([
+    ['a 500', { status: 500, body: { error: { code: 'Boom' } } }],
+    ['a 404', { status: 404, body: { error: { code: 'ErrorItemNotFound' } } }],
+    ['malformed JSON', { status: 200, body: '<html>not json' }],
+    ['a body without a value list', { status: 200, body: {} }],
+    ['a malformed entry', { status: 200, body: { value: [{ name: 'x' }] } }],
+    ['a nextLink outside Graph', { status: 200, body: { value: [PDF], '@odata.nextLink': 'https://evil.example/v1.0/x' } }],
+  ])('the attachments read fails (%s): UNKNOWN is not none -> no standing send, no POST', async (_l, reply) => {
+    const w = newWorld({ standing: [TO], live: [TO] })
+    const cli = runCli(w, cliArgv(inlineCmd()), withAtt(reply as Reply))
+    expect(cli.status).toBe(2)
+    expect(kinds(cli)).toEqual(['token', 'message', 'attachments'])
+    expect(cli.stderr).toContain("the original's attachments could not be read")
+    expect(cli.stderr).toContain('standing_template_mismatch')
+    expect(standingLog(w)).toBe('')
+  })
+})
+
+// ---------------------------------------------------------------------------
 // Inline comment: the standing / approval matrix
 // ---------------------------------------------------------------------------
 
@@ -569,8 +622,8 @@ describe('inline forward through the real chain', () => {
       // the CLI run writes the trace (exactly once) and sends
       const cli = runCli(w, cliArgv(inlineCmd()))
       expect(cli.status, cli.stderr).toBe(0)
-      expect(kinds(cli)).toEqual(['token', 'message', 'forward'])
-      expect(JSON.parse(cli.calls[2].body as string)).toEqual({
+      expect(kinds(cli)).toEqual(['token', 'message', 'attachments', 'forward'])
+      expect(JSON.parse(cli.calls[3].body as string)).toEqual({
         comment: COMMENT,
         toRecipients: [{ emailAddress: { address: TO } }],
       })
@@ -611,7 +664,7 @@ describe('inline forward through the real chain', () => {
       expect(second.approval.stdout).toContain('a CLI egyszer-hasznalatosan fogyasztja')
       const cli = second.cli as CliRun
       expect(cli.status, cli.stderr).toBe(0)
-      expect(kinds(cli)).toEqual(['token', 'message', 'forward'])
+      expect(kinds(cli)).toEqual(['token', 'message', 'attachments', 'forward'])
       expect(letterRows(w).map((r) => r.consumed_at !== null)).toEqual([true])
 
       // spent: the hook already says so, and a CLI started anyway is refused too
@@ -725,7 +778,7 @@ describe('inline forward through the real chain', () => {
       const retry = await chain(w, inlineCmd())
       expect(retry.passed).toBe(true)
       expect((retry.cli as CliRun).status).toBe(0)
-      expect(kinds(retry.cli as CliRun)).toEqual(['token', 'message', 'forward'])
+      expect(kinds(retry.cli as CliRun)).toEqual(['token', 'message', 'attachments', 'forward'])
       expect(letterRows(w).map((r) => r.consumed_at !== null)).toEqual([true])
     },
     T,
@@ -832,7 +885,7 @@ describe('standing forward: the template rule', () => {
       expect(second.approval.status, second.approval.stderr).toBe(0)
       const cli = second.cli as CliRun
       expect(cli.status, cli.stderr).toBe(0)
-      expect(kinds(cli)).toEqual(['token', 'message', 'forward'])
+      expect(kinds(cli)).toEqual(['token', 'message', 'attachments', 'forward'])
       expect(letterRows(w).map((r) => r.consumed_at !== null)).toEqual([true])
       expect(standingLog(w)).toBe('') // the approval route writes no standing trace
     },
@@ -965,8 +1018,8 @@ describe('file forward through the real chain', () => {
         expect(cli.status, cli.stderr).toBe(0)
         // card f90928e3 (B): after the forward the CLI makes ONE best-effort fetch to the dashboard
         // daily log; this world's fetch stub has no answer for it, which only costs a stderr note.
-        expect(kinds(cli)).toEqual(['token', 'message', 'forward', 'other'])
-        expect(cli.calls[3].url).toBe(`http://127.0.0.1:${port}/api/daily-log`)
+        expect(kinds(cli)).toEqual(['token', 'message', 'attachments', 'forward', 'other'])
+        expect(cli.calls[4].url).toBe(`http://127.0.0.1:${port}/api/daily-log`)
         expect(postedComment(cli)).toBe(FILE_TEXT)
 
         const log = standingLog(w)

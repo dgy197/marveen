@@ -28,6 +28,10 @@
 //
 // `forward` (card graph-forward, Brainy 2958) forwards one message with Graph's
 // own forward action: Graph quotes the original and carries its attachments.
+// FWDATT1107: because of that, the CLI lists the original's attachments (inline
+// images included) right before the authorizer and puts the list into the forward
+// envelope (it joins the approval anchor); a read error leaves the list OUT
+// (unknown, never "none"), so the max-0 standing template cannot match.
 // It takes --id, --to, --orig-subject and exactly ONE comment source, each flag
 // once, as separate tokens, in any order; anything else (a second --to, --cc,
 // --bcc, --attach, --html, --flag=value, a positional) is refused. The
@@ -134,6 +138,7 @@ import {
   ensureToken,
   forwardMail,
   getMessage,
+  listMessageAttachments,
   listMessages,
   parseSince,
   SendOutcomeUnknownError,
@@ -645,7 +650,24 @@ async function forward(argv: string[]): Promise<number> {
     console.error(`forward: ${errorText(err)}. Nothing was sent.`)
     return 1
   }
-  const auth = authorizeSend(buildForwardEnvelope({ id, to, subject: actual, comment, file: commentFile }), REPO_ROOT)
+  // FWDATT1107: Graph's /forward carries the original's attachments, so the envelope must declare
+  // them BEFORE the authorizer runs (the standing template says attachments max 0). A read error
+  // is UNKNOWN, never "none": the envelope then carries no list and the max-0 template cannot match
+  // (the button approval path applies).
+  let originalAttachments: Awaited<ReturnType<typeof listMessageAttachments>> | undefined
+  try {
+    originalAttachments = await listMessageAttachments(id)
+  } catch (err) {
+    originalAttachments = undefined
+    console.error(
+      `forward: the original's attachments could not be read (${errorText(err)}); ` +
+        'the standing route is closed for this letter, only a button approval can release it.',
+    )
+  }
+  const auth = authorizeSend(
+    buildForwardEnvelope({ id, to, subject: actual, comment, file: commentFile, attachments: originalAttachments }),
+    REPO_ROOT,
+  )
   if (!auth.allowed) {
     console.error(refusalText(auth))
     return 2
