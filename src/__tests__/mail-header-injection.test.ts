@@ -65,15 +65,19 @@ const jsReason = (tool: string, input: unknown): string | null => {
   return fn(tool, input) ?? null
 }
 
-// One python process for every case: stdin carries [tool, input] pairs, stdout the reasons.
-function pythonReasons(calls: Array<[string, unknown]>): Array<string | null> | 'missing' {
-  const out = execFileSync(
-    'python3',
-    [
-      '-I',
-      '-c',
-      `
+// One python process for every case: stdin carries [tool, input] pairs, stdout the reasons. It never throws: a
+// missing function, a broken import or a crashed process comes back as a string ('missing' or 'error: ...'), so the
+// parity cases below fail one by one instead of the whole file failing at load.
+function pythonReasons(calls: Array<[string, unknown]>): Array<string | null> | string {
+  try {
+    const out = execFileSync(
+      'python3',
+      [
+        '-I',
+        '-c',
+        `
 import json, sys
+calls = json.load(sys.stdin)
 sys.path.insert(0, ${JSON.stringify(HOOKS)})
 import email_extract as m
 fn = getattr(m, 'header_injection_reason', None)
@@ -81,17 +85,20 @@ if fn is None:
     print(json.dumps('missing'))
 else:
     res = []
-    for tool, inp in json.load(sys.stdin):
+    for tool, inp in calls:
         try:
             res.append(fn(tool, inp) or None)
         except Exception as exc:
             res.append('CRASH ' + type(exc).__name__)
     print(json.dumps(res))
 `,
-    ],
-    { encoding: 'utf-8', input: JSON.stringify(calls), maxBuffer: 64 * 1024 * 1024 },
-  )
-  return JSON.parse(out.trim())
+      ],
+      { encoding: 'utf-8', input: JSON.stringify(calls), maxBuffer: 64 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] },
+    )
+    return JSON.parse(out.trim())
+  } catch (err) {
+    return `error: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`
+  }
 }
 
 describe('headerInjectionReason (JS twin): verdict and field on the shared vectors', () => {
@@ -115,10 +122,11 @@ describe('python/JS parity on the shared vectors (A12)', () => {
   const py = pythonReasons(DOC.cases.map((c): [string, unknown] => [c.tool, expand(c)]))
   it('email_extract.header_injection_reason exists', () => {
     expect(py).not.toBe('missing')
+    expect(Array.isArray(py), `python side: ${String(py)}`).toBe(true)
   })
   DOC.cases.forEach((c, i) => {
     it(`${c.label}`, () => {
-      expect(py, 'python twin missing').not.toBe('missing')
+      expect(Array.isArray(py), `python twin missing or broken: ${String(py)}`).toBe(true)
       const p = (py as Array<string | null>)[i]
       const j = jsReason(c.tool, expand(c))
       expect(typeof p === 'string' && !p.startsWith('CRASH'), `python: ${JSON.stringify(p)}`).toBe(c.expect === 'deny')
