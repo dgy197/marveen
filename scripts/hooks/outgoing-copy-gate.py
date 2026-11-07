@@ -4278,6 +4278,15 @@ except Exception:  # noqa: BLE001 -- deliberate fail-closed stub: everything is 
     def manage_email_op_closed(op):
         return True
 
+# Card 4407c5bb (N2): header injection / raw MIME in a mail send or draft call. A separate guarded import, like the
+# ones above. The stub decides nothing: when email_extract.py does not load, the stubs above already take an MCP call
+# for a send that cannot be read, and the approval gate denies the same load failure at level 2.
+try:
+    from email_extract import header_injection_reason  # noqa: E402
+except Exception:  # noqa: BLE001 -- the load failure is refused by the paths above
+    def header_injection_reason(tool_name, tool_input):
+        return None
+
 
 # The pre-r5 test (Python strip() takes Unicode whitespace that the shared ASCII
 # strip does not), OR-ed in so this gate is never narrower than it was (AC3).
@@ -4893,6 +4902,21 @@ def main():
     # while the same text was blocked on the Telegram path. Same class as the
     # email-send-gate's MANAGEOP904 fix: a multiplexer cannot be classified by
     # its name, only by the operation it was asked to perform.
+    # Card 4407c5bb (N2): a line break or encoded word in a single-line header field, a headers-like or raw / MIME key,
+    # or a base64 run that decodes to a header line is refused for every mail send or draft call, before the
+    # per-kind exits below (an update draft that carries only a changed subject, a bare forward) can skip it.
+    # Out of scope (not a mail send / draft): None. Bash is the CLI's own refusal (N3), not decided here.
+    if tool != "Bash":
+        header_why = header_injection_reason(tool, tool_input)
+        if header_why:
+            sys.stderr.write(
+                "KIMENO-SZOVEG KAPU: TILTVA, fejlec-injekcio / nyers MIME gyanu.\n"
+                f"Ok: {header_why}.\n\n"
+                "Fejlec-mezoben (targy, in_reply_to, references, nev, reply_to) nem lehet sortores vagy kodolt "
+                "szo; egyedi headers-mezo es nyers MIME (raw, mime, rfc822, eml) nem megengedett. "
+                "Kuldd ujra tiszta mezokkel.\n"
+            )
+            sys.exit(2)
     mail_kind = classify_mail_tool(tool)
     if mail_kind == "manage_email":
         # Same rule as the other two gates: the raw `operation` goes to the shared

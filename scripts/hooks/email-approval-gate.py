@@ -1838,6 +1838,25 @@ def _load_collect_email_envelope():
     return _load_email_extract().collect_email_envelope
 
 
+def _header_injection_or_deny(tool: str, tool_input: dict) -> None:
+    """Deny (exit 2) a mail send / draft call that header_injection_reason refuses (card 4407c5bb). An extractor that
+    does not load is NOT decided here: the levels decide as before (HOOKDEPLOAD1008: level 1 denies, level 3 allows,
+    level 2 meets the extractor's own load deny), so this check adds no new failure mode for a broken install."""
+    try:
+        sys.path.insert(0, _HERE)
+        import email_extract
+        check = email_extract.header_injection_reason
+    except Exception:  # noqa: BLE001 -- the level-2 path names the load failure
+        return
+    why = check(tool, tool_input)
+    if why:
+        deny("A level fejlec-injekcio / nyers MIME gyanu miatt TILTVA, minden szinten es jovahagyassal is: "
+             f"{why}.\n"
+             "Fejlec-mezoben (targy, in_reply_to, references, nev, reply_to) nem lehet sortores vagy kodolt "
+             "szo (egy sorba, szokozzel elvalasztva); egyedi headers-mezo es nyers MIME (raw, mime, rfc822, eml) "
+             "nem megengedett. Kuldd ujra tiszta mezokkel.")
+
+
 def classify_tool(tool: str):
     """The tool's mail kind (email_extract.classify_mail_tool), or
     "unclassified" when the extractor does not load. Levels 1 and 3 never read
@@ -2032,11 +2051,19 @@ def main():
         if is_mcp_draft or is_mcp_send:
             owner_cc_gate(tool_input, is_mcp_draft and not is_mcp_send, tool)
         if kind is None:
+            # A draft the name classifier does not know (mail_tool_action says "draft") is in the header check's
+            # scope too; a read or a label is not, and the check returns None for it.
+            _header_injection_or_deny(tool, tool_input)
             sys.exit(0)  # reads, labels: nothing goes on the wire
         # The ledger comes first: it applies to drafts and at every level, and
         # it must never run AFTER an approval was consumed.
         if ledger_enabled():
             ledger_gate(kind, tool_input, cmd, tool)
+        # Card 4407c5bb (N2): a line break in a single-line header field, a headers-like or raw / MIME key, or a
+        # base64 run that decodes to a header line is refused at EVERY level, for sends AND drafts. It sits after the
+        # two gates above (they only deny, never allow, so their older reasons stay) and before the draft exit, the
+        # level, the standing route and any approval: no allow path comes first.
+        _header_injection_or_deny(tool, tool_input)
         if kind == "draft":
             sys.exit(0)  # a draft puts nothing on the wire; the level stops SENDS
         # A multiplexer tool is in scope only when the call is a send; a search,

@@ -4576,6 +4576,10 @@ export function gateDecision(toolName, toolInput, isVerified = null, cwd = proce
   // sends mail out is denied outright, before any name branch, whatever the ledger
   // says about an address in it (mailRuleForward).
   if (mailRuleForward(name, toolInput)) return { deny: true, kind: 'mail-rule-forward' }
+  // Card 4407c5bb (N2): header injection / raw MIME in a send or draft call, before every name branch, so no branch
+  // below (the thread-reply narrowing of a send_email, a draft: true manage_email, a ledger-clean draft) can pass it.
+  const headerReason = headerInjectionReason(name, toolInput)
+  if (headerReason) return { deny: true, kind: 'header-injection', reason: headerReason }
   // A calendar-like tool (calendarLikeTool): whatever its verb, the attendee / forward keys and the to / cc / bcc /
   // recipients keys at any depth are measured (card e057e7bf review round 2; no reader exemption).
   const calendarLike = calendarLikeTool(name)
@@ -4740,6 +4744,15 @@ export function buildRuleForwardMsg() {
     'Tovabbito szabaly / szuro tiltott (mail-rule-forward): a szabaly a beerkezo leveleket ' +
     'tartosan kifele kuldene. Hozz letre szabalyt tovabbitas / atiranyitas nelkul ' +
     '(csak cimke, mappa, olvasottnak jeloles), a tovabbitast a gazda allitja be.'
+  )
+}
+
+// Deny wording for header injection / raw MIME (card 4407c5bb). No ledger entry helps: the fix is clean fields.
+export function buildHeaderInjectionMsg(reason) {
+  return (
+    'Level-fejlec injekcio / nyers MIME gyanu miatt tiltott (header-injection): ' + String(reason ?? '') + '. ' +
+    'Fejlec-mezoben (targy, in_reply_to, references, nev, reply_to) nem lehet sortores vagy kodolt szo ' +
+    '(egy sorba, szokozzel elvalasztva); egyedi headers-mezo es nyers MIME (raw, mime, rfc822, eml) nem megengedett.'
   )
 }
 
@@ -5009,6 +5022,7 @@ if (isInvokedDirectly()) {
     if (kind === 'draft-required') deny(buildDraftOnlyMsg(ownerName))
     if (kind === 'wrapper-depth') deny(buildWrapperDepthMsg())
     if (kind === 'mail-rule-forward') deny(buildRuleForwardMsg())
+    if (kind === 'header-injection') deny(buildHeaderInjectionMsg(decision.reason))
     // Thread-scoped narrowing: only when the scaffold wired this agent's hook
     // command with the flag (capability-driven, regenerated on every spawn),
     // and only for the direct send_email tool. Bash send routes and

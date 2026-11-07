@@ -3331,6 +3331,8 @@ def collect_email_envelope(tool_name: str, tool_input: dict):
             # strictly read, so the anchor covers it or the caller denies, instead
             # of sliding to the flat path where its recipients were never seen.
             to, cc, bcc, text, reason = ms365_send_fields(ti, tool_name)
+            # Card 4407c5bb (N2): a header-injected or raw-MIME send has no envelope an approval could anchor.
+            reason = reason or header_injection_reason(tool_name, tool_input)
             return {"to": to, "cc": cc, "bcc": bcc, "text": text, "unreadable_reason": reason}
         text = collect_mcp_body(ti, tool_name)
         to, cc, bcc, reason = collect_mcp_recipients(ti)
@@ -3342,6 +3344,8 @@ def collect_email_envelope(tool_name: str, tool_input: dict):
             to = [f"messageId:{ti['messageId']}"]
         if is_harder_mail_tool(tool_name):
             to, reason, harder = _harder_send_envelope(ti, to, reason)
+        # Card 4407c5bb (N2): same refusal as the Graph branch; runs after every other collector.
+        reason = reason or header_injection_reason(tool_name, tool_input)
     elif mail_tool_action(tool_name, tool_input) == "send":
         # graph-forward N1b (G5): a send the NAME patterns above do not know,
         # recognised by its action. Same collectors and the same messageId
@@ -3353,6 +3357,7 @@ def collect_email_envelope(tool_name: str, tool_input: dict):
         if not to and ti.get("messageId"):
             to = [f"messageId:{ti['messageId']}"]
         reason = reason or _stored_content_reason(tool_name, ti)
+        reason = reason or header_injection_reason(tool_name, tool_input)  # card 4407c5bb (N2)
         if mail_endpoint_call(tool_name, tool_input):
             # card 31d8fc36 (Q1): a gateway call carries its recipients in the raw API request
             # (toRecipients, MIME), which no collector above reads. The flat fields may not be
