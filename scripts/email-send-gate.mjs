@@ -452,6 +452,10 @@ const WORD_BREAK = ' \t\n;&|()<>`'
 // Mirrors _dq_subst_span / _arith_close / _mask_subshell_markers / _segments_tokens in
 // hooks/outgoing-copy-gate.py.
 const CONT = '\x01'
+// GLUEDREDIR1108: a one-character word the mask writes in front of the `&` of `&>` and the `|` of `>|`. Each is a
+// separator for a shell that does not know the operator (the old reading, kept) and the middle of a redirection
+// for one that does: segmentsTokens also yields the segment that runs on across it. OURS: input is scrubbed.
+const AMP = '\x06'
 const CASE_WORD = /\bcase\b/g
 // CCDA9C57-R1 (A2): the first unquoted `)` closes a `$(` only when the inner text holds neither the word `case`
 // (a pattern `)`) nor a comment (`#` at a word start): then the close is not trusted and the substitution runs
@@ -653,7 +657,7 @@ function gluedBeforeRedir(out) {
 }
 
 export function maskSubshellMarkers(cmd, comments = true) {
-  cmd = cmd.split(CONT).join('\x02').split('\x03').join('\x02') // the markers are ours alone
+  cmd = cmd.split(CONT).join('\x02').split('\x03').join('\x02').split(AMP).join('\x02') // the markers are ours alone
   const out = [] // the pieces built so far (a string grown by += is flattened by every backward look in gluedBeforeRedir)
   let q = null
   const stack = [] // open parentheses outside quotes: [kind, index], kind 'P' group or 'S' substitution
@@ -715,11 +719,15 @@ export function maskSubshellMarkers(cmd, comments = true) {
         if (kind === 'S' && !caseBetween(cases, cmd, at, i)) { out.push('; ' + CONT + ' '); continue }
       }
     }
+    // GLUEDREDIR1108: `&>` is a separator (as before) AND a redirection: segmentsTokens reads both
+    if (ch === '&' && i > arTo && cmd[i + 1] === '>' && cmd[i - 1] !== '&') { out.push(' ' + AMP + ' & '); continue }
     // GLUEDREDIR1108: an unquoted redirection operator ends the word before it (`<(` / `>(` stays as it was)
     if ((ch === '<' || ch === '>') && i > arTo && cmd[i + 1] !== '(' && gluedBeforeRedir(out)) out.push(' ')
     out.push(ch)
     // the `&` of `>&` / `<&` is part of the operator, not a background `&`
     if ((ch === '<' || ch === '>') && i > arTo && cmd[i + 1] === '&' && cmd[i + 2] !== '&') { out.push('\x03'); i++ }
+    // the clobber `>|` is a pipe (as before) AND a redirection (`<>|` is a pipe only)
+    else if (ch === '>' && i > arTo && cmd[i + 1] === '|' && cmd[i - 1] !== '<') { out.push(' ' + AMP + ' | '); i++ }
   }
   return out.join('')
 }
@@ -854,10 +862,13 @@ export function segmentsTokens(cmd, comments = true) {
   let hasTok = false
   let q = null
   let cont = false
+  let chain = null // GLUEDREDIR1108: the words before a separator that is also half a redirection (AMP)
+  let amp = false
   let opened = false // the word being read began with an unquoted, unescaped `<` / `>` (after an optional fd prefix)
   const pushTok = () => {
     if (hasTok) {
       if (tok === CONT) { if (!cur.length) cont = true } // CCDA9C57 (N4b, S): the segment that starts here continues a command
+      else if (tok === AMP) amp = true // GLUEDREDIR1108: the separator that follows is also half a redirection
       else {
         const t = tok.split('\x03').join('&')
         if (!opened && REDIR_HEAD.test(t)) { if (!cur.q) cur.q = []; cur.q[cur.length] = true } // quoted operator: see redirWidth
@@ -868,10 +879,21 @@ export function segmentsTokens(cmd, comments = true) {
     }
     opened = false
   }
+  const extendTok = (a, b) => { // a += b, the quoted-operator flags (q) carried along
+    for (let k = 0; k < b.length; k++) { a.push(b[k]); if (b.q && b.q[k]) { if (!a.q) a.q = []; a.q[a.length - 1] = true } }
+    return a
+  }
   const pushSeg = () => {
     pushTok()
-    if (cur.length) { if (cont) cur.cont = true; segments.push(cur); cur = [] }
+    if (cur.length) { if (cont) cur.cont = true; segments.push(cur) }
+    if (amp) extendTok(chain || (chain = []), cur)
+    else {
+      if (chain && chain.length) segments.push(extendTok(extendTok([], chain), cur)) // the reading in which `&>` / `>|` is a redirection: the command runs on
+      chain = null
+    }
+    cur = []
     cont = false
+    amp = false
   }
   for (let i = 0; i < s.length; i++) {
     const ch = s[i]

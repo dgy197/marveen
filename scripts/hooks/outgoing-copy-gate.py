@@ -535,6 +535,10 @@ _WORD_BREAK = " \t\n;&|()<>`"
 #     same words in their right place. The marker is OURS: the same character in the input is replaced.
 # Mirrored in email-send-gate.mjs (dqSubstSpan / arithClose / maskSubshellMarkers / segmentsTokens).
 _CONT = "\x01"
+# GLUEDREDIR1108: a one-character word the mask writes in front of the `&` of `&>` and the `|` of `>|`. Each is a
+# separator for a shell that does not know the operator (the old reading, kept) and the middle of a redirection
+# for one that does: _segments_tokens also yields the segment that runs on across it. OURS: input is scrubbed.
+_AMP = "\x06"
 _CASE_WORD = re.compile(r"\bcase\b")
 # CCDA9C57-R1 (A2): the first unquoted `)` closes a `$(` only when the inner text holds neither the word `case`
 # (a pattern `)`) nor a comment (`#` at a word start): then the close is not trusted and the substitution runs to the end.
@@ -805,7 +809,7 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
         newline is not a continuation). comments=False reads every word instead:
         the reading for a shell that does not take `#` as a comment.
     Mirrored in email-send-gate.mjs (maskSubshellMarkers)."""
-    cmd = cmd.replace(_CONT, "\x02").replace("\x03", "\x02").replace("\x04", "\x02")   # the markers are ours alone
+    cmd = cmd.replace(_CONT, "\x02").replace("\x03", "\x02").replace("\x04", "\x02").replace(_AMP, "\x02")   # the markers are ours alone
     out = []
     q = None  # None | "'" | '"'
     i, n = 0, len(cmd)
@@ -869,6 +873,8 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
                 kind, at = stack.pop()
                 if kind == "S" and not _case_between(cases, cmd, at, i):
                     out.append("; " + _CONT + " "); i += 1; continue
+        if ch == "&" and i > ar_to and cmd.startswith("&>", i) and cmd[i - 1:i] != "&":
+            out.append(" " + _AMP + " & "); i += 1; continue   # GLUEDREDIR1108: `&>` is a separator (as before) AND a redirection: _segments_tokens reads both
         if ch in "<>":
             if i > ar_to and not cmd.startswith("(", i + 1) and _glued_before_redir(out):
                 out.append(" ")   # GLUEDREDIR1108: an unquoted redirection operator ends the word before it (`<(` / `>(` stays as it was)
@@ -876,6 +882,8 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
         out.append(ch); i += 1
         if ch in "<>" and i > ar_to and cmd.startswith("&", i) and not cmd.startswith("&&", i):
             out.append("\x03"); i += 1   # GLUEDREDIR1108: the `&` of `>&` / `<&` is part of the operator, not a background `&`
+        elif ch == ">" and i > ar_to and cmd.startswith("|", i) and cmd[i - 2:i - 1] != "<":
+            out.append(" " + _AMP + " | "); i += 1   # GLUEDREDIR1108: the clobber `>|` is a pipe (as before) AND a redirection (`<>|` is a pipe only)
     return "".join(out)
 
 
@@ -979,6 +987,7 @@ def _segments_tokens(cmd: str, comments: bool = True):
     # fires in mid-word and runs to the end of the masked string, so it is off.
     lex.commenters = ""
     segments, cur, cont = [], [], False
+    chain, amp = None, False   # GLUEDREDIR1108: the words before a separator that is also half a redirection (_AMP)
     for tok in lex:
         # SEGSPLIT923: shlex(punctuation_chars) returns a RUN of operator
         # characters as ONE token, so `$(date); sendmail ...` (after the
@@ -991,7 +1000,17 @@ def _segments_tokens(cmd: str, comments: bool = True):
         if tok in ("|", "||", "&", "&&", ";", "(", ")", ";;", "|&") or (tok and set(tok) <= set("();|&")):
             if cur:
                 segments.append(_Seg(cur) if cont else cur)
-            cur, cont = [], False
+            if amp:
+                if chain is None:
+                    chain = []
+                chain.extend(cur)
+            else:
+                if chain:
+                    segments.append(chain + cur)   # the reading in which `&>` / `>|` is a redirection: the command runs on
+                chain = None
+            cur, cont, amp = [], False, False
+        elif tok == _AMP:
+            amp = True
         elif tok == _CONT:
             if not cur:   # CCDA9C57 (N4b, S): the segment that starts here continues a command
                 cont = True
@@ -1003,6 +1022,8 @@ def _segments_tokens(cmd: str, comments: bool = True):
             cur.append(t)
     if cur:
         segments.append(_Seg(cur) if cont else cur)
+    if chain:
+        segments.append(chain + cur)
     return segments
 
 

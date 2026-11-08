@@ -5749,6 +5749,201 @@
       "name": "GLUEDREDIR1108 sudo -u >x x3 then root sendmail: a sender behind three value-slot redirections is still a send",
       "cmd": "sudo -u >x sudo -u >x sudo -u >x root sendmail a@b.hu < m.txt",
       "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 (HIGH-A clobber >|): inside bash -c is still a send (row from the glued-redir4 review set adv)",
+      "cmd": "bash -c '>|x sendmail>/dev/null -t < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 (HIGH-A clobber >|): inside sh -c is still a send (row from the glued-redir4 review set adv)",
+      "cmd": "sh -c \">|x sendmail>/dev/null -t < m.txt\"",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 (HIGH-A clobber >|): subshell is still a send (row from the glued-redir4 review set adv)",
+      "cmd": "(>|x sendmail>/dev/null -t < m.txt)",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 (HIGH-A clobber >|): command substitution is still a send (row from the glued-redir4 review set adv)",
+      "cmd": "echo $(>|x sendmail>/dev/null -t < m.txt)",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 (HIGH-A clobber >|): after a semicolon is still a send (row from the glued-redir4 review set adv)",
+      "cmd": "ls; >|x sendmail>/dev/null -t < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 (HIGH-A clobber >|): after a pipe is still a send (row from the glued-redir4 review set adv)",
+      "cmd": "cat m | >|x sendmail>/dev/null -t < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 (HIGH-B &> in a value slot): value slot, append form is still a send (row from the glued-redir4 review set adv)",
+      "cmd": ">|x sendmail&>>x -t < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 (HIGH-B &> in a value slot): value slot sudo is still a send (row from the glued-redir4 review set adv)",
+      "cmd": "sudo -u &>x v0 sendmail -t < m",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 (HIGH-B &> in a value slot): inside bash -c is still a send (row from the glued-redir4 review set adv)",
+      "cmd": "bash -c 'sudo -u &>x v0 sendmail -t < m'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 (HIGH-A clobber >|): value slot sudo is still a send (row from the glued-redir4 review set adv)",
+      "cmd": "sudo -u >|x v0 sendmail -t < m",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 (HIGH-B &> in a value slot): value slot, two is still a send (row from the glued-redir4 review set adv)",
+      "cmd": "sudo -u &>x v0 -g &>x v1 sendmail -t < m",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 (HIGH-A clobber >|): value slot, two is still a send (row from the glued-redir4 review set adv)",
+      "cmd": "sudo -u >|x v0 -g >|x v1 sendmail -t < m",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 (HIGH-B &> in a value slot): value slot env is still a send (row from the glued-redir4 review set adv)",
+      "cmd": "env -u &>x v0 sendmail -t < m",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 (HIGH-B &> in a value slot): value slot glued name is still a send (row from the glued-redir4 review set adv)",
+      "cmd": "env -u &>x v0 sendmail>/dev/null -t < m",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 (HIGH-A clobber >|): value slot env is still a send (row from the glued-redir4 review set adv)",
+      "cmd": "env -u >|x v0 sendmail -t < m",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 (HIGH-B &> in a value slot): value slot nice is still a send (row from the glued-redir4 review set adv)",
+      "cmd": "nice -n &>x v0 sendmail -t < m",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 (HIGH-A clobber >|): value slot nice is still a send (row from the glued-redir4 review set adv)",
+      "cmd": "nice -n >|x v0 sendmail -t < m",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 (HIGH-B &> in a value slot): value slot timeout is still a send (row from the glued-redir4 review set adv)",
+      "cmd": "timeout -k &>x v0 5 sendmail -t < m",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 (HIGH-A clobber >|): value slot timeout is still a send (row from the glued-redir4 review set adv)",
+      "cmd": "timeout -k >|x v0 5 sendmail -t < m",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 (HIGH-A clobber >|): lead clobber, plain sender is still a send (row from the glued-redir4 review set fuzz)",
+      "cmd": ">|x mail -s s a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 (HIGH-A clobber >|): lead clobber, swaks is still a send (row from the glued-redir4 review set fuzz)",
+      "cmd": ">|x swaks --to a@b.hu --server h >|x",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 (HIGH-A clobber >|): after env is still a send (row from the glued-redir4 review set fuzz)",
+      "cmd": "env >|x nohup mailx -s s a@b.hu 2>/dev/null",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 (HIGH-A clobber >|): after sudo is still a send (row from the glued-redir4 review set fuzz)",
+      "cmd": "sudo >|x command uv run >&2 msmtp a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 (HIGH-A clobber >|): lead clobber, space target is still a send (row from the glued-redir4 review set g-cases)",
+      "cmd": ">| x sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 (HIGH-B &> in a value slot): clobber-amp form is still a send (row from the glued-redir4 review set g-cases)",
+      "cmd": "&>| x sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 pin (green before the fix too): a &> glued to the program name, nameform form",
+      "cmd": "'sendmail'&>x -t < m",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 pin (green before the fix too): a &> glued to the program name, var form",
+      "cmd": "s=sendmail; $s&>x -t < m",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 pin (green before the fix too): a >| glued to the program name, nameform form",
+      "cmd": "'sendmail'>|x -t < m",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 pin (green before the fix too): a >| glued to the program name, var form",
+      "cmd": "s=sendmail; $s>|x -t < m",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 control: a real pipe after a redirection stays a pipe",
+      "cmd": "echo hi >x | wc -l",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 control: a real pipe after a clobber redirection stays a pipe",
+      "cmd": "echo hi >|x | wc -l",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 control: a clobber redirection with a space is no send",
+      "cmd": "ls >| out.txt",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 control: a clobber redirection glued to its target is no send",
+      "cmd": "ls >|out.txt",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 control: an fd-prefixed clobber redirection is no send",
+      "cmd": "ls 2>|err.log",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 control: an append redirection of both streams is no send",
+      "cmd": "ls &>>out.txt",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 control: a both-streams redirection before a pipe is no send",
+      "cmd": "ls &>out.txt | cat",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 control: a both-streams clobber redirection is no send",
+      "cmd": "ls &>|out.txt",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 control: a both-streams redirection in the value slot of sudo is no send",
+      "cmd": "sudo -u &>x root ls",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 step 6 control: a clobber redirection in the value slot of sudo is no send",
+      "cmd": "sudo -u >|x root ls",
+      "expected": false
     }
   ]
 }
