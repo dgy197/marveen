@@ -427,16 +427,22 @@ function ansiCEnd(cmd, i) {
 }
 
 // NF-1 (card c1585240): the text of a `$'...'` literal with its standard escapes decoded, as the shell reads it
-// (\n \t \r \\ \' \" \xHH \NNN \uHHHH); any other escape stays as written. A value the text cannot carry (NUL, our
-// own marker characters \x01-\x06, a lone byte >= 0x80, a surrogate) stays as written too.
+// (\n \t \r \\ \' \" \xHH \NNN \uHHHH \UHHHHHHHH); any other escape stays as written. A NUL (any spelling, \c@ too)
+// ends the value: the text after it is gone, ONE NUL stays at the end as a marker (nulSegments drops it for an
+// exec'd command, keeps it for eval / source, a send there). A value the text cannot carry (our own
+// marker characters \x01-\x06, a lone byte >= 0x80, a surrogate, a code point past U+10FFFF) stays as written.
 // Mirrored in hooks/outgoing-copy-gate.py (_ansi_c_decode).
 const ANSI_C_SIMPLE = { n: '\n', t: '\t', r: '\r', '\\': '\\', "'": "'", '"': '"' }
 function ansiCDecode(body) {
-  return body.replace(/\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|([0-7]{1,3})|([\s\S]))/g, (m, x, u, o, c) => {
+  const out = body.replace(/\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3})|(c@)|([\s\S]))/g, (m, x, u, U, o, nul, c) => {
+    if (nul !== undefined) return '\0'
     if (c !== undefined) return Object.hasOwn(ANSI_C_SIMPLE, c) ? ANSI_C_SIMPLE[c] : m
-    const v = parseInt(x ?? u ?? o, x !== undefined || u !== undefined ? 16 : 8)
-    return v >= 7 && !(v >= 0xD800 && v <= 0xDFFF) && (u !== undefined || v < 0x80) ? String.fromCharCode(v) : m
+    const v = parseInt(x ?? u ?? U ?? o, o !== undefined ? 8 : 16)
+    if (v === 0) return '\0'
+    return v >= 7 && v <= 0x10FFFF && !(v >= 0xD800 && v <= 0xDFFF) && (u !== undefined || U !== undefined || v < 0x80) ? String.fromCodePoint(v) : m
   })
+  const z = out.indexOf('\0')
+  return z < 0 ? out : out.slice(0, z + 1)
 }
 
 // A word starts after one of these (or at the start): where `#` opens a comment.
@@ -875,6 +881,7 @@ export function segmentsTokens(cmd, comments = true) {
   let hasTok = false
   let q = null
   let cont = false
+  let piped = false // the segment being read is the right side of a pipe (MEDIUM-1)
   let chain = null // GLUEDREDIR1108: the words before a separator that is also half a redirection (AMP)
   let amp = false
   let opened = false // the word being read began with an unquoted, unescaped `<` / `>` (after an optional fd prefix)
@@ -898,7 +905,7 @@ export function segmentsTokens(cmd, comments = true) {
   }
   const pushSeg = () => {
     pushTok()
-    if (cur.length) { if (cont) cur.cont = true; segments.push(cur) }
+    if (cur.length) { if (cont) cur.cont = true; else if (piped) cur.piped = true; segments.push(cur); piped = false }
     if (amp) extendTok(chain || (chain = []), cur)
     else {
       if (chain && chain.length) segments.push(extendTok(extendTok([], chain), cur)) // the reading in which `&>` / `>|` is a redirection: the command runs on
@@ -920,13 +927,28 @@ export function segmentsTokens(cmd, comments = true) {
     if (ch === "'" || ch === '"') { q = ch; hasTok = true; continue }
     if (ch === '\\' && i + 1 < s.length) { tok += s[++i]; hasTok = true; continue }
     if (ch === ' ' || ch === '\t') { pushTok(); continue }
-    if ('|&;()'.includes(ch)) { pushSeg(); continue }
+    if ('|&;()'.includes(ch)) { pushSeg(); if (ch === '|' && s[i - 1] !== '|' && s[i + 1] !== '|') piped = true; continue }
     if ((ch === '<' || ch === '>') && (tok === '' || FD_PREFIX.test(tok))) opened = true
     tok += ch
     hasTok = true
   }
   if (q) throw new Error('unbalanced quote')
   pushSeg()
+  return s.includes('\0') ? nulSegments(segments) : segments
+}
+
+const NUL_TEXT_CMDS = new Set(['eval', 'source', '.', 'builtin', 'trap'])
+
+// A NUL marker (see ansiCDecode) is dropped from an exec'd command's words: execve cuts the C string there, so the
+// part the decoder dropped is gone too. A segment with eval / source / `.` / builtin / trap interprets the text
+// itself and may keep the NUL (zsh: not measured): the marker stays and segmentIsSend reads it as a send
+// (fail-closed). Mirrors _nul_segments.
+function nulSegments(segments) {
+  for (const seg of segments) {
+    if (seg.some((t) => t.includes('\0')) && !seg.some((t) => NUL_TEXT_CMDS.has(t))) {
+      for (let k = 0; k < seg.length; k++) seg[k] = seg[k].replaceAll('\0', '')
+    }
+  }
   return segments
 }
 
@@ -1002,7 +1024,8 @@ function findExecHeads(toks) {
 }
 
 // The words `env -S` makes of its string (shell quoting rules, no operators); an unbalanced
-// quote falls back to whitespace splitting. Mirrors _split_words.
+// quote falls back to blank splitting. env splits on space and tab ONLY, so a CR / LF stays
+// inside its word (card c1585240, review HIGH-1). Mirrors _split_words.
 function splitWords(value) {
   const words = []
   let tok = ''
@@ -1018,11 +1041,11 @@ function splitWords(value) {
     }
     if (ch === "'" || ch === '"') { q = ch; has = true; continue }
     if (ch === '\\' && i + 1 < value.length) { tok += value[++i]; has = true; continue }
-    if (/\s/.test(ch)) { if (has) { words.push(tok); tok = ''; has = false } continue }
+    if (ch === ' ' || ch === '\t') { if (has) { words.push(tok); tok = ''; has = false } continue }
     tok += ch
     has = true
   }
-  if (q) return value.split(/\s+/).filter(Boolean)
+  if (q) return value.split(/[ \t]+/).filter(Boolean)
   if (has) words.push(tok)
   return words
 }
@@ -1755,10 +1778,52 @@ function runtimeWordSends(h, depth, names) {
   return false
 }
 
-function segmentIsSend(toksIn, depth, names = null) {
+const HERESTR = /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?<<<([\s\S]*)$/
+
+// The operand of every `<<<` here-string among the words of rest.
+function herestringOperands(rest) {
+  const out = []
+  rest.forEach((t, i) => {
+    const m = rest.q && rest.q[i] ? null : HERESTR.exec(t)
+    if (m && (m[1] || i + 1 < rest.length)) out.push(m[1] || rest[i + 1])
+  })
+  return out
+}
+
+// MEDIUM-1 (card c1585240, review): the text a shell or an interpreter gets on stdin from a here-string
+// (`bash <<< 'STR'`) or from a pipe (`echo 'STR' | bash`, `cat <<< 'STR' | bash`; prev = the left side) is its
+// program, judged like a heredoc body (bodySends / heredocBodySends). A shell with a -c string or an
+// interpreter with -c / -e takes its program there. Mirrors _stdin_sends.
+function stdinSends(h, prev, depth, names) {
+  const prog = basename(h[0])
+  const rest = sliceTok(h, 1)
+  const shell = WRAPPER_SHELL.test(prog)
+  if (shell && shellCommandStrings(rest).length) return false
+  if (!shell && !((PYTHON.test(prog) || NODEISH.test(prog)) && !rest.some((t) => t === '-c' || t === '-e' || t === '--eval'))) return false
+  let bodies = herestringOperands(rest)
+  for (const ph of prev === null ? [] : commandHeads(prev)) {
+    if (!ph || !ph.length) continue
+    const pr = sliceTok(ph, 1)
+    bodies.push(...herestringOperands(pr))
+    if (basename(ph[0]) === 'echo' || basename(ph[0]) === 'printf') {
+      const args = wordIndex(pr).map((i) => pr[i]).filter((a) => !/^-[neE]+$/.test(a))
+      bodies.push(...args, args.join(' '), ...args.map((a) => ansiCDecode(a)))
+    }
+  }
+  bodies = [...new Set(bodies)].filter((b) => b.trim())
+  if (!bodies.length) return false
+  if (!shell) return bodies.some((b) => heredocBodySends(b, langOf(prog)))
+  const data = shellRunsScriptFile(wordIndex(rest).map((i) => rest[i]).join(' '))
+  return depth >= 3 || bodies.some((b) => bodySends(b, depth, names, data))
+}
+
+function segmentIsSend(toksIn, depth, names = null, prev = null) {
   const cont = toksIn.cont === true // CCDA9C57 (N4b, S): a continuation is no command start: R1/R2 skip it
+  if (toksIn.some((t) => t.includes('\0'))) return true // the NUL marker kept by nulSegments: eval / source / . read the text themselves
+  const stdin = prev !== null || toksIn.some((t) => t.includes('<<<')) // a pipe into this segment, or a here-string in it
   for (const h of commandHeads(foldSubstValues(toksIn))) {
     if (headIsSend(h, depth, names)) return true
+    if (stdin && h && h.length && stdinSends(h, prev, depth, names)) return true
     if (h && h.length && !cont && runtimeWordSends(h, depth, names)) return true
   }
   return false
@@ -1771,11 +1836,13 @@ function segmentIsSend(toksIn, depth, names = null) {
 const REEXEC = /(?:^|[ \t\n\r\f\v;&|(){}])(?:for|while|until|select|function|trap)(?![A-Za-z0-9_])|\)[ \t\n\r\f\v]*\{/
 
 function segmentsSend(segments, depth, names = null, base = null) {
-  if (base === null) return segments.some((toks) => segmentIsSend(toks, depth, names))
+  const prevOf = (k) => (k && segments[k].piped ? segments[k - 1] : null)
+  if (base === null) return segments.some((toks, k) => segmentIsSend(toks, depth, names, prevOf(k)))
   const view = { lit: new Map([...base.lit].map(([k, v]) => [k, [...v]])), rt: names.rt }
-  for (const toks of segments) {
+  for (let k = 0; k < segments.length; k++) {
+    const toks = segments[k]
     collectNames([toks], { lit: view.lit, rt: new Set() }) // this segment's own assignments count (`s=x $s y`), runtime ones are already in names
-    if (segmentIsSend(toks, depth, view)) return true
+    if (segmentIsSend(toks, depth, view, prevOf(k))) return true
   }
   return false
 }

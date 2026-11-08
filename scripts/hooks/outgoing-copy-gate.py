@@ -517,22 +517,30 @@ def _ansi_c_end(cmd: str, i: int) -> int:
     return -1
 
 
-_ANSI_C_ESC = re.compile(r"\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|([0-7]{1,3})|(.))", re.S)
+_ANSI_C_ESC = re.compile(r"\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3})|(c@)|(.))", re.S)
 _ANSI_C_SIMPLE = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", "'": "'", '"': '"'}
 
 
 def _ansi_c_decode(body: str) -> str:
     """NF-1 (card c1585240): the text of a `$'...'` literal with its standard escapes decoded, as the shell
-    reads it (\\n \\t \\r \\\\ \\' \\" \\xHH \\NNN \\uHHHH); any other escape stays as written. A value the
-    text cannot carry (NUL, our own marker characters \\x01-\\x06, a lone byte >= 0x80, a surrogate) stays
-    as written too. Mirrored in email-send-gate.mjs (ansiCDecode)."""
+    reads it (\\n \\t \\r \\\\ \\' \\" \\xHH \\NNN \\uHHHH \\UHHHHHHHH); any other escape stays as written. A
+    NUL (any spelling, \\c@ too) ends the value: the text after it is gone, ONE NUL stays at the end as a
+    marker (_nul_segments drops it for an exec'd command, keeps it for eval / source: a send there). A
+    value the text cannot carry (our own marker characters \\x01-\\x06, a lone byte >= 0x80, a surrogate, a
+    code point past U+10FFFF) stays as written. Mirrored in email-send-gate.mjs (ansiCDecode)."""
     def one(m):
-        x, u, o, c = m.groups()
+        x, u, U, o, nul, c = m.groups()
+        if nul:
+            return "\0"
         if c is not None:
             return _ANSI_C_SIMPLE.get(c, m.group(0))
-        v = int(x or u or o, 16 if (x or u) else 8)
-        return chr(v) if v >= 7 and not 0xD800 <= v <= 0xDFFF and (u or v < 0x80) else m.group(0)
-    return _ANSI_C_ESC.sub(one, body)
+        v = int(x or u or U or o, 8 if o else 16)
+        if v == 0:
+            return "\0"
+        return chr(v) if 7 <= v <= 0x10FFFF and not 0xD800 <= v <= 0xDFFF and (u or U or v < 0x80) else m.group(0)
+    out = _ANSI_C_ESC.sub(one, body)
+    z = out.find("\0")
+    return out if z < 0 else out[:z + 1]
 
 
 # A word starts after one of these (or at the start of the command): the place
@@ -576,6 +584,10 @@ def _case_between(cases, cmd: str, a: int, b: int) -> bool:
 class _Seg(list):
     """A segment (list of words) that continues a command: see (S) above."""
     cont = True
+
+
+class _PipeSeg(list):
+    """A segment (list of words) that is the right side of a `|` / `|&` (card c1585240, review MEDIUM-1)."""
 
 
 def _arith_close(cmd: str, j: int) -> int:
@@ -998,8 +1010,8 @@ def _segments_tokens(cmd: str, comments: bool = True):
     """[[token, ...], ...] szegmensenkent -- quote-tudatosan, poziciot orizve.
     comments: see _mask_subshell_markers (the send classifier reads BOTH ways)."""
     import shlex
-    lex = shlex.shlex(_mask_subshell_markers(_strip_heredoc_bodies(cmd), comments),
-                      posix=True, punctuation_chars="();|&")
+    masked = _mask_subshell_markers(_strip_heredoc_bodies(cmd), comments)
+    lex = shlex.shlex(masked, posix=True, punctuation_chars="();|&")
     lex.whitespace_split = True
     lex.whitespace = " \t\n"   # CR7625: shlex also splits on a carriage return; bash (and the JS twin) keep it inside the word
     # QUOTEPARITY1018: comments are the mask's job (above); shlex's own '#' rule
@@ -1007,6 +1019,7 @@ def _segments_tokens(cmd: str, comments: bool = True):
     lex.commenters = ""
     segments, cur, cont = [], [], False
     chain, amp = None, False   # GLUEDREDIR1108: the words before a separator that is also half a redirection (_AMP)
+    piped = False   # the segment being read is the right side of a pipe (MEDIUM-1)
     for tok in lex:
         # SEGSPLIT923: shlex(punctuation_chars) returns a RUN of operator
         # characters as ONE token, so `$(date); sendmail ...` (after the
@@ -1018,7 +1031,10 @@ def _segments_tokens(cmd: str, comments: bool = True):
         # characters is always an operator sequence, so it separates.
         if tok in ("|", "||", "&", "&&", ";", "(", ")", ";;", "|&") or (tok and set(tok) <= set("();|&")):
             if cur:
-                segments.append(_Seg(cur) if cont else cur)
+                segments.append(_Seg(cur) if cont else _PipeSeg(cur) if piped else cur)
+                piped = False
+            if tok.endswith("|&") or (tok.endswith("|") and not tok.endswith("||")):
+                piped = True
             if amp:
                 if chain is None:
                     chain = []
@@ -1040,9 +1056,23 @@ def _segments_tokens(cmd: str, comments: bool = True):
                 t = _QuotedTok(t)   # reads like a redirection, but its operator was quoted or escaped
             cur.append(t)
     if cur:
-        segments.append(_Seg(cur) if cont else cur)
+        segments.append(_Seg(cur) if cont else _PipeSeg(cur) if piped else cur)
     if chain:
         segments.append(chain + cur)
+    return _nul_segments(segments) if "\0" in masked else segments
+
+
+_NUL_TEXT_CMDS = frozenset(("eval", "source", ".", "builtin", "trap"))
+
+
+def _nul_segments(segments):
+    """A NUL marker (see _ansi_c_decode) is dropped from an exec'd command's words: execve cuts the C string
+    there, so the part the decoder dropped is gone too. A segment with eval / source / `.` / builtin / trap
+    interprets the text itself and may keep the NUL (zsh: not measured): the marker stays and
+    _segment_is_send reads it as a send (fail-closed)."""
+    for seg in segments:
+        if any("\0" in t for t in seg) and not _NUL_TEXT_CMDS.intersection(seg):
+            seg[:] = [t.__class__(t.replace("\0", "")) for t in seg]
     return segments
 
 
@@ -1125,12 +1155,15 @@ def _find_exec_heads(toks):
 
 def _split_words(value: str):
     """The words `env -S` makes of its string (shell quoting rules, no operators); an
-    unbalanced quote falls back to whitespace splitting."""
+    unbalanced quote falls back to blank splitting. env splits on space and tab ONLY, so a CR /
+    LF stays inside its word (card c1585240, review HIGH-1)."""
     import shlex
+    lex = shlex.shlex(value, posix=True)
+    lex.whitespace_split, lex.whitespace, lex.commenters = True, " \t", ""
     try:
-        return shlex.split(value)
+        return list(lex)
     except ValueError:
-        return value.split()
+        return [w for w in re.split(r"[ \t]+", value) if w]
 
 
 def _env_split_string(toks, i):
@@ -1734,10 +1767,56 @@ def _runtime_word_sends(h, depth: int, names) -> bool:
     return False
 
 
-def _segment_is_send(toks, depth: int, names=None) -> bool:
+_HERESTR = re.compile(r"(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?<<<(.*)\Z", re.S)
+
+
+def _herestring_operands(rest):
+    """The operand of every `<<<` here-string among the words of rest."""
+    out = []
+    for i, t in enumerate(rest):
+        m = None if isinstance(t, _QuotedTok) else _HERESTR.match(t)
+        if m and (m.group(1) or i + 1 < len(rest)):
+            out.append(m.group(1) or rest[i + 1])
+    return out
+
+
+def _stdin_sends(h, prev, depth: int, names=None) -> bool:
+    """MEDIUM-1 (card c1585240, review): the text a shell or an interpreter gets on stdin from a here-string
+    (`bash <<< 'STR'`) or from a pipe (`echo 'STR' | bash`, `cat <<< 'STR' | bash`; prev = the left side) is its
+    program, judged like a heredoc body (_body_sends / _heredoc_body_sends). A shell with a -c string or an
+    interpreter with -c / -e takes its program there. Mirrored in email-send-gate.mjs (stdinSends)."""
+    prog, rest = _basename(h[0]), h[1:]
+    shell = _WRAPPER_SHELL.match(prog) is not None
+    if shell and _shell_command_strings(rest):
+        return False
+    if not shell and not ((_PYTHON.match(prog) or _NODEISH.match(prog)) and not {"-c", "-e", "--eval"} & set(rest)):
+        return False
+    bodies = _herestring_operands(rest)
+    for ph in _command_heads(prev) if prev is not None else ():
+        if not ph:
+            continue
+        bodies += _herestring_operands(ph[1:])
+        if _basename(ph[0]) in ("echo", "printf"):
+            args = [ph[1 + i] for i in _word_index(ph[1:]) if not re.fullmatch(r"-[neE]+", ph[1 + i])]
+            bodies += args + [" ".join(args)] + [_ansi_c_decode(a) for a in args]
+    bodies = [b for b in dict.fromkeys(bodies) if b.strip()]
+    if not bodies:
+        return False
+    if not shell:
+        return any(_heredoc_body_sends(b, _lang_of(prog)) for b in bodies)
+    data = _shell_runs_script_file(" ".join(rest[i] for i in _word_index(rest)))
+    return depth >= 3 or any(_body_sends(b, depth, names, data) for b in bodies)
+
+
+def _segment_is_send(toks, depth: int, names=None, prev=None) -> bool:
     cont = isinstance(toks, _Seg)   # CCDA9C57 (N4b, S): a continuation is no command start: R1/R2 skip it
+    if any("\0" in t for t in toks):   # the NUL marker kept by _nul_segments: eval / source / . read the text themselves
+        return True
+    stdin =prev is not None or any("<<<" in t for t in toks)   # a pipe into this segment, or a here-string in it
     for h in _command_heads(_fold_subst_values(toks)):
         if _head_is_send(h, depth, names):
+            return True
+        if stdin and h and _stdin_sends(h, prev, depth, names):
             return True
         if h and not cont and _runtime_word_sends(h, depth, names):
             return True
@@ -1752,12 +1831,13 @@ _REEXEC = re.compile(r"(?:^|[ \t\n\r\f\v;&|(){}])(?:for|while|until|select|funct
 
 
 def _segments_send(segments, depth: int, names=None, base=None) -> bool:
+    prevs = [segments[k - 1] if k and isinstance(toks, _PipeSeg) else None for k, toks in enumerate(segments)]
     if base is None:
-        return any(_segment_is_send(toks, depth, names) for toks in segments)
+        return any(_segment_is_send(toks, depth, names, prev) for toks, prev in zip(segments, prevs))
     view = ({k: list(v) for k, v in base[0].items()}, names[1])
-    for toks in segments:
+    for toks, prev in zip(segments, prevs):
         _collect_names([toks], (view[0], set()))   # this segment's own assignments count (`s=x $s y`), runtime ones are already in names
-        if _segment_is_send(toks, depth, view):
+        if _segment_is_send(toks, depth, view, prev):
             return True
     return False
 
