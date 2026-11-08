@@ -3884,6 +3884,301 @@
       "name": "BE2-B1 control: a heredoc whose prose names exec and smtplib stays no send",
       "cmd": "python3 - <<'PY'\n# exec( and smtplib are only words in this comment\nprint(\"no exec here, smtplib is text\")\nPY",
       "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 a stdout redirect glued to sendmail does not hide it",
+      "cmd": "sendmail>/dev/null a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 a stdout redirect glued to msmtp does not hide it",
+      "cmd": "msmtp>x a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 a stdout redirect glued to curl does not hide the resend endpoint",
+      "cmd": "curl>x -X POST https://api.resend.com/emails -d @m.json",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 a stdout redirect glued to swaks does not hide it",
+      "cmd": "swaks>x --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 an append redirect glued to sendmail does not hide it",
+      "cmd": "sendmail>>log a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 an input redirect glued to sendmail does not hide it",
+      "cmd": "sendmail<m.txt a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 a here-string glued to sendmail does not hide it",
+      "cmd": "sendmail<<<hi a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 a dup redirect glued to sendmail does not hide it",
+      "cmd": "sendmail>&2 a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 a glued redirect after a pipe does not hide the sender",
+      "cmd": "ls | sendmail>x a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 a glued redirect after an assignment prefix does not hide the sender",
+      "cmd": "FOO=1 sendmail>x a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 a glued redirect with a quoted target does not hide the sender",
+      "cmd": "sendmail>\"x y\" a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 a glued redirect inside a bash -c string does not hide the sender",
+      "cmd": "bash -c 'sendmail>/dev/null a@b.hu < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 pin (green before the fix too): &> glued to sendmail is a send",
+      "cmd": "sendmail&>/dev/null a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 pin (green before the fix too): &> glued to msmtp is a send",
+      "cmd": "msmtp&>x a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 control: echo with a glued redirect stays no send",
+      "cmd": "echo hi>out.txt",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 control: ls with a glued redirect stays no send",
+      "cmd": "ls>x",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 control: git status with a glued redirect stays no send",
+      "cmd": "git status>/tmp/st",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 control: an fd-prefixed redirect stays one operator",
+      "cmd": "make 2>err.log",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 control: cat with a glued redirect stays no send",
+      "cmd": "cat a.txt>b.txt",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 control: a single-quoted sender name and redirect char stay text",
+      "cmd": "echo 'sendmail>x'",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 control: a double-quoted sender name and redirect char stay text",
+      "cmd": "echo \"sendmail>x\"",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 control: a backslash-escaped redirect char does not split",
+      "cmd": "echo a\\>b sendmail",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 control: sendmail is an argument of grep, input redirect glued",
+      "cmd": "grep -c sendmail<log.txt",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 control: sendmail2 is another word, 2> is no fd prefix of sendmail",
+      "cmd": "sendmail2>/dev/null a@b.hu",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 control: an arithmetic comparison is no redirection",
+      "cmd": "x=$((a>b)); echo $x",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 control: a process substitution reads as before",
+      "cmd": "diff <(ls) <(ls)",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 control: sendmail is the redirect target of echo",
+      "cmd": "echo hi>sendmail a@b.hu",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: a leading stdout redirect before sendmail is a send",
+      "cmd": ">/dev/null sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: a leading stdout redirect before msmtp is a send",
+      "cmd": ">/dev/null msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: a leading stdout redirect before swaks is a send",
+      "cmd": ">/dev/null swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: a leading fd-prefixed redirect before sendmail is a send",
+      "cmd": "2>/dev/null sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: a leading fd-prefixed redirect before msmtp is a send",
+      "cmd": "2>/dev/null msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: a leading fd-prefixed redirect before swaks is a send",
+      "cmd": "2>/dev/null swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: a redirect after sudo before sendmail is a send",
+      "cmd": "sudo >/dev/null sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: a redirect after sudo before msmtp is a send",
+      "cmd": "sudo >/dev/null msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: a redirect after sudo before swaks is a send",
+      "cmd": "sudo >/dev/null swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: a redirect glued to sudo before sendmail is a send",
+      "cmd": "sudo>/dev/null sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: a redirect glued to sudo before msmtp is a send",
+      "cmd": "sudo>/dev/null msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: a redirect glued to sudo before swaks is a send",
+      "cmd": "sudo>/dev/null swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: a redirect after sudo -u x before sendmail is a send",
+      "cmd": "sudo -u x >/dev/null sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: a redirect after sudo -u x before msmtp is a send",
+      "cmd": "sudo -u x >/dev/null msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: a redirect after sudo -u x before swaks is a send",
+      "cmd": "sudo -u x >/dev/null swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: a redirect after nohup before sendmail is a send",
+      "cmd": "nohup >x sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: a redirect after nohup before msmtp is a send",
+      "cmd": "nohup >x msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: a redirect after nohup before swaks is a send",
+      "cmd": "nohup >x swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: a redirect after env before sendmail is a send",
+      "cmd": "env >x sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: a redirect after env before msmtp is a send",
+      "cmd": "env >x msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: a redirect after env before swaks is a send",
+      "cmd": "env >x swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: a redirect after time before sendmail is a send",
+      "cmd": "time >x sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: a redirect after time before msmtp is a send",
+      "cmd": "time >x msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: a redirect after time before swaks is a send",
+      "cmd": "time >x swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: an append redirect glued to sudo before sendmail is a send",
+      "cmd": "sudo>>x sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: an append redirect glued to sudo before msmtp is a send",
+      "cmd": "sudo>>x msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect: an append redirect glued to sudo before swaks is a send",
+      "cmd": "sudo>>x swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect control: a leading redirect before echo stays no send",
+      "cmd": ">/dev/null echo hi",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect control: a redirect after sudo before ls stays no send",
+      "cmd": "sudo >/dev/null ls",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect control: a redirect after nohup before make stays no send",
+      "cmd": "nohup >x make",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect control: a leading fd-prefixed redirect before git status stays no send",
+      "cmd": "2>/dev/null git status",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 leading redirect control: a redirect after env before printenv stays no send",
+      "cmd": "env >x printenv",
+      "expected": false
     }
   ]
 }

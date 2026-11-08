@@ -581,6 +581,32 @@ function caseBetween(cases, cmd, a, b) {
   return lo < cases.length && cases[lo] < b
 }
 
+const FD_PREFIX = /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})$/
+const REDIR_HEAD = /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?(?:<<<|<<|<>|>>|>|<)([\s\S]*)$/
+
+// GLUEDREDIR1108: how many words the redirection at toks[i] takes: 1 with its target glued on (`>/dev/null`, `2>x`),
+// 2 for a bare operator (`>`, then the target word), 0 when toks[i] is no redirection. The head-word finder steps
+// over these in front of a command and after a wrapper. Mirrors _redir_width in hooks/outgoing-copy-gate.py.
+function redirWidth(toks, i) {
+  const m = REDIR_HEAD.exec(toks[i])
+  if (!m) return 0
+  return m[1] ? 1 : Math.min(2, toks.length - i)
+}
+
+// GLUEDREDIR1108: true when the word being built in out is not empty and is not the fd prefix of the redirection
+// that follows (`2` in `2>f`, `{fd}` in `{fd}>f`). An unquoted `<` / `>` then ends that word, as if a space stood
+// there: `sendmail>/dev/null` is `sendmail` + `>/dev/null`. Mirrors _glued_before_redir in hooks/outgoing-copy-gate.py.
+function gluedBeforeRedir(out) {
+  let w = ''
+  for (let k = out.length - 1; k >= 0; k--) {
+    const c = out[k]
+    if (WORD_BREAK.includes(c)) return w !== '' && !FD_PREFIX.test(w)
+    w = c + w
+    if (w.length > 64) return true
+  }
+  return w !== '' && !FD_PREFIX.test(w)
+}
+
 export function maskSubshellMarkers(cmd, comments = true) {
   cmd = cmd.split(CONT).join('\x02') // the marker is ours alone
   let out = ''
@@ -588,6 +614,7 @@ export function maskSubshellMarkers(cmd, comments = true) {
   const stack = [] // open parentheses outside quotes: [kind, index], kind 'P' group or 'S' substitution
   const arith = new Map() // index of an arithmetic closing `)` -> true when it is the last one
   let bt = false // inside an unquoted backtick pair
+  let arTo = -1 // index of the last `)` of the arithmetic text being read: a `<` / `>` up to there is no redirection
   const cases = []
   for (let i = 0; i < cmd.length; i++) {
     const ch = cmd[i]
@@ -615,7 +642,7 @@ export function maskSubshellMarkers(cmd, comments = true) {
     if (ch === '$' && cmd[i + 1] === '(') {
       if (cmd.startsWith('$((', i)) {
         const k = arithClose(cmd, i + 2)
-        if (k !== -1) { out += ';( ' + CONT + ' '; arith.set(k, false); arith.set(k + 1, true); i += 2; continue }
+        if (k !== -1) { out += ';( ' + CONT + ' '; arith.set(k, false); arith.set(k + 1, true); arTo = Math.max(arTo, k + 1); i += 2; continue }
       }
       stack.push(['S', i]); out += ';'; i++; continue
     }
@@ -632,7 +659,7 @@ export function maskSubshellMarkers(cmd, comments = true) {
     if (ch === '(') {
       if (cmd.startsWith('((', i)) {
         const k = arithClose(cmd, i + 1)
-        if (k !== -1) { out += '(( ' + CONT + ' '; arith.set(k, false); arith.set(k + 1, true); i++; continue }
+        if (k !== -1) { out += '(( ' + CONT + ' '; arith.set(k, false); arith.set(k + 1, true); arTo = Math.max(arTo, k + 1); i++; continue }
       }
       stack.push([i > 0 && (cmd[i - 1] === '<' || cmd[i - 1] === '>') ? 'S' : 'P', i]); out += '('; continue
     }
@@ -643,6 +670,8 @@ export function maskSubshellMarkers(cmd, comments = true) {
         if (kind === 'S' && !caseBetween(cases, cmd, at, i)) { out += '; ' + CONT + ' '; continue }
       }
     }
+    // GLUEDREDIR1108: an unquoted redirection operator ends the word before it (`<(` / `>(` stays as it was)
+    if ((ch === '<' || ch === '>') && i > arTo && cmd[i + 1] !== '(' && gluedBeforeRedir(out)) out += ' '
     out += ch
   }
   return out
@@ -1032,7 +1061,11 @@ function launcherHeads(toks, spec, d) {
 
 function commandHeads(toksIn, d = 0) {
   let toks = toksIn
-  while (toks.length && (ENV_ASSIGN.test(toks[0]) || CMD_POSITION_KEYWORDS.has(toks[0]))) toks = toks.slice(1)
+  while (toks.length) {
+    if (ENV_ASSIGN.test(toks[0]) || CMD_POSITION_KEYWORDS.has(toks[0])) toks = toks.slice(1)
+    else if (redirWidth(toks, 0)) toks = toks.slice(redirWidth(toks, 0)) // GLUEDREDIR1108: a redirection in front of the command
+    else break
+  }
   if (!toks.length) return [toks]
   const w = basename(toks[0])
   // Still a wrapper at the depth bound: counts as a send (null), see the python twin.
@@ -1062,6 +1095,8 @@ function commandHeads(toksIn, d = 0) {
   while (i < toks.length) {
     const t = toks[i]
     if (t === '--') { i++; break }
+    const rw = redirWidth(toks, i)
+    if (rw) { i += rw; continue } // GLUEDREDIR1108: a redirection between the wrapper's own words
     if (w === 'env') {
       // env -S STR / -SSTR / --split-string=STR: STR is split into words that run as a command
       // line, in front of the words after it (a command string, card 11f53410).

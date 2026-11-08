@@ -709,6 +709,36 @@ def _dq_subst_span(cmd: str, i: int):
     return e[0], "$(" + cmd[i + 2:e[0] - 1].replace("\\", "\\\\").replace('"', '\\"') + ")"
 
 
+_FD_PREFIX = re.compile(r"[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\}")
+_REDIR_HEAD = re.compile(r"(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?(?:<<<|<<|<>|>>|>|<)(.*)\Z", re.S)
+
+
+def _redir_width(toks, i: int) -> int:
+    """GLUEDREDIR1108: how many words the redirection at toks[i] takes: 1 with its target glued on (`>/dev/null`,
+    `2>x`), 2 for a bare operator (`>`, then the target word), 0 when toks[i] is no redirection. The head-word
+    finder steps over these in front of a command and after a wrapper. Mirrored in email-send-gate.mjs (redirWidth)."""
+    m = _REDIR_HEAD.match(toks[i])
+    if m is None:
+        return 0
+    return 1 if m.group(1) else min(2, len(toks) - i)
+
+
+def _glued_before_redir(out) -> bool:
+    """GLUEDREDIR1108: True when the word being built in out is not empty and is not the fd prefix of the
+    redirection that follows (`2` in `2>f`, `{fd}` in `{fd}>f`). An unquoted `<` / `>` then ends that word, as if a
+    space stood there: `sendmail>/dev/null` is `sendmail` + `>/dev/null`, not one unknown program word.
+    Mirrored in email-send-gate.mjs (gluedBeforeRedir)."""
+    w = ""
+    for piece in reversed(out):
+        for c in reversed(piece):
+            if c in _WORD_BREAK:
+                return bool(w) and not _FD_PREFIX.fullmatch(w)
+            w = c + w
+            if len(w) > 64:
+                return True
+    return bool(w) and not _FD_PREFIX.fullmatch(w)
+
+
 def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
     """Idezojelen KIVULI ujsor/`$(`/backtick -> `;` szeparator, hogy a shlex
     szegmens-hatarkent lassa; idezojelen BELUL a szoveg erintetlen (tartalom).
@@ -742,6 +772,7 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
     arith = {}     # index of an arithmetic closing `)` -> True when it is the last one (a continuation follows)
     bt = False     # inside an unquoted backtick pair
     cases = []     # the positions of the word `case`, found once on the first substitution closer
+    ar_to = -1     # index of the last `)` of the arithmetic text being read: a `<` / `>` up to there is no redirection
     while i < n:
         ch = cmd[i]
         if q:
@@ -772,7 +803,7 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
             if cmd.startswith("$((", i):
                 k = _arith_close(cmd, i + 2)
                 if k != -1:
-                    out.append(";( " + _CONT + " "); arith[k] = False; arith[k + 1] = True; i += 3; continue
+                    out.append(";( " + _CONT + " "); arith[k] = False; arith[k + 1] = True; ar_to = max(ar_to, k + 1); i += 3; continue
             stack.append(("S", i)); out.append(";"); i += 2; continue
         if ch == "$" and i + 1 < n and cmd[i + 1] == "$":
             out.append("$$"); i += 2; continue
@@ -788,7 +819,7 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
             if cmd.startswith("((", i):
                 k = _arith_close(cmd, i + 1)
                 if k != -1:
-                    out.append("(( " + _CONT + " "); arith[k] = False; arith[k + 1] = True; i += 2; continue
+                    out.append("(( " + _CONT + " "); arith[k] = False; arith[k + 1] = True; ar_to = max(ar_to, k + 1); i += 2; continue
             stack.append(("S" if i > 0 and cmd[i - 1] in "<>" else "P", i)); out.append("("); i += 1; continue
         if ch == ")":
             if i in arith:
@@ -797,6 +828,8 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
                 kind, at = stack.pop()
                 if kind == "S" and not _case_between(cases, cmd, at, i):
                     out.append("; " + _CONT + " "); i += 1; continue
+        if ch in "<>" and i > ar_to and not cmd.startswith("(", i + 1) and _glued_before_redir(out):
+            out.append(" ")   # GLUEDREDIR1108: an unquoted redirection operator ends the word before it (`<(` / `>(` stays as it was)
         out.append(ch); i += 1
     return "".join(out)
 
@@ -1164,8 +1197,13 @@ def _launcher_heads(toks, spec, _d: int):
 def _command_heads(toks, _d: int = 0):
     """Every token list that can be the real command of this segment, after the
     leading assignments, command-position keywords and wrappers are stepped over."""
-    while toks and (_ENV_ASSIGN.match(toks[0]) or toks[0] in _CMD_POSITION_KEYWORDS):
-        toks = toks[1:]
+    while toks:
+        if _ENV_ASSIGN.match(toks[0]) or toks[0] in _CMD_POSITION_KEYWORDS:
+            toks = toks[1:]
+        elif _redir_width(toks, 0):   # GLUEDREDIR1108: a redirection in front of the command
+            toks = toks[_redir_width(toks, 0):]
+        else:
+            break
     if not toks:
         return [toks]
     w = _basename(toks[0])
@@ -1205,6 +1243,10 @@ def _command_heads(toks, _d: int = 0):
         if t == "--":
             i += 1
             break
+        rw = _redir_width(toks, i)
+        if rw:   # GLUEDREDIR1108: a redirection between the wrapper's own words
+            i += rw
+            continue
         if w == "env":
             # env -S STR / -SSTR / --split-string=STR: STR is split into words that run as a
             # command line, in front of the words after it (a command string, card 11f53410).
