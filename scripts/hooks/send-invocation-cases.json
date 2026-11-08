@@ -5944,6 +5944,691 @@
       "name": "GLUEDREDIR1108 step 6 control: a clobber redirection in the value slot of sudo is no send",
       "cmd": "sudo -u >|x root ls",
       "expected": false
+    },
+    {
+      "name": "CR7625 A: an assignment-looking word with a carriage return, then a sender, runs the sender (bash keeps the CR in the word)",
+      "cmd": "a=b\ry sendmail -t",
+      "expected": true
+    },
+    {
+      "name": "CR7625 A: a carriage return inside the value word of sudo -u, then a sender, runs the sender",
+      "cmd": "sudo -u x\ry sendmail -t",
+      "expected": true
+    },
+    {
+      "name": "CR7625 A: a redirection target with a carriage return, then a sender, runs the sender",
+      "cmd": ">x\ry sendmail -t",
+      "expected": true
+    },
+    {
+      "name": "CR7625 A: a clobber redirection target with a carriage return, then a sender, runs the sender",
+      "cmd": ">|x\ry sendmail -t",
+      "expected": true
+    },
+    {
+      "name": "CR7625 A: an assignment-looking word with a carriage return inside a -c operand, then a sender, runs the sender",
+      "cmd": "bash -c 'a=b\ry sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "CR7625 A: after a separator, an assignment-looking word with a carriage return, then a sender, runs the sender",
+      "cmd": "ls; a=b\ry sendmail -t",
+      "expected": true
+    },
+    {
+      "name": "CR7625 A: a sender word with a trailing carriage return is another command name, no send (bash: not found)",
+      "cmd": "sendmail\r -t",
+      "expected": false
+    },
+    {
+      "name": "CR7625 A: a sender word with a trailing carriage return after a separator is no send",
+      "cmd": "ls; sendmail\r -t",
+      "expected": false
+    },
+    {
+      "name": "CR7625 A: a sender word with a trailing carriage return inside a -c operand is no send",
+      "cmd": "bash -c 'sendmail\r -t'",
+      "expected": false
+    },
+    {
+      "name": "CR7625 A control: a real assignment word ending in a carriage return before a sender still runs it",
+      "cmd": "FOO=1\r sendmail -t",
+      "expected": true
+    },
+    {
+      "name": "CR7625 A control: a carriage return inside a plain word is no send",
+      "cmd": "echo a\rb",
+      "expected": false
+    },
+    {
+      "name": "CR7625 A control: a carriage return glued to a non-sender program is no send",
+      "cmd": "ls\r -la",
+      "expected": false
+    },
+    {
+      "name": "CR7625 A control: a redirection target with a carriage return before a plain program is no send",
+      "cmd": ">x\ry ls",
+      "expected": false
+    },
+    {
+      "name": "NF-1 B: an ANSI-C -c operand whose nested -c runs a backslash-escaped sender is a send",
+      "cmd": "bash -c $'bash -c sendmail\\\\ -t'",
+      "expected": true
+    },
+    {
+      "name": "NF-1 B: an ANSI-C -c operand whose nested -c runs a curl smtp send is a send",
+      "cmd": "bash -c $'bash -c curl\\\\ smtp://h\\\\ --mail-rcpt\\\\ a@b.hu'",
+      "expected": true
+    },
+    {
+      "name": "NF-1 B: an ANSI-C -c operand whose nested -c runs swaks is a send",
+      "cmd": "bash -c $'bash -c swaks\\\\ --to\\\\ a@b.hu'",
+      "expected": true
+    },
+    {
+      "name": "NF-1 B: an ANSI-C -c operand whose nested sh -c runs mail is a send",
+      "cmd": "bash -c $'sh -c mail\\\\ a@b.hu'",
+      "expected": true
+    },
+    {
+      "name": "NF-1 B: an ANSI-C program word with a hex escape in the sender name is a send",
+      "cmd": "$'send\\x6dail' -t",
+      "expected": true
+    },
+    {
+      "name": "NF-1 B: an ANSI-C program word with an octal escape in the sender name is a send",
+      "cmd": "$'\\163endmail' -t",
+      "expected": true
+    },
+    {
+      "name": "NF-1 B: an ANSI-C program word with a unicode escape in the sender name is a send",
+      "cmd": "$'send\\u006dail' -t",
+      "expected": true
+    },
+    {
+      "name": "NF-1 B: an ANSI-C -c operand with an escaped newline before the sender is a send",
+      "cmd": "bash -c $'ls\\nsendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "NF-1 B: an ANSI-C -c operand with a hex escaped space after the sender is a send",
+      "cmd": "bash -c $'sendmail\\x20-t'",
+      "expected": true
+    },
+    {
+      "name": "NF-1 B control: an ANSI-C literal that only names a sender as an argument is no send",
+      "cmd": "echo $'sendmail -t'",
+      "expected": false
+    },
+    {
+      "name": "NF-1 B control: an ANSI-C literal with no sender is no send",
+      "cmd": "echo $'a\\tb\\n'",
+      "expected": false
+    },
+    {
+      "name": "NF-1 B control: an ANSI-C -c operand with no sender is no send",
+      "cmd": "bash -c $'ls -la\\n'",
+      "expected": false
+    },
+    {
+      "name": "NF-1 B control: an ANSI-C marker-range escape stays text, the word after it is not a sender run",
+      "cmd": "$'\\x01' sendmail -t",
+      "expected": false
+    },
+    {
+      "name": "NF-1 B control: an escaped backslash before the sender name keeps it one other word",
+      "cmd": "bash -c $'bash -c python3\\\\\\\\ send.py'",
+      "expected": false
+    },
+    {
+      "name": "CR7625 A (review c): a pipe then a bare carriage return is a nonexistent command name, no send -- CR glues to the command name, bash does not run it (CR is not in the default IFS), so no send; the JS twin already allowed it on prod",
+      "cmd": "ls |\r sendmail -t",
+      "expected": false
+    },
+    {
+      "name": "CR7625 A (review c): a background separator then a bare carriage return is a nonexistent command name, no send -- CR glues to the command name, bash does not run it (CR is not in the default IFS), so no send; the JS twin already allowed it on prod",
+      "cmd": "ls &\r sendmail -t",
+      "expected": false
+    },
+    {
+      "name": "CR7625 A (review c): after a separator a carriage return glued to the sender name is a nonexistent command, no send -- CR glues to the command name, bash does not run it (CR is not in the default IFS), so no send; the JS twin already allowed it on prod",
+      "cmd": "ls ; \rsendmail -t",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H1.1: env -S splits on space and tab only (man env), so a CR / LF is a word character: the assignment is one word and the sender after it runs",
+      "cmd": "env -S 'a=b\ry sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H1.2: env -S splits on space and tab only (man env), so a CR / LF is a word character: the assignment is one word and the sender after it runs",
+      "cmd": "env -S 'a=b\ny sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H1.3: env -S splits on space and tab only (man env), so a CR / LF is a word character: the assignment is one word and the sender after it runs",
+      "cmd": "env -S $'a=b\\ry sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H1.4: env -S splits on space and tab only (man env), so a CR / LF is a word character: the assignment is one word and the sender after it runs",
+      "cmd": "env -S$'a=b\\ry sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H1.5: env -S splits on space and tab only (man env), so a CR / LF is a word character: the assignment is one word and the sender after it runs",
+      "cmd": "env --split-string=$'a=b\\ry sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H1.6: env -S splits on space and tab only (man env), so a CR / LF is a word character: the assignment is one word and the sender after it runs",
+      "cmd": "env -S $'a=b\\ny sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H1.7: env -S: a plain blank still splits, the sender after the assignment runs",
+      "cmd": "env -S 'a=b sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H1.8: env -S benign line: no sender",
+      "cmd": "env -S 'LC_ALL=C ls -l'",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H1.9: env -S with a decoded CR and no sender after it",
+      "cmd": "env -S $'a=b\\ry ls -l'",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H2.1: the shell ends a $'..' value at a NUL: the word is the text before it, here the sender",
+      "cmd": "$'sendmail\\0' -t",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H2.2: the shell ends a $'..' value at a NUL: the word is the text before it, here the sender",
+      "cmd": "$'sendmail\\x00junk' -t",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H2.3: the shell ends a $'..' value at a NUL: the word is the text before it, here the sender",
+      "cmd": "$'sendmail\\000x' -t",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H2.4: the shell ends a $'..' value at a NUL: the word is the text before it, here the sender",
+      "cmd": "$'sendmail\\u0000x' -t",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H2.5: the shell ends a $'..' value at a NUL: the word is the text before it, here the sender",
+      "cmd": "$'sendmail\\c@x' -t",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H2.6: the shell ends a $'..' value at a NUL: the word is the text before it, here the sender",
+      "cmd": "$'sendmail\\U00000000x' -t",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H2.7: the shell ends a $'..' value at a NUL: the word is the text before it, here the sender",
+      "cmd": "/usr/sbin/$'sendmail\\0' -t",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H2.8: the shell ends a $'..' value at a NUL: the word is the text before it, here the sender",
+      "cmd": "$'curl\\0x' smtp://h --mail-rcpt a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H2.9: the shell ends a $'..' value at a NUL: the word is the text before it, here the sender",
+      "cmd": "$'mail\\0x' a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H2.10: the shell ends a $'..' value at a NUL: the word is the text before it, here the sender",
+      "cmd": "nohup $'sendmail\\0z' -t",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H2.11: the shell ends a $'..' value at a NUL: the word is the text before it, here the sender",
+      "cmd": "bash -c $'sendmail\\0 junk'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H2.12: the shell ends a $'..' value at a NUL: the word is the text before it, here the sender",
+      "cmd": "eval $'sendmail\\0x -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H2.13: \\U takes up to 8 hex digits (zsh and bash 4.2+ decode it): the word is sendmail",
+      "cmd": "$'\\U00000073endmail' -t",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H2.14: \\U takes up to 8 hex digits: \\U73 is s, then \\x65 is e",
+      "cmd": "$'\\U73\\x65ndmail' -t",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H2.15: \\U takes up to 8 hex digits: \\U0073 is s",
+      "cmd": "$'\\U0073'endmail -t",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H2.16: \\U inside a nested -c string",
+      "cmd": "bash -c $'bash -c \\U73\\x65ndmail\\\\ -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H2.17: the NUL cut leaves grep with a pattern argument: no sender",
+      "cmd": "grep $'sendmail\\0x' f",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H2.19: \\u takes at most 4 hex digits: \\u73e is U+073E, not s; the word is not sendmail",
+      "cmd": "$'\\u73endmail' -t",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) H2.20: benign NUL escape",
+      "cmd": "echo $'a\\0b'",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) M1.1: a here-string or a pipe on stdin is the shell's program, a heredoc already was",
+      "cmd": "bash <<< 'sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) M1.2: a here-string or a pipe on stdin is the shell's program, a heredoc already was",
+      "cmd": "bash <<<'sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) M1.3: a here-string or a pipe on stdin is the shell's program, a heredoc already was",
+      "cmd": "bash -s <<< 'sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) M1.4: a here-string or a pipe on stdin is the shell's program, a heredoc already was",
+      "cmd": "zsh <<< 'sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) M1.5: a here-string or a pipe on stdin is the shell's program, a heredoc already was",
+      "cmd": "bash 0<<< 'sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) M1.6: a here-string or a pipe on stdin is the shell's program, a heredoc already was",
+      "cmd": "sh <<< \"curl smtp://h --mail-rcpt a@b.hu\"",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) M1.7: a here-string or a pipe on stdin is the shell's program, a heredoc already was",
+      "cmd": "bash <<< 'python3 send.py --to a@b.hu'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) M1.8: a here-string with a substitution in the program word",
+      "cmd": "bash <<< \"$(echo sendmail) -t\"",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) M1.9: a here-string is the interpreter's program: an SMTP import",
+      "cmd": "python3 <<< 'import smtplib'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) M1.10: a here-string or a pipe on stdin is the shell's program, a heredoc already was",
+      "cmd": "echo 'sendmail -t' | bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) M1.11: a here-string or a pipe on stdin is the shell's program, a heredoc already was",
+      "cmd": "printf 'sendmail -t' | sh",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) M1.12: printf with a format: the argument is the program",
+      "cmd": "printf '%s\\n' 'sendmail -t' | bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) M1.13: printf escapes: the second line is the sender",
+      "cmd": "printf 'ls\\nsendmail -t' | sh",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) M1.14: a wrapper in front of the shell",
+      "cmd": "echo 'sendmail -t' | sudo bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) M1.15: a here-string or a pipe on stdin is the shell's program, a heredoc already was",
+      "cmd": "cat <<< 'sendmail -t' | bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) M1.16: a pipe is the interpreter's program: an SMTP import",
+      "cmd": "echo 'import smtplib' | python3",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) M1.17: benign program on a pipe",
+      "cmd": "echo hi | bash",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) M1.18: benign program in a here-string",
+      "cmd": "bash <<< 'ls -l'",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) M1.19: benign interpreter program in a here-string",
+      "cmd": "python3 <<< 'print(1)'",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) M1.20: the right side of the pipe is no shell: text for grep",
+      "cmd": "echo 'sendmail docs' | grep sendmail",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) M1.21: bash -c takes its program from the -c string, the here-string is ignored stdin",
+      "cmd": "bash -c 'ls' <<< 'sendmail -t'",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) M1.22: no pipe, no shell: text written to a file",
+      "cmd": "echo 'sendmail is down' > note.txt",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 2 (review of 0d1c5971) M1.23: || is no pipe",
+      "cmd": "echo ok || bash",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 2 NUL (Brainy ruling) exec.1: execve cuts a C string at NUL, so the -c operand is empty and nothing is sent; eval / source / builtin stay deny (below)",
+      "cmd": "bash -c $'\\x00; sendmail -t'",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 2 NUL (Brainy ruling) exec.2: execve cuts a C string at NUL, so the -c operand is empty and nothing is sent; eval / source / builtin stay deny (below)",
+      "cmd": "bash -c $'ls \\x00\\nsendmail -t'",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 2 NUL (Brainy ruling) exec.3: execve cuts a C string at NUL, so the -c operand is empty and nothing is sent; eval / source / builtin stay deny (below)",
+      "cmd": "sh -c $'\\0sendmail -t'",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 2 NUL (Brainy ruling) text.1: eval reads the text itself, no execve cut (zsh may keep the NUL, not measured): a NUL value is a send, fail-closed",
+      "cmd": "eval $'\\x00; sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 NUL (Brainy ruling) text.2: eval reads the text itself, no execve cut (zsh may keep the NUL, not measured): a NUL value is a send, fail-closed",
+      "cmd": "eval $'\\0sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 NUL (Brainy ruling) text.3: eval reads the text itself, no execve cut (zsh may keep the NUL, not measured): a NUL value is a send, fail-closed",
+      "cmd": "source $'\\x00f'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 NUL (Brainy ruling) text.4: eval reads the text itself, no execve cut (zsh may keep the NUL, not measured): a NUL value is a send, fail-closed",
+      "cmd": ". $'\\x00f'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 NUL (Brainy ruling) text.5: eval reads the text itself, no execve cut (zsh may keep the NUL, not measured): a NUL value is a send, fail-closed",
+      "cmd": "trap $'\\x00true' EXIT",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 NUL (Brainy ruling) text.6: eval reads the text itself, no execve cut (zsh may keep the NUL, not measured): a NUL value is a send, fail-closed",
+      "cmd": "builtin eval $'\\x00; ls'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 NUL (Brainy ruling) u4.1: a 4-hex-bounded \\u0073 is s: the word decodes to sendmail",
+      "cmd": "$'\\u0073endmail' -t",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 NUL (Brainy ruling) u4.2: a 4-hex-bounded \\u0073 is s: the word decodes to sendmail",
+      "cmd": "bash -c $'\\u0073endmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 2 NUL (Brainy ruling) U.1: \\U takes up to 8 hex digits, greedy: \\U73e is U+073E, not s, so the word is not the sender",
+      "cmd": "$'\\U73endmail' -t",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 2 NUL (Brainy ruling) U.2: \\U takes up to 8 hex digits, greedy: \\U73e is U+073E, not s, so the word is not the sender",
+      "cmd": "bash -c $'\\U73endmail -t'",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 3 H1.1: a newline after `|` keeps the pipe: the shell on the next line reads the echoed text",
+      "cmd": "echo 'sendmail -t' |\nbash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 H1.2: a two newlines after `|` keeps the pipe: the shell on the next line reads the echoed text",
+      "cmd": "echo 'sendmail -t' |\n\nbash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 H1.3: a newline and indent after `|` keeps the pipe: the shell on the next line reads the echoed text",
+      "cmd": "echo 'sendmail -t' |\n  bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 H1.4: a newline, a comment line and a newline after `|` keeps the pipe: the shell on the next line reads the echoed text",
+      "cmd": "echo 'sendmail -t' |\n# c\nbash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 H1.5: a newline after `|&` keeps the pipe",
+      "cmd": "echo 'sendmail -t' |&\nsh -s",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 H1.6: the pipe continuation also reaches an interpreter",
+      "cmd": "echo 'import smtplib' |\npython3",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 H1.7: glued pipe and newline, subshell on the left",
+      "cmd": "(echo 'sendmail -t')|\nbash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 H1.8: a benign filter after a continued pipe stays allowed",
+      "cmd": "ls |\nwc -l",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 3 H1.9: `||` plus newline is no pipe: bash reads no stdin here",
+      "cmd": "echo 'sendmail -t' ||\nbash",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 3 H1.10: `&&` plus newline is no pipe",
+      "cmd": "echo 'sendmail -t' &&\nbash",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 3 H1.11: a shell fed a harmless line stays allowed",
+      "cmd": "echo hi |\nbash",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 3 M2.1: zsh: an indirect eval (`$e STR`) keeps the NUL like a literal eval does: a send, fail-closed",
+      "cmd": "e=eval; $e $'\\0;sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M2.2: a quoted variable command word keeps the NUL",
+      "cmd": "\"$E\" $'\\0;sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M2.3: a variable command word behind a wrapper keeps the NUL",
+      "cmd": "sudo $e $'\\0;sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M2.4: a defaulted variable command word keeps the NUL",
+      "cmd": "${E:-eval} $'\\x00;sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M2.5: zsh emulate -c is eval: a NUL value is a send",
+      "cmd": "emulate sh -c $'\\0;sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M2.6: emulate -c STR with a sender in STR",
+      "cmd": "emulate sh -c 'sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M2.7: emulate with options before the shell name",
+      "cmd": "emulate -L zsh -c 'sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M2.8: emulate behind a precommand modifier",
+      "cmd": "noglob emulate -R sh -c 'sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M2.9: emulate -c with a harmless string stays allowed",
+      "cmd": "emulate -R zsh -c 'echo hi'",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 3 M2.10: emulate without -c stays allowed",
+      "cmd": "emulate -L zsh",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 3 M2.11: a variable ARGUMENT next to a NUL word is no indirect eval: the NUL is cut for the exec'd command",
+      "cmd": "echo $HOME $'a\\0b'",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 3 M3.1: GNU env -S splits at LF: sendmail and -t are two words",
+      "cmd": "env -S $'sendmail\\n-t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M3.2: GNU env -S splits at LF: the assignment is dropped, sendmail runs",
+      "cmd": "env -S $'x=1\\nsendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M3.3: GNU env -S splits at CR",
+      "cmd": "env -S $'x=1\\rsendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M3.4: GNU env -S splits at VT",
+      "cmd": "env -S $'x=1\\vsendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M3.5: GNU env -S splits at FF",
+      "cmd": "env -S $'x=1\\fsendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M3.6: the long option form is judged under both splitters",
+      "cmd": "env --split-string=$'sendmail\\n-t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M3.7: the glued short option form is judged under both splitters",
+      "cmd": "env -S$'x=1\\nsendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M3.8: behind sudo",
+      "cmd": "sudo env -S $'sendmail\\r-t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M3.9: a harmless LF-separated string stays allowed",
+      "cmd": "env -S $'ls\\n-l'",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 3 M3.10: a tab splits on both: y is the program, not the sender",
+      "cmd": "env -S $'a=b\\ty sendmail -t'",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 3 M1.1: octal 563 wraps to 0x73: the word decodes to sendmail",
+      "cmd": "$'\\563endmail' -t",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M1.2: octal 400 wraps to 0: NUL cuts the word to sendmail for execve",
+      "cmd": "$'sendmail\\400x' -t",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M1.3: \\c<space> is a NUL in bash (TOCTRL): the word is cut to sendmail",
+      "cmd": "$'sendmail\\c x' -t",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M1.4: \\c<backtick> is a NUL in bash (TOCTRL)",
+      "cmd": "$'sendmail\\c`x' -t",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M1.5: wrapped octal next to a plain octal and a hex escape",
+      "cmd": "$'\\563\\145ndm\\x61il' -t",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M1.6: NUL after the sender in a bash -c string: execve cuts it there",
+      "cmd": "bash -c $'sendmail -t\\c x'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M1.7: NUL before the sender in a bash -c string: execve cuts everything (the approved exec-NUL ruling)",
+      "cmd": "bash -c $'\\c ;sendmail -t'",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 3 M1.8: octal 400 NUL before the sender under bash -c: same ruling",
+      "cmd": "bash -c $'\\400;sendmail -t'",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 3 M1.9: source reads the text itself: a \\c<space> NUL value is a send",
+      "cmd": "source $'\\c ;sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M1.10: octal 777 is the byte 0xFF, no letter: stays allowed",
+      "cmd": "$'\\777endmail' -t",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 3 M1.11: \\ca is control-A, no NUL: the word is not the sender",
+      "cmd": "$'sendmail\\ca' -t",
+      "expected": false
     }
   ]
 }

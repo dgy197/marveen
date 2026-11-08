@@ -517,6 +517,36 @@ def _ansi_c_end(cmd: str, i: int) -> int:
     return -1
 
 
+_ANSI_C_ESC = re.compile(r"\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3})|(c[@ `])|(.))", re.S)
+_ANSI_C_SIMPLE = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", "'": "'", '"': '"',
+                  "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "v": "\v"}   # MEDIUM-3: \v \f split GNU `env -S`
+
+
+def _ansi_c_decode(body: str) -> str:
+    """NF-1 (card c1585240): the text of a `$'...'` literal with its standard escapes decoded, as the shell
+    reads it (\\n \\t \\r \\\\ \\' \\" \\xHH \\NNN \\uHHHH \\UHHHHHHHH); any other escape stays as written. An
+    octal escape is one byte (\\563 is `s`, \\400 is NUL). A NUL (any spelling; \\c@, \\c<space> and \\c<backtick>
+    too, bash's control-character rule) ends the value: the text after it is gone, ONE NUL stays at the end as a
+    marker (_nul_segments drops it for an exec'd command, keeps it for eval / source: a send there). A
+    value the text cannot carry (our own marker characters \\x01-\\x06, a lone byte >= 0x80, a surrogate, a
+    code point past U+10FFFF) stays as written. Mirrored in email-send-gate.mjs (ansiCDecode)."""
+    def one(m):
+        x, u, U, o, nul, c = m.groups()
+        if nul:
+            return "\0"
+        if c is not None:
+            return _ANSI_C_SIMPLE.get(c, m.group(0))
+        v = int(x or u or U or o, 8 if o else 16)
+        if o:
+            v &= 0xFF   # MEDIUM-1: bash and zsh keep one byte of an octal escape (measured: \563 is `s`, \400 is NUL)
+        if v == 0:
+            return "\0"
+        return chr(v) if 7 <= v <= 0x10FFFF and not 0xD800 <= v <= 0xDFFF and (u or U or v < 0x80) else m.group(0)
+    out = _ANSI_C_ESC.sub(one, body)
+    z = out.find("\0")
+    return out if z < 0 else out[:z + 1]
+
+
 # A word starts after one of these (or at the start of the command): the place
 # where the shell reads `#` as the start of a comment.
 _WORD_BREAK = " \t\n;&|()<>`"
@@ -558,6 +588,10 @@ def _case_between(cases, cmd: str, a: int, b: int) -> bool:
 class _Seg(list):
     """A segment (list of words) that continues a command: see (S) above."""
     cont = True
+
+
+class _PipeSeg(list):
+    """A segment (list of words) that is the right side of a `|` / `|&` (card c1585240, review MEDIUM-1)."""
 
 
 def _arith_close(cmd: str, j: int) -> int:
@@ -857,7 +891,7 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
         if ch == "$" and i + 1 < n and cmd[i + 1] == "'":
             j = _ansi_c_end(cmd, i)
             if j != -1:
-                out.append("'" + cmd[i + 2:j].replace("\\'", "'\"'\"'") + "'")
+                out.append("'" + _ansi_c_decode(cmd[i + 2:j]).replace("'", "'\"'\"'") + "'")
                 i = j + 1
                 continue
         if ch == "(":
@@ -980,14 +1014,16 @@ def _segments_tokens(cmd: str, comments: bool = True):
     """[[token, ...], ...] szegmensenkent -- quote-tudatosan, poziciot orizve.
     comments: see _mask_subshell_markers (the send classifier reads BOTH ways)."""
     import shlex
-    lex = shlex.shlex(_mask_subshell_markers(_strip_heredoc_bodies(cmd), comments),
-                      posix=True, punctuation_chars="();|&")
+    masked = _mask_subshell_markers(_strip_heredoc_bodies(cmd), comments)
+    lex = shlex.shlex(masked, posix=True, punctuation_chars="();|&")
     lex.whitespace_split = True
+    lex.whitespace = " \t\n"   # CR7625: shlex also splits on a carriage return; bash (and the JS twin) keep it inside the word
     # QUOTEPARITY1018: comments are the mask's job (above); shlex's own '#' rule
     # fires in mid-word and runs to the end of the masked string, so it is off.
     lex.commenters = ""
     segments, cur, cont = [], [], False
     chain, amp = None, False   # GLUEDREDIR1108: the words before a separator that is also half a redirection (_AMP)
+    piped = False   # the segment being read is the right side of a pipe (MEDIUM-1)
     for tok in lex:
         # SEGSPLIT923: shlex(punctuation_chars) returns a RUN of operator
         # characters as ONE token, so `$(date); sendmail ...` (after the
@@ -999,7 +1035,13 @@ def _segments_tokens(cmd: str, comments: bool = True):
         # characters is always an operator sequence, so it separates.
         if tok in ("|", "||", "&", "&&", ";", "(", ")", ";;", "|&") or (tok and set(tok) <= set("();|&")):
             if cur:
-                segments.append(_Seg(cur) if cont else cur)
+                segments.append(_Seg(cur) if cont else _PipeSeg(cur) if piped else cur)
+                piped = False
+            # HIGH-1 (delta review of b31e181e): a newline after the pipe is a line continuation; the mask wrote it
+            # as `;`, so the operator run reads `|;` -- the pipe is still pending, the `;` is only the newline.
+            core = tok.rstrip(";")
+            if core.endswith("|&") or (core.endswith("|") and not core.endswith("||")):
+                piped = True
             if amp:
                 if chain is None:
                     chain = []
@@ -1021,9 +1063,31 @@ def _segments_tokens(cmd: str, comments: bool = True):
                 t = _QuotedTok(t)   # reads like a redirection, but its operator was quoted or escaped
             cur.append(t)
     if cur:
-        segments.append(_Seg(cur) if cont else cur)
+        segments.append(_Seg(cur) if cont else _PipeSeg(cur) if piped else cur)
     if chain:
         segments.append(chain + cur)
+    return _nul_segments(segments) if "\0" in masked else segments
+
+
+_NUL_TEXT_CMDS = frozenset(("eval", "source", ".", "builtin", "trap", "emulate"))
+
+
+def _nul_head_unresolved(seg) -> bool:
+    """MEDIUM-2: True when the command word of the segment is not a literal (`$e`, `"$E"`, `${E:-x}`, a backtick) or
+    the head walk gave up: the shell decides what runs, and zsh's `e=eval; $e STR` evaluates STR like a literal eval
+    does. The NUL marker stays then, like it does for a literal eval."""
+    return any(h is None or (h and ("$" in h[0] or "`" in h[0])) for h in _command_heads(seg))
+
+
+def _nul_segments(segments):
+    """A NUL marker (see _ansi_c_decode) is dropped from an exec'd command's words: execve cuts the C string
+    there, so the part the decoder dropped is gone too. A segment with eval / source / `.` / builtin / trap /
+    emulate (zsh's `emulate SHELL -c STR` is an eval), or whose command word is not a literal (MEDIUM-2:
+    `$e STR`), interprets the text itself and may keep the NUL (zsh: not measured): the marker stays and
+    _segment_is_send reads it as a send (fail-closed)."""
+    for seg in segments:
+        if any("\0" in t for t in seg) and not _NUL_TEXT_CMDS.intersection(seg) and not _nul_head_unresolved(seg):
+            seg[:] = [t.__class__(t.replace("\0", "")) for t in seg]
     return segments
 
 
@@ -1104,14 +1168,22 @@ def _find_exec_heads(toks):
     return heads
 
 
-def _split_words(value: str):
+_GNU_ENV_BLANKS = "\n\v\f\r"
+
+
+def _split_words(value: str, gnu: bool = False):
     """The words `env -S` makes of its string (shell quoting rules, no operators); an
-    unbalanced quote falls back to whitespace splitting."""
+    unbalanced quote falls back to blank splitting. The macOS env splits on space and tab ONLY, so a CR /
+    LF stays inside its word (card c1585240, review HIGH-1); GNU env (gnu=True) also splits on
+    \\n \\v \\f \\r (MEDIUM-3: the fleet may run on Linux, so _command_heads judges both readings)."""
     import shlex
+    blanks = " \t" + (_GNU_ENV_BLANKS if gnu else "")
+    lex = shlex.shlex(value, posix=True)
+    lex.whitespace_split, lex.whitespace, lex.commenters = True, blanks, ""
     try:
-        return shlex.split(value)
+        return list(lex)
     except ValueError:
-        return value.split()
+        return [w for w in re.split("[" + blanks + "]+", value) if w]
 
 
 def _env_split_string(toks, i):
@@ -1357,7 +1429,13 @@ def _command_heads_walk(toks, _d: int = 0):
             sv = _env_split_string(toks, i)
             if sv is not None:
                 # env makes these words itself, no shell: a `>` / `<` in them is never a redirection
-                extra = _command_heads(["env"] + [_QuotedTok(x) for x in _split_words(sv[0])] + toks[sv[1]:], _d + 1)
+                # MEDIUM-3: macOS (space, tab) and GNU (also LF VT FF CR) split differently: both readings are heads
+                readings = [_split_words(sv[0])]
+                if any(ch in sv[0] for ch in _GNU_ENV_BLANKS):
+                    readings.append(_split_words(sv[0], True))
+                extra = []
+                for words in readings:
+                    extra += _command_heads(["env"] + [_QuotedTok(x) for x in words] + toks[sv[1]:], _d + 1)
                 i = len(toks)
                 break
         if t.startswith("--"):
@@ -1715,10 +1793,56 @@ def _runtime_word_sends(h, depth: int, names) -> bool:
     return False
 
 
-def _segment_is_send(toks, depth: int, names=None) -> bool:
+_HERESTR = re.compile(r"(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?<<<(.*)\Z", re.S)
+
+
+def _herestring_operands(rest):
+    """The operand of every `<<<` here-string among the words of rest."""
+    out = []
+    for i, t in enumerate(rest):
+        m = None if isinstance(t, _QuotedTok) else _HERESTR.match(t)
+        if m and (m.group(1) or i + 1 < len(rest)):
+            out.append(m.group(1) or rest[i + 1])
+    return out
+
+
+def _stdin_sends(h, prev, depth: int, names=None) -> bool:
+    """MEDIUM-1 (card c1585240, review): the text a shell or an interpreter gets on stdin from a here-string
+    (`bash <<< 'STR'`) or from a pipe (`echo 'STR' | bash`, `cat <<< 'STR' | bash`; prev = the left side) is its
+    program, judged like a heredoc body (_body_sends / _heredoc_body_sends). A shell with a -c string or an
+    interpreter with -c / -e takes its program there. Mirrored in email-send-gate.mjs (stdinSends)."""
+    prog, rest = _basename(h[0]), h[1:]
+    shell = _WRAPPER_SHELL.match(prog) is not None
+    if shell and _shell_command_strings(rest):
+        return False
+    if not shell and not ((_PYTHON.match(prog) or _NODEISH.match(prog)) and not {"-c", "-e", "--eval"} & set(rest)):
+        return False
+    bodies = _herestring_operands(rest)
+    for ph in _command_heads(prev) if prev is not None else ():
+        if not ph:
+            continue
+        bodies += _herestring_operands(ph[1:])
+        if _basename(ph[0]) in ("echo", "printf"):
+            args = [ph[1 + i] for i in _word_index(ph[1:]) if not re.fullmatch(r"-[neE]+", ph[1 + i])]
+            bodies += args + [" ".join(args)] + [_ansi_c_decode(a) for a in args]
+    bodies = [b for b in dict.fromkeys(bodies) if b.strip()]
+    if not bodies:
+        return False
+    if not shell:
+        return any(_heredoc_body_sends(b, _lang_of(prog)) for b in bodies)
+    data = _shell_runs_script_file(" ".join(rest[i] for i in _word_index(rest)))
+    return depth >= 3 or any(_body_sends(b, depth, names, data) for b in bodies)
+
+
+def _segment_is_send(toks, depth: int, names=None, prev=None) -> bool:
     cont = isinstance(toks, _Seg)   # CCDA9C57 (N4b, S): a continuation is no command start: R1/R2 skip it
+    if any("\0" in t for t in toks):   # the NUL marker kept by _nul_segments: eval / source / . read the text themselves
+        return True
+    stdin =prev is not None or any("<<<" in t for t in toks)   # a pipe into this segment, or a here-string in it
     for h in _command_heads(_fold_subst_values(toks)):
         if _head_is_send(h, depth, names):
+            return True
+        if stdin and h and _stdin_sends(h, prev, depth, names):
             return True
         if h and not cont and _runtime_word_sends(h, depth, names):
             return True
@@ -1733,12 +1857,13 @@ _REEXEC = re.compile(r"(?:^|[ \t\n\r\f\v;&|(){}])(?:for|while|until|select|funct
 
 
 def _segments_send(segments, depth: int, names=None, base=None) -> bool:
+    prevs = [segments[k - 1] if k and isinstance(toks, _PipeSeg) else None for k, toks in enumerate(segments)]
     if base is None:
-        return any(_segment_is_send(toks, depth, names) for toks in segments)
+        return any(_segment_is_send(toks, depth, names, prev) for toks, prev in zip(segments, prevs))
     view = ({k: list(v) for k, v in base[0].items()}, names[1])
-    for toks in segments:
+    for toks, prev in zip(segments, prevs):
         _collect_names([toks], (view[0], set()))   # this segment's own assignments count (`s=x $s y`), runtime ones are already in names
-        if _segment_is_send(toks, depth, view):
+        if _segment_is_send(toks, depth, view, prev):
             return True
     return False
 
@@ -2023,6 +2148,11 @@ def _head_is_send(toks, depth: int, names=None) -> bool:
     if prog == "eval" and rest:
         if depth >= 3 or is_send_invocation(" ".join(rest), _depth=depth + 1, _names=names):
             return True
+    # MEDIUM-2: zsh's `emulate [-LR] SHELL -c STR` evaluates STR like eval does
+    if prog == "emulate" and rest:
+        for cs in _shell_command_strings(rest):
+            if depth >= 3 or is_send_invocation(cs, _depth=depth + 1, _names=names):
+                return True
     # interpreter kod-string: python -c / node -e / --eval, ami kuldest hiv
     if _PYTHON.match(prog) or _NODEISH.match(prog):
         for i, t in enumerate(rest):
