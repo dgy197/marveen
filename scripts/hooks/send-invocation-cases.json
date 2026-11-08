@@ -5694,6 +5694,61 @@
       "name": "GLUEDREDIR1108 python3 -c>x 'print(1)': the redirection is skipped, the code is a print: not a send",
       "cmd": "python3 -c>x 'print(1)'",
       "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 env --version: an option as the last word of the segment is no crash and no send",
+      "cmd": "env --version",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo --help: an option as the last word of the segment is no crash and no send",
+      "cmd": "sudo --help",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 timeout --version: an option as the last word of the segment is no crash and no send",
+      "cmd": "timeout --version",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 nice --help: an option as the last word of the segment is no crash and no send",
+      "cmd": "nice --help",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 xargs --version: an option as the last word of the segment is no crash and no send",
+      "cmd": "xargs --version",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 flock --help: an option as the last word of the segment is no crash and no send",
+      "cmd": "flock --help",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo -u (value option last): no crash and no send",
+      "cmd": "sudo -u",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 ls | xargs -n (value option last after a pipe): no crash and no send",
+      "cmd": "ls | xargs -n",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo -u >x x3 then root ls: three value-slot redirections are followed, no send",
+      "cmd": "sudo -u >x sudo -u >x sudo -u >x root ls",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo -u >x x4 then root ls: more than three value-slot redirections are unreadable, audited (fail-closed)",
+      "cmd": "sudo -u >x sudo -u >x sudo -u >x sudo -u >x root ls",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo -u >x x3 then root sendmail: a sender behind three value-slot redirections is still a send",
+      "cmd": "sudo -u >x sudo -u >x sudo -u >x root sendmail a@b.hu < m.txt",
+      "expected": true
     }
   ]
 }

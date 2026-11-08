@@ -744,9 +744,9 @@ def _after_redirs(toks, j: int) -> int:
 def _value_end(toks, i: int, starts: list) -> int:
     """GLUEDREDIR1108: the index after the value of the option at toks[i]. A redirection in the value slot is read
     both ways: stepped over (the shell does), the value being the word behind it, and as the value itself; the
-    command start of the second reading goes to starts, so either one being a send counts. Mirrored in
-    email-send-gate.mjs (valueEnd)."""
-    if _redir_width(toks, i + 1):
+    command start of the second reading goes to starts, so either one being a send counts. The caller caps
+    how many it takes (_ALT_STARTS_MAX). Mirrored in email-send-gate.mjs (valueEnd)."""
+    if i + 1 < len(toks) and _redir_width(toks, i + 1):
         starts.append(i + 2)
     return _after_redirs(toks, i + 1) + 1
 
@@ -1062,6 +1062,7 @@ _JOIN_WRAPPERS = frozenset(("watch",))
 _COMMAND_STRING_WRAPPERS = frozenset(("flock", "script"))
 _FIND_EXEC = frozenset(("-exec", "-execdir", "-ok", "-okdir"))
 _HEAD_DEPTH = 8
+_ALT_STARTS_MAX = 3
 
 
 def _find_exec_heads(toks):
@@ -1255,16 +1256,37 @@ def _launcher_heads(toks, spec, _d: int):
     return out
 
 
+_HEADS_BUDGET = 128  # _command_heads calls for one segment: more is an unreadable nest of wrappers (audit)
+_heads_state = [0, 0]   # [nesting level, calls since the outermost call began]
+
+
 def _command_heads(toks, _d: int = 0):
+    """_command_heads_walk under a call budget: the depth bound limits the nesting, not the fan-out, so a
+    wrapper chain with a redirection in every value slot could make millions of calls. Past the budget every
+    further call answers [None] (counts as a send, fail-closed). Mirrored in email-send-gate.mjs (commandHeads)."""
+    st = _heads_state
+    if not st[0]:
+        st[1] = 0
+    st[0] += 1
+    st[1] += 1
+    try:
+        return [None] if st[1] > _HEADS_BUDGET else _command_heads_walk(toks, _d)
+    finally:
+        st[0] -= 1
+
+
+def _command_heads_walk(toks, _d: int = 0):
     """Every token list that can be the real command of this segment, after the
     leading assignments, command-position keywords and wrappers are stepped over."""
-    while toks:
-        if _ENV_ASSIGN.match(toks[0]) or toks[0] in _CMD_POSITION_KEYWORDS:
-            toks = toks[1:]
-        elif _redir_width(toks, 0):   # GLUEDREDIR1108: a redirection in front of the command
-            toks = toks[_redir_width(toks, 0):]
+    skip = 0   # one slice at the end: a long run of leading redirections must not copy the list per step
+    while skip < len(toks):
+        if _ENV_ASSIGN.match(toks[skip]) or toks[skip] in _CMD_POSITION_KEYWORDS:
+            skip += 1
+        elif _redir_width(toks, skip):   # GLUEDREDIR1108: a redirection in front of the command
+            skip += _redir_width(toks, skip)
         else:
             break
+    toks = toks[skip:] if skip else toks
     if not toks:
         return [toks]
     w = _basename(toks[0])
@@ -1298,7 +1320,7 @@ def _command_heads(toks, _d: int = 0):
     if spec is None:
         return [toks]
     short_val, long_val, positionals = spec
-    i, starts, extra = 1, [], []
+    i, starts, alts, extra = 1, [], [], []   # alts: the second readings of redirections in value slots
     while i < len(toks):
         t = toks[i]
         if t == "--":
@@ -1319,20 +1341,22 @@ def _command_heads(toks, _d: int = 0):
                 break
         if t.startswith("--"):
             if "=" not in t and t[2:] in long_val:
-                i = _value_end(toks, i, starts)
+                i = _value_end(toks, i, alts)
                 continue
             if "=" not in t:
-                starts.append(_value_end(toks, i, starts))
+                starts.append(_value_end(toks, i, alts))
             i += 1
             continue
         if t.startswith("-") and len(t) > 1:
             if w == "command" and ("v" in t or "V" in t):
                 return []
             k = next((j for j, ch in enumerate(t[1:], 1) if ch in short_val), -1)
-            i = _value_end(toks, i, starts) if k == len(t) - 1 else i + 1
+            i = _value_end(toks, i, alts) if k == len(t) - 1 else i + 1
             continue
         break
-    starts.insert(0, i)
+    if len(alts) > _ALT_STARTS_MAX:   # an unreadable run of redirections in value slots: audit (fail-closed), as _parallel_heads
+        return [None]
+    starts = [i] + alts + starts
     heads = list(extra)
     for s in starts:
         rest = toks[s + positionals:]
@@ -1345,8 +1369,8 @@ def _command_heads(toks, _d: int = 0):
         # `flock FILE -c STR` / `script -c STR`: the option's value is a command string
         seen = set()
         for k, t in enumerate(toks[1:], 1):
-            v = _after_redirs(toks, k + 1)
-            cs = toks[v] if t in ("-c", "--command") and v < len(toks) else (
+            v = _after_redirs(toks, k + 1) if t in ("-c", "--command") else len(toks)
+            cs = toks[v] if v < len(toks) else (
                 t[10:] if t.startswith("--command=") else None)
             if cs is not None and cs not in seen:
                 seen.add(cs)
@@ -1906,6 +1930,9 @@ def _python_head_sends(rest) -> bool:
     return False
 
 
+_SHELL_VALUE_FLAGS = frozenset(("--command", "--rcfile", "--init-file", "--init-command"))
+
+
 def _shell_command_strings(rest):
     """The command strings a shell is given. Kept from the old rule: every `-c` followed by a
     word. Added: the first non-option word after an option run holding a short cluster with
@@ -1914,9 +1941,10 @@ def _shell_command_strings(rest):
     out = {}
     # GLUEDREDIR1108: a value is the next word that is no redirection (`-c>x 'STR'`), see _after_redirs
     for i, t in enumerate(rest):
-        v = _after_redirs(rest, i + 1)
-        if t == "-c" and v < len(rest):
-            out[rest[v]] = None
+        if t == "-c":
+            v = _after_redirs(rest, i + 1)
+            if v < len(rest):
+                out[rest[v]] = None
     c_seen, i, n = False, 0, len(rest)
     while i < n:
         t = rest[i]
@@ -1926,7 +1954,8 @@ def _shell_command_strings(rest):
         if t == "--":
             i += 1
             break
-        v = _after_redirs(rest, i + 1)
+        # the value index only for a word that takes a value (not per word: a long run of redirections stays linear)
+        v = _after_redirs(rest, i + 1) if t in _SHELL_VALUE_FLAGS or t[-1:] in ("o", "O") else i + 1
         if t == "--command" and v < n:
             out[rest[v]] = None
             break
@@ -1976,9 +2005,10 @@ def _head_is_send(toks, depth: int, names=None) -> bool:
     # interpreter kod-string: python -c / node -e / --eval, ami kuldest hiv
     if _PYTHON.match(prog) or _NODEISH.match(prog):
         for i, t in enumerate(rest):
-            v = _after_redirs(rest, i + 1)
-            if t in ("-c", "-e", "--eval") and v < len(rest) and _code_string_sends(rest[v], _lang_of(prog)):
-                return True
+            if t in ("-c", "-e", "--eval"):
+                v = _after_redirs(rest, i + 1)
+                if v < len(rest) and _code_string_sends(rest[v], _lang_of(prog)):
+                    return True
     # send.py futtatasa (kozvetlenul, vagy python/runner utan) --to cimzettel
     candidates = [prog] + (
         [_basename(rest[0])] if rest and (_PYTHON.match(prog) or _NODEISH.match(prog)) else []
@@ -2828,9 +2858,10 @@ def _head_runs_sender_script(toks, cwd, read_script, depth, cmd_words) -> bool:
         if depth >= _SHELL_C_DEPTH:
             return False
         for i in range(len(rest) - 1):
-            v = _after_redirs(rest, i + 1)
-            if _SHELL_C_FLAG.match(rest[i]) and v < len(rest) and script_run_sends(rest[v], cwd, read_script, depth + 1, cmd_words):
-                return True
+            if _SHELL_C_FLAG.match(rest[i]):
+                v = _after_redirs(rest, i + 1)
+                if v < len(rest) and script_run_sends(rest[v], cwd, read_script, depth + 1, cmd_words):
+                    return True
         return False
     if _PYTHON.match(prog):
         if _address_flag_given(rest):  # also under -m / -c, where no file is named
