@@ -285,7 +285,7 @@ export function failClosedGateRun(invocation: string, label: string, hookTimeout
   if (!/^[A-Za-z0-9_.-]+$/.test(label)) throw new Error(`gate label must be a plain file name, got: ${label}`)
   const t = gateDeadlineSec(hookTimeoutSec)
   const fail = `${GATE_FAIL_CLOSED_TAG}: ${label}: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent.`
-  const perlRun = `perl -e 'alarm ${t}; exec @ARGV or die "exec failed\\n"' ${invocation}`
+  const perlRun = `perl -e 'use POSIX (); $SIG{ALRM}="DEFAULT"; POSIX::sigprocmask(POSIX::SIG_UNBLOCK(), POSIX::SigSet->new(POSIX::SIGALRM())); alarm ${t}; exec @ARGV or die "exec failed\\n"' ${invocation}`
   return `if command -v timeout >/dev/null 2>&1; then timeout -k 1 ${t} ${invocation}; elif command -v perl >/dev/null 2>&1; then ${perlRun}; else ${invocation}; fi; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "${fail}" >&2; exit 2; }; exit "$rc"`
 }
 
