@@ -427,17 +427,20 @@ function ansiCEnd(cmd, i) {
 }
 
 // NF-1 (card c1585240): the text of a `$'...'` literal with its standard escapes decoded, as the shell reads it
-// (\n \t \r \\ \' \" \xHH \NNN \uHHHH \UHHHHHHHH); any other escape stays as written. A NUL (any spelling, \c@ too)
-// ends the value: the text after it is gone, ONE NUL stays at the end as a marker (nulSegments drops it for an
+// (\n \t \r \\ \' \" \xHH \NNN \uHHHH \UHHHHHHHH); any other escape stays as written. An octal escape is one byte
+// (\563 is `s`, \400 is NUL). A NUL (any spelling; \c@, \c<space> and \c<backtick> too, bash's control-character
+// rule) ends the value: the text after it is gone, ONE NUL stays at the end as a marker (nulSegments drops it for an
 // exec'd command, keeps it for eval / source, a send there). A value the text cannot carry (our own
 // marker characters \x01-\x06, a lone byte >= 0x80, a surrogate, a code point past U+10FFFF) stays as written.
 // Mirrored in hooks/outgoing-copy-gate.py (_ansi_c_decode).
-const ANSI_C_SIMPLE = { n: '\n', t: '\t', r: '\r', '\\': '\\', "'": "'", '"': '"' }
+const ANSI_C_SIMPLE = { n: '\n', t: '\t', r: '\r', '\\': '\\', "'": "'", '"': '"',
+  a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', v: '\v' } // MEDIUM-3: \v \f split GNU `env -S`
 function ansiCDecode(body) {
-  const out = body.replace(/\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3})|(c@)|([\s\S]))/g, (m, x, u, U, o, nul, c) => {
+  const out = body.replace(/\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3})|(c[@ `])|([\s\S]))/g, (m, x, u, U, o, nul, c) => {
     if (nul !== undefined) return '\0'
     if (c !== undefined) return Object.hasOwn(ANSI_C_SIMPLE, c) ? ANSI_C_SIMPLE[c] : m
-    const v = parseInt(x ?? u ?? U ?? o, o !== undefined ? 8 : 16)
+    let v = parseInt(x ?? u ?? U ?? o, o !== undefined ? 8 : 16)
+    if (o !== undefined) v &= 0xFF // MEDIUM-1: bash and zsh keep one byte of an octal escape (measured: \563 is `s`, \400 is NUL)
     if (v === 0) return '\0'
     return v >= 7 && v <= 0x10FFFF && !(v >= 0xD800 && v <= 0xDFFF) && (u !== undefined || U !== undefined || v < 0x80) ? String.fromCodePoint(v) : m
   })
@@ -937,15 +940,23 @@ export function segmentsTokens(cmd, comments = true) {
   return s.includes('\0') ? nulSegments(segments) : segments
 }
 
-const NUL_TEXT_CMDS = new Set(['eval', 'source', '.', 'builtin', 'trap'])
+const NUL_TEXT_CMDS = new Set(['eval', 'source', '.', 'builtin', 'trap', 'emulate'])
+
+// MEDIUM-2: true when the command word of the segment is not a literal (`$e`, `"$E"`, `${E:-x}`, a backtick) or the
+// head walk gave up: the shell decides what runs, and zsh's `e=eval; $e STR` evaluates STR like a literal eval does.
+// The NUL marker stays then, like it does for a literal eval. Mirrors _nul_head_unresolved.
+function nulHeadUnresolved(seg) {
+  return commandHeads(seg).some((h) => h === null || (h.length > 0 && (h[0].includes('$') || h[0].includes('`'))))
+}
 
 // A NUL marker (see ansiCDecode) is dropped from an exec'd command's words: execve cuts the C string there, so the
-// part the decoder dropped is gone too. A segment with eval / source / `.` / builtin / trap interprets the text
-// itself and may keep the NUL (zsh: not measured): the marker stays and segmentIsSend reads it as a send
+// part the decoder dropped is gone too. A segment with eval / source / `.` / builtin / trap / emulate (zsh's
+// `emulate SHELL -c STR` is an eval), or whose command word is not a literal (MEDIUM-2: `$e STR`), interprets the
+// text itself and may keep the NUL (zsh: not measured): the marker stays and segmentIsSend reads it as a send
 // (fail-closed). Mirrors _nul_segments.
 function nulSegments(segments) {
   for (const seg of segments) {
-    if (seg.some((t) => t.includes('\0')) && !seg.some((t) => NUL_TEXT_CMDS.has(t))) {
+    if (seg.some((t) => t.includes('\0')) && !seg.some((t) => NUL_TEXT_CMDS.has(t)) && !nulHeadUnresolved(seg)) {
       for (let k = 0; k < seg.length; k++) seg[k] = seg[k].replaceAll('\0', '')
     }
   }
@@ -1024,9 +1035,12 @@ function findExecHeads(toks) {
 }
 
 // The words `env -S` makes of its string (shell quoting rules, no operators); an unbalanced
-// quote falls back to blank splitting. env splits on space and tab ONLY, so a CR / LF stays
-// inside its word (card c1585240, review HIGH-1). Mirrors _split_words.
-function splitWords(value) {
+// quote falls back to blank splitting. The macOS env splits on space and tab ONLY, so a CR / LF stays
+// inside its word (card c1585240, review HIGH-1); GNU env (gnu = true) also splits on \n \v \f \r
+// (MEDIUM-3: the fleet may run on Linux, so commandHeads judges both readings). Mirrors _split_words.
+const GNU_ENV_BLANKS = '\n\v\f\r'
+function splitWords(value, gnu = false) {
+  const isBlank = (ch) => ch === ' ' || ch === '\t' || (gnu && GNU_ENV_BLANKS.includes(ch))
   const words = []
   let tok = ''
   let has = false
@@ -1041,11 +1055,11 @@ function splitWords(value) {
     }
     if (ch === "'" || ch === '"') { q = ch; has = true; continue }
     if (ch === '\\' && i + 1 < value.length) { tok += value[++i]; has = true; continue }
-    if (ch === ' ' || ch === '\t') { if (has) { words.push(tok); tok = ''; has = false } continue }
+    if (isBlank(ch)) { if (has) { words.push(tok); tok = ''; has = false } continue }
     tok += ch
     has = true
   }
-  if (q) return value.split(/[ \t]+/).filter(Boolean)
+  if (q) return value.split(gnu ? /[ \t\n\v\f\r]+/ : /[ \t]+/).filter(Boolean)
   if (has) words.push(tok)
   return words
 }
@@ -1244,11 +1258,16 @@ function commandHeadsWalk(toksIn, d = 0) {
       const sv = envSplitString(toks, i)
       if (sv) {
         // env makes these words itself, no shell: a `>` / `<` in them is never a redirection
-        const sw = splitWords(sv[0])
-        const nt = sliceTok(toks, sv[1], undefined, ['env', ...sw])
-        nt.q = nt.q || []
-        for (let k = 1; k <= sw.length; k++) nt.q[k] = true
-        extra = commandHeads(nt, d + 1)
+        // MEDIUM-3: macOS (space, tab) and GNU (also LF VT FF CR) split differently: both readings are heads
+        const readings = [splitWords(sv[0])]
+        if ([...GNU_ENV_BLANKS].some((ch) => sv[0].includes(ch))) readings.push(splitWords(sv[0], true))
+        extra = []
+        for (const sw of readings) {
+          const nt = sliceTok(toks, sv[1], undefined, ['env', ...sw])
+          nt.q = nt.q || []
+          for (let k = 1; k <= sw.length; k++) nt.q[k] = true
+          for (const h of commandHeads(nt, d + 1)) extra.push(h)
+        }
         i = toks.length
         break
       }
@@ -1900,6 +1919,12 @@ function headIsSend(toks, depth, names = null) {
   // eval joins its words with spaces and runs the result as a command string
   if (prog === 'eval' && rest.length) {
     if (depth >= 3 || isSendInvocation(rest.join(' '), depth + 1, names)) return true
+  }
+  // MEDIUM-2: zsh's `emulate [-LR] SHELL -c STR` evaluates STR like eval does
+  if (prog === 'emulate' && rest.length) {
+    for (const cs of shellCommandStrings(rest)) {
+      if (depth >= 3 || isSendInvocation(cs, depth + 1, names)) return true
+    }
   }
   if (PYTHON.test(prog) || NODEISH.test(prog)) {
     for (let i = 0; i < rest.length; i++) {

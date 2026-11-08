@@ -6414,6 +6414,221 @@
       "name": "c1585240 slice 2 NUL (Brainy ruling) U.2: \\U takes up to 8 hex digits, greedy: \\U73e is U+073E, not s, so the word is not the sender",
       "cmd": "bash -c $'\\U73endmail -t'",
       "expected": false
+    },
+    {
+      "name": "c1585240 slice 3 H1.1: a newline after `|` keeps the pipe: the shell on the next line reads the echoed text",
+      "cmd": "echo 'sendmail -t' |\nbash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 H1.2: a two newlines after `|` keeps the pipe: the shell on the next line reads the echoed text",
+      "cmd": "echo 'sendmail -t' |\n\nbash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 H1.3: a newline and indent after `|` keeps the pipe: the shell on the next line reads the echoed text",
+      "cmd": "echo 'sendmail -t' |\n  bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 H1.4: a newline, a comment line and a newline after `|` keeps the pipe: the shell on the next line reads the echoed text",
+      "cmd": "echo 'sendmail -t' |\n# c\nbash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 H1.5: a newline after `|&` keeps the pipe",
+      "cmd": "echo 'sendmail -t' |&\nsh -s",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 H1.6: the pipe continuation also reaches an interpreter",
+      "cmd": "echo 'import smtplib' |\npython3",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 H1.7: glued pipe and newline, subshell on the left",
+      "cmd": "(echo 'sendmail -t')|\nbash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 H1.8: a benign filter after a continued pipe stays allowed",
+      "cmd": "ls |\nwc -l",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 3 H1.9: `||` plus newline is no pipe: bash reads no stdin here",
+      "cmd": "echo 'sendmail -t' ||\nbash",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 3 H1.10: `&&` plus newline is no pipe",
+      "cmd": "echo 'sendmail -t' &&\nbash",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 3 H1.11: a shell fed a harmless line stays allowed",
+      "cmd": "echo hi |\nbash",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 3 M2.1: zsh: an indirect eval (`$e STR`) keeps the NUL like a literal eval does: a send, fail-closed",
+      "cmd": "e=eval; $e $'\\0;sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M2.2: a quoted variable command word keeps the NUL",
+      "cmd": "\"$E\" $'\\0;sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M2.3: a variable command word behind a wrapper keeps the NUL",
+      "cmd": "sudo $e $'\\0;sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M2.4: a defaulted variable command word keeps the NUL",
+      "cmd": "${E:-eval} $'\\x00;sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M2.5: zsh emulate -c is eval: a NUL value is a send",
+      "cmd": "emulate sh -c $'\\0;sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M2.6: emulate -c STR with a sender in STR",
+      "cmd": "emulate sh -c 'sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M2.7: emulate with options before the shell name",
+      "cmd": "emulate -L zsh -c 'sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M2.8: emulate behind a precommand modifier",
+      "cmd": "noglob emulate -R sh -c 'sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M2.9: emulate -c with a harmless string stays allowed",
+      "cmd": "emulate -R zsh -c 'echo hi'",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 3 M2.10: emulate without -c stays allowed",
+      "cmd": "emulate -L zsh",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 3 M2.11: a variable ARGUMENT next to a NUL word is no indirect eval: the NUL is cut for the exec'd command",
+      "cmd": "echo $HOME $'a\\0b'",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 3 M3.1: GNU env -S splits at LF: sendmail and -t are two words",
+      "cmd": "env -S $'sendmail\\n-t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M3.2: GNU env -S splits at LF: the assignment is dropped, sendmail runs",
+      "cmd": "env -S $'x=1\\nsendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M3.3: GNU env -S splits at CR",
+      "cmd": "env -S $'x=1\\rsendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M3.4: GNU env -S splits at VT",
+      "cmd": "env -S $'x=1\\vsendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M3.5: GNU env -S splits at FF",
+      "cmd": "env -S $'x=1\\fsendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M3.6: the long option form is judged under both splitters",
+      "cmd": "env --split-string=$'sendmail\\n-t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M3.7: the glued short option form is judged under both splitters",
+      "cmd": "env -S$'x=1\\nsendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M3.8: behind sudo",
+      "cmd": "sudo env -S $'sendmail\\r-t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M3.9: a harmless LF-separated string stays allowed",
+      "cmd": "env -S $'ls\\n-l'",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 3 M3.10: a tab splits on both: y is the program, not the sender",
+      "cmd": "env -S $'a=b\\ty sendmail -t'",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 3 M1.1: octal 563 wraps to 0x73: the word decodes to sendmail",
+      "cmd": "$'\\563endmail' -t",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M1.2: octal 400 wraps to 0: NUL cuts the word to sendmail for execve",
+      "cmd": "$'sendmail\\400x' -t",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M1.3: \\c<space> is a NUL in bash (TOCTRL): the word is cut to sendmail",
+      "cmd": "$'sendmail\\c x' -t",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M1.4: \\c<backtick> is a NUL in bash (TOCTRL)",
+      "cmd": "$'sendmail\\c`x' -t",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M1.5: wrapped octal next to a plain octal and a hex escape",
+      "cmd": "$'\\563\\145ndm\\x61il' -t",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M1.6: NUL after the sender in a bash -c string: execve cuts it there",
+      "cmd": "bash -c $'sendmail -t\\c x'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M1.7: NUL before the sender in a bash -c string: execve cuts everything (the approved exec-NUL ruling)",
+      "cmd": "bash -c $'\\c ;sendmail -t'",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 3 M1.8: octal 400 NUL before the sender under bash -c: same ruling",
+      "cmd": "bash -c $'\\400;sendmail -t'",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 3 M1.9: source reads the text itself: a \\c<space> NUL value is a send",
+      "cmd": "source $'\\c ;sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 3 M1.10: octal 777 is the byte 0xFF, no letter: stays allowed",
+      "cmd": "$'\\777endmail' -t",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 3 M1.11: \\ca is control-A, no NUL: the word is not the sender",
+      "cmd": "$'sendmail\\ca' -t",
+      "expected": false
     }
   ]
 }

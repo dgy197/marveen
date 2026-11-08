@@ -517,14 +517,16 @@ def _ansi_c_end(cmd: str, i: int) -> int:
     return -1
 
 
-_ANSI_C_ESC = re.compile(r"\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3})|(c@)|(.))", re.S)
-_ANSI_C_SIMPLE = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", "'": "'", '"': '"'}
+_ANSI_C_ESC = re.compile(r"\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3})|(c[@ `])|(.))", re.S)
+_ANSI_C_SIMPLE = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", "'": "'", '"': '"',
+                  "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "v": "\v"}   # MEDIUM-3: \v \f split GNU `env -S`
 
 
 def _ansi_c_decode(body: str) -> str:
     """NF-1 (card c1585240): the text of a `$'...'` literal with its standard escapes decoded, as the shell
-    reads it (\\n \\t \\r \\\\ \\' \\" \\xHH \\NNN \\uHHHH \\UHHHHHHHH); any other escape stays as written. A
-    NUL (any spelling, \\c@ too) ends the value: the text after it is gone, ONE NUL stays at the end as a
+    reads it (\\n \\t \\r \\\\ \\' \\" \\xHH \\NNN \\uHHHH \\UHHHHHHHH); any other escape stays as written. An
+    octal escape is one byte (\\563 is `s`, \\400 is NUL). A NUL (any spelling; \\c@, \\c<space> and \\c<backtick>
+    too, bash's control-character rule) ends the value: the text after it is gone, ONE NUL stays at the end as a
     marker (_nul_segments drops it for an exec'd command, keeps it for eval / source: a send there). A
     value the text cannot carry (our own marker characters \\x01-\\x06, a lone byte >= 0x80, a surrogate, a
     code point past U+10FFFF) stays as written. Mirrored in email-send-gate.mjs (ansiCDecode)."""
@@ -535,6 +537,8 @@ def _ansi_c_decode(body: str) -> str:
         if c is not None:
             return _ANSI_C_SIMPLE.get(c, m.group(0))
         v = int(x or u or U or o, 8 if o else 16)
+        if o:
+            v &= 0xFF   # MEDIUM-1: bash and zsh keep one byte of an octal escape (measured: \563 is `s`, \400 is NUL)
         if v == 0:
             return "\0"
         return chr(v) if 7 <= v <= 0x10FFFF and not 0xD800 <= v <= 0xDFFF and (u or U or v < 0x80) else m.group(0)
@@ -1033,7 +1037,10 @@ def _segments_tokens(cmd: str, comments: bool = True):
             if cur:
                 segments.append(_Seg(cur) if cont else _PipeSeg(cur) if piped else cur)
                 piped = False
-            if tok.endswith("|&") or (tok.endswith("|") and not tok.endswith("||")):
+            # HIGH-1 (delta review of b31e181e): a newline after the pipe is a line continuation; the mask wrote it
+            # as `;`, so the operator run reads `|;` -- the pipe is still pending, the `;` is only the newline.
+            core = tok.rstrip(";")
+            if core.endswith("|&") or (core.endswith("|") and not core.endswith("||")):
                 piped = True
             if amp:
                 if chain is None:
@@ -1062,16 +1069,24 @@ def _segments_tokens(cmd: str, comments: bool = True):
     return _nul_segments(segments) if "\0" in masked else segments
 
 
-_NUL_TEXT_CMDS = frozenset(("eval", "source", ".", "builtin", "trap"))
+_NUL_TEXT_CMDS = frozenset(("eval", "source", ".", "builtin", "trap", "emulate"))
+
+
+def _nul_head_unresolved(seg) -> bool:
+    """MEDIUM-2: True when the command word of the segment is not a literal (`$e`, `"$E"`, `${E:-x}`, a backtick) or
+    the head walk gave up: the shell decides what runs, and zsh's `e=eval; $e STR` evaluates STR like a literal eval
+    does. The NUL marker stays then, like it does for a literal eval."""
+    return any(h is None or (h and ("$" in h[0] or "`" in h[0])) for h in _command_heads(seg))
 
 
 def _nul_segments(segments):
     """A NUL marker (see _ansi_c_decode) is dropped from an exec'd command's words: execve cuts the C string
-    there, so the part the decoder dropped is gone too. A segment with eval / source / `.` / builtin / trap
-    interprets the text itself and may keep the NUL (zsh: not measured): the marker stays and
+    there, so the part the decoder dropped is gone too. A segment with eval / source / `.` / builtin / trap /
+    emulate (zsh's `emulate SHELL -c STR` is an eval), or whose command word is not a literal (MEDIUM-2:
+    `$e STR`), interprets the text itself and may keep the NUL (zsh: not measured): the marker stays and
     _segment_is_send reads it as a send (fail-closed)."""
     for seg in segments:
-        if any("\0" in t for t in seg) and not _NUL_TEXT_CMDS.intersection(seg):
+        if any("\0" in t for t in seg) and not _NUL_TEXT_CMDS.intersection(seg) and not _nul_head_unresolved(seg):
             seg[:] = [t.__class__(t.replace("\0", "")) for t in seg]
     return segments
 
@@ -1153,17 +1168,22 @@ def _find_exec_heads(toks):
     return heads
 
 
-def _split_words(value: str):
+_GNU_ENV_BLANKS = "\n\v\f\r"
+
+
+def _split_words(value: str, gnu: bool = False):
     """The words `env -S` makes of its string (shell quoting rules, no operators); an
-    unbalanced quote falls back to blank splitting. env splits on space and tab ONLY, so a CR /
-    LF stays inside its word (card c1585240, review HIGH-1)."""
+    unbalanced quote falls back to blank splitting. The macOS env splits on space and tab ONLY, so a CR /
+    LF stays inside its word (card c1585240, review HIGH-1); GNU env (gnu=True) also splits on
+    \\n \\v \\f \\r (MEDIUM-3: the fleet may run on Linux, so _command_heads judges both readings)."""
     import shlex
+    blanks = " \t" + (_GNU_ENV_BLANKS if gnu else "")
     lex = shlex.shlex(value, posix=True)
-    lex.whitespace_split, lex.whitespace, lex.commenters = True, " \t", ""
+    lex.whitespace_split, lex.whitespace, lex.commenters = True, blanks, ""
     try:
         return list(lex)
     except ValueError:
-        return [w for w in re.split(r"[ \t]+", value) if w]
+        return [w for w in re.split("[" + blanks + "]+", value) if w]
 
 
 def _env_split_string(toks, i):
@@ -1409,7 +1429,13 @@ def _command_heads_walk(toks, _d: int = 0):
             sv = _env_split_string(toks, i)
             if sv is not None:
                 # env makes these words itself, no shell: a `>` / `<` in them is never a redirection
-                extra = _command_heads(["env"] + [_QuotedTok(x) for x in _split_words(sv[0])] + toks[sv[1]:], _d + 1)
+                # MEDIUM-3: macOS (space, tab) and GNU (also LF VT FF CR) split differently: both readings are heads
+                readings = [_split_words(sv[0])]
+                if any(ch in sv[0] for ch in _GNU_ENV_BLANKS):
+                    readings.append(_split_words(sv[0], True))
+                extra = []
+                for words in readings:
+                    extra += _command_heads(["env"] + [_QuotedTok(x) for x in words] + toks[sv[1]:], _d + 1)
                 i = len(toks)
                 break
         if t.startswith("--"):
@@ -2122,6 +2148,11 @@ def _head_is_send(toks, depth: int, names=None) -> bool:
     if prog == "eval" and rest:
         if depth >= 3 or is_send_invocation(" ".join(rest), _depth=depth + 1, _names=names):
             return True
+    # MEDIUM-2: zsh's `emulate [-LR] SHELL -c STR` evaluates STR like eval does
+    if prog == "emulate" and rest:
+        for cs in _shell_command_strings(rest):
+            if depth >= 3 or is_send_invocation(cs, _depth=depth + 1, _names=names):
+                return True
     # interpreter kod-string: python -c / node -e / --eval, ami kuldest hiv
     if _PYTHON.match(prog) or _NODEISH.match(prog):
         for i, t in enumerate(rest):
