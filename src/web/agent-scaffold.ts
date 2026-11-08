@@ -251,9 +251,15 @@ export function pythonHookCommand(scriptPath: string, args: readonly string[] = 
 // The deadline: where the host has coreutils `timeout`, the gate runs under it, two seconds inside the
 // hook's own timeout, so a hung gate ends here with 124 (or 137 after the one-second kill grace) and
 // blocks, instead of being cut off by Claude Code's timeout, whose outcome this wrapper does not
-// control. Without `timeout` (a stock macOS) the gate runs as before and only that one case stays with
-// Claude Code. The `test -x` / `command -v` interpreter probe before it is unchanged and still blocks
-// with its own message.
+// control. Without `timeout` (a stock macOS has neither `timeout` nor `gtimeout`) the same deadline is
+// set by perl: `alarm` survives `exec`, and the gates install no SIGALRM handler, so the gate dies with
+// 142 at the deadline and the rc check below turns that into a deny. Measured on Claude Code 2.1.319:
+// a hook that outlives its own timeout is FAIL-OPEN, so without this a slow input (a long run of
+// unbalanced "(", a long backtick or heredoc body) let the call through. The `or die` after the exec
+// is required: perl's exec of a non-executable path runs nothing and returns 0. Without `timeout` AND
+// without `perl` the gate runs bare, as before, and only that case stays with Claude Code. The
+// `test -x` / `command -v` interpreter probe before it is unchanged and still blocks with its own
+// message.
 export const GATE_FAIL_CLOSED_TAG = 'governance-kapu (fail-closed)'
 
 /** The gate's deadline inside a hook whose timeout is `hookTimeoutSec`: two seconds earlier, at least one. */
@@ -279,7 +285,8 @@ export function failClosedGateRun(invocation: string, label: string, hookTimeout
   if (!/^[A-Za-z0-9_.-]+$/.test(label)) throw new Error(`gate label must be a plain file name, got: ${label}`)
   const t = gateDeadlineSec(hookTimeoutSec)
   const fail = `${GATE_FAIL_CLOSED_TAG}: ${label}: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent.`
-  return `if command -v timeout >/dev/null 2>&1; then timeout -k 1 ${t} ${invocation}; else ${invocation}; fi; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "${fail}" >&2; exit 2; }; exit "$rc"`
+  const perlRun = `perl -e 'alarm ${t}; exec @ARGV or die "exec failed\\n"' ${invocation}`
+  return `if command -v timeout >/dev/null 2>&1; then timeout -k 1 ${t} ${invocation}; elif command -v perl >/dev/null 2>&1; then ${perlRun}; else ${invocation}; fi; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "${fail}" >&2; exit 2; }; exit "$rc"`
 }
 
 // Wired-already predicate for the ensure* migrations: is `command` present in
