@@ -426,6 +426,19 @@ function ansiCEnd(cmd, i) {
   return -1
 }
 
+// NF-1 (card c1585240): the text of a `$'...'` literal with its standard escapes decoded, as the shell reads it
+// (\n \t \r \\ \' \" \xHH \NNN \uHHHH); any other escape stays as written. A value the text cannot carry (NUL, our
+// own marker characters \x01-\x06, a lone byte >= 0x80, a surrogate) stays as written too.
+// Mirrored in hooks/outgoing-copy-gate.py (_ansi_c_decode).
+const ANSI_C_SIMPLE = { n: '\n', t: '\t', r: '\r', '\\': '\\', "'": "'", '"': '"' }
+function ansiCDecode(body) {
+  return body.replace(/\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|([0-7]{1,3})|([\s\S]))/g, (m, x, u, o, c) => {
+    if (c !== undefined) return Object.hasOwn(ANSI_C_SIMPLE, c) ? ANSI_C_SIMPLE[c] : m
+    const v = parseInt(x ?? u ?? o, x !== undefined || u !== undefined ? 16 : 8)
+    return v >= 7 && !(v >= 0xD800 && v <= 0xDFFF) && (u !== undefined || v < 0x80) ? String.fromCharCode(v) : m
+  })
+}
+
 // A word starts after one of these (or at the start): where `#` opens a comment.
 const WORD_BREAK = ' \t\n;&|()<>`'
 
@@ -700,7 +713,7 @@ export function maskSubshellMarkers(cmd, comments = true) {
     if (ch === '$' && cmd[i + 1] === "'") {
       const j = ansiCEnd(cmd, i)
       if (j !== -1) {
-        out.push("'" + cmd.slice(i + 2, j).split("\\'").join(`'"'"'`) + "'")
+        out.push("'" + ansiCDecode(cmd.slice(i + 2, j)).split("'").join(`'"'"'`) + "'")
         i = j
         continue
       }

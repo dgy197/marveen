@@ -5944,6 +5944,156 @@
       "name": "GLUEDREDIR1108 step 6 control: a clobber redirection in the value slot of sudo is no send",
       "cmd": "sudo -u >|x root ls",
       "expected": false
+    },
+    {
+      "name": "CR7625 A: an assignment-looking word with a carriage return, then a sender, runs the sender (bash keeps the CR in the word)",
+      "cmd": "a=b\ry sendmail -t",
+      "expected": true
+    },
+    {
+      "name": "CR7625 A: a carriage return inside the value word of sudo -u, then a sender, runs the sender",
+      "cmd": "sudo -u x\ry sendmail -t",
+      "expected": true
+    },
+    {
+      "name": "CR7625 A: a redirection target with a carriage return, then a sender, runs the sender",
+      "cmd": ">x\ry sendmail -t",
+      "expected": true
+    },
+    {
+      "name": "CR7625 A: a clobber redirection target with a carriage return, then a sender, runs the sender",
+      "cmd": ">|x\ry sendmail -t",
+      "expected": true
+    },
+    {
+      "name": "CR7625 A: an assignment-looking word with a carriage return inside a -c operand, then a sender, runs the sender",
+      "cmd": "bash -c 'a=b\ry sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "CR7625 A: after a separator, an assignment-looking word with a carriage return, then a sender, runs the sender",
+      "cmd": "ls; a=b\ry sendmail -t",
+      "expected": true
+    },
+    {
+      "name": "CR7625 A: a sender word with a trailing carriage return is another command name, no send (bash: not found)",
+      "cmd": "sendmail\r -t",
+      "expected": false
+    },
+    {
+      "name": "CR7625 A: a sender word with a trailing carriage return after a separator is no send",
+      "cmd": "ls; sendmail\r -t",
+      "expected": false
+    },
+    {
+      "name": "CR7625 A: a sender word with a trailing carriage return inside a -c operand is no send",
+      "cmd": "bash -c 'sendmail\r -t'",
+      "expected": false
+    },
+    {
+      "name": "CR7625 A control: a real assignment word ending in a carriage return before a sender still runs it",
+      "cmd": "FOO=1\r sendmail -t",
+      "expected": true
+    },
+    {
+      "name": "CR7625 A control: a carriage return inside a plain word is no send",
+      "cmd": "echo a\rb",
+      "expected": false
+    },
+    {
+      "name": "CR7625 A control: a carriage return glued to a non-sender program is no send",
+      "cmd": "ls\r -la",
+      "expected": false
+    },
+    {
+      "name": "CR7625 A control: a redirection target with a carriage return before a plain program is no send",
+      "cmd": ">x\ry ls",
+      "expected": false
+    },
+    {
+      "name": "NF-1 B: an ANSI-C -c operand whose nested -c runs a backslash-escaped sender is a send",
+      "cmd": "bash -c $'bash -c sendmail\\\\ -t'",
+      "expected": true
+    },
+    {
+      "name": "NF-1 B: an ANSI-C -c operand whose nested -c runs a curl smtp send is a send",
+      "cmd": "bash -c $'bash -c curl\\\\ smtp://h\\\\ --mail-rcpt\\\\ a@b.hu'",
+      "expected": true
+    },
+    {
+      "name": "NF-1 B: an ANSI-C -c operand whose nested -c runs swaks is a send",
+      "cmd": "bash -c $'bash -c swaks\\\\ --to\\\\ a@b.hu'",
+      "expected": true
+    },
+    {
+      "name": "NF-1 B: an ANSI-C -c operand whose nested sh -c runs mail is a send",
+      "cmd": "bash -c $'sh -c mail\\\\ a@b.hu'",
+      "expected": true
+    },
+    {
+      "name": "NF-1 B: an ANSI-C program word with a hex escape in the sender name is a send",
+      "cmd": "$'send\\x6dail' -t",
+      "expected": true
+    },
+    {
+      "name": "NF-1 B: an ANSI-C program word with an octal escape in the sender name is a send",
+      "cmd": "$'\\163endmail' -t",
+      "expected": true
+    },
+    {
+      "name": "NF-1 B: an ANSI-C program word with a unicode escape in the sender name is a send",
+      "cmd": "$'send\\u006dail' -t",
+      "expected": true
+    },
+    {
+      "name": "NF-1 B: an ANSI-C -c operand with an escaped newline before the sender is a send",
+      "cmd": "bash -c $'ls\\nsendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "NF-1 B: an ANSI-C -c operand with a hex escaped space after the sender is a send",
+      "cmd": "bash -c $'sendmail\\x20-t'",
+      "expected": true
+    },
+    {
+      "name": "NF-1 B control: an ANSI-C literal that only names a sender as an argument is no send",
+      "cmd": "echo $'sendmail -t'",
+      "expected": false
+    },
+    {
+      "name": "NF-1 B control: an ANSI-C literal with no sender is no send",
+      "cmd": "echo $'a\\tb\\n'",
+      "expected": false
+    },
+    {
+      "name": "NF-1 B control: an ANSI-C -c operand with no sender is no send",
+      "cmd": "bash -c $'ls -la\\n'",
+      "expected": false
+    },
+    {
+      "name": "NF-1 B control: an ANSI-C marker-range escape stays text, the word after it is not a sender run",
+      "cmd": "$'\\x01' sendmail -t",
+      "expected": false
+    },
+    {
+      "name": "NF-1 B control: an escaped backslash before the sender name keeps it one other word",
+      "cmd": "bash -c $'bash -c python3\\\\\\\\ send.py'",
+      "expected": false
+    },
+    {
+      "name": "CR7625 A (review c): a pipe then a bare carriage return is a nonexistent command name, no send -- CR glues to the command name, bash does not run it (CR is not in the default IFS), so no send; the JS twin already allowed it on prod",
+      "cmd": "ls |\r sendmail -t",
+      "expected": false
+    },
+    {
+      "name": "CR7625 A (review c): a background separator then a bare carriage return is a nonexistent command name, no send -- CR glues to the command name, bash does not run it (CR is not in the default IFS), so no send; the JS twin already allowed it on prod",
+      "cmd": "ls &\r sendmail -t",
+      "expected": false
+    },
+    {
+      "name": "CR7625 A (review c): after a separator a carriage return glued to the sender name is a nonexistent command, no send -- CR glues to the command name, bash does not run it (CR is not in the default IFS), so no send; the JS twin already allowed it on prod",
+      "cmd": "ls ; \rsendmail -t",
+      "expected": false
     }
   ]
 }

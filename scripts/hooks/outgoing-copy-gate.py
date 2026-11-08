@@ -517,6 +517,24 @@ def _ansi_c_end(cmd: str, i: int) -> int:
     return -1
 
 
+_ANSI_C_ESC = re.compile(r"\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|([0-7]{1,3})|(.))", re.S)
+_ANSI_C_SIMPLE = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", "'": "'", '"': '"'}
+
+
+def _ansi_c_decode(body: str) -> str:
+    """NF-1 (card c1585240): the text of a `$'...'` literal with its standard escapes decoded, as the shell
+    reads it (\\n \\t \\r \\\\ \\' \\" \\xHH \\NNN \\uHHHH); any other escape stays as written. A value the
+    text cannot carry (NUL, our own marker characters \\x01-\\x06, a lone byte >= 0x80, a surrogate) stays
+    as written too. Mirrored in email-send-gate.mjs (ansiCDecode)."""
+    def one(m):
+        x, u, o, c = m.groups()
+        if c is not None:
+            return _ANSI_C_SIMPLE.get(c, m.group(0))
+        v = int(x or u or o, 16 if (x or u) else 8)
+        return chr(v) if v >= 7 and not 0xD800 <= v <= 0xDFFF and (u or v < 0x80) else m.group(0)
+    return _ANSI_C_ESC.sub(one, body)
+
+
 # A word starts after one of these (or at the start of the command): the place
 # where the shell reads `#` as the start of a comment.
 _WORD_BREAK = " \t\n;&|()<>`"
@@ -857,7 +875,7 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
         if ch == "$" and i + 1 < n and cmd[i + 1] == "'":
             j = _ansi_c_end(cmd, i)
             if j != -1:
-                out.append("'" + cmd[i + 2:j].replace("\\'", "'\"'\"'") + "'")
+                out.append("'" + _ansi_c_decode(cmd[i + 2:j]).replace("'", "'\"'\"'") + "'")
                 i = j + 1
                 continue
         if ch == "(":
@@ -983,6 +1001,7 @@ def _segments_tokens(cmd: str, comments: bool = True):
     lex = shlex.shlex(_mask_subshell_markers(_strip_heredoc_bodies(cmd), comments),
                       posix=True, punctuation_chars="();|&")
     lex.whitespace_split = True
+    lex.whitespace = " \t\n"   # CR7625: shlex also splits on a carriage return; bash (and the JS twin) keep it inside the word
     # QUOTEPARITY1018: comments are the mask's job (above); shlex's own '#' rule
     # fires in mid-word and runs to the end of the masked string, so it is off.
     lex.commenters = ""
