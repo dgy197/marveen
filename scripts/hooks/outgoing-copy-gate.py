@@ -713,10 +713,19 @@ _FD_PREFIX = re.compile(r"[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\}")
 _REDIR_HEAD = re.compile(r"(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?(?:<<<|<<|<>|>>|>|<)(.*)\Z", re.S)
 
 
+class _QuotedTok(str):
+    """A word that reads like a redirection (`>x`, `2>x`) but whose `<` / `>` was quoted or backslash-escaped, so
+    it is an ordinary argument (`flock '>x' sendmail`). Same text as a plain str; only _redir_width looks at the
+    type. Made in _segments_tokens; a word from any other source stays plain and is judged by its text alone."""
+
+
 def _redir_width(toks, i: int) -> int:
     """GLUEDREDIR1108: how many words the redirection at toks[i] takes: 1 with its target glued on (`>/dev/null`,
-    `2>x`), 2 for a bare operator (`>`, then the target word), 0 when toks[i] is no redirection. The head-word
-    finder steps over these in front of a command and after a wrapper. Mirrored in email-send-gate.mjs (redirWidth)."""
+    `2>x`), 2 for a bare operator (`>`, then the target word), 0 when toks[i] is no redirection (or its operator was
+    quoted, see _QuotedTok). The head-word finder steps over these in front of a command and after a wrapper.
+    Mirrored in email-send-gate.mjs (redirWidth)."""
+    if isinstance(toks[i], _QuotedTok):
+        return 0
     m = _REDIR_HEAD.match(toks[i])
     if m is None:
         return 0
@@ -764,7 +773,7 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
         newline is not a continuation). comments=False reads every word instead:
         the reading for a shell that does not take `#` as a comment.
     Mirrored in email-send-gate.mjs (maskSubshellMarkers)."""
-    cmd = cmd.replace(_CONT, "\x02").replace("\x03", "\x02")   # the markers are ours alone
+    cmd = cmd.replace(_CONT, "\x02").replace("\x03", "\x02").replace("\x04", "\x02")   # the markers are ours alone
     out = []
     q = None  # None | "'" | '"'
     i, n = 0, len(cmd)
@@ -828,8 +837,10 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
                 kind, at = stack.pop()
                 if kind == "S" and not _case_between(cases, cmd, at, i):
                     out.append("; " + _CONT + " "); i += 1; continue
-        if ch in "<>" and i > ar_to and not cmd.startswith("(", i + 1) and _glued_before_redir(out):
-            out.append(" ")   # GLUEDREDIR1108: an unquoted redirection operator ends the word before it (`<(` / `>(` stays as it was)
+        if ch in "<>":
+            if i > ar_to and not cmd.startswith("(", i + 1) and _glued_before_redir(out):
+                out.append(" ")   # GLUEDREDIR1108: an unquoted redirection operator ends the word before it (`<(` / `>(` stays as it was)
+            out.append("\x04")   # an unquoted operator: _segments_tokens reads the marker (a quoted `>x` word has none)
         out.append(ch); i += 1
         if ch in "<>" and i > ar_to and cmd.startswith("&", i) and not cmd.startswith("&&", i):
             out.append("\x03"); i += 1   # GLUEDREDIR1108: the `&` of `>&` / `<&` is part of the operator, not a background `&`
@@ -953,7 +964,11 @@ def _segments_tokens(cmd: str, comments: bool = True):
             if not cur:   # CCDA9C57 (N4b, S): the segment that starts here continues a command
                 cont = True
         else:
-            cur.append(tok.replace("\x03", "&"))
+            t, k = tok.replace("\x03", "&"), tok.find("\x04")
+            t = t.replace("\x04", "")
+            if _REDIR_HEAD.match(t) and not (k != -1 and (k == 0 or _FD_PREFIX.fullmatch(t[:k]))):
+                t = _QuotedTok(t)   # reads like a redirection, but its operator was quoted or escaped
+            cur.append(t)
     if cur:
         segments.append(_Seg(cur) if cont else cur)
     return segments
@@ -1254,7 +1269,8 @@ def _command_heads(toks, _d: int = 0):
             # command line, in front of the words after it (a command string, card 11f53410).
             sv = _env_split_string(toks, i)
             if sv is not None:
-                extra = _command_heads(["env"] + _split_words(sv[0]) + toks[sv[1]:], _d + 1)
+                # env makes these words itself, no shell: a `>` / `<` in them is never a redirection
+                extra = _command_heads(["env"] + [_QuotedTok(x) for x in _split_words(sv[0])] + toks[sv[1]:], _d + 1)
                 i = len(toks)
                 break
         if t.startswith("--"):

@@ -587,7 +587,17 @@ const REDIR_HEAD = /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?(?:<<<|<<|<>|>>|>|<)(
 // GLUEDREDIR1108: how many words the redirection at toks[i] takes: 1 with its target glued on (`>/dev/null`, `2>x`),
 // 2 for a bare operator (`>`, then the target word), 0 when toks[i] is no redirection. The head-word finder steps
 // over these in front of a command and after a wrapper. Mirrors _redir_width in hooks/outgoing-copy-gate.py.
+// toks.q[i] is true for a word that reads like a redirection but whose `<` / `>` was quoted or escaped
+// (`flock '>x' sendmail`): an ordinary argument, so 0. segmentsTokens sets q; a plain array has none.
+// sliceTok: toks[a:b] behind `head` (default none), q carried along (hand a fresh array to code that rebuilds toks).
+function sliceTok(toks, a, b, head = []) {
+  const r = [...head, ...toks.slice(a, b)]
+  if (toks.q) r.q = Array(head.length).concat(toks.q.slice(a, b))
+  return r
+}
+
 function redirWidth(toks, i) {
+  if (toks.q && toks.q[i]) return 0
   const m = REDIR_HEAD.exec(toks[i])
   if (!m) return 0
   return m[1] ? 1 : Math.min(2, toks.length - i)
@@ -809,13 +819,19 @@ export function segmentsTokens(cmd, comments = true) {
   let hasTok = false
   let q = null
   let cont = false
+  let opened = false // the word being read began with an unquoted, unescaped `<` / `>` (after an optional fd prefix)
   const pushTok = () => {
     if (hasTok) {
       if (tok === CONT) { if (!cur.length) cont = true } // CCDA9C57 (N4b, S): the segment that starts here continues a command
-      else cur.push(tok.split('\x03').join('&'))
+      else {
+        const t = tok.split('\x03').join('&')
+        if (!opened && REDIR_HEAD.test(t)) { if (!cur.q) cur.q = []; cur.q[cur.length] = true } // quoted operator: see redirWidth
+        cur.push(t)
+      }
       tok = ''
       hasTok = false
     }
+    opened = false
   }
   const pushSeg = () => {
     pushTok()
@@ -834,6 +850,7 @@ export function segmentsTokens(cmd, comments = true) {
     if (ch === '\\' && i + 1 < s.length) { tok += s[++i]; hasTok = true; continue }
     if (ch === ' ' || ch === '\t') { pushTok(); continue }
     if ('|&;()'.includes(ch)) { pushSeg(); continue }
+    if ((ch === '<' || ch === '>') && (tok === '' || FD_PREFIX.test(tok))) opened = true
     tok += ch
     hasTok = true
   }
@@ -905,7 +922,7 @@ function findExecHeads(toks) {
     if (FIND_EXEC.has(toks[i])) {
       let j = i + 1
       while (j < toks.length && toks[j] !== ';' && toks[j] !== '+') j++
-      heads.push(toks.slice(i + 1, j))
+      heads.push(sliceTok(toks, i + 1, j))
       i = j + 1
     } else i++
   }
@@ -1064,8 +1081,8 @@ function launcherHeads(toks, spec, d) {
 function commandHeads(toksIn, d = 0) {
   let toks = toksIn
   while (toks.length) {
-    if (ENV_ASSIGN.test(toks[0]) || CMD_POSITION_KEYWORDS.has(toks[0])) toks = toks.slice(1)
-    else if (redirWidth(toks, 0)) toks = toks.slice(redirWidth(toks, 0)) // GLUEDREDIR1108: a redirection in front of the command
+    if (ENV_ASSIGN.test(toks[0]) || CMD_POSITION_KEYWORDS.has(toks[0])) toks = sliceTok(toks, 1)
+    else if (redirWidth(toks, 0)) toks = sliceTok(toks, redirWidth(toks, 0)) // GLUEDREDIR1108: a redirection in front of the command
     else break
   }
   if (!toks.length) return [toks]
@@ -1077,8 +1094,8 @@ function commandHeads(toksIn, d = 0) {
       ((w === 'find' || FIND_EXEC.has(toks[0])) && findExecHeads(toks).length > 0)
     return isWrapper ? [null] : [toks]
   }
-  if (w === 'function') return commandHeads(toks.slice(2), d + 1)
-  if (w === 'coproc') return [...commandHeads(toks.slice(1), d + 1), ...commandHeads(toks.slice(2), d + 1)]
+  if (w === 'function') return commandHeads(sliceTok(toks, 2), d + 1)
+  if (w === 'coproc') return [...commandHeads(sliceTok(toks, 1), d + 1), ...commandHeads(sliceTok(toks, 2), d + 1)]
   const launcher = LAUNCHERS.get(w)
   if (launcher) return launcherHeads(toks, launcher, d)
   if (w === 'find' || FIND_EXEC.has(toks[0])) {
@@ -1104,7 +1121,12 @@ function commandHeads(toksIn, d = 0) {
       // line, in front of the words after it (a command string, card 11f53410).
       const sv = envSplitString(toks, i)
       if (sv) {
-        extra = commandHeads(['env', ...splitWords(sv[0]), ...toks.slice(sv[1])], d + 1)
+        // env makes these words itself, no shell: a `>` / `<` in them is never a redirection
+        const sw = splitWords(sv[0])
+        const nt = sliceTok(toks, sv[1], undefined, ['env', ...sw])
+        nt.q = nt.q || []
+        for (let k = 1; k <= sw.length; k++) nt.q[k] = true
+        extra = commandHeads(nt, d + 1)
         i = toks.length
         break
       }
@@ -1127,7 +1149,7 @@ function commandHeads(toksIn, d = 0) {
   starts.unshift(i)
   const heads = [...extra]
   for (const s of starts) {
-    const rest = toks.slice(s + positionals)
+    const rest = sliceTok(toks, s + positionals)
     if (JOIN_WRAPPERS.has(w)) { if (rest.length) heads.push(['sh', '-c', rest.join(' ')]) }
     else heads.push(...commandHeads(rest, d + 1))
   }
@@ -1564,7 +1586,7 @@ function foldSubstValues(toks) {
     i++
     if (m[4] === '' && i < n && (toks[i] === SUBST_WORD || toks[i] === SUBST_FLEET)) i++
   }
-  return out.length ? [...out, ...toks.slice(i)] : toks
+  return out.length ? sliceTok(toks, i, undefined, out) : toks
 }
 
 // { refs, status } of a program word: refs = [[start, end, name, default|null]] of the plain $X,
@@ -1627,7 +1649,7 @@ function runtimeWordSends(h, depth, names) {
   if (words === null) return strict
   if (!resolved) return false
   for (const w of words) {
-    const toks = [...w.split(IFS_SPLIT).filter(Boolean), ...h.slice(1)]
+    const toks = sliceTok(h, 1, undefined, w.split(IFS_SPLIT).filter(Boolean))
     if (commandHeads(toks, 1).some((h2) => headIsSend(h2, depth, names))) return true
   }
   return false

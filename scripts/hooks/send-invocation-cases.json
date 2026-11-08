@@ -4364,6 +4364,261 @@
       "name": "GLUEDREDIR1108 amp regression: in dash/sh/ksh `&>` is a background `&` plus `>`, so sendmail after true &> inside sh -c is a send",
       "cmd": "sh -c 'true &>/dev/null sendmail a@b.hu < m.txt'",
       "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '>x' after timeout is its positional argument, not a redirection, so sendmail is the command: a send",
+      "cmd": "timeout '>x' sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '>x' after timeout is its positional argument, not a redirection, so msmtp is the command: a send",
+      "cmd": "timeout '>x' msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '>x' after timeout is its positional argument, not a redirection, so swaks is the command: a send",
+      "cmd": "timeout '>x' swaks a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped \"<x\" after timeout is its positional argument, not a redirection, so sendmail is the command: a send",
+      "cmd": "timeout \"<x\" sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped \"<x\" after timeout is its positional argument, not a redirection, so msmtp is the command: a send",
+      "cmd": "timeout \"<x\" msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped \"<x\" after timeout is its positional argument, not a redirection, so swaks is the command: a send",
+      "cmd": "timeout \"<x\" swaks a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '>>x' after timeout is its positional argument, not a redirection, so sendmail is the command: a send",
+      "cmd": "timeout '>>x' sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '>>x' after timeout is its positional argument, not a redirection, so msmtp is the command: a send",
+      "cmd": "timeout '>>x' msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '>>x' after timeout is its positional argument, not a redirection, so swaks is the command: a send",
+      "cmd": "timeout '>>x' swaks a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '2>x' after timeout is its positional argument, not a redirection, so sendmail is the command: a send",
+      "cmd": "timeout '2>x' sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '2>x' after timeout is its positional argument, not a redirection, so msmtp is the command: a send",
+      "cmd": "timeout '2>x' msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '2>x' after timeout is its positional argument, not a redirection, so swaks is the command: a send",
+      "cmd": "timeout '2>x' swaks a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped \\>x after timeout is its positional argument, not a redirection, so sendmail is the command: a send",
+      "cmd": "timeout \\>x sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped \\>x after timeout is its positional argument, not a redirection, so msmtp is the command: a send",
+      "cmd": "timeout \\>x msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped \\>x after timeout is its positional argument, not a redirection, so swaks is the command: a send",
+      "cmd": "timeout \\>x swaks a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '>x' after flock is its positional argument, not a redirection, so sendmail is the command: a send",
+      "cmd": "flock '>x' sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '>x' after flock is its positional argument, not a redirection, so msmtp is the command: a send",
+      "cmd": "flock '>x' msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '>x' after flock is its positional argument, not a redirection, so swaks is the command: a send",
+      "cmd": "flock '>x' swaks a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped \"<x\" after flock is its positional argument, not a redirection, so sendmail is the command: a send",
+      "cmd": "flock \"<x\" sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped \"<x\" after flock is its positional argument, not a redirection, so msmtp is the command: a send",
+      "cmd": "flock \"<x\" msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped \"<x\" after flock is its positional argument, not a redirection, so swaks is the command: a send",
+      "cmd": "flock \"<x\" swaks a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '>>x' after flock is its positional argument, not a redirection, so sendmail is the command: a send",
+      "cmd": "flock '>>x' sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '>>x' after flock is its positional argument, not a redirection, so msmtp is the command: a send",
+      "cmd": "flock '>>x' msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '>>x' after flock is its positional argument, not a redirection, so swaks is the command: a send",
+      "cmd": "flock '>>x' swaks a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '2>x' after flock is its positional argument, not a redirection, so sendmail is the command: a send",
+      "cmd": "flock '2>x' sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '2>x' after flock is its positional argument, not a redirection, so msmtp is the command: a send",
+      "cmd": "flock '2>x' msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '2>x' after flock is its positional argument, not a redirection, so swaks is the command: a send",
+      "cmd": "flock '2>x' swaks a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped \\>x after flock is its positional argument, not a redirection, so sendmail is the command: a send",
+      "cmd": "flock \\>x sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped \\>x after flock is its positional argument, not a redirection, so msmtp is the command: a send",
+      "cmd": "flock \\>x msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped \\>x after flock is its positional argument, not a redirection, so swaks is the command: a send",
+      "cmd": "flock \\>x swaks a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '>x' after script is its positional argument, not a redirection, so sendmail is the command: a send",
+      "cmd": "script '>x' sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '>x' after script is its positional argument, not a redirection, so msmtp is the command: a send",
+      "cmd": "script '>x' msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '>x' after script is its positional argument, not a redirection, so swaks is the command: a send",
+      "cmd": "script '>x' swaks a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped \"<x\" after script is its positional argument, not a redirection, so sendmail is the command: a send",
+      "cmd": "script \"<x\" sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped \"<x\" after script is its positional argument, not a redirection, so msmtp is the command: a send",
+      "cmd": "script \"<x\" msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped \"<x\" after script is its positional argument, not a redirection, so swaks is the command: a send",
+      "cmd": "script \"<x\" swaks a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '>>x' after script is its positional argument, not a redirection, so sendmail is the command: a send",
+      "cmd": "script '>>x' sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '>>x' after script is its positional argument, not a redirection, so msmtp is the command: a send",
+      "cmd": "script '>>x' msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '>>x' after script is its positional argument, not a redirection, so swaks is the command: a send",
+      "cmd": "script '>>x' swaks a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '2>x' after script is its positional argument, not a redirection, so sendmail is the command: a send",
+      "cmd": "script '2>x' sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '2>x' after script is its positional argument, not a redirection, so msmtp is the command: a send",
+      "cmd": "script '2>x' msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped '2>x' after script is its positional argument, not a redirection, so swaks is the command: a send",
+      "cmd": "script '2>x' swaks a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped \\>x after script is its positional argument, not a redirection, so sendmail is the command: a send",
+      "cmd": "script \\>x sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped \\>x after script is its positional argument, not a redirection, so msmtp is the command: a send",
+      "cmd": "script \\>x msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: a quoted or escaped \\>x after script is its positional argument, not a redirection, so swaks is the command: a send",
+      "cmd": "script \\>x swaks a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: flock '>x' ls: the lock file is a plain word and ls runs, not a send",
+      "cmd": "flock '>x' ls",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: echo '>x' sendmail: sendmail is an argument of echo, not a send",
+      "cmd": "echo '>x' sendmail",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: timeout 5 '>x': the quoted word is the command that runs, not a send",
+      "cmd": "timeout 5 '>x'",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: nohup '>x' sendmail: the quoted word is the program, sendmail its argument, not a send",
+      "cmd": "nohup '>x' sendmail a@b.hu < m.txt",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: command '>x' sendmail: the quoted word is the program, sendmail its argument, not a send",
+      "cmd": "command '>x' sendmail a@b.hu < m.txt",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 quoted operator: in an env -S string the quoted '>x' is flock's lock file (env makes the words, no shell), so sendmail is the command: a send",
+      "cmd": "env -S\"flock '>x' sendmail a@b.hu\"",
+      "expected": true
     }
   ]
 }
