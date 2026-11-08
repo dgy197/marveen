@@ -764,7 +764,7 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
         newline is not a continuation). comments=False reads every word instead:
         the reading for a shell that does not take `#` as a comment.
     Mirrored in email-send-gate.mjs (maskSubshellMarkers)."""
-    cmd = cmd.replace(_CONT, "\x02")   # the marker is ours alone
+    cmd = cmd.replace(_CONT, "\x02").replace("\x03", "\x02")   # the markers are ours alone
     out = []
     q = None  # None | "'" | '"'
     i, n = 0, len(cmd)
@@ -831,6 +831,8 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
         if ch in "<>" and i > ar_to and not cmd.startswith("(", i + 1) and _glued_before_redir(out):
             out.append(" ")   # GLUEDREDIR1108: an unquoted redirection operator ends the word before it (`<(` / `>(` stays as it was)
         out.append(ch); i += 1
+        if ch in "<>" and i > ar_to and cmd.startswith("&", i) and not cmd.startswith("&&", i):
+            out.append("\x03"); i += 1   # GLUEDREDIR1108: the `&` of `>&` / `<&` is part of the operator, not a background `&`
     return "".join(out)
 
 
@@ -951,7 +953,7 @@ def _segments_tokens(cmd: str, comments: bool = True):
             if not cur:   # CCDA9C57 (N4b, S): the segment that starts here continues a command
                 cont = True
         else:
-            cur.append(tok)
+            cur.append(tok.replace("\x03", "&"))
     if cur:
         segments.append(_Seg(cur) if cont else cur)
     return segments

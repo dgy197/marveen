@@ -4179,6 +4179,191 @@
       "name": "GLUEDREDIR1108 leading redirect control: a redirect after env before printenv stays no send",
       "cmd": "env >x printenv",
       "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 amp: a leading 2>&1 before sendmail is a send",
+      "cmd": "2>&1 sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp: a leading 2>&1 before msmtp is a send",
+      "cmd": "2>&1 msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp: a leading 2>&1 before swaks is a send",
+      "cmd": "2>&1 swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp: a leading >/dev/null 2>&1 before sendmail is a send",
+      "cmd": ">/dev/null 2>&1 sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp: a leading >/dev/null 2>&1 before msmtp is a send",
+      "cmd": ">/dev/null 2>&1 msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp: a leading >/dev/null 2>&1 before swaks is a send",
+      "cmd": ">/dev/null 2>&1 swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp: a leading &> redirect before sendmail is a send",
+      "cmd": "&>/dev/null sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp: a leading &> redirect before msmtp is a send",
+      "cmd": "&>/dev/null msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp: a leading &> redirect before swaks is a send",
+      "cmd": "&>/dev/null swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp: a leading &>> redirect before sendmail is a send",
+      "cmd": "&>>x sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp: a leading &>> redirect before msmtp is a send",
+      "cmd": "&>>x msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp: a leading &>> redirect before swaks is a send",
+      "cmd": "&>>x swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp: 2>&1 after sudo before sendmail is a send",
+      "cmd": "sudo 2>&1 sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp: 2>&1 after sudo before msmtp is a send",
+      "cmd": "sudo 2>&1 msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp: 2>&1 after sudo before swaks is a send",
+      "cmd": "sudo 2>&1 swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp: >/dev/null 2>&1 after nohup before sendmail is a send",
+      "cmd": "nohup >/dev/null 2>&1 sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp: >/dev/null 2>&1 after nohup before msmtp is a send",
+      "cmd": "nohup >/dev/null 2>&1 msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp: >/dev/null 2>&1 after nohup before swaks is a send",
+      "cmd": "nohup >/dev/null 2>&1 swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp: &> after sudo before sendmail is a send",
+      "cmd": "sudo &>/dev/null sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp: &> after sudo before msmtp is a send",
+      "cmd": "sudo &>/dev/null msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp: &> after sudo before swaks is a send",
+      "cmd": "sudo &>/dev/null swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp: &> after nohup before sendmail is a send",
+      "cmd": "nohup &>/dev/null sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp: &> after nohup before msmtp is a send",
+      "cmd": "nohup &>/dev/null msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp: &> after nohup before swaks is a send",
+      "cmd": "nohup &>/dev/null swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp control: a leading 2>&1 before ls stays no send",
+      "cmd": "2>&1 ls",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 amp control: a leading &> redirect before make stays no send",
+      "cmd": "&>/dev/null make",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 amp control: a background make with 2>&1 stays no send",
+      "cmd": "nohup >/dev/null 2>&1 make &",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 amp control: 2>&1 into a pipe stays no send",
+      "cmd": "cmd 2>&1 | tee log",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 amp control: a background sleep, then echo stays no send",
+      "cmd": "sleep 1 & echo x",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 amp control: two harmless commands, the first in the background stays no send",
+      "cmd": "a & b",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 amp control: echo with a trailing &> redirect stays no send",
+      "cmd": "echo hi &>/dev/null",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 amp regression: in dash/sh/ksh `&>` is a background `&` plus `>`, so sendmail after true &> is a send",
+      "cmd": "true &>/dev/null sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp regression: in dash/sh/ksh `&>` is a background `&` plus `>`, so sendmail after ls &> is a send",
+      "cmd": "ls &>/dev/null sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp regression: in dash/sh/ksh `&>` is a background `&` plus `>`, so sendmail after true &> with a space is a send",
+      "cmd": "true &> /dev/null sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp regression: in dash/sh/ksh `&>` is a background `&` plus `>`, so msmtp after true &> is a send",
+      "cmd": "true &>/dev/null msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp regression: in dash/sh/ksh `&>` is a background `&` plus `>`, so sendmail after true &> inside dash -c is a send",
+      "cmd": "dash -c 'true &>/dev/null sendmail a@b.hu < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 amp regression: in dash/sh/ksh `&>` is a background `&` plus `>`, so sendmail after true &> inside sh -c is a send",
+      "cmd": "sh -c 'true &>/dev/null sendmail a@b.hu < m.txt'",
+      "expected": true
     }
   ]
 }

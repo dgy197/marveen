@@ -608,7 +608,7 @@ function gluedBeforeRedir(out) {
 }
 
 export function maskSubshellMarkers(cmd, comments = true) {
-  cmd = cmd.split(CONT).join('\x02') // the marker is ours alone
+  cmd = cmd.split(CONT).join('\x02').split('\x03').join('\x02') // the markers are ours alone
   let out = ''
   let q = null
   const stack = [] // open parentheses outside quotes: [kind, index], kind 'P' group or 'S' substitution
@@ -673,6 +673,8 @@ export function maskSubshellMarkers(cmd, comments = true) {
     // GLUEDREDIR1108: an unquoted redirection operator ends the word before it (`<(` / `>(` stays as it was)
     if ((ch === '<' || ch === '>') && i > arTo && cmd[i + 1] !== '(' && gluedBeforeRedir(out)) out += ' '
     out += ch
+    // the `&` of `>&` / `<&` is part of the operator, not a background `&`
+    if ((ch === '<' || ch === '>') && i > arTo && cmd[i + 1] === '&' && cmd[i + 2] !== '&') { out += '\x03'; i++ }
   }
   return out
 }
@@ -810,7 +812,7 @@ export function segmentsTokens(cmd, comments = true) {
   const pushTok = () => {
     if (hasTok) {
       if (tok === CONT) { if (!cur.length) cont = true } // CCDA9C57 (N4b, S): the segment that starts here continues a command
-      else cur.push(tok)
+      else cur.push(tok.split('\x03').join('&'))
       tok = ''
       hasTok = false
     }
