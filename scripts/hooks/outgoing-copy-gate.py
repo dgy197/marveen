@@ -732,6 +732,38 @@ def _redir_width(toks, i: int) -> int:
     return 1 if m.group(1) else min(2, len(toks) - i)
 
 
+def _after_redirs(toks, j: int) -> int:
+    """GLUEDREDIR1108: j moved past the redirections that stand at j. An option's value is the next word that is
+    no redirection: `sudo --user>x root` / `bash -c>x 'STR'` take `root` / 'STR', not `>x`. Mirrored in
+    email-send-gate.mjs (afterRedirs)."""
+    while j < len(toks) and _redir_width(toks, j):
+        j += _redir_width(toks, j)
+    return j
+
+
+def _value_end(toks, i: int, starts: list) -> int:
+    """GLUEDREDIR1108: the index after the value of the option at toks[i]. A redirection in the value slot is read
+    both ways: stepped over (the shell does), the value being the word behind it, and as the value itself; the
+    command start of the second reading goes to starts, so either one being a send counts. Mirrored in
+    email-send-gate.mjs (valueEnd)."""
+    if _redir_width(toks, i + 1):
+        starts.append(i + 2)
+    return _after_redirs(toks, i + 1) + 1
+
+
+def _word_index(toks):
+    """The indices of the words of toks that are no redirection. Mirrored in email-send-gate.mjs (wordIndex)."""
+    out, i = [], 0
+    while i < len(toks):
+        rw = _redir_width(toks, i)
+        if rw:
+            i += rw
+        else:
+            out.append(i)
+            i += 1
+    return out
+
+
 def _glued_before_redir(out) -> bool:
     """GLUEDREDIR1108: True when the word being built in out is not empty and is not the fd prefix of the
     redirection that follows (`2` in `2>f`, `{fd}` in `{fd}>f`). An unquoted `<` / `>` then ends that word, as if a
@@ -1069,14 +1101,16 @@ def _env_split_string(toks, i):
         if name and "split-string".startswith(name):
             if eq:
                 return val, i + 1
-            return (toks[i + 1] if i + 1 < len(toks) else ""), i + 2
+            j = _after_redirs(toks, i + 1)
+            return (toks[j] if j < len(toks) else ""), j + 1
         return None
     if t.startswith("-") and len(t) > 1:
         k = next((x for x, ch in enumerate(t[1:], 1) if ch in "uCS"), -1)
         if k != -1 and t[k] == "S":
             if k < len(t) - 1:
                 return t[k + 1:], i + 1
-            return (toks[i + 1] if i + 1 < len(toks) else ""), i + 2
+            j = _after_redirs(toks, i + 1)
+            return (toks[j] if j < len(toks) else ""), j + 1
     return None
 
 
@@ -1091,6 +1125,9 @@ def _parallel_heads(toks):
         if t == "--":
             starts.append(x + 1)
             break
+        if _redir_width(toks, x):   # GLUEDREDIR1108: a redirection is no option, no value and no template word
+            x += _redir_width(toks, x)
+            continue
         if t.startswith("-") and len(t) > 1:
             prev_dash = True
             x += 1
@@ -1108,7 +1145,7 @@ def _parallel_heads(toks):
                 break
             words.append(t)
         if words:
-            heads.append(["sh", "-c", " ".join(words)])
+            heads.append(["sh", "-c", _QuotedTok(" ".join(words))])
     if len(starts) > 6:
         heads.append(None)
     return heads
@@ -1153,6 +1190,13 @@ _LAUNCHERS = {
 
 def _launcher_heads(toks, spec, _d: int):
     sub, short_val, long_val, module_flags, complete = spec
+    # GLUEDREDIR1108: the option run is read without its redirections (`uv --directory>x d run`); a head
+    # is cut from the full list, tail(), so the quoted-operator flag and the words after it stay.
+    full, keep = toks, _word_index(toks)
+    toks = [full[k] for k in keep]
+
+    def tail(x):
+        return full[keep[x]:] if x < len(keep) else []
     # The subcommand may follow the launcher's global options (`uv --directory d run`):
     # every word before it is an option or the value right after one.
     j = -1
@@ -1163,7 +1207,7 @@ def _launcher_heads(toks, spec, _d: int):
         if not toks[x].startswith("-") and not (x > 1 and toks[x - 1].startswith("-")):
             break
     if j < 0:
-        return [toks]
+        return [full]
     heads = []
     if not complete:
         # An unmeasured launcher's options are unknown, so every word in its option
@@ -1173,11 +1217,11 @@ def _launcher_heads(toks, spec, _d: int):
         # value option, which no single reading of all options fits).
         for x in range(j + 1, len(toks)):
             if toks[x] == "--":
-                heads.append(toks[x + 1:])
+                heads.append(tail(x + 1))
                 break
             if toks[x].startswith("-") and len(toks[x]) > 1:
                 continue
-            heads.append(toks[x:])
+            heads.append(tail(x))
             if not (x > j + 1 and toks[x - 1].startswith("-") and len(toks[x - 1]) > 1):
                 break
         if not heads:
@@ -1190,12 +1234,12 @@ def _launcher_heads(toks, spec, _d: int):
                 i += 1
                 break
             if t in module_flags:
-                head = ["python3", "-m"] + toks[i + 1:]
+                head = ["python3", "-m"] + tail(i + 1)
                 break
             if t.startswith("--"):
                 eq = t.find("=")
                 if eq > 0 and t[:eq] in module_flags:
-                    head = ["python3", "-m", t[eq + 1:]] + toks[i + 1:]
+                    head = ["python3", "-m", t[eq + 1:]] + tail(i + 1)
                     break
                 i += 2 if eq < 0 and t[2:] in long_val else 1
                 continue
@@ -1204,7 +1248,7 @@ def _launcher_heads(toks, spec, _d: int):
                 i += 2 if k == len(t) - 1 else 1
                 continue
             break
-        heads.append(head if head is not None else toks[i:])
+        heads.append(head if head is not None else tail(i))
     out = []
     for h in heads:
         out += _command_heads(h, _d + 1)
@@ -1275,17 +1319,17 @@ def _command_heads(toks, _d: int = 0):
                 break
         if t.startswith("--"):
             if "=" not in t and t[2:] in long_val:
-                i += 2
+                i = _value_end(toks, i, starts)
                 continue
             if "=" not in t:
-                starts.append(i + 2)
+                starts.append(_value_end(toks, i, starts))
             i += 1
             continue
         if t.startswith("-") and len(t) > 1:
             if w == "command" and ("v" in t or "V" in t):
                 return []
             k = next((j for j, ch in enumerate(t[1:], 1) if ch in short_val), -1)
-            i += 2 if k == len(t) - 1 else 1
+            i = _value_end(toks, i, starts) if k == len(t) - 1 else i + 1
             continue
         break
     starts.insert(0, i)
@@ -1294,18 +1338,19 @@ def _command_heads(toks, _d: int = 0):
         rest = toks[s + positionals:]
         if w in _JOIN_WRAPPERS:
             if rest:
-                heads.append(["sh", "-c", " ".join(rest)])
+                heads.append(["sh", "-c", _QuotedTok(" ".join(rest))])
         else:
             heads += _command_heads(rest, _d + 1)
     if w in _COMMAND_STRING_WRAPPERS:
         # `flock FILE -c STR` / `script -c STR`: the option's value is a command string
         seen = set()
         for k, t in enumerate(toks[1:], 1):
-            cs = toks[k + 1] if t in ("-c", "--command") and k + 1 < len(toks) else (
+            v = _after_redirs(toks, k + 1)
+            cs = toks[v] if t in ("-c", "--command") and v < len(toks) else (
                 t[10:] if t.startswith("--command=") else None)
             if cs is not None and cs not in seen:
                 seen.add(cs)
-                heads.append(["sh", "-c", cs])
+                heads.append(["sh", "-c", _QuotedTok(cs)])
     return heads
 
 
@@ -1867,30 +1912,37 @@ def _shell_command_strings(rest):
     `c` (`-ec`, `-xc`, `-euc`), where `--` ends the options and the value of `-o x` / `+O x` /
     `--rcfile F` is skipped; fish's `--command[=]STR`. Deduplicated (dict keeps the order)."""
     out = {}
+    # GLUEDREDIR1108: a value is the next word that is no redirection (`-c>x 'STR'`), see _after_redirs
     for i, t in enumerate(rest):
-        if t == "-c" and i + 1 < len(rest):
-            out[rest[i + 1]] = None
+        v = _after_redirs(rest, i + 1)
+        if t == "-c" and v < len(rest):
+            out[rest[v]] = None
     c_seen, i, n = False, 0, len(rest)
     while i < n:
         t = rest[i]
+        if _redir_width(rest, i):
+            i += _redir_width(rest, i)
+            continue
         if t == "--":
             i += 1
             break
-        if t == "--command" and i + 1 < n:
-            out[rest[i + 1]] = None
+        v = _after_redirs(rest, i + 1)
+        if t == "--command" and v < n:
+            out[rest[v]] = None
             break
         if t.startswith("--command="):
             out[t[10:]] = None
             break
         if t.startswith("--"):
-            i += 2 if t in ("--rcfile", "--init-file", "--init-command") else 1
+            i = v + 1 if t in ("--rcfile", "--init-file", "--init-command") else i + 1
             continue
         if len(t) > 1 and t[0] in "-+":
             if t[0] == "-" and "c" in t[1:]:
                 c_seen = True
-            i += 2 if t[-1] in "oO" else 1
+            i = v + 1 if t[-1] in "oO" else i + 1
             continue
         break
+    i = _after_redirs(rest, i)
     if c_seen and i < n:
         out[rest[i]] = None
     return list(out)
@@ -1924,7 +1976,8 @@ def _head_is_send(toks, depth: int, names=None) -> bool:
     # interpreter kod-string: python -c / node -e / --eval, ami kuldest hiv
     if _PYTHON.match(prog) or _NODEISH.match(prog):
         for i, t in enumerate(rest):
-            if t in ("-c", "-e", "--eval") and i + 1 < len(rest) and _code_string_sends(rest[i + 1], _lang_of(prog)):
+            v = _after_redirs(rest, i + 1)
+            if t in ("-c", "-e", "--eval") and v < len(rest) and _code_string_sends(rest[v], _lang_of(prog)):
                 return True
     # send.py futtatasa (kozvetlenul, vagy python/runner utan) --to cimzettel
     candidates = [prog] + (
@@ -2775,7 +2828,8 @@ def _head_runs_sender_script(toks, cwd, read_script, depth, cmd_words) -> bool:
         if depth >= _SHELL_C_DEPTH:
             return False
         for i in range(len(rest) - 1):
-            if _SHELL_C_FLAG.match(rest[i]) and script_run_sends(rest[i + 1], cwd, read_script, depth + 1, cmd_words):
+            v = _after_redirs(rest, i + 1)
+            if _SHELL_C_FLAG.match(rest[i]) and v < len(rest) and script_run_sends(rest[v], cwd, read_script, depth + 1, cmd_words):
                 return True
         return False
     if _PYTHON.match(prog):

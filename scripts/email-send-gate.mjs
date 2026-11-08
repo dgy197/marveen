@@ -603,6 +603,39 @@ function redirWidth(toks, i) {
   return m[1] ? 1 : Math.min(2, toks.length - i)
 }
 
+// GLUEDREDIR1108: j moved past the redirections that stand at j. An option's value is the next word that is no
+// redirection: `sudo --user>x root` / `bash -c>x 'STR'` take `root` / 'STR', not `>x`. Mirrors _after_redirs.
+function afterRedirs(toks, j) {
+  while (j < toks.length && redirWidth(toks, j)) j += redirWidth(toks, j)
+  return j
+}
+
+// The index after the value of the option at toks[i]. A redirection in the value slot is read both ways: stepped
+// over (the shell does), the value being the word behind it, and as the value itself; the command start of the
+// second reading goes to starts, so either one being a send counts. Mirrors _value_end.
+function valueEnd(toks, i, starts) {
+  if (redirWidth(toks, i + 1)) starts.push(i + 2)
+  return afterRedirs(toks, i + 1) + 1
+}
+
+// The indices of the words of toks that are no redirection. Mirrors _word_index.
+function wordIndex(toks) {
+  const out = []
+  for (let i = 0; i < toks.length;) {
+    const rw = redirWidth(toks, i)
+    if (rw) i += rw
+    else out.push(i++)
+  }
+  return out
+}
+
+// `sh -c STR` as a head of its own: STR is one word whatever it starts with (the q flag keeps it from reading as a redirection).
+function shHead(str) {
+  const h = ['sh', '-c', str]
+  h.q = [false, false, true]
+  return h
+}
+
 // GLUEDREDIR1108: true when the word being built in out is not empty and is not the fd prefix of the redirection
 // that follows (`2` in `2>f`, `{fd}` in `{fd}>f`). An unquoted `<` / `>` then ends that word, as if a space stood
 // there: `sendmail>/dev/null` is `sendmail` + `>/dev/null`. Mirrors _glued_before_redir in hooks/outgoing-copy-gate.py.
@@ -841,7 +874,8 @@ export function segmentsTokens(cmd, comments = true) {
   for (let i = 0; i < s.length; i++) {
     const ch = s[i]
     if (q) {
-      if (ch === '\\' && q === '"' && i + 1 < s.length) { tok += s[++i]; continue }
+      // inside double quotes bash drops a backslash only before $ ` " \ and a newline; before anything else it stays (`\>` is a backslash and `>`)
+      if (ch === '\\' && q === '"' && i + 1 < s.length) { if ('$`"\\\n'.includes(s[i + 1])) tok += s[++i]; else tok += ch; continue }
       if (ch === q) { q = null; continue }
       tok += ch
       continue
@@ -964,7 +998,8 @@ function envSplitString(toks, i) {
     const name = eq < 0 ? t.slice(2) : t.slice(2, eq)
     if (name && 'split-string'.startsWith(name)) {
       if (eq >= 0) return [t.slice(eq + 1), i + 1]
-      return [i + 1 < toks.length ? toks[i + 1] : '', i + 2]
+      const j = afterRedirs(toks, i + 1)
+      return [j < toks.length ? toks[j] : '', j + 1]
     }
     return null
   }
@@ -973,7 +1008,8 @@ function envSplitString(toks, i) {
     for (let x = 1; x < t.length; x++) if ('uCS'.includes(t[x])) { k = x; break }
     if (k !== -1 && t[k] === 'S') {
       if (k < t.length - 1) return [t.slice(k + 1), i + 1]
-      return [i + 1 < toks.length ? toks[i + 1] : '', i + 2]
+      const j = afterRedirs(toks, i + 1)
+      return [j < toks.length ? toks[j] : '', j + 1]
     }
   }
   return null
@@ -990,6 +1026,7 @@ function parallelHeads(toks) {
   while (x < toks.length) {
     const t = toks[x]
     if (t === '--') { starts.push(x + 1); break }
+    if (redirWidth(toks, x)) { x += redirWidth(toks, x); continue } // GLUEDREDIR1108: a redirection is no option, no value and no template word
     if (t.startsWith('-') && t.length > 1) { prevDash = true; x++; continue }
     starts.push(x)
     if (!prevDash) break
@@ -1003,7 +1040,7 @@ function parallelHeads(toks) {
       if (t.startsWith(':::')) break
       words.push(t)
     }
-    if (words.length) heads.push(['sh', '-c', words.join(' ')])
+    if (words.length) heads.push(shHead(words.join(' ')))
   }
   if (starts.length > 6) heads.push(null)
   return heads
@@ -1028,8 +1065,13 @@ const LAUNCHERS = new Map([
     .map((n) => [n, ['run', '', [], [], false]]),
 ])
 
-function launcherHeads(toks, spec, d) {
+function launcherHeads(toksIn, spec, d) {
   const [sub, shortVal, longVal, moduleFlags, complete] = spec
+  // GLUEDREDIR1108: the option run is read without its redirections (`uv --directory>x d run`); a head is cut
+  // from the full list (tail, with sliceTok: the quoted-operator flag stays), so are the words after it.
+  const keep = wordIndex(toksIn)
+  const toks = keep.map((k) => toksIn[k])
+  const tail = (x, head) => sliceTok(toksIn, x < keep.length ? keep[x] : toksIn.length, undefined, head)
   // The subcommand may follow the launcher's global options (`uv --directory d run`):
   // every word before it is an option or the value right after one.
   let j = -1
@@ -1037,7 +1079,7 @@ function launcherHeads(toks, spec, d) {
     if (toks[x] === sub) { j = x; break }
     if (!toks[x].startsWith('-') && !(x > 1 && toks[x - 1].startsWith('-'))) break
   }
-  if (j < 0) return [toks]
+  if (j < 0) return [toksIn]
   const heads = []
   if (!complete) {
     // An unmeasured launcher's options are unknown, so every word in its option
@@ -1046,9 +1088,9 @@ function launcherHeads(toks, spec, d) {
     // `conda run --no-capture-output -n base python send.py` mixes a flag and a
     // value option, which no single reading of all options fits).
     for (let x = j + 1; x < toks.length; x++) {
-      if (toks[x] === '--') { heads.push(toks.slice(x + 1)); break }
+      if (toks[x] === '--') { heads.push(tail(x + 1)); break }
       if (toks[x].startsWith('-') && toks[x].length > 1) continue
-      heads.push(toks.slice(x))
+      heads.push(tail(x))
       if (!(x > j + 1 && toks[x - 1].startsWith('-') && toks[x - 1].length > 1)) break
     }
     if (!heads.length) heads.push([])
@@ -1059,10 +1101,10 @@ function launcherHeads(toks, spec, d) {
   while (i < toks.length) {
     const t = toks[i]
     if (t === '--') { i++; break }
-    if (moduleFlags.includes(t)) { head = ['python3', '-m', ...toks.slice(i + 1)]; break }
+    if (moduleFlags.includes(t)) { head = tail(i + 1, ['python3', '-m']); break }
     if (t.startsWith('--')) {
       const eq = t.indexOf('=')
-      if (eq > 0 && moduleFlags.includes(t.slice(0, eq))) { head = ['python3', '-m', t.slice(eq + 1), ...toks.slice(i + 1)]; break }
+      if (eq > 0 && moduleFlags.includes(t.slice(0, eq))) { head = tail(i + 1, ['python3', '-m', t.slice(eq + 1)]); break }
       i += eq < 0 && longVal.includes(t.slice(2)) ? 2 : 1
       continue
     }
@@ -1074,7 +1116,7 @@ function launcherHeads(toks, spec, d) {
     }
     break
   }
-  heads.push(head ?? toks.slice(i))
+  heads.push(head ?? tail(i))
   return heads.flatMap((h) => commandHeads(h, d + 1))
 }
 
@@ -1132,8 +1174,8 @@ function commandHeads(toksIn, d = 0) {
       }
     }
     if (t.startsWith('--')) {
-      if (!t.includes('=') && longVal.includes(t.slice(2))) { i += 2; continue }
-      if (!t.includes('=')) starts.push(i + 2)
+      if (!t.includes('=') && longVal.includes(t.slice(2))) { i = valueEnd(toks, i, starts); continue }
+      if (!t.includes('=')) starts.push(valueEnd(toks, i, starts))
       i++
       continue
     }
@@ -1141,7 +1183,7 @@ function commandHeads(toksIn, d = 0) {
       if (w === 'command' && (t.includes('v') || t.includes('V'))) return []
       let k = -1
       for (let j = 1; j < t.length; j++) if (shortVal.includes(t[j])) { k = j; break }
-      i += k === t.length - 1 ? 2 : 1
+      i = k === t.length - 1 ? valueEnd(toks, i, starts) : i + 1
       continue
     }
     break
@@ -1150,7 +1192,7 @@ function commandHeads(toksIn, d = 0) {
   const heads = [...extra]
   for (const s of starts) {
     const rest = sliceTok(toks, s + positionals)
-    if (JOIN_WRAPPERS.has(w)) { if (rest.length) heads.push(['sh', '-c', rest.join(' ')]) }
+    if (JOIN_WRAPPERS.has(w)) { if (rest.length) heads.push(shHead(rest.join(' '))) }
     else heads.push(...commandHeads(rest, d + 1))
   }
   if (COMMAND_STRING_WRAPPERS.has(w)) {
@@ -1158,9 +1200,10 @@ function commandHeads(toksIn, d = 0) {
     const seen = new Set()
     for (let k = 1; k < toks.length; k++) {
       const t = toks[k]
-      const cs = (t === '-c' || t === '--command') && k + 1 < toks.length ? toks[k + 1]
+      const v = afterRedirs(toks, k + 1)
+      const cs = (t === '-c' || t === '--command') && v < toks.length ? toks[v]
         : t.startsWith('--command=') ? t.slice(10) : null
-      if (cs !== null && !seen.has(cs)) { seen.add(cs); heads.push(['sh', '-c', cs]) }
+      if (cs !== null && !seen.has(cs)) { seen.add(cs); heads.push(shHead(cs)) }
     }
   }
   return heads
@@ -1683,24 +1726,29 @@ function segmentsSend(segments, depth, names = null, base = null) {
 // The command strings a shell is given -- see _shell_command_strings in outgoing-copy-gate.py.
 function shellCommandStrings(rest) {
   const out = new Set()
+  // GLUEDREDIR1108: a value is the next word that is no redirection (`-c>x 'STR'`), see afterRedirs
   for (let i = 0; i < rest.length; i++) {
-    if (rest[i] === '-c' && rest[i + 1]) out.add(rest[i + 1])
+    const v = afterRedirs(rest, i + 1)
+    if (rest[i] === '-c' && rest[v]) out.add(rest[v])
   }
   let cSeen = false
   let i = 0
   while (i < rest.length) {
     const t = rest[i]
+    if (redirWidth(rest, i)) { i += redirWidth(rest, i); continue }
     if (t === '--') { i++; break }
-    if (t === '--command' && i + 1 < rest.length) { out.add(rest[i + 1]); break }
+    const v = afterRedirs(rest, i + 1)
+    if (t === '--command' && v < rest.length) { out.add(rest[v]); break }
     if (t.startsWith('--command=')) { out.add(t.slice(10)); break }
-    if (t.startsWith('--')) { i += ['--rcfile', '--init-file', '--init-command'].includes(t) ? 2 : 1; continue }
+    if (t.startsWith('--')) { i = ['--rcfile', '--init-file', '--init-command'].includes(t) ? v + 1 : i + 1; continue }
     if (t.length > 1 && (t[0] === '-' || t[0] === '+')) {
       if (t[0] === '-' && t.slice(1).includes('c')) cSeen = true
-      i += t.endsWith('o') || t.endsWith('O') ? 2 : 1
+      i = t.endsWith('o') || t.endsWith('O') ? v + 1 : i + 1
       continue
     }
     break
   }
+  i = afterRedirs(rest, i)
   if (cSeen && i < rest.length && rest[i]) out.add(rest[i])
   return [...out]
 }
@@ -1709,7 +1757,7 @@ function headIsSend(toks, depth, names = null) {
   if (toks === null) return true // the depth bound was hit on a wrapper: audit it
   if (!toks.length) return false
   const prog = basename(toks[0])
-  const rest = toks.slice(1)
+  const rest = sliceTok(toks, 1) // sliceTok: the quoted-operator flag goes with the words (GLUEDREDIR1108)
   if (SENDER_PROG.test(prog)) return true
   if (MAIL_PROG.test(prog) && mailProgSends(rest)) return true
   // MAILGATEAPIB1027: curl speaks SMTP too (an smtp:// or smtps:// URL, --mail-rcpt, --mail-from)
@@ -1727,8 +1775,9 @@ function headIsSend(toks, depth, names = null) {
   }
   if (PYTHON.test(prog) || NODEISH.test(prog)) {
     for (let i = 0; i < rest.length; i++) {
+      const v = afterRedirs(rest, i + 1)
       if ((rest[i] === '-c' || rest[i] === '-e' || rest[i] === '--eval') &&
-          rest[i + 1] && codeStringSends(rest[i + 1], langOf(prog))) return true
+          rest[v] && codeStringSends(rest[v], langOf(prog))) return true
     }
   }
   const candidates = [prog]
@@ -2403,11 +2452,12 @@ function pythonModuleSends(module, cwd, readScript) {
 function headRunsSenderScript(toks, cwd, readScript, depth) {
   if (!toks || !toks.length) return false
   const prog = basename(toks[0])
-  const rest = toks.slice(1)
+  const rest = sliceTok(toks, 1)
   if (WRAPPER_SHELL.test(prog)) {
     if (depth >= SHELL_C_DEPTH) return false
     for (let i = 0; i < rest.length - 1; i++) {
-      if (SHELL_C_FLAG.test(rest[i]) && scriptRunSends(rest[i + 1], cwd, readScript, depth + 1)) return true
+      const v = afterRedirs(rest, i + 1)
+      if (SHELL_C_FLAG.test(rest[i]) && v < rest.length && scriptRunSends(rest[v], cwd, readScript, depth + 1)) return true
     }
     return false
   }

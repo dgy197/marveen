@@ -4619,6 +4619,1081 @@
       "name": "GLUEDREDIR1108 quoted operator: in an env -S string the quoted '>x' is flock's lock file (env makes the words, no shell), so sendmail is the command: a send",
       "cmd": "env -S\"flock '>x' sendmail a@b.hu\"",
       "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 bash -c>x: the redirection is not the command string, the next word is, so sendmail runs: a send",
+      "cmd": "bash -c>x 'sendmail a@b.hu < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 bash -c>x: the redirection is not the command string, the next word is, so msmtp runs: a send",
+      "cmd": "bash -c>x 'msmtp a@b.hu < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 bash -c>x: the redirection is not the command string, the next word is, so swaks runs: a send",
+      "cmd": "bash -c>x 'swaks --to a@b.hu'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sh -c>x: the redirection is not the command string, the next word is, so sendmail runs: a send",
+      "cmd": "sh -c>x 'sendmail a@b.hu < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sh -c>x: the redirection is not the command string, the next word is, so msmtp runs: a send",
+      "cmd": "sh -c>x 'msmtp a@b.hu < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sh -c>x: the redirection is not the command string, the next word is, so swaks runs: a send",
+      "cmd": "sh -c>x 'swaks --to a@b.hu'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 dash -c>x: the redirection is not the command string, the next word is, so sendmail runs: a send",
+      "cmd": "dash -c>x 'sendmail a@b.hu < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 dash -c>x: the redirection is not the command string, the next word is, so msmtp runs: a send",
+      "cmd": "dash -c>x 'msmtp a@b.hu < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 dash -c>x: the redirection is not the command string, the next word is, so swaks runs: a send",
+      "cmd": "dash -c>x 'swaks --to a@b.hu'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 bash -c >x (spaced): the redirection is not the command string, so sendmail runs: a send",
+      "cmd": "bash -c >x 'sendmail a@b.hu < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 bash -c >x (spaced): the redirection is not the command string, so msmtp runs: a send",
+      "cmd": "bash -c >x 'msmtp a@b.hu < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 bash -c >x (spaced): the redirection is not the command string, so swaks runs: a send",
+      "cmd": "bash -c >x 'swaks --to a@b.hu'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 bash -c> x (bare operator): the redirection takes its target word, the string is the next one: a send",
+      "cmd": "bash -c> x 'sendmail a@b.hu < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 bash -ec>x: an option cluster ending in c, the string is the word behind the redirection: a send",
+      "cmd": "bash -ec>x 'sendmail a@b.hu < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 bash -o pipefail -c>x: the string is the word behind the redirection: a send",
+      "cmd": "bash -o pipefail -c>x 'sendmail a@b.hu < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 bash --norc -c>/dev/null: the string is the word behind the redirection: a send",
+      "cmd": "bash --norc -c>/dev/null 'msmtp a@b.hu < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo bash -c>x: the string is the word behind the redirection: a send",
+      "cmd": "sudo bash -c>x 'sendmail a@b.hu < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 timeout 5 sh -c>x: the string is the word behind the redirection: a send",
+      "cmd": "timeout 5 sh -c>x 'msmtp a@b.hu < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 nohup sh -c>x: the string is the word behind the redirection: a send",
+      "cmd": "nohup sh -c>x 'swaks --to a@b.hu' &",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo --user: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "sudo --user>x root sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo --user: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "sudo --user>x root msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo --user: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "sudo --user>x root swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo --user (spaced): the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "sudo --user >x root sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo --user (spaced): the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "sudo --user >x root msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo --user (spaced): the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "sudo --user >x root swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo -u: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "sudo -u>x root sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo -u: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "sudo -u>x root msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo -u: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "sudo -u>x root swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo -u (spaced): the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "sudo -u >x root sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo -u (spaced): the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "sudo -u >x root msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo -u (spaced): the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "sudo -u >x root swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo -g: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "sudo -g>x wheel sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo -g: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "sudo -g>x wheel msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo -g: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "sudo -g>x wheel swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo --group: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "sudo --group>x wheel sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo --group: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "sudo --group>x wheel msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo --group: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "sudo --group>x wheel swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 env --chdir: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "env --chdir>x /tmp sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 env --chdir: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "env --chdir>x /tmp msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 env --chdir: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "env --chdir>x /tmp swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 env -C: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "env -C>x /tmp sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 env -C: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "env -C>x /tmp msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 env -C: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "env -C>x /tmp swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 env --unset: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "env --unset>x FOO sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 env --unset: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "env --unset>x FOO msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 env --unset: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "env --unset>x FOO swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 env -u: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "env -u>x FOO sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 env -u: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "env -u>x FOO msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 env -u: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "env -u>x FOO swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 nice -n: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "nice -n>x 5 sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 nice -n: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "nice -n>x 5 msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 nice -n: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "nice -n>x 5 swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 nice -n (spaced): the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "nice -n >x 5 sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 nice -n (spaced): the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "nice -n >x 5 msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 nice -n (spaced): the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "nice -n >x 5 swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 nice --adjustment: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "nice --adjustment>x 5 sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 nice --adjustment: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "nice --adjustment>x 5 msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 nice --adjustment: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "nice --adjustment>x 5 swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 timeout --signal: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "timeout --signal>x KILL 5 sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 timeout --signal: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "timeout --signal>x KILL 5 msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 timeout --signal: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "timeout --signal>x KILL 5 swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 timeout -s: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "timeout -s>x KILL 5 sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 timeout -s: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "timeout -s>x KILL 5 msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 timeout -s: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "timeout -s>x KILL 5 swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 timeout -k: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "timeout -k>x 1 5 sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 timeout -k: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "timeout -k>x 1 5 msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 timeout -k: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "timeout -k>x 1 5 swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 timeout --kill-after: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "timeout --kill-after>x 1 5 sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 timeout --kill-after: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "timeout --kill-after>x 1 5 msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 timeout --kill-after: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "timeout --kill-after>x 1 5 swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 stdbuf -o: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "stdbuf -o>x L sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 stdbuf -o: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "stdbuf -o>x L msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 stdbuf -o: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "stdbuf -o>x L swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 stdbuf --output: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "stdbuf --output>x L sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 stdbuf --output: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "stdbuf --output>x L msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 stdbuf --output: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "stdbuf --output>x L swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 xargs -n: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "xargs -n>x 1 sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 xargs -n: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "xargs -n>x 1 msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 xargs -n: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "xargs -n>x 1 swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 xargs --max-args: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "xargs --max-args>x 1 sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 xargs --max-args: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "xargs --max-args>x 1 msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 xargs --max-args: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "xargs --max-args>x 1 swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 xargs --delimiter: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "xargs --delimiter>x , sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 xargs --delimiter: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "xargs --delimiter>x , msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 xargs --delimiter: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "xargs --delimiter>x , swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 flock -w: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "flock -w>x 5 F sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 flock -w: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "flock -w>x 5 F msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 flock -w: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "flock -w>x 5 F swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 flock --timeout: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "flock --timeout>x 5 F sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 flock --timeout: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "flock --timeout>x 5 F msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 flock --timeout: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "flock --timeout>x 5 F swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 time -o: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "time -o>x f sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 time -o: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "time -o>x f msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 time -o: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "time -o>x f swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 time --output: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "time --output>x f sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 time --output: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "time --output>x f msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 time --output: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "time --output>x f swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 watch -n: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "watch -n>x 5 sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 watch -n: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "watch -n>x 5 msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 watch -n: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "watch -n>x 5 swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 watch --interval: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "watch --interval>x 5 sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 watch --interval: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "watch --interval>x 5 msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 watch --interval: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "watch --interval>x 5 swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 doas -u: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "doas -u>x root sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 doas -u: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "doas -u>x root msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 doas -u: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "doas -u>x root swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 caffeinate -t: the redirection in the value slot is no value, the option takes the next word, so sendmail is the command: a send",
+      "cmd": "caffeinate -t>x 5 sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 caffeinate -t: the redirection in the value slot is no value, the option takes the next word, so msmtp is the command: a send",
+      "cmd": "caffeinate -t>x 5 msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 caffeinate -t: the redirection in the value slot is no value, the option takes the next word, so swaks is the command: a send",
+      "cmd": "caffeinate -t>x 5 swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 parallel -j>x: the redirection is no value, sendmail is the template: a send",
+      "cmd": "parallel -j>x 2 sendmail a@b.hu ::: a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 parallel -j >x (spaced): the redirection is no value, sendmail is the template: a send",
+      "cmd": "parallel -j >x 2 sendmail a@b.hu ::: a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 parallel -j>x: the redirection is no value, msmtp is the template: a send",
+      "cmd": "parallel -j>x 2 msmtp a@b.hu ::: a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 parallel -j >x (spaced): the redirection is no value, msmtp is the template: a send",
+      "cmd": "parallel -j >x 2 msmtp a@b.hu ::: a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 parallel -j>x: the redirection is no value, swaks is the template: a send",
+      "cmd": "parallel -j>x 2 swaks --to a@b.hu ::: a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 parallel -j >x (spaced): the redirection is no value, swaks is the template: a send",
+      "cmd": "parallel -j >x 2 swaks --to a@b.hu ::: a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 parallel --jobs>x: the redirection is no value, sendmail is the template: a send",
+      "cmd": "parallel --jobs>x 2 sendmail ::: a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 xargs sh -c>x: the string is the word behind the redirection: a send",
+      "cmd": "xargs sh -c>x 'sendmail a@b.hu < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 find -exec sh -c>x: the string is the word behind the redirection: a send",
+      "cmd": "find . -exec sh -c>x 'msmtp a@b.hu < m.txt' \\;",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 a substitution holding bash -c>x: the string is the word behind the redirection: a send",
+      "cmd": "echo $(bash -c>x 'swaks --to a@b.hu')",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 bash -c holding bash -c>x: the inner string is the word behind the redirection: a send",
+      "cmd": "bash -c 'bash -c>x \"sendmail a@b.hu < m.txt\"'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 flock F -c>x: the command string is the word behind the redirection: a send",
+      "cmd": "flock F -c>x 'sendmail a@b.hu < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 script -c>x: the command string is the word behind the redirection: a send",
+      "cmd": "script -c>x 'msmtp a@b.hu < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 script --command>x: the command string is the word behind the redirection: a send",
+      "cmd": "script --command>x 'swaks --to a@b.hu'",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 python3 -c>x: the code string is the word behind the redirection: a send",
+      "cmd": "python3 -c>x \"import smtplib; s = smtplib.SMTP('smtp.x.hu'); s.sendmail('a','b','m')\"",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 python3 -c >x (spaced): the code string is the word behind the redirection: a send",
+      "cmd": "python3 -c >x \"import smtplib; s = smtplib.SMTP('smtp.x.hu'); s.sendmail('a','b','m')\"",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 node -e>x: the code string is the word behind the redirection: a send",
+      "cmd": "node -e>x \"require('./src/graph-mail.js').sendMail({to:'a@b.hu'})\"",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 uv --directory>x d run: the redirection is no value of --directory, run is found, send.py is the program: a send",
+      "cmd": "uv --directory>x d run python3 send.py --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 uv run --with>x pkg: the redirection is no value of --with, send.py is the program: a send",
+      "cmd": "uv run --with>x pkg python3 send.py --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 conda run -n>x base: the redirection is no value of -n, send.py is the program: a send",
+      "cmd": "conda run -n>x base python3 send.py --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 pipx run --python>x 3.12: the redirection is no value of --python, send.py is the program: a send",
+      "cmd": "pipx run --python>x 3.12 send.py --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 uv: the quoted '>x' is flock's lock file after the launcher, so sendmail is the command: a send",
+      "cmd": "uv run flock '>x' sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 uv: the quoted '>x' is flock's lock file after the launcher, so msmtp is the command: a send",
+      "cmd": "uv run flock '>x' msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 uv: the quoted '>x' is flock's lock file after the launcher, so swaks is the command: a send",
+      "cmd": "uv run flock '>x' swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 uv --: the quoted '>x' is flock's lock file after the launcher, so sendmail is the command: a send",
+      "cmd": "uv run -- flock '>x' sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 uv --: the quoted '>x' is flock's lock file after the launcher, so msmtp is the command: a send",
+      "cmd": "uv run -- flock '>x' msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 uv --: the quoted '>x' is flock's lock file after the launcher, so swaks is the command: a send",
+      "cmd": "uv run -- flock '>x' swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 uv --with: the quoted '>x' is flock's lock file after the launcher, so sendmail is the command: a send",
+      "cmd": "uv run --with x flock '>x' sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 uv --with: the quoted '>x' is flock's lock file after the launcher, so msmtp is the command: a send",
+      "cmd": "uv run --with x flock '>x' msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 uv --with: the quoted '>x' is flock's lock file after the launcher, so swaks is the command: a send",
+      "cmd": "uv run --with x flock '>x' swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 uv -p: the quoted '>x' is flock's lock file after the launcher, so sendmail is the command: a send",
+      "cmd": "uv run -p 3.12 flock '>x' sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 uv -p: the quoted '>x' is flock's lock file after the launcher, so msmtp is the command: a send",
+      "cmd": "uv run -p 3.12 flock '>x' msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 uv -p: the quoted '>x' is flock's lock file after the launcher, so swaks is the command: a send",
+      "cmd": "uv run -p 3.12 flock '>x' swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 conda: the quoted '>x' is flock's lock file after the launcher, so sendmail is the command: a send",
+      "cmd": "conda run flock '>x' sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 conda: the quoted '>x' is flock's lock file after the launcher, so msmtp is the command: a send",
+      "cmd": "conda run flock '>x' msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 conda: the quoted '>x' is flock's lock file after the launcher, so swaks is the command: a send",
+      "cmd": "conda run flock '>x' swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 mamba: the quoted '>x' is flock's lock file after the launcher, so sendmail is the command: a send",
+      "cmd": "mamba run flock '>x' sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 mamba: the quoted '>x' is flock's lock file after the launcher, so msmtp is the command: a send",
+      "cmd": "mamba run flock '>x' msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 mamba: the quoted '>x' is flock's lock file after the launcher, so swaks is the command: a send",
+      "cmd": "mamba run flock '>x' swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 micromamba: the quoted '>x' is flock's lock file after the launcher, so sendmail is the command: a send",
+      "cmd": "micromamba run flock '>x' sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 micromamba: the quoted '>x' is flock's lock file after the launcher, so msmtp is the command: a send",
+      "cmd": "micromamba run flock '>x' msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 micromamba: the quoted '>x' is flock's lock file after the launcher, so swaks is the command: a send",
+      "cmd": "micromamba run flock '>x' swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 poetry: the quoted '>x' is flock's lock file after the launcher, so sendmail is the command: a send",
+      "cmd": "poetry run flock '>x' sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 poetry: the quoted '>x' is flock's lock file after the launcher, so msmtp is the command: a send",
+      "cmd": "poetry run flock '>x' msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 poetry: the quoted '>x' is flock's lock file after the launcher, so swaks is the command: a send",
+      "cmd": "poetry run flock '>x' swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 pdm: the quoted '>x' is flock's lock file after the launcher, so sendmail is the command: a send",
+      "cmd": "pdm run flock '>x' sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 pdm: the quoted '>x' is flock's lock file after the launcher, so msmtp is the command: a send",
+      "cmd": "pdm run flock '>x' msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 pdm: the quoted '>x' is flock's lock file after the launcher, so swaks is the command: a send",
+      "cmd": "pdm run flock '>x' swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 hatch: the quoted '>x' is flock's lock file after the launcher, so sendmail is the command: a send",
+      "cmd": "hatch run flock '>x' sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 hatch: the quoted '>x' is flock's lock file after the launcher, so msmtp is the command: a send",
+      "cmd": "hatch run flock '>x' msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 hatch: the quoted '>x' is flock's lock file after the launcher, so swaks is the command: a send",
+      "cmd": "hatch run flock '>x' swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 pipenv: the quoted '>x' is flock's lock file after the launcher, so sendmail is the command: a send",
+      "cmd": "pipenv run flock '>x' sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 pipenv: the quoted '>x' is flock's lock file after the launcher, so msmtp is the command: a send",
+      "cmd": "pipenv run flock '>x' msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 pipenv: the quoted '>x' is flock's lock file after the launcher, so swaks is the command: a send",
+      "cmd": "pipenv run flock '>x' swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 rye: the quoted '>x' is flock's lock file after the launcher, so sendmail is the command: a send",
+      "cmd": "rye run flock '>x' sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 rye: the quoted '>x' is flock's lock file after the launcher, so msmtp is the command: a send",
+      "cmd": "rye run flock '>x' msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 rye: the quoted '>x' is flock's lock file after the launcher, so swaks is the command: a send",
+      "cmd": "rye run flock '>x' swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 pipx: the quoted '>x' is flock's lock file after the launcher, so sendmail is the command: a send",
+      "cmd": "pipx run flock '>x' sendmail a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 pipx: the quoted '>x' is flock's lock file after the launcher, so msmtp is the command: a send",
+      "cmd": "pipx run flock '>x' msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 pipx: the quoted '>x' is flock's lock file after the launcher, so swaks is the command: a send",
+      "cmd": "pipx run flock '>x' swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 conda run script -q '>': the quoted '>' is script's log file, so msmtp is the command: a send",
+      "cmd": "conda run script -q '>' msmtp a@b.hu < m.txt",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 uv run script -q '2>x': the quoted '2>x' is script's log file, so swaks is the command: a send",
+      "cmd": "uv run script -q '2>x' swaks --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 uv run '>x' sendmail: the quoted word is the program that runs, sendmail its argument: not a send",
+      "cmd": "uv run '>x' sendmail a@b.hu < m.txt",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 conda run '>x' msmtp: the quoted word is the program that runs, msmtp its argument: not a send",
+      "cmd": "conda run '>x' msmtp a@b.hu < m.txt",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 uv run flock '>x' ls: the lock file is a plain word and ls runs: not a send",
+      "cmd": "uv run flock '>x' ls",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 bash -c with \\> in double quotes: bash keeps the backslash, so the inner >x is flock's lock file and sendmail runs: a send",
+      "cmd": "bash -c \"flock \\>x sendmail a@b.hu < m.txt\"",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 bash -c with \\> in double quotes: bash keeps the backslash, so the inner >x is flock's lock file and msmtp runs: a send",
+      "cmd": "bash -c \"flock \\>x msmtp a@b.hu < m.txt\"",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 bash -c with \\> in double quotes: bash keeps the backslash, so the inner >x is flock's lock file and swaks runs: a send",
+      "cmd": "bash -c \"flock \\>x swaks --to a@b.hu\"",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sh -c with \\> in double quotes: bash keeps the backslash, so the inner >x is flock's lock file and sendmail runs: a send",
+      "cmd": "sh -c \"flock \\>x sendmail a@b.hu < m.txt\"",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sh -c with \\> in double quotes: bash keeps the backslash, so the inner >x is flock's lock file and msmtp runs: a send",
+      "cmd": "sh -c \"flock \\>x msmtp a@b.hu < m.txt\"",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sh -c with \\> in double quotes: bash keeps the backslash, so the inner >x is flock's lock file and swaks runs: a send",
+      "cmd": "sh -c \"flock \\>x swaks --to a@b.hu\"",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 eval with \\> in double quotes: bash keeps the backslash, so the inner >x is flock's lock file and sendmail runs: a send",
+      "cmd": "eval \"flock \\>x sendmail a@b.hu < m.txt\"",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 eval with \\> in double quotes: bash keeps the backslash, so the inner >x is flock's lock file and msmtp runs: a send",
+      "cmd": "eval \"flock \\>x msmtp a@b.hu < m.txt\"",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 eval with \\> in double quotes: bash keeps the backslash, so the inner >x is flock's lock file and swaks runs: a send",
+      "cmd": "eval \"flock \\>x swaks --to a@b.hu\"",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo sh -c with \\> in double quotes: bash keeps the backslash, so the inner >x is flock's lock file and sendmail runs: a send",
+      "cmd": "sudo sh -c \"flock \\>x sendmail a@b.hu < m.txt\"",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo sh -c with \\> in double quotes: bash keeps the backslash, so the inner >x is flock's lock file and msmtp runs: a send",
+      "cmd": "sudo sh -c \"flock \\>x msmtp a@b.hu < m.txt\"",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo sh -c with \\> in double quotes: bash keeps the backslash, so the inner >x is flock's lock file and swaks runs: a send",
+      "cmd": "sudo sh -c \"flock \\>x swaks --to a@b.hu\"",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 nohup bash -c with \\> in double quotes: bash keeps the backslash, so the inner >x is flock's lock file and sendmail runs: a send",
+      "cmd": "nohup bash -c \"flock \\>x sendmail a@b.hu < m.txt\" &",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 nohup bash -c with \\> in double quotes: bash keeps the backslash, so the inner >x is flock's lock file and msmtp runs: a send",
+      "cmd": "nohup bash -c \"flock \\>x msmtp a@b.hu < m.txt\" &",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 nohup bash -c with \\> in double quotes: bash keeps the backslash, so the inner >x is flock's lock file and swaks runs: a send",
+      "cmd": "nohup bash -c \"flock \\>x swaks --to a@b.hu\" &",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 bash -c with \\< in double quotes: bash keeps the backslash, so the inner <x is flock's lock file and sendmail runs: a send",
+      "cmd": "bash -c \"flock \\<x sendmail a@b.hu\"",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo sh -c with \\< in double quotes: bash keeps the backslash, so the inner <x is flock's lock file and msmtp runs: a send",
+      "cmd": "sudo sh -c \"flock \\<x msmtp a@b.hu\"",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 bash -c with \\$ in double quotes: bash drops the backslash, the inner $x is flock's lock file and sendmail runs: a send",
+      "cmd": "bash -c \"flock \\$x sendmail a@b.hu\"",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 bash -c with \\$ in double quotes: the inner command is echo, sendmail is its argument: not a send",
+      "cmd": "bash -c \"echo \\$HOME sendmail a@b.hu\"",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 bash -c with \\` in double quotes: bash drops the backslash, the inner command is a substitution word: a send",
+      "cmd": "bash -c \"\\`echo sendmail\\` a@b.hu\"",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 bash -c with \\` in double quotes: the inner command is echo with a substitution argument: not a send",
+      "cmd": "bash -c \"echo \\`echo sendmail\\` a@b.hu\"",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 bash -c with \\\" in double quotes: bash drops the backslash, the inner \">x\" is a quoted lock file and sendmail runs: a send",
+      "cmd": "bash -c \"flock \\\">x\\\" sendmail a@b.hu\"",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 bash -c with \\\\ in double quotes: bash drops one backslash, the inner \\>x is an escaped lock file and sendmail runs: a send",
+      "cmd": "bash -c \"flock \\\\>x sendmail a@b.hu\"",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 bash -c with \\a in double quotes: bash keeps the backslash, flock gets \\a and sendmail runs: a send",
+      "cmd": "bash -c \"flock \\a sendmail a@b.hu\"",
+      "expected": true
+    },
+    {
+      "name": "GLUEDREDIR1108 bash -c with a lone \\> in double quotes: the inner command is echo, sendmail is its argument: not a send",
+      "cmd": "bash -c \"echo \\> sendmail a@b.hu\"",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 echo with \\> in double quotes: sendmail is an argument of echo: not a send",
+      "cmd": "echo \"a\\>b\" sendmail a@b.hu",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo -u root ls: a plain value option, ls runs: not a send",
+      "cmd": "sudo -u root ls",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 nice -n 5 make: a plain value option, make runs: not a send",
+      "cmd": "nice -n 5 make",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 bash -c 'echo hi' >/dev/null: the redirection comes after the string: not a send",
+      "cmd": "bash -c 'echo hi' >/dev/null",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 parallel -j 2 echo: a plain value option, echo is the template: not a send",
+      "cmd": "parallel -j 2 echo ::: a",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo -u >x root ls: the redirection is skipped, root is the value, ls runs: not a send",
+      "cmd": "sudo -u >x root ls",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 sudo --user>x root ls: the redirection is skipped, root is the value, ls runs: not a send",
+      "cmd": "sudo --user>x root ls",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 bash -c >x 'echo hi': the redirection is skipped, the string is echo: not a send",
+      "cmd": "bash -c >x 'echo hi'",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 bash -c>x 'echo hi': the redirection is skipped, the string is echo: not a send",
+      "cmd": "bash -c>x 'echo hi'",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 parallel -j>x 2 echo: the redirection is skipped, echo is the template: not a send",
+      "cmd": "parallel -j>x 2 echo ::: a",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 timeout -k>x 1 5 true: the redirection is skipped, true runs: not a send",
+      "cmd": "timeout -k>x 1 5 true",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 xargs -n>x 1 echo: the redirection is skipped, echo runs: not a send",
+      "cmd": "xargs -n>x 1 echo",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 env -u>x FOO true: the redirection is skipped, true runs: not a send",
+      "cmd": "env -u>x FOO true",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 flock F -c>x 'echo hi': the redirection is skipped, the string is echo: not a send",
+      "cmd": "flock F -c>x 'echo hi'",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 uv --directory>x d run: the redirection is skipped, hello.py runs: not a send",
+      "cmd": "uv --directory>x d run python3 hello.py",
+      "expected": false
+    },
+    {
+      "name": "GLUEDREDIR1108 python3 -c>x 'print(1)': the redirection is skipped, the code is a print: not a send",
+      "cmd": "python3 -c>x 'print(1)'",
+      "expected": false
     }
   ]
 }
