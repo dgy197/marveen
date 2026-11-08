@@ -535,6 +535,10 @@ _WORD_BREAK = " \t\n;&|()<>`"
 #     same words in their right place. The marker is OURS: the same character in the input is replaced.
 # Mirrored in email-send-gate.mjs (dqSubstSpan / arithClose / maskSubshellMarkers / segmentsTokens).
 _CONT = "\x01"
+# GLUEDREDIR1108: a one-character word the mask writes in front of the `&` of `&>` and the `|` of `>|`. Each is a
+# separator for a shell that does not know the operator (the old reading, kept) and the middle of a redirection
+# for one that does: _segments_tokens also yields the segment that runs on across it. OURS: input is scrubbed.
+_AMP = "\x06"
 _CASE_WORD = re.compile(r"\bcase\b")
 # CCDA9C57-R1 (A2): the first unquoted `)` closes a `$(` only when the inner text holds neither the word `case`
 # (a pattern `)`) nor a comment (`#` at a word start): then the close is not trusted and the substitution runs to the end.
@@ -709,6 +713,77 @@ def _dq_subst_span(cmd: str, i: int):
     return e[0], "$(" + cmd[i + 2:e[0] - 1].replace("\\", "\\\\").replace('"', '\\"') + ")"
 
 
+_FD_PREFIX = re.compile(r"[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\}")
+_REDIR_HEAD = re.compile(r"(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?(?:<<<|<<|<>|>>|>|<)(.*)\Z", re.S)
+
+
+class _QuotedTok(str):
+    """A word that reads like a redirection (`>x`, `2>x`) but whose `<` / `>` was quoted or backslash-escaped, so
+    it is an ordinary argument (`flock '>x' sendmail`). Same text as a plain str; only _redir_width looks at the
+    type. Made in _segments_tokens; a word from any other source stays plain and is judged by its text alone."""
+
+
+def _redir_width(toks, i: int) -> int:
+    """GLUEDREDIR1108: how many words the redirection at toks[i] takes: 1 with its target glued on (`>/dev/null`,
+    `2>x`), 2 for a bare operator (`>`, then the target word), 0 when toks[i] is no redirection (or its operator was
+    quoted, see _QuotedTok). The head-word finder steps over these in front of a command and after a wrapper.
+    Mirrored in email-send-gate.mjs (redirWidth)."""
+    if isinstance(toks[i], _QuotedTok):
+        return 0
+    m = _REDIR_HEAD.match(toks[i])
+    if m is None:
+        return 0
+    return 1 if m.group(1) else min(2, len(toks) - i)
+
+
+def _after_redirs(toks, j: int) -> int:
+    """GLUEDREDIR1108: j moved past the redirections that stand at j. An option's value is the next word that is
+    no redirection: `sudo --user>x root` / `bash -c>x 'STR'` take `root` / 'STR', not `>x`. Mirrored in
+    email-send-gate.mjs (afterRedirs)."""
+    while j < len(toks) and _redir_width(toks, j):
+        j += _redir_width(toks, j)
+    return j
+
+
+def _value_end(toks, i: int, starts: list) -> int:
+    """GLUEDREDIR1108: the index after the value of the option at toks[i]. A redirection in the value slot is read
+    both ways: stepped over (the shell does), the value being the word behind it, and as the value itself; the
+    command start of the second reading goes to starts, so either one being a send counts. The caller caps
+    how many it takes (_ALT_STARTS_MAX). Mirrored in email-send-gate.mjs (valueEnd)."""
+    if i + 1 < len(toks) and _redir_width(toks, i + 1):
+        starts.append(i + 2)
+    return _after_redirs(toks, i + 1) + 1
+
+
+def _word_index(toks):
+    """The indices of the words of toks that are no redirection. Mirrored in email-send-gate.mjs (wordIndex)."""
+    out, i = [], 0
+    while i < len(toks):
+        rw = _redir_width(toks, i)
+        if rw:
+            i += rw
+        else:
+            out.append(i)
+            i += 1
+    return out
+
+
+def _glued_before_redir(out) -> bool:
+    """GLUEDREDIR1108: True when the word being built in out is not empty and is not the fd prefix of the
+    redirection that follows (`2` in `2>f`, `{fd}` in `{fd}>f`). An unquoted `<` / `>` then ends that word, as if a
+    space stood there: `sendmail>/dev/null` is `sendmail` + `>/dev/null`, not one unknown program word.
+    Mirrored in email-send-gate.mjs (gluedBeforeRedir)."""
+    w = ""
+    for piece in reversed(out):
+        for c in reversed(piece):
+            if c in _WORD_BREAK:
+                return bool(w) and not _FD_PREFIX.fullmatch(w)
+            w = c + w
+            if len(w) > 64:
+                return True
+    return bool(w) and not _FD_PREFIX.fullmatch(w)
+
+
 def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
     """Idezojelen KIVULI ujsor/`$(`/backtick -> `;` szeparator, hogy a shlex
     szegmens-hatarkent lassa; idezojelen BELUL a szoveg erintetlen (tartalom).
@@ -734,7 +809,7 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
         newline is not a continuation). comments=False reads every word instead:
         the reading for a shell that does not take `#` as a comment.
     Mirrored in email-send-gate.mjs (maskSubshellMarkers)."""
-    cmd = cmd.replace(_CONT, "\x02")   # the marker is ours alone
+    cmd = cmd.replace(_CONT, "\x02").replace("\x03", "\x02").replace("\x04", "\x02").replace(_AMP, "\x02")   # the markers are ours alone
     out = []
     q = None  # None | "'" | '"'
     i, n = 0, len(cmd)
@@ -742,6 +817,7 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
     arith = {}     # index of an arithmetic closing `)` -> True when it is the last one (a continuation follows)
     bt = False     # inside an unquoted backtick pair
     cases = []     # the positions of the word `case`, found once on the first substitution closer
+    ar_to = -1     # index of the last `)` of the arithmetic text being read: a `<` / `>` up to there is no redirection
     while i < n:
         ch = cmd[i]
         if q:
@@ -772,7 +848,7 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
             if cmd.startswith("$((", i):
                 k = _arith_close(cmd, i + 2)
                 if k != -1:
-                    out.append(";( " + _CONT + " "); arith[k] = False; arith[k + 1] = True; i += 3; continue
+                    out.append(";( " + _CONT + " "); arith[k] = False; arith[k + 1] = True; ar_to = max(ar_to, k + 1); i += 3; continue
             stack.append(("S", i)); out.append(";"); i += 2; continue
         if ch == "$" and i + 1 < n and cmd[i + 1] == "$":
             out.append("$$"); i += 2; continue
@@ -788,7 +864,7 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
             if cmd.startswith("((", i):
                 k = _arith_close(cmd, i + 1)
                 if k != -1:
-                    out.append("(( " + _CONT + " "); arith[k] = False; arith[k + 1] = True; i += 2; continue
+                    out.append("(( " + _CONT + " "); arith[k] = False; arith[k + 1] = True; ar_to = max(ar_to, k + 1); i += 2; continue
             stack.append(("S" if i > 0 and cmd[i - 1] in "<>" else "P", i)); out.append("("); i += 1; continue
         if ch == ")":
             if i in arith:
@@ -797,7 +873,17 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
                 kind, at = stack.pop()
                 if kind == "S" and not _case_between(cases, cmd, at, i):
                     out.append("; " + _CONT + " "); i += 1; continue
+        if ch == "&" and i > ar_to and cmd.startswith("&>", i) and cmd[i - 1:i] != "&":
+            out.append(" " + _AMP + " & "); i += 1; continue   # GLUEDREDIR1108: `&>` is a separator (as before) AND a redirection: _segments_tokens reads both
+        if ch in "<>":
+            if i > ar_to and not cmd.startswith("(", i + 1) and _glued_before_redir(out):
+                out.append(" ")   # GLUEDREDIR1108: an unquoted redirection operator ends the word before it (`<(` / `>(` stays as it was)
+            out.append("\x04")   # an unquoted operator: _segments_tokens reads the marker (a quoted `>x` word has none)
         out.append(ch); i += 1
+        if ch in "<>" and i > ar_to and cmd.startswith("&", i) and not cmd.startswith("&&", i):
+            out.append("\x03"); i += 1   # GLUEDREDIR1108: the `&` of `>&` / `<&` is part of the operator, not a background `&`
+        elif ch == ">" and i > ar_to and cmd.startswith("|", i) and cmd[i - 2:i - 1] != "<":
+            out.append(" " + _AMP + " | "); i += 1   # GLUEDREDIR1108: the clobber `>|` is a pipe (as before) AND a redirection (`<>|` is a pipe only)
     return "".join(out)
 
 
@@ -901,6 +987,7 @@ def _segments_tokens(cmd: str, comments: bool = True):
     # fires in mid-word and runs to the end of the masked string, so it is off.
     lex.commenters = ""
     segments, cur, cont = [], [], False
+    chain, amp = None, False   # GLUEDREDIR1108: the words before a separator that is also half a redirection (_AMP)
     for tok in lex:
         # SEGSPLIT923: shlex(punctuation_chars) returns a RUN of operator
         # characters as ONE token, so `$(date); sendmail ...` (after the
@@ -913,14 +1000,30 @@ def _segments_tokens(cmd: str, comments: bool = True):
         if tok in ("|", "||", "&", "&&", ";", "(", ")", ";;", "|&") or (tok and set(tok) <= set("();|&")):
             if cur:
                 segments.append(_Seg(cur) if cont else cur)
-            cur, cont = [], False
+            if amp:
+                if chain is None:
+                    chain = []
+                chain.extend(cur)
+            else:
+                if chain:
+                    segments.append(chain + cur)   # the reading in which `&>` / `>|` is a redirection: the command runs on
+                chain = None
+            cur, cont, amp = [], False, False
+        elif tok == _AMP:
+            amp = True
         elif tok == _CONT:
             if not cur:   # CCDA9C57 (N4b, S): the segment that starts here continues a command
                 cont = True
         else:
-            cur.append(tok)
+            t, k = tok.replace("\x03", "&"), tok.find("\x04")
+            t = t.replace("\x04", "")
+            if _REDIR_HEAD.match(t) and not (k != -1 and (k == 0 or _FD_PREFIX.fullmatch(t[:k]))):
+                t = _QuotedTok(t)   # reads like a redirection, but its operator was quoted or escaped
+            cur.append(t)
     if cur:
         segments.append(_Seg(cur) if cont else cur)
+    if chain:
+        segments.append(chain + cur)
     return segments
 
 
@@ -980,6 +1083,7 @@ _JOIN_WRAPPERS = frozenset(("watch",))
 _COMMAND_STRING_WRAPPERS = frozenset(("flock", "script"))
 _FIND_EXEC = frozenset(("-exec", "-execdir", "-ok", "-okdir"))
 _HEAD_DEPTH = 8
+_ALT_STARTS_MAX = 3
 
 
 def _find_exec_heads(toks):
@@ -1019,14 +1123,16 @@ def _env_split_string(toks, i):
         if name and "split-string".startswith(name):
             if eq:
                 return val, i + 1
-            return (toks[i + 1] if i + 1 < len(toks) else ""), i + 2
+            j = _after_redirs(toks, i + 1)
+            return (toks[j] if j < len(toks) else ""), j + 1
         return None
     if t.startswith("-") and len(t) > 1:
         k = next((x for x, ch in enumerate(t[1:], 1) if ch in "uCS"), -1)
         if k != -1 and t[k] == "S":
             if k < len(t) - 1:
                 return t[k + 1:], i + 1
-            return (toks[i + 1] if i + 1 < len(toks) else ""), i + 2
+            j = _after_redirs(toks, i + 1)
+            return (toks[j] if j < len(toks) else ""), j + 1
     return None
 
 
@@ -1041,6 +1147,9 @@ def _parallel_heads(toks):
         if t == "--":
             starts.append(x + 1)
             break
+        if _redir_width(toks, x):   # GLUEDREDIR1108: a redirection is no option, no value and no template word
+            x += _redir_width(toks, x)
+            continue
         if t.startswith("-") and len(t) > 1:
             prev_dash = True
             x += 1
@@ -1058,7 +1167,7 @@ def _parallel_heads(toks):
                 break
             words.append(t)
         if words:
-            heads.append(["sh", "-c", " ".join(words)])
+            heads.append(["sh", "-c", _QuotedTok(" ".join(words))])
     if len(starts) > 6:
         heads.append(None)
     return heads
@@ -1103,6 +1212,13 @@ _LAUNCHERS = {
 
 def _launcher_heads(toks, spec, _d: int):
     sub, short_val, long_val, module_flags, complete = spec
+    # GLUEDREDIR1108: the option run is read without its redirections (`uv --directory>x d run`); a head
+    # is cut from the full list, tail(), so the quoted-operator flag and the words after it stay.
+    full, keep = toks, _word_index(toks)
+    toks = [full[k] for k in keep]
+
+    def tail(x):
+        return full[keep[x]:] if x < len(keep) else []
     # The subcommand may follow the launcher's global options (`uv --directory d run`):
     # every word before it is an option or the value right after one.
     j = -1
@@ -1113,7 +1229,7 @@ def _launcher_heads(toks, spec, _d: int):
         if not toks[x].startswith("-") and not (x > 1 and toks[x - 1].startswith("-")):
             break
     if j < 0:
-        return [toks]
+        return [full]
     heads = []
     if not complete:
         # An unmeasured launcher's options are unknown, so every word in its option
@@ -1123,11 +1239,11 @@ def _launcher_heads(toks, spec, _d: int):
         # value option, which no single reading of all options fits).
         for x in range(j + 1, len(toks)):
             if toks[x] == "--":
-                heads.append(toks[x + 1:])
+                heads.append(tail(x + 1))
                 break
             if toks[x].startswith("-") and len(toks[x]) > 1:
                 continue
-            heads.append(toks[x:])
+            heads.append(tail(x))
             if not (x > j + 1 and toks[x - 1].startswith("-") and len(toks[x - 1]) > 1):
                 break
         if not heads:
@@ -1140,12 +1256,12 @@ def _launcher_heads(toks, spec, _d: int):
                 i += 1
                 break
             if t in module_flags:
-                head = ["python3", "-m"] + toks[i + 1:]
+                head = ["python3", "-m"] + tail(i + 1)
                 break
             if t.startswith("--"):
                 eq = t.find("=")
                 if eq > 0 and t[:eq] in module_flags:
-                    head = ["python3", "-m", t[eq + 1:]] + toks[i + 1:]
+                    head = ["python3", "-m", t[eq + 1:]] + tail(i + 1)
                     break
                 i += 2 if eq < 0 and t[2:] in long_val else 1
                 continue
@@ -1154,18 +1270,44 @@ def _launcher_heads(toks, spec, _d: int):
                 i += 2 if k == len(t) - 1 else 1
                 continue
             break
-        heads.append(head if head is not None else toks[i:])
+        heads.append(head if head is not None else tail(i))
     out = []
     for h in heads:
         out += _command_heads(h, _d + 1)
     return out
 
 
+_HEADS_BUDGET = 128  # _command_heads calls for one segment: more is an unreadable nest of wrappers (audit)
+_heads_state = [0, 0]   # [nesting level, calls since the outermost call began]
+
+
 def _command_heads(toks, _d: int = 0):
+    """_command_heads_walk under a call budget: the depth bound limits the nesting, not the fan-out, so a
+    wrapper chain with a redirection in every value slot could make millions of calls. Past the budget every
+    further call answers [None] (counts as a send, fail-closed). Mirrored in email-send-gate.mjs (commandHeads)."""
+    st = _heads_state
+    if not st[0]:
+        st[1] = 0
+    st[0] += 1
+    st[1] += 1
+    try:
+        return [None] if st[1] > _HEADS_BUDGET else _command_heads_walk(toks, _d)
+    finally:
+        st[0] -= 1
+
+
+def _command_heads_walk(toks, _d: int = 0):
     """Every token list that can be the real command of this segment, after the
     leading assignments, command-position keywords and wrappers are stepped over."""
-    while toks and (_ENV_ASSIGN.match(toks[0]) or toks[0] in _CMD_POSITION_KEYWORDS):
-        toks = toks[1:]
+    skip = 0   # one slice at the end: a long run of leading redirections must not copy the list per step
+    while skip < len(toks):
+        if _ENV_ASSIGN.match(toks[skip]) or toks[skip] in _CMD_POSITION_KEYWORDS:
+            skip += 1
+        elif _redir_width(toks, skip):   # GLUEDREDIR1108: a redirection in front of the command
+            skip += _redir_width(toks, skip)
+        else:
+            break
+    toks = toks[skip:] if skip else toks
     if not toks:
         return [toks]
     w = _basename(toks[0])
@@ -1199,53 +1341,61 @@ def _command_heads(toks, _d: int = 0):
     if spec is None:
         return [toks]
     short_val, long_val, positionals = spec
-    i, starts, extra = 1, [], []
+    i, starts, alts, extra = 1, [], [], []   # alts: the second readings of redirections in value slots
     while i < len(toks):
         t = toks[i]
         if t == "--":
             i += 1
             break
+        rw = _redir_width(toks, i)
+        if rw:   # GLUEDREDIR1108: a redirection between the wrapper's own words
+            i += rw
+            continue
         if w == "env":
             # env -S STR / -SSTR / --split-string=STR: STR is split into words that run as a
             # command line, in front of the words after it (a command string, card 11f53410).
             sv = _env_split_string(toks, i)
             if sv is not None:
-                extra = _command_heads(["env"] + _split_words(sv[0]) + toks[sv[1]:], _d + 1)
+                # env makes these words itself, no shell: a `>` / `<` in them is never a redirection
+                extra = _command_heads(["env"] + [_QuotedTok(x) for x in _split_words(sv[0])] + toks[sv[1]:], _d + 1)
                 i = len(toks)
                 break
         if t.startswith("--"):
             if "=" not in t and t[2:] in long_val:
-                i += 2
+                i = _value_end(toks, i, alts)
                 continue
             if "=" not in t:
-                starts.append(i + 2)
+                starts.append(_value_end(toks, i, alts))
             i += 1
             continue
         if t.startswith("-") and len(t) > 1:
             if w == "command" and ("v" in t or "V" in t):
                 return []
             k = next((j for j, ch in enumerate(t[1:], 1) if ch in short_val), -1)
-            i += 2 if k == len(t) - 1 else 1
+            i = _value_end(toks, i, alts) if k == len(t) - 1 else i + 1
             continue
         break
-    starts.insert(0, i)
+    if len(alts) > _ALT_STARTS_MAX:   # an unreadable run of redirections in value slots: audit (fail-closed), as _parallel_heads
+        return [None]
+    starts = [i] + alts + starts
     heads = list(extra)
     for s in starts:
         rest = toks[s + positionals:]
         if w in _JOIN_WRAPPERS:
             if rest:
-                heads.append(["sh", "-c", " ".join(rest)])
+                heads.append(["sh", "-c", _QuotedTok(" ".join(rest))])
         else:
             heads += _command_heads(rest, _d + 1)
     if w in _COMMAND_STRING_WRAPPERS:
         # `flock FILE -c STR` / `script -c STR`: the option's value is a command string
         seen = set()
         for k, t in enumerate(toks[1:], 1):
-            cs = toks[k + 1] if t in ("-c", "--command") and k + 1 < len(toks) else (
+            v = _after_redirs(toks, k + 1) if t in ("-c", "--command") else len(toks)
+            cs = toks[v] if v < len(toks) else (
                 t[10:] if t.startswith("--command=") else None)
             if cs is not None and cs not in seen:
                 seen.add(cs)
-                heads.append(["sh", "-c", cs])
+                heads.append(["sh", "-c", _QuotedTok(cs)])
     return heads
 
 
@@ -1801,36 +1951,48 @@ def _python_head_sends(rest) -> bool:
     return False
 
 
+_SHELL_VALUE_FLAGS = frozenset(("--command", "--rcfile", "--init-file", "--init-command"))
+
+
 def _shell_command_strings(rest):
     """The command strings a shell is given. Kept from the old rule: every `-c` followed by a
     word. Added: the first non-option word after an option run holding a short cluster with
     `c` (`-ec`, `-xc`, `-euc`), where `--` ends the options and the value of `-o x` / `+O x` /
     `--rcfile F` is skipped; fish's `--command[=]STR`. Deduplicated (dict keeps the order)."""
     out = {}
+    # GLUEDREDIR1108: a value is the next word that is no redirection (`-c>x 'STR'`), see _after_redirs
     for i, t in enumerate(rest):
-        if t == "-c" and i + 1 < len(rest):
-            out[rest[i + 1]] = None
+        if t == "-c":
+            v = _after_redirs(rest, i + 1)
+            if v < len(rest):
+                out[rest[v]] = None
     c_seen, i, n = False, 0, len(rest)
     while i < n:
         t = rest[i]
+        if _redir_width(rest, i):
+            i += _redir_width(rest, i)
+            continue
         if t == "--":
             i += 1
             break
-        if t == "--command" and i + 1 < n:
-            out[rest[i + 1]] = None
+        # the value index only for a word that takes a value (not per word: a long run of redirections stays linear)
+        v = _after_redirs(rest, i + 1) if t in _SHELL_VALUE_FLAGS or t[-1:] in ("o", "O") else i + 1
+        if t == "--command" and v < n:
+            out[rest[v]] = None
             break
         if t.startswith("--command="):
             out[t[10:]] = None
             break
         if t.startswith("--"):
-            i += 2 if t in ("--rcfile", "--init-file", "--init-command") else 1
+            i = v + 1 if t in ("--rcfile", "--init-file", "--init-command") else i + 1
             continue
         if len(t) > 1 and t[0] in "-+":
             if t[0] == "-" and "c" in t[1:]:
                 c_seen = True
-            i += 2 if t[-1] in "oO" else 1
+            i = v + 1 if t[-1] in "oO" else i + 1
             continue
         break
+    i = _after_redirs(rest, i)
     if c_seen and i < n:
         out[rest[i]] = None
     return list(out)
@@ -1864,8 +2026,10 @@ def _head_is_send(toks, depth: int, names=None) -> bool:
     # interpreter kod-string: python -c / node -e / --eval, ami kuldest hiv
     if _PYTHON.match(prog) or _NODEISH.match(prog):
         for i, t in enumerate(rest):
-            if t in ("-c", "-e", "--eval") and i + 1 < len(rest) and _code_string_sends(rest[i + 1], _lang_of(prog)):
-                return True
+            if t in ("-c", "-e", "--eval"):
+                v = _after_redirs(rest, i + 1)
+                if v < len(rest) and _code_string_sends(rest[v], _lang_of(prog)):
+                    return True
     # send.py futtatasa (kozvetlenul, vagy python/runner utan) --to cimzettel
     candidates = [prog] + (
         [_basename(rest[0])] if rest and (_PYTHON.match(prog) or _NODEISH.match(prog)) else []
@@ -2715,8 +2879,10 @@ def _head_runs_sender_script(toks, cwd, read_script, depth, cmd_words) -> bool:
         if depth >= _SHELL_C_DEPTH:
             return False
         for i in range(len(rest) - 1):
-            if _SHELL_C_FLAG.match(rest[i]) and script_run_sends(rest[i + 1], cwd, read_script, depth + 1, cmd_words):
-                return True
+            if _SHELL_C_FLAG.match(rest[i]):
+                v = _after_redirs(rest, i + 1)
+                if v < len(rest) and script_run_sends(rest[v], cwd, read_script, depth + 1, cmd_words):
+                    return True
         return False
     if _PYTHON.match(prog):
         if _address_flag_given(rest):  # also under -m / -c, where no file is named

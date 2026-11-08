@@ -284,6 +284,101 @@ finally:
     if os.path.isdir(D):
         shutil.rmtree(D, ignore_errors=True)
 
+
+# GLUEDREDIR1108 perf guard (card 2f25840f, quick fix step 5), python twin of src/__tests__/glued-redir-perf.test.ts: the
+# redirection-aware head-word finder must stay linear on long runs of redirections. Step 4 had super-linear paths (the
+# value index for every word, both readings per value slot without a bound, one list copy per stripped leading
+# redirection); at 200 KB the gate went from ~1 s to over 20 s, and a hook that outlasts its deadline is denied.
+# The plain 200 KB command is the yardstick: this twin tokenises it in about a second on its own (measured 1.0-1.4 s), and
+# the redirection shapes cost prod up to 2.5 times that (measured: `&>&>...` 2.6 s, `>x>x...` 3.0 s on 13199ef4). A shape
+# passes within 3 times the yardstick plus half a second, a bound that needs no machine-dependent absolute and that the
+# super-linear step-4 code (4.6 s up to over 20 s per call) misses. TEXT ONLY: the strings go to the gate functions,
+# nothing runs.
+import signal
+import time
+
+PERF_N = 200_000
+PERF_FACTOR = 3.0
+PERF_EXTRA_S = 0.5
+PERF_GUARD_S = 15  # the hard stop must not be tighter than the asserted bound (3x the plain call + 0.5 s, ~12 s on a loaded host)
+
+
+def perf_fill(prefix, unit, suffix):
+    return prefix + unit * max(1, (PERF_N - len(prefix) - len(suffix)) // len(unit)) + suffix
+
+
+class PerfTimeout(BaseException):
+    pass
+
+
+def perf_alarm(*_):
+    raise PerfTimeout()
+
+
+def perf_time(fn):
+    signal.signal(signal.SIGALRM, perf_alarm)
+    signal.alarm(PERF_GUARD_S)
+    t0 = time.perf_counter()
+    try:
+        val = fn()
+    except PerfTimeout:
+        val = "timeout"
+    except Exception as exc:
+        val = f"error: {type(exc).__name__}"
+    finally:
+        signal.alarm(0)
+    return val, time.perf_counter() - t0
+
+
+PERF_SHAPES = [
+    ("bash -c, >x run", perf_fill("bash -c ", ">x ", "'echo hi'"), False),
+    ("bash >x run, no -c", perf_fill("bash ", ">x ", "s.sh"), False),
+    ("bash -c, 2>&1 run", perf_fill("bash -c ", "2>&1 ", "'ls'"), False),
+    ("bash -c, >&2 run", perf_fill("bash -c ", ">&2 ", "'ls'"), False),
+    ("python3 -c, >x run", perf_fill("python3 -c ", ">x ", "'print(1)'"), False),
+    ("python3 >x run, -c after", perf_fill("python3 ", ">x ", "-c 'print(1)'"), False),
+    ("node -e, >x run", perf_fill("node -e ", ">x ", "'1'"), False),
+    ("flock -c, >x run", perf_fill("flock f -c ", ">x ", "'ls'"), False),
+    ("sudo -u, >x run", perf_fill("sudo -u ", ">x ", "root ls"), False),
+    ("sudo -u, >&2 run", perf_fill("sudo -u ", ">&2 ", "root ls"), False),
+    ("sudo, 2>&1 run", perf_fill("sudo ", "2>&1 ", "ls"), False),
+    # a value-slot redirection in every option: too many readings to follow, audited (fail-closed)
+    ("sudo -u>x value run", perf_fill("sudo ", "-u>x root ", "ls"), True),
+    ("nice -n>x value run", perf_fill("nice ", "-n>x 5 ", "ls"), True),
+    ("leading >x run", perf_fill("", ">x ", "ls"), False),
+    ("trailing 2>&1 run", perf_fill("ls ", "2>&1 ", ""), False),
+    ("2>&1 run", perf_fill("", "2>&1 ", ""), False),
+    (">&2 run", perf_fill("", ">&2 ", ""), False),
+    ("&>&> chain", perf_fill("", "&>", ""), False),
+    (">x>x glued chain", perf_fill("", ">x", ""), False),
+    ("&>x run", perf_fill("", "&>x ", ""), False),
+    ("&> run", perf_fill("", "&> ", ""), False),
+    ("bash -c >x run, sender tail", perf_fill("bash -c ", ">x ", "'sendmail a@b.hu < m.txt'"), True),
+    ("nested chain, 4 redirections per level",
+     perf_fill("", "sudo -u >x sudo -u >x sudo -u >x sudo -u >x root ", "ls"), True),
+    ("nested chain, 3 redirections per level", perf_fill("", "sudo -u >x sudo -u >x sudo -u >x root ", "ls"), True),
+    ("segments of a 3-redirection chain", perf_fill("", "sudo -u >x sudo -u >x sudo -u >x root ls; ", "true"), False),
+    # 315 characters: the wrapper chain used to branch twice per level (exponential: 14 s at 28 units)
+    ("sudo -u >x x28, then root ls", "sudo -u >x " * 28 + "root ls", True),
+]
+
+PERF_TMP = tempfile.mkdtemp(prefix="glued-perf-")
+try:
+    perf_base = min(perf_time(lambda: ocg.is_send_invocation(perf_fill("echo ", "a ", "")))[1] for _ in range(2))
+    perf_limit = perf_base * PERF_FACTOR + PERF_EXTRA_S
+    print(f"  [INFO] perf yardstick: plain 200 KB command {perf_base:.2f} s, limit {perf_limit:.2f} s per call")
+    for name, cmd, want in PERF_SHAPES:
+        for fn_name, fn in (("is_send_invocation", lambda c=cmd: ocg.is_send_invocation(c)),
+                            ("script_run_sends", lambda c=cmd: ocg.script_run_sends(c, PERF_TMP))):
+            val, secs = perf_time(fn)
+            ok = isinstance(val, bool) and secs < perf_limit
+            if fn_name == "is_send_invocation":
+                ok = ok and val is want
+            check(f"GLUEDREDIR1108 perf: {name} ({len(cmd)} chars): {fn_name} -> {val!r} in {secs:.2f} s",
+                  ok, f"want {want if fn_name == 'is_send_invocation' else 'a bool'} under {perf_limit:.2f} s")
+finally:
+    shutil.rmtree(PERF_TMP, ignore_errors=True)
+
 print()
 if failed:
     print(f"{len(failed)} FAILED: {failed}", file=sys.stderr)

@@ -452,6 +452,10 @@ const WORD_BREAK = ' \t\n;&|()<>`'
 // Mirrors _dq_subst_span / _arith_close / _mask_subshell_markers / _segments_tokens in
 // hooks/outgoing-copy-gate.py.
 const CONT = '\x01'
+// GLUEDREDIR1108: a one-character word the mask writes in front of the `&` of `&>` and the `|` of `>|`. Each is a
+// separator for a shell that does not know the operator (the old reading, kept) and the middle of a redirection
+// for one that does: segmentsTokens also yields the segment that runs on across it. OURS: input is scrubbed.
+const AMP = '\x06'
 const CASE_WORD = /\bcase\b/g
 // CCDA9C57-R1 (A2): the first unquoted `)` closes a `$(` only when the inner text holds neither the word `case`
 // (a pattern `)`) nor a comment (`#` at a word start): then the close is not trusted and the substitution runs
@@ -581,24 +585,96 @@ function caseBetween(cases, cmd, a, b) {
   return lo < cases.length && cases[lo] < b
 }
 
+const FD_PREFIX = /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})$/
+const REDIR_HEAD = /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?(?:<<<|<<|<>|>>|>|<)([\s\S]*)$/
+
+// GLUEDREDIR1108: how many words the redirection at toks[i] takes: 1 with its target glued on (`>/dev/null`, `2>x`),
+// 2 for a bare operator (`>`, then the target word), 0 when toks[i] is no redirection. The head-word finder steps
+// over these in front of a command and after a wrapper. Mirrors _redir_width in hooks/outgoing-copy-gate.py.
+// toks.q[i] is true for a word that reads like a redirection but whose `<` / `>` was quoted or escaped
+// (`flock '>x' sendmail`): an ordinary argument, so 0. segmentsTokens sets q; a plain array has none.
+// sliceTok: toks[a:b] behind `head` (default none), q carried along (hand a fresh array to code that rebuilds toks).
+function sliceTok(toks, a, b, head = []) {
+  const r = [...head, ...toks.slice(a, b)]
+  if (toks.q) r.q = Array(head.length).concat(toks.q.slice(a, b))
+  return r
+}
+
+function redirWidth(toks, i) {
+  if (toks.q && toks.q[i]) return 0
+  const m = REDIR_HEAD.exec(toks[i])
+  if (!m) return 0
+  return m[1] ? 1 : Math.min(2, toks.length - i)
+}
+
+// GLUEDREDIR1108: j moved past the redirections that stand at j. An option's value is the next word that is no
+// redirection: `sudo --user>x root` / `bash -c>x 'STR'` take `root` / 'STR', not `>x`. Mirrors _after_redirs.
+function afterRedirs(toks, j) {
+  while (j < toks.length && redirWidth(toks, j)) j += redirWidth(toks, j)
+  return j
+}
+
+// The index after the value of the option at toks[i]. A redirection in the value slot is read both ways: stepped
+// over (the shell does), the value being the word behind it, and as the value itself; the command start of the
+// second reading goes to starts, so either one being a send counts. Mirrors _value_end.
+function valueEnd(toks, i, starts) {
+  if (redirWidth(toks, i + 1)) starts.push(i + 2)
+  return afterRedirs(toks, i + 1) + 1
+}
+
+// The indices of the words of toks that are no redirection. Mirrors _word_index.
+function wordIndex(toks) {
+  const out = []
+  for (let i = 0; i < toks.length;) {
+    const rw = redirWidth(toks, i)
+    if (rw) i += rw
+    else out.push(i++)
+  }
+  return out
+}
+
+// `sh -c STR` as a head of its own: STR is one word whatever it starts with (the q flag keeps it from reading as a redirection).
+function shHead(str) {
+  const h = ['sh', '-c', str]
+  h.q = [false, false, true]
+  return h
+}
+
+// GLUEDREDIR1108: true when the word being built in out is not empty and is not the fd prefix of the redirection
+// that follows (`2` in `2>f`, `{fd}` in `{fd}>f`). An unquoted `<` / `>` then ends that word, as if a space stood
+// there: `sendmail>/dev/null` is `sendmail` + `>/dev/null`. Mirrors _glued_before_redir in hooks/outgoing-copy-gate.py.
+function gluedBeforeRedir(out) {
+  let w = ''
+  for (let p = out.length - 1; p >= 0; p--) {
+    const piece = out[p]
+    for (let k = piece.length - 1; k >= 0; k--) {
+      if (WORD_BREAK.includes(piece[k])) return w !== '' && !FD_PREFIX.test(w)
+      w = piece[k] + w
+      if (w.length > 64) return true
+    }
+  }
+  return w !== '' && !FD_PREFIX.test(w)
+}
+
 export function maskSubshellMarkers(cmd, comments = true) {
-  cmd = cmd.split(CONT).join('\x02') // the marker is ours alone
-  let out = ''
+  cmd = cmd.split(CONT).join('\x02').split('\x03').join('\x02').split(AMP).join('\x02') // the markers are ours alone
+  const out = [] // the pieces built so far (a string grown by += is flattened by every backward look in gluedBeforeRedir)
   let q = null
   const stack = [] // open parentheses outside quotes: [kind, index], kind 'P' group or 'S' substitution
   const arith = new Map() // index of an arithmetic closing `)` -> true when it is the last one
   let bt = false // inside an unquoted backtick pair
+  let arTo = -1 // index of the last `)` of the arithmetic text being read: a `<` / `>` up to there is no redirection
   const cases = []
   for (let i = 0; i < cmd.length; i++) {
     const ch = cmd[i]
     if (q) {
-      if (ch === '\\' && q === '"' && i + 1 < cmd.length) { out += cmd[i] + cmd[i + 1]; i++; continue }
+      if (ch === '\\' && q === '"' && i + 1 < cmd.length) { out.push(cmd[i] + cmd[i + 1]); i++; continue }
       if (q === '"' && (ch === '`' || (ch === '$' && cmd.startsWith('$(', i)))) {
         const span = dqSubstSpan(cmd, i)
-        if (span !== null) { out += span[1]; i = span[0] - 1; continue }
+        if (span !== null) { out.push(span[1]); i = span[0] - 1; continue }
       }
       if (ch === q) q = null
-      out += ch
+      out.push(ch)
       continue
     }
     if (comments && ch === '#' && (i === 0 || WORD_BREAK.includes(cmd[i - 1]))) {
@@ -607,24 +683,24 @@ export function maskSubshellMarkers(cmd, comments = true) {
       i = j - 1 // the newline itself stays: it ends the command
       continue
     }
-    if (ch === "'" || ch === '"') { q = ch; out += ch; continue }
+    if (ch === "'" || ch === '"') { q = ch; out.push(ch); continue }
     if (ch === '\\' && cmd[i + 1] === '\n') { i++; continue }
-    if (ch === '\\' && i + 1 < cmd.length) { out += cmd[i] + cmd[i + 1]; i++; continue }
-    if (ch === '\n') { out += ';'; continue }
-    if (ch === '`') { out += bt ? '; ' + CONT + ' ' : ';'; bt = !bt; continue }
+    if (ch === '\\' && i + 1 < cmd.length) { out.push(cmd[i] + cmd[i + 1]); i++; continue }
+    if (ch === '\n') { out.push(';'); continue }
+    if (ch === '`') { out.push(bt ? '; ' + CONT + ' ' : ';'); bt = !bt; continue }
     if (ch === '$' && cmd[i + 1] === '(') {
       if (cmd.startsWith('$((', i)) {
         const k = arithClose(cmd, i + 2)
-        if (k !== -1) { out += ';( ' + CONT + ' '; arith.set(k, false); arith.set(k + 1, true); i += 2; continue }
+        if (k !== -1) { out.push(';( ' + CONT + ' '); arith.set(k, false); arith.set(k + 1, true); arTo = Math.max(arTo, k + 1); i += 2; continue }
       }
-      stack.push(['S', i]); out += ';'; i++; continue
+      stack.push(['S', i]); out.push(';'); i++; continue
     }
-    if (ch === '$' && cmd[i + 1] === '$') { out += '$$'; i++; continue }
+    if (ch === '$' && cmd[i + 1] === '$') { out.push('$$'); i++; continue }
     if (ch === '$' && cmd[i + 1] === '"') continue
     if (ch === '$' && cmd[i + 1] === "'") {
       const j = ansiCEnd(cmd, i)
       if (j !== -1) {
-        out += "'" + cmd.slice(i + 2, j).split("\\'").join(`'"'"'`) + "'"
+        out.push("'" + cmd.slice(i + 2, j).split("\\'").join(`'"'"'`) + "'")
         i = j
         continue
       }
@@ -632,20 +708,28 @@ export function maskSubshellMarkers(cmd, comments = true) {
     if (ch === '(') {
       if (cmd.startsWith('((', i)) {
         const k = arithClose(cmd, i + 1)
-        if (k !== -1) { out += '(( ' + CONT + ' '; arith.set(k, false); arith.set(k + 1, true); i++; continue }
+        if (k !== -1) { out.push('(( ' + CONT + ' '); arith.set(k, false); arith.set(k + 1, true); arTo = Math.max(arTo, k + 1); i++; continue }
       }
-      stack.push([i > 0 && (cmd[i - 1] === '<' || cmd[i - 1] === '>') ? 'S' : 'P', i]); out += '('; continue
+      stack.push([i > 0 && (cmd[i - 1] === '<' || cmd[i - 1] === '>') ? 'S' : 'P', i]); out.push('('); continue
     }
     if (ch === ')') {
-      if (arith.has(i)) { out += arith.get(i) ? ') ' + CONT + ' ' : ')'; continue }
+      if (arith.has(i)) { out.push(arith.get(i) ? ') ' + CONT + ' ' : ')'); continue }
       if (stack.length) {
         const [kind, at] = stack.pop()
-        if (kind === 'S' && !caseBetween(cases, cmd, at, i)) { out += '; ' + CONT + ' '; continue }
+        if (kind === 'S' && !caseBetween(cases, cmd, at, i)) { out.push('; ' + CONT + ' '); continue }
       }
     }
-    out += ch
+    // GLUEDREDIR1108: `&>` is a separator (as before) AND a redirection: segmentsTokens reads both
+    if (ch === '&' && i > arTo && cmd[i + 1] === '>' && cmd[i - 1] !== '&') { out.push(' ' + AMP + ' & '); continue }
+    // GLUEDREDIR1108: an unquoted redirection operator ends the word before it (`<(` / `>(` stays as it was)
+    if ((ch === '<' || ch === '>') && i > arTo && cmd[i + 1] !== '(' && gluedBeforeRedir(out)) out.push(' ')
+    out.push(ch)
+    // the `&` of `>&` / `<&` is part of the operator, not a background `&`
+    if ((ch === '<' || ch === '>') && i > arTo && cmd[i + 1] === '&' && cmd[i + 2] !== '&') { out.push('\x03'); i++ }
+    // the clobber `>|` is a pipe (as before) AND a redirection (`<>|` is a pipe only)
+    else if (ch === '>' && i > arTo && cmd[i + 1] === '|' && cmd[i - 1] !== '<') { out.push(' ' + AMP + ' | '); i++ }
   }
-  return out
+  return out.join('')
 }
 
 const HEREDOC_STICKY = new RegExp(HEREDOC_RE.source, 'y')
@@ -778,23 +862,44 @@ export function segmentsTokens(cmd, comments = true) {
   let hasTok = false
   let q = null
   let cont = false
+  let chain = null // GLUEDREDIR1108: the words before a separator that is also half a redirection (AMP)
+  let amp = false
+  let opened = false // the word being read began with an unquoted, unescaped `<` / `>` (after an optional fd prefix)
   const pushTok = () => {
     if (hasTok) {
       if (tok === CONT) { if (!cur.length) cont = true } // CCDA9C57 (N4b, S): the segment that starts here continues a command
-      else cur.push(tok)
+      else if (tok === AMP) amp = true // GLUEDREDIR1108: the separator that follows is also half a redirection
+      else {
+        const t = tok.split('\x03').join('&')
+        if (!opened && REDIR_HEAD.test(t)) { if (!cur.q) cur.q = []; cur.q[cur.length] = true } // quoted operator: see redirWidth
+        cur.push(t)
+      }
       tok = ''
       hasTok = false
     }
+    opened = false
+  }
+  const extendTok = (a, b) => { // a += b, the quoted-operator flags (q) carried along
+    for (let k = 0; k < b.length; k++) { a.push(b[k]); if (b.q && b.q[k]) { if (!a.q) a.q = []; a.q[a.length - 1] = true } }
+    return a
   }
   const pushSeg = () => {
     pushTok()
-    if (cur.length) { if (cont) cur.cont = true; segments.push(cur); cur = [] }
+    if (cur.length) { if (cont) cur.cont = true; segments.push(cur) }
+    if (amp) extendTok(chain || (chain = []), cur)
+    else {
+      if (chain && chain.length) segments.push(extendTok(extendTok([], chain), cur)) // the reading in which `&>` / `>|` is a redirection: the command runs on
+      chain = null
+    }
+    cur = []
     cont = false
+    amp = false
   }
   for (let i = 0; i < s.length; i++) {
     const ch = s[i]
     if (q) {
-      if (ch === '\\' && q === '"' && i + 1 < s.length) { tok += s[++i]; continue }
+      // inside double quotes bash drops a backslash only before $ ` " \ and a newline; before anything else it stays (`\>` is a backslash and `>`)
+      if (ch === '\\' && q === '"' && i + 1 < s.length) { if ('$`"\\\n'.includes(s[i + 1])) tok += s[++i]; else tok += ch; continue }
       if (ch === q) { q = null; continue }
       tok += ch
       continue
@@ -803,6 +908,7 @@ export function segmentsTokens(cmd, comments = true) {
     if (ch === '\\' && i + 1 < s.length) { tok += s[++i]; hasTok = true; continue }
     if (ch === ' ' || ch === '\t') { pushTok(); continue }
     if ('|&;()'.includes(ch)) { pushSeg(); continue }
+    if ((ch === '<' || ch === '>') && (tok === '' || FD_PREFIX.test(tok))) opened = true
     tok += ch
     hasTok = true
   }
@@ -863,6 +969,7 @@ const JOIN_WRAPPERS = new Set(['watch'])
 const COMMAND_STRING_WRAPPERS = new Set(['flock', 'script'])
 const FIND_EXEC = new Set(['-exec', '-execdir', '-ok', '-okdir'])
 const HEAD_DEPTH = 8
+const ALT_STARTS_MAX = 3
 
 // The command of every -exec / -execdir / -ok / -okdir of a find line: the words up to the `;`
 // (a `\;` is a `;` token once dequoted) or `+`, or to the end. Scanning resumes AFTER the
@@ -874,7 +981,7 @@ function findExecHeads(toks) {
     if (FIND_EXEC.has(toks[i])) {
       let j = i + 1
       while (j < toks.length && toks[j] !== ';' && toks[j] !== '+') j++
-      heads.push(toks.slice(i + 1, j))
+      heads.push(sliceTok(toks, i + 1, j))
       i = j + 1
     } else i++
   }
@@ -916,7 +1023,8 @@ function envSplitString(toks, i) {
     const name = eq < 0 ? t.slice(2) : t.slice(2, eq)
     if (name && 'split-string'.startsWith(name)) {
       if (eq >= 0) return [t.slice(eq + 1), i + 1]
-      return [i + 1 < toks.length ? toks[i + 1] : '', i + 2]
+      const j = afterRedirs(toks, i + 1)
+      return [j < toks.length ? toks[j] : '', j + 1]
     }
     return null
   }
@@ -925,7 +1033,8 @@ function envSplitString(toks, i) {
     for (let x = 1; x < t.length; x++) if ('uCS'.includes(t[x])) { k = x; break }
     if (k !== -1 && t[k] === 'S') {
       if (k < t.length - 1) return [t.slice(k + 1), i + 1]
-      return [i + 1 < toks.length ? toks[i + 1] : '', i + 2]
+      const j = afterRedirs(toks, i + 1)
+      return [j < toks.length ? toks[j] : '', j + 1]
     }
   }
   return null
@@ -942,6 +1051,7 @@ function parallelHeads(toks) {
   while (x < toks.length) {
     const t = toks[x]
     if (t === '--') { starts.push(x + 1); break }
+    if (redirWidth(toks, x)) { x += redirWidth(toks, x); continue } // GLUEDREDIR1108: a redirection is no option, no value and no template word
     if (t.startsWith('-') && t.length > 1) { prevDash = true; x++; continue }
     starts.push(x)
     if (!prevDash) break
@@ -955,7 +1065,7 @@ function parallelHeads(toks) {
       if (t.startsWith(':::')) break
       words.push(t)
     }
-    if (words.length) heads.push(['sh', '-c', words.join(' ')])
+    if (words.length) heads.push(shHead(words.join(' ')))
   }
   if (starts.length > 6) heads.push(null)
   return heads
@@ -980,8 +1090,13 @@ const LAUNCHERS = new Map([
     .map((n) => [n, ['run', '', [], [], false]]),
 ])
 
-function launcherHeads(toks, spec, d) {
+function launcherHeads(toksIn, spec, d) {
   const [sub, shortVal, longVal, moduleFlags, complete] = spec
+  // GLUEDREDIR1108: the option run is read without its redirections (`uv --directory>x d run`); a head is cut
+  // from the full list (tail, with sliceTok: the quoted-operator flag stays), so are the words after it.
+  const keep = wordIndex(toksIn)
+  const toks = keep.map((k) => toksIn[k])
+  const tail = (x, head) => sliceTok(toksIn, x < keep.length ? keep[x] : toksIn.length, undefined, head)
   // The subcommand may follow the launcher's global options (`uv --directory d run`):
   // every word before it is an option or the value right after one.
   let j = -1
@@ -989,7 +1104,7 @@ function launcherHeads(toks, spec, d) {
     if (toks[x] === sub) { j = x; break }
     if (!toks[x].startsWith('-') && !(x > 1 && toks[x - 1].startsWith('-'))) break
   }
-  if (j < 0) return [toks]
+  if (j < 0) return [toksIn]
   const heads = []
   if (!complete) {
     // An unmeasured launcher's options are unknown, so every word in its option
@@ -998,9 +1113,9 @@ function launcherHeads(toks, spec, d) {
     // `conda run --no-capture-output -n base python send.py` mixes a flag and a
     // value option, which no single reading of all options fits).
     for (let x = j + 1; x < toks.length; x++) {
-      if (toks[x] === '--') { heads.push(toks.slice(x + 1)); break }
+      if (toks[x] === '--') { heads.push(tail(x + 1)); break }
       if (toks[x].startsWith('-') && toks[x].length > 1) continue
-      heads.push(toks.slice(x))
+      heads.push(tail(x))
       if (!(x > j + 1 && toks[x - 1].startsWith('-') && toks[x - 1].length > 1)) break
     }
     if (!heads.length) heads.push([])
@@ -1011,10 +1126,10 @@ function launcherHeads(toks, spec, d) {
   while (i < toks.length) {
     const t = toks[i]
     if (t === '--') { i++; break }
-    if (moduleFlags.includes(t)) { head = ['python3', '-m', ...toks.slice(i + 1)]; break }
+    if (moduleFlags.includes(t)) { head = tail(i + 1, ['python3', '-m']); break }
     if (t.startsWith('--')) {
       const eq = t.indexOf('=')
-      if (eq > 0 && moduleFlags.includes(t.slice(0, eq))) { head = ['python3', '-m', t.slice(eq + 1), ...toks.slice(i + 1)]; break }
+      if (eq > 0 && moduleFlags.includes(t.slice(0, eq))) { head = tail(i + 1, ['python3', '-m', t.slice(eq + 1)]); break }
       i += eq < 0 && longVal.includes(t.slice(2)) ? 2 : 1
       continue
     }
@@ -1026,13 +1141,35 @@ function launcherHeads(toks, spec, d) {
     }
     break
   }
-  heads.push(head ?? toks.slice(i))
+  heads.push(head ?? tail(i))
   return heads.flatMap((h) => commandHeads(h, d + 1))
 }
 
+// commandHeadsWalk under a call budget (see _command_heads in outgoing-copy-gate.py): past it every further call
+// answers [null], which counts as a send.
+const HEADS_BUDGET = 128
+let headsNest = 0
+let headsCalls = 0
 function commandHeads(toksIn, d = 0) {
-  let toks = toksIn
-  while (toks.length && (ENV_ASSIGN.test(toks[0]) || CMD_POSITION_KEYWORDS.has(toks[0]))) toks = toks.slice(1)
+  if (!headsNest) headsCalls = 0
+  headsNest++
+  headsCalls++
+  try {
+    return headsCalls > HEADS_BUDGET ? [null] : commandHeadsWalk(toksIn, d)
+  } finally {
+    headsNest--
+  }
+}
+
+function commandHeadsWalk(toksIn, d = 0) {
+  let skip = 0 // one slice at the end: a long run of leading redirections must not copy the list per step
+  while (skip < toksIn.length) {
+    const rw = redirWidth(toksIn, skip)
+    if (ENV_ASSIGN.test(toksIn[skip]) || CMD_POSITION_KEYWORDS.has(toksIn[skip])) skip++
+    else if (rw) skip += rw // GLUEDREDIR1108: a redirection in front of the command
+    else break
+  }
+  const toks = skip ? sliceTok(toksIn, skip) : toksIn
   if (!toks.length) return [toks]
   const w = basename(toks[0])
   // Still a wrapper at the depth bound: counts as a send (null), see the python twin.
@@ -1042,8 +1179,8 @@ function commandHeads(toksIn, d = 0) {
       ((w === 'find' || FIND_EXEC.has(toks[0])) && findExecHeads(toks).length > 0)
     return isWrapper ? [null] : [toks]
   }
-  if (w === 'function') return commandHeads(toks.slice(2), d + 1)
-  if (w === 'coproc') return [...commandHeads(toks.slice(1), d + 1), ...commandHeads(toks.slice(2), d + 1)]
+  if (w === 'function') return commandHeads(sliceTok(toks, 2), d + 1)
+  if (w === 'coproc') return [...commandHeads(sliceTok(toks, 1), d + 1), ...commandHeads(sliceTok(toks, 2), d + 1)]
   const launcher = LAUNCHERS.get(w)
   if (launcher) return launcherHeads(toks, launcher, d)
   if (w === 'find' || FIND_EXEC.has(toks[0])) {
@@ -1058,23 +1195,31 @@ function commandHeads(toksIn, d = 0) {
   const [shortVal, longVal, positionals] = spec
   let i = 1
   const starts = []
+  const alts = [] // the second readings of redirections in value slots
   let extra = []
   while (i < toks.length) {
     const t = toks[i]
     if (t === '--') { i++; break }
+    const rw = redirWidth(toks, i)
+    if (rw) { i += rw; continue } // GLUEDREDIR1108: a redirection between the wrapper's own words
     if (w === 'env') {
       // env -S STR / -SSTR / --split-string=STR: STR is split into words that run as a command
       // line, in front of the words after it (a command string, card 11f53410).
       const sv = envSplitString(toks, i)
       if (sv) {
-        extra = commandHeads(['env', ...splitWords(sv[0]), ...toks.slice(sv[1])], d + 1)
+        // env makes these words itself, no shell: a `>` / `<` in them is never a redirection
+        const sw = splitWords(sv[0])
+        const nt = sliceTok(toks, sv[1], undefined, ['env', ...sw])
+        nt.q = nt.q || []
+        for (let k = 1; k <= sw.length; k++) nt.q[k] = true
+        extra = commandHeads(nt, d + 1)
         i = toks.length
         break
       }
     }
     if (t.startsWith('--')) {
-      if (!t.includes('=') && longVal.includes(t.slice(2))) { i += 2; continue }
-      if (!t.includes('=')) starts.push(i + 2)
+      if (!t.includes('=') && longVal.includes(t.slice(2))) { i = valueEnd(toks, i, alts); continue }
+      if (!t.includes('=')) starts.push(valueEnd(toks, i, alts))
       i++
       continue
     }
@@ -1082,26 +1227,27 @@ function commandHeads(toksIn, d = 0) {
       if (w === 'command' && (t.includes('v') || t.includes('V'))) return []
       let k = -1
       for (let j = 1; j < t.length; j++) if (shortVal.includes(t[j])) { k = j; break }
-      i += k === t.length - 1 ? 2 : 1
+      i = k === t.length - 1 ? valueEnd(toks, i, alts) : i + 1
       continue
     }
     break
   }
-  starts.unshift(i)
+  if (alts.length > ALT_STARTS_MAX) return [null] // an unreadable run of redirections in value slots: audit (fail-closed), as parallelHeads
   const heads = [...extra]
-  for (const s of starts) {
-    const rest = toks.slice(s + positionals)
-    if (JOIN_WRAPPERS.has(w)) { if (rest.length) heads.push(['sh', '-c', rest.join(' ')]) }
-    else heads.push(...commandHeads(rest, d + 1))
+  for (const s of [i, ...alts, ...starts]) {
+    const rest = sliceTok(toks, s + positionals)
+    if (JOIN_WRAPPERS.has(w)) { if (rest.length) heads.push(shHead(rest.join(' '))) }
+    else for (const h of commandHeads(rest, d + 1)) heads.push(h) // no spread: a long list overflows the call stack
   }
   if (COMMAND_STRING_WRAPPERS.has(w)) {
     // `flock FILE -c STR` / `script -c STR`: the option's value is a command string
     const seen = new Set()
     for (let k = 1; k < toks.length; k++) {
       const t = toks[k]
-      const cs = (t === '-c' || t === '--command') && k + 1 < toks.length ? toks[k + 1]
+      const v = t === '-c' || t === '--command' ? afterRedirs(toks, k + 1) : toks.length
+      const cs = v < toks.length ? toks[v]
         : t.startsWith('--command=') ? t.slice(10) : null
-      if (cs !== null && !seen.has(cs)) { seen.add(cs); heads.push(['sh', '-c', cs]) }
+      if (cs !== null && !seen.has(cs)) { seen.add(cs); heads.push(shHead(cs)) }
     }
   }
   return heads
@@ -1527,7 +1673,7 @@ function foldSubstValues(toks) {
     i++
     if (m[4] === '' && i < n && (toks[i] === SUBST_WORD || toks[i] === SUBST_FLEET)) i++
   }
-  return out.length ? [...out, ...toks.slice(i)] : toks
+  return out.length ? sliceTok(toks, i, undefined, out) : toks
 }
 
 // { refs, status } of a program word: refs = [[start, end, name, default|null]] of the plain $X,
@@ -1590,7 +1736,7 @@ function runtimeWordSends(h, depth, names) {
   if (words === null) return strict
   if (!resolved) return false
   for (const w of words) {
-    const toks = [...w.split(IFS_SPLIT).filter(Boolean), ...h.slice(1)]
+    const toks = sliceTok(h, 1, undefined, w.split(IFS_SPLIT).filter(Boolean))
     if (commandHeads(toks, 1).some((h2) => headIsSend(h2, depth, names))) return true
   }
   return false
@@ -1621,27 +1767,36 @@ function segmentsSend(segments, depth, names = null, base = null) {
   return false
 }
 
+const SHELL_VALUE_FLAGS = new Set(['--command', '--rcfile', '--init-file', '--init-command'])
+
 // The command strings a shell is given -- see _shell_command_strings in outgoing-copy-gate.py.
 function shellCommandStrings(rest) {
   const out = new Set()
+  // GLUEDREDIR1108: a value is the next word that is no redirection (`-c>x 'STR'`), see afterRedirs
   for (let i = 0; i < rest.length; i++) {
-    if (rest[i] === '-c' && rest[i + 1]) out.add(rest[i + 1])
+    if (rest[i] !== '-c') continue
+    const v = afterRedirs(rest, i + 1)
+    if (rest[v]) out.add(rest[v])
   }
   let cSeen = false
   let i = 0
   while (i < rest.length) {
     const t = rest[i]
+    if (redirWidth(rest, i)) { i += redirWidth(rest, i); continue }
     if (t === '--') { i++; break }
-    if (t === '--command' && i + 1 < rest.length) { out.add(rest[i + 1]); break }
+    // the value index only for a word that takes a value (not per word: a long run of redirections stays linear)
+    const v = SHELL_VALUE_FLAGS.has(t) || t.endsWith('o') || t.endsWith('O') ? afterRedirs(rest, i + 1) : i + 1
+    if (t === '--command' && v < rest.length) { out.add(rest[v]); break }
     if (t.startsWith('--command=')) { out.add(t.slice(10)); break }
-    if (t.startsWith('--')) { i += ['--rcfile', '--init-file', '--init-command'].includes(t) ? 2 : 1; continue }
+    if (t.startsWith('--')) { i = ['--rcfile', '--init-file', '--init-command'].includes(t) ? v + 1 : i + 1; continue }
     if (t.length > 1 && (t[0] === '-' || t[0] === '+')) {
       if (t[0] === '-' && t.slice(1).includes('c')) cSeen = true
-      i += t.endsWith('o') || t.endsWith('O') ? 2 : 1
+      i = t.endsWith('o') || t.endsWith('O') ? v + 1 : i + 1
       continue
     }
     break
   }
+  i = afterRedirs(rest, i)
   if (cSeen && i < rest.length && rest[i]) out.add(rest[i])
   return [...out]
 }
@@ -1650,7 +1805,7 @@ function headIsSend(toks, depth, names = null) {
   if (toks === null) return true // the depth bound was hit on a wrapper: audit it
   if (!toks.length) return false
   const prog = basename(toks[0])
-  const rest = toks.slice(1)
+  const rest = sliceTok(toks, 1) // sliceTok: the quoted-operator flag goes with the words (GLUEDREDIR1108)
   if (SENDER_PROG.test(prog)) return true
   if (MAIL_PROG.test(prog) && mailProgSends(rest)) return true
   // MAILGATEAPIB1027: curl speaks SMTP too (an smtp:// or smtps:// URL, --mail-rcpt, --mail-from)
@@ -1668,8 +1823,9 @@ function headIsSend(toks, depth, names = null) {
   }
   if (PYTHON.test(prog) || NODEISH.test(prog)) {
     for (let i = 0; i < rest.length; i++) {
-      if ((rest[i] === '-c' || rest[i] === '-e' || rest[i] === '--eval') &&
-          rest[i + 1] && codeStringSends(rest[i + 1], langOf(prog))) return true
+      if (rest[i] !== '-c' && rest[i] !== '-e' && rest[i] !== '--eval') continue
+      const v = afterRedirs(rest, i + 1)
+      if (rest[v] && codeStringSends(rest[v], langOf(prog))) return true
     }
   }
   const candidates = [prog]
@@ -2344,11 +2500,13 @@ function pythonModuleSends(module, cwd, readScript) {
 function headRunsSenderScript(toks, cwd, readScript, depth) {
   if (!toks || !toks.length) return false
   const prog = basename(toks[0])
-  const rest = toks.slice(1)
+  const rest = sliceTok(toks, 1)
   if (WRAPPER_SHELL.test(prog)) {
     if (depth >= SHELL_C_DEPTH) return false
     for (let i = 0; i < rest.length - 1; i++) {
-      if (SHELL_C_FLAG.test(rest[i]) && scriptRunSends(rest[i + 1], cwd, readScript, depth + 1)) return true
+      if (!SHELL_C_FLAG.test(rest[i])) continue
+      const v = afterRedirs(rest, i + 1)
+      if (v < rest.length && scriptRunSends(rest[v], cwd, readScript, depth + 1)) return true
     }
     return false
   }
