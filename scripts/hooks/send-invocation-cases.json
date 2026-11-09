@@ -7864,6 +7864,756 @@
       "name": "c1585240 s5b control: a quoted-delimiter here-doc keeps $1 literal",
       "cmd": "bash <<'EOF'\necho $1\nEOF",
       "expected": false
+    },
+    {
+      "name": "c1585240 s6: a here-doc piped into exec reads the body as its program",
+      "cmd": "cat <<EOF | exec bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: end-of-line pipe, consumer after the body: exec",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\nexec bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: a here-doc piped into env reads the body as its program",
+      "cmd": "cat <<EOF | env bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: end-of-line pipe, consumer after the body: env",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\nenv bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: a here-doc piped into command reads the body as its program",
+      "cmd": "cat <<EOF | command bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: end-of-line pipe, consumer after the body: command",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\ncommand bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: a here-doc piped into sudo reads the body as its program",
+      "cmd": "cat <<EOF | sudo bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: end-of-line pipe, consumer after the body: sudo",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\nsudo bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: a here-doc piped into a quoted consumer word reads the body as its program",
+      "cmd": "cat <<EOF | \"bash\"\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: end-of-line pipe, consumer after the body: a quoted consumer word",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\n\"bash\"",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: a here-doc piped into a single-quoted consumer word reads the body as its program",
+      "cmd": "cat <<EOF | 'bash'\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: end-of-line pipe, consumer after the body: a single-quoted consumer word",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\n'bash'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: a here-doc piped into an escaped consumer word reads the body as its program",
+      "cmd": "cat <<EOF | b\\ash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: end-of-line pipe, consumer after the body: an escaped consumer word",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\nb\\ash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: a here-doc piped into an assignment prefix reads the body as its program",
+      "cmd": "cat <<EOF | x=1 bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: end-of-line pipe, consumer after the body: an assignment prefix",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\nx=1 bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: a here-doc piped into env with an option and an assignment reads the body as its program",
+      "cmd": "cat <<EOF | env -i PATH=/bin bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: end-of-line pipe, consumer after the body: env with an option and an assignment",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\nenv -i PATH=/bin bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: a here-doc piped into sudo with an option argument reads the body as its program",
+      "cmd": "cat <<EOF | sudo -u root bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: end-of-line pipe, consumer after the body: sudo with an option argument",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\nsudo -u root bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: a here-doc piped into command -p reads the body as its program",
+      "cmd": "cat <<EOF | command -p bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: end-of-line pipe, consumer after the body: command -p",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\ncommand -p bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: a here-doc piped into exec -a NAME reads the body as its program",
+      "cmd": "cat <<EOF | exec -a x bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: end-of-line pipe, consumer after the body: exec -a NAME",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\nexec -a x bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: a here-doc piped into a subshell opened on the same line (F4) reads the body as its program",
+      "cmd": "cat <<EOF | ( bash )\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: a here-doc piped into a group opened on the same line (F4) reads the body as its program",
+      "cmd": "cat <<EOF | { bash; }\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: a here-doc piped into exec inside a subshell (F4+F5) reads the body as its program",
+      "cmd": "cat <<EOF | ( exec bash )\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: end-of-line pipe, consumer after the body: exec inside a subshell (F4+F5)",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\n( exec bash )",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: a here-doc piped into sudo inside a group (F4+F5) reads the body as its program",
+      "cmd": "cat <<EOF | { sudo bash; }\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: end-of-line pipe, consumer after the body: sudo inside a group (F4+F5)",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\n{ sudo bash; }",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: a here-doc piped into nested subshells (F4) reads the body as its program",
+      "cmd": "cat <<EOF | ( ( bash ) )\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: end-of-line pipe, consumer after the body: nested subshells (F4)",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\n( ( bash ) )",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: a here-doc piped into an escaped word with a path reads the body as its program",
+      "cmd": "cat <<EOF | /bin/b\\ash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6: end-of-line pipe, consumer after the body: an escaped word with a path",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\n/bin/b\\ash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s6 control: exec bash with a harmless body",
+      "cmd": "cat <<EOF | exec bash\necho hi\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s6 control: sudo bash with a harmless body",
+      "cmd": "cat <<EOF | sudo bash\necho hi\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s6 control: a quoted shell with a harmless body",
+      "cmd": "cat <<EOF | \"bash\"\necho hi\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s6 control: a subshell with a harmless body",
+      "cmd": "cat <<EOF | ( bash )\necho hi\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s6 control: sudo tee only writes the text",
+      "cmd": "cat <<EOF | sudo tee /tmp/x\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s6 control: env runs sort, not a shell",
+      "cmd": "cat <<EOF | env LANG=C sort\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s6 control: a subshell that only prints",
+      "cmd": "cat <<EOF | ( cat )\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s6 control: a group that only counts",
+      "cmd": "cat <<EOF | { wc -l; }\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s6 control: an assignment prefix before grep; bash is its pattern",
+      "cmd": "cat <<EOF | x=1 grep bash\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s6 control: command -v only looks the shell up",
+      "cmd": "cat <<EOF | command -v bash\necho hi\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s7: a here-doc piped into N2: sudo with a non-ASCII user name (JS \\w was ASCII)",
+      "cmd": "cat <<EOF | sudo -u josé bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: end-of-line pipe, consumer after the body: N2: sudo with a non-ASCII user name (JS \\w was ASCII)",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\nsudo -u josé bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: a here-doc piped into N2: env -u with a non-ASCII name",
+      "cmd": "cat <<EOF | env -u é bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: end-of-line pipe, consumer after the body: N2: env -u with a non-ASCII name",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\nenv -u é bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: a here-doc piped into N2: a non-ASCII assignment-like prefix (fail-closed)",
+      "cmd": "cat <<EOF | é=1 bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: end-of-line pipe, consumer after the body: N2: a non-ASCII assignment-like prefix (fail-closed)",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\né=1 bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: a here-doc piped into N3: nine subshell openers",
+      "cmd": "cat <<EOF | ( ( ( ( ( ( ( ( ( bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: end-of-line pipe, consumer after the body: N3: nine subshell openers",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\n( ( ( ( ( ( ( ( ( bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: a here-doc piped into N3: env with nine option items",
+      "cmd": "cat <<EOF | env -i -u a -u b -u c -u d -u e -u f -u g -u h bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: end-of-line pipe, consumer after the body: N3: env with nine option items",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\nenv -i -u a -u b -u c -u d -u e -u f -u g -u h bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: a here-doc piped into N3: past the 16-item bound the consumer is read as a shell (fail-closed)",
+      "cmd": "cat <<EOF | ( ( ( ( ( ( ( ( ( ( ( ( ( ( ( ( ( sort\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7 control: end-of-line pipe steps over any number of openers and sees sort",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\n( ( ( ( ( ( ( ( ( ( ( ( ( ( ( ( ( sort",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s7: a here-doc piped into N3: seventeen env words",
+      "cmd": "cat <<EOF | env env env env env env env env env env env env env env env env env bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: end-of-line pipe, consumer after the body: N3: seventeen env words",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\nenv env env env env env env env env env env env env env env env env bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: a here-doc piped into N4: nice",
+      "cmd": "cat <<EOF | nice bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: end-of-line pipe, consumer after the body: N4: nice",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\nnice bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: a here-doc piped into N4: nice -n",
+      "cmd": "cat <<EOF | nice -n 5 bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: end-of-line pipe, consumer after the body: N4: nice -n",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\nnice -n 5 bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: a here-doc piped into N4: nohup",
+      "cmd": "cat <<EOF | nohup bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: end-of-line pipe, consumer after the body: N4: nohup",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\nnohup bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: a here-doc piped into N4: time",
+      "cmd": "cat <<EOF | time bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: end-of-line pipe, consumer after the body: N4: time",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\ntime bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: a here-doc piped into N4: time -p",
+      "cmd": "cat <<EOF | time -p bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: end-of-line pipe, consumer after the body: N4: time -p",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\ntime -p bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: a here-doc piped into N4: timeout",
+      "cmd": "cat <<EOF | timeout 5 bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: end-of-line pipe, consumer after the body: N4: timeout",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\ntimeout 5 bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: a here-doc piped into N4: timeout with a signal option",
+      "cmd": "cat <<EOF | timeout -s KILL 5 bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: end-of-line pipe, consumer after the body: N4: timeout with a signal option",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\ntimeout -s KILL 5 bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: a here-doc piped into N4: timeout -k and a duration",
+      "cmd": "cat <<EOF | timeout -k 1 5 bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: end-of-line pipe, consumer after the body: N4: timeout -k and a duration",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\ntimeout -k 1 5 bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: a here-doc piped into N4: stdbuf",
+      "cmd": "cat <<EOF | stdbuf -o0 bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: end-of-line pipe, consumer after the body: N4: stdbuf",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\nstdbuf -o0 bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: a here-doc piped into N4: doas",
+      "cmd": "cat <<EOF | doas bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: end-of-line pipe, consumer after the body: N4: doas",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\ndoas bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: a here-doc piped into N4: doas -u",
+      "cmd": "cat <<EOF | doas -u root bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: end-of-line pipe, consumer after the body: N4: doas -u",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\ndoas -u root bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: a here-doc piped into N4: $SHELL",
+      "cmd": "cat <<EOF | $SHELL\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: end-of-line pipe, consumer after the body: N4: $SHELL",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\n$SHELL",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: a here-doc piped into N4: ${SHELL}",
+      "cmd": "cat <<EOF | ${SHELL}\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: end-of-line pipe, consumer after the body: N4: ${SHELL}",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\n${SHELL}",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: a here-doc piped into N4: a quoted $SHELL",
+      "cmd": "cat <<EOF | \"$SHELL\"\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: end-of-line pipe, consumer after the body: N4: a quoted $SHELL",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\n\"$SHELL\"",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: a here-doc piped into N4: stacked wrappers",
+      "cmd": "cat <<EOF | nohup env x=1 sudo bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7: end-of-line pipe, consumer after the body: N4: stacked wrappers",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\nnohup env x=1 sudo bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7 control: a non-ASCII user with a harmless body",
+      "cmd": "cat <<EOF | sudo -u josé bash\necho hi\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s7 control: env -u then sort",
+      "cmd": "cat <<EOF | env -u é sort\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s7 control: nice runs sort, not a shell",
+      "cmd": "cat <<EOF | nice sort\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s7 control: timeout runs sort",
+      "cmd": "cat <<EOF | timeout 5 sort\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s7 control: nohup runs cat",
+      "cmd": "cat <<EOF | nohup cat\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s7 control: $SHELL with a harmless body",
+      "cmd": "cat <<EOF | $SHELL\necho hi\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s7 control: past the bound with a harmless body",
+      "cmd": "cat <<EOF | ( ( ( ( ( ( ( ( ( ( ( ( ( ( ( ( ( sort\necho hi\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s7 control: time runs wc",
+      "cmd": "cat <<EOF | time wc -l\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s7 control: a variable that only starts with SHELL",
+      "cmd": "cat <<EOF | $SHELLX\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s7 control: a word that only starts with bash, harmless body",
+      "cmd": "cat <<EOF | bashé\necho hi\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-bom sm, s7 review row 0)",
+      "cmd": "cat <<EOF | /x\ufeff/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-bom unsure, s7 review row 1)",
+      "cmd": "cat <<EOF | /x\ufeff/bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-bom sm, s7 review row 2)",
+      "cmd": "cat <<EOF | x\ufeff/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-bom unsure, s7 review row 3)",
+      "cmd": "cat <<EOF | x\ufeff/bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-bom sm, s7 review row 4)",
+      "cmd": "cat <<EOF | /usr/b\ufeffin/sh\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-bom unsure, s7 review row 5)",
+      "cmd": "cat <<EOF | /usr/b\ufeffin/sh\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-eol-bom sm, s7 review row 12)",
+      "cmd": "cat <<EOF | /x\ufeff/bash |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-eol-bom unsure, s7 review row 13)",
+      "cmd": "cat <<EOF | /x\ufeff/bash |\n$1\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-x1c sm, s7 review row 22)",
+      "cmd": "cat <<EOF | /x\u001c/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-x1c unsure, s7 review row 23)",
+      "cmd": "cat <<EOF | /x\u001c/bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-x1c sm, s7 review row 24)",
+      "cmd": "cat <<EOF | x\u001c/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-x1c unsure, s7 review row 25)",
+      "cmd": "cat <<EOF | x\u001c/bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-x1c sm, s7 review row 26)",
+      "cmd": "cat <<EOF | /usr/b\u001cin/sh\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-x1c unsure, s7 review row 27)",
+      "cmd": "cat <<EOF | /usr/b\u001cin/sh\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-eol-x1c sm, s7 review row 34)",
+      "cmd": "cat <<EOF | /x\u001c/bash |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-eol-x1c unsure, s7 review row 35)",
+      "cmd": "cat <<EOF | /x\u001c/bash |\n$1\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-x1f sm, s7 review row 44)",
+      "cmd": "cat <<EOF | /x\u001f/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-x1f unsure, s7 review row 45)",
+      "cmd": "cat <<EOF | /x\u001f/bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-x1f sm, s7 review row 46)",
+      "cmd": "cat <<EOF | x\u001f/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-x1f unsure, s7 review row 47)",
+      "cmd": "cat <<EOF | x\u001f/bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-x1f sm, s7 review row 48)",
+      "cmd": "cat <<EOF | /usr/b\u001fin/sh\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-x1f unsure, s7 review row 49)",
+      "cmd": "cat <<EOF | /usr/b\u001fin/sh\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-eol-x1f sm, s7 review row 56)",
+      "cmd": "cat <<EOF | /x\u001f/bash |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-eol-x1f unsure, s7 review row 57)",
+      "cmd": "cat <<EOF | /x\u001f/bash |\n$1\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-nel sm, s7 review row 66)",
+      "cmd": "cat <<EOF | /x\u0085/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-nel unsure, s7 review row 67)",
+      "cmd": "cat <<EOF | /x\u0085/bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-nel sm, s7 review row 68)",
+      "cmd": "cat <<EOF | x\u0085/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-nel unsure, s7 review row 69)",
+      "cmd": "cat <<EOF | x\u0085/bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-nel sm, s7 review row 70)",
+      "cmd": "cat <<EOF | /usr/b\u0085in/sh\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-nel unsure, s7 review row 71)",
+      "cmd": "cat <<EOF | /usr/b\u0085in/sh\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-eol-nel sm, s7 review row 78)",
+      "cmd": "cat <<EOF | /x\u0085/bash |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-eol-nel unsure, s7 review row 79)",
+      "cmd": "cat <<EOF | /x\u0085/bash |\n$1\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: env then a path word with U+FEFF inside, a shell",
+      "cmd": "cat <<EOF | env /x\ufeff/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: sudo then a relative path word with U+FEFF inside, a shell",
+      "cmd": "cat <<EOF | sudo x\ufeff/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: a subshell around a path word with U+FEFF inside, a shell",
+      "cmd": "cat <<EOF | ( /x\ufeff/bash )\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1 control: a path word with U+FEFF inside, harmless body",
+      "cmd": "cat <<EOF | /x\ufeff/bash\necho hi\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s7-r1 control: a path word with U+FEFF inside ending in sort",
+      "cmd": "cat <<EOF | /x\ufeff/sort\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s7-r1: env then a path word with U+001C inside, a shell",
+      "cmd": "cat <<EOF | env /x\u001c/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: sudo then a relative path word with U+001C inside, a shell",
+      "cmd": "cat <<EOF | sudo x\u001c/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: a subshell around a path word with U+001C inside, a shell",
+      "cmd": "cat <<EOF | ( /x\u001c/bash )\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1 control: a path word with U+001C inside, harmless body",
+      "cmd": "cat <<EOF | /x\u001c/bash\necho hi\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s7-r1 control: a path word with U+001C inside ending in sort",
+      "cmd": "cat <<EOF | /x\u001c/sort\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s7-r1: env then a path word with U+001F inside, a shell",
+      "cmd": "cat <<EOF | env /x\u001f/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: sudo then a relative path word with U+001F inside, a shell",
+      "cmd": "cat <<EOF | sudo x\u001f/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: a subshell around a path word with U+001F inside, a shell",
+      "cmd": "cat <<EOF | ( /x\u001f/bash )\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1 control: a path word with U+001F inside, harmless body",
+      "cmd": "cat <<EOF | /x\u001f/bash\necho hi\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s7-r1 control: a path word with U+001F inside ending in sort",
+      "cmd": "cat <<EOF | /x\u001f/sort\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s7-r1: env then a path word with U+0085 inside, a shell",
+      "cmd": "cat <<EOF | env /x\u0085/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: sudo then a relative path word with U+0085 inside, a shell",
+      "cmd": "cat <<EOF | sudo x\u0085/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: a subshell around a path word with U+0085 inside, a shell",
+      "cmd": "cat <<EOF | ( /x\u0085/bash )\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1 control: a path word with U+0085 inside, harmless body",
+      "cmd": "cat <<EOF | /x\u0085/bash\necho hi\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s7-r1 control: a path word with U+0085 inside ending in sort",
+      "cmd": "cat <<EOF | /x\u0085/sort\nsendmail -t\nEOF",
+      "expected": false
     }
   ]
 }
