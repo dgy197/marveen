@@ -2292,7 +2292,7 @@ _HEREDOC_INTERP = re.compile(
 _HEREDOC_PIPE = re.compile(r"\|\s*(?:\S*/)?(python3?(?:\.\d+)?|node|tsx|ts-node|deno|bun|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)\b", re.I)
 # M-1 (b): an opening line that ends in a pipe (a trailing comment allowed), and what may sit between the closing
 # marker and the consumer (blank lines, comment lines, a group opener, a backslash-newline)
-_HEREDOC_PIPE_EOL = re.compile(r"(?<![|>])\|&?(?:[ \t]+#[^\n]*)?[ \t]*\Z")
+_HEREDOC_PIPE_EOL = re.compile(r"(?<![|>])\|&?(?:[ \t]*#[^\n]*)?[ \t]*\Z")
 _HEREDOC_AFTER = re.compile(r"(?:[ \t\n;(){}]|\\\n|#[^\n]*)*")
 _HEREDOC_REDIRECT = re.compile(r"(?:^|[\s;&|(])(?:cat|tee)\b[^\n]*?(?:>>?|\btee(?:\s+-a)?)\s*(['\"]?)([^\s'\"<>;&|]+)\1")
 

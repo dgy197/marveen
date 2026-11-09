@@ -6809,6 +6809,31 @@
       "name": "c1585240 slice 4a L-1 control: backslash-newline continuation to a non-shell stays allowed",
       "cmd": "cat <<EOF | \\\nwc -l\nhi\nEOF",
       "expected": false
+    },
+    {
+      "name": "c1585240 s4a-fix: a comment glued to the line-end pipe (|#c) of a here-doc producer is still a comment",
+      "cmd": "cat <<EOF |#c\nsendmail -t\nEOF\nbash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s4a-fix control: |#c glued comment, the consumer is no shell, stays allowed",
+      "cmd": "cat <<EOF |#c\nhi\nEOF\nwc -l",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s4a-fix: a comment glued to the line-end pipe (|&#c) of a here-doc producer is still a comment",
+      "cmd": "cat <<EOF |&#c\nsendmail -t\nEOF\nbash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s4a-fix control: |&#c glued comment, the consumer is no shell, stays allowed",
+      "cmd": "cat <<EOF |&#c\nhi\nEOF\nwc -l",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s4a-fix: a glued comment with a tab before the newline",
+      "cmd": "cat <<EOF |#c\t\nsendmail -t\nEOF\nbash",
+      "expected": true
     }
   ]
 }

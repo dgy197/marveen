@@ -2033,7 +2033,7 @@ const HEREDOC_INTERP = /(?:^|[\s;&|(])(?:\S*\/)?(python3?(?:\.\d+)?|node|tsx|ts-
 const HEREDOC_PIPE = /\|\s*(?:\S*\/)?(python3?(?:\.\d+)?|node|tsx|ts-node|deno|bun|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)\b/i
 // M-1 (b): an opening line that ends in a pipe (a trailing comment allowed), and what may sit between the closing
 // marker and the consumer (blank lines, comment lines, a group opener, a backslash-newline). Mirrors _HEREDOC_PIPE_EOL / _HEREDOC_AFTER.
-const HEREDOC_PIPE_EOL = /(?<![|>])\|&?(?:[ \t]+#[^\n]*)?[ \t]*$/
+const HEREDOC_PIPE_EOL = /(?<![|>])\|&?(?:[ \t]*#[^\n]*)?[ \t]*$/
 const HEREDOC_AFTER = /(?:[ \t\n;(){}]|\\\n|#[^\n]*)*/y
 const HEREDOC_REDIRECT = /(?:^|[\s;&|(])(?:cat|tee)\b[^\n]*?(?:>>?|\btee(?:\s+-a)?)\s*(['"]?)([^\s'"<>;&|]+)\1/
 function writtenThenRun(cmd, written, depth, names = null) {
