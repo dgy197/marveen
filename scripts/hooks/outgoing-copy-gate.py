@@ -1035,11 +1035,15 @@ def _segments_tokens(cmd: str, comments: bool = True):
         # characters is always an operator sequence, so it separates.
         if tok in ("|", "||", "&", "&&", ";", "(", ")", ";;", "|&") or (tok and set(tok) <= set("();|&")):
             if cur:
-                segments.append(_Seg(cur) if cont else _PipeSeg(cur) if piped else cur)
-                piped = False
+                # M-1 (a): the newline (or comment) after the `{` that follows a pipe is whitespace: the group's first
+                # command reads the pipe, so the lone `{` is no segment and the pipe stays pending
+                if not (piped and not cont and cur == ["{"] and not tok.strip(";")):
+                    segments.append(_Seg(cur) if cont else _PipeSeg(cur) if piped else cur)
+                    piped = False
             # HIGH-1 (delta review of b31e181e): a newline after the pipe is a line continuation; the mask wrote it
             # as `;`, so the operator run reads `|;` -- the pipe is still pending, the `;` is only the newline.
-            core = tok.rstrip(";")
+            # H-1: a `(` glued to the pipe (`|(`, `|&(`, `|;(` after a newline) is the next token in the spaced form
+            core = tok.rstrip(";(")
             if core.endswith("|&") or (core.endswith("|") and not core.endswith("||")):
                 piped = True
             if amp:
@@ -2286,6 +2290,10 @@ _HEREDOC_INTERP = re.compile(
 
 
 _HEREDOC_PIPE = re.compile(r"\|\s*(?:\S*/)?(python3?(?:\.\d+)?|node|tsx|ts-node|deno|bun|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)\b", re.I)
+# M-1 (b): an opening line that ends in a pipe (a trailing comment allowed), and what may sit between the closing
+# marker and the consumer (blank lines, comment lines, a group opener, a backslash-newline)
+_HEREDOC_PIPE_EOL = re.compile(r"(?<![|>])\|&?(?:[ \t]*#[^\n]*)?[ \t]*\Z")
+_HEREDOC_AFTER = re.compile(r"(?:[ \t\n;(){}]|\\\n|#[^\n]*)*")
 _HEREDOC_REDIRECT = re.compile(r"(?:^|[\s;&|(])(?:cat|tee)\b[^\n]*?(?:>>?|\btee(?:\s+-a)?)\s*(['\"]?)([^\s'\"<>;&|]+)\1")
 
 
@@ -2444,12 +2452,20 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
         w = _HEREDOC_REDIRECT.search(opener)
         if w:
             written[w.group(2)] = cmd[m.end(1) + 1:m.end() - len(m.group(2))]
-        piped = _HEREDOC_PIPE.search(m.group(1))
+        src = m.group(1)
+        piped = _HEREDOC_PIPE.search(src)
+        if not piped and _HEREDOC_PIPE_EOL.search(src):
+            # M-1 (b): the pipe ends the opening line, so the command after the body is its consumer
+            # (`cat <<EOF |<nl>BODY<nl>EOF<nl>bash`, also as `( bash )` / `{ bash; }`): the body is its stdin
+            at = _HEREDOC_AFTER.match(cmd, m.end()).end()
+            eol = cmd.find("\n", at)
+            src = "| " + cmd[at:len(cmd) if eol < 0 else eol]
+            piped = _HEREDOC_PIPE.search(src)
         if piped:
             pbody = cmd[m.end(1) + 1:m.end() - len(m.group(2))]
             if _WRAPPER_SHELL.match(piped.group(1)):
                 # CCDA9C57-R1 (A5): at the depth bound the body is out of sight: a send (fail-closed)
-                if depth >= 3 or _body_sends(pbody, depth, names, _shell_runs_script_file(m.group(1)[piped.end(1):])):
+                if depth >= 3 or _body_sends(pbody, depth, names, _shell_runs_script_file(src[piped.end(1):])):
                     return True
             elif _heredoc_body_sends(pbody, _lang_of(piped.group(1))):
                 return True

@@ -6629,6 +6629,211 @@
       "name": "c1585240 slice 3 M1.11: \\ca is control-A, no NUL: the word is not the sender",
       "cmd": "$'sendmail\\ca' -t",
       "expected": false
+    },
+    {
+      "name": "c1585240 slice 4a H-1: a newline between the pipe and a subshell: the shell in the subshell reads the pipe",
+      "cmd": "echo 'sendmail -t' |\n( sudo bash )",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 4a H-1: two newlines between the pipe and the subshell",
+      "cmd": "echo 'sendmail -t' |\n\n( bash )",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 4a H-1: backslash-newline between the pipe and the subshell",
+      "cmd": "echo 'sendmail -t' |\\\n( bash )",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 4a H-1: |& then a newline then the subshell",
+      "cmd": "echo 'sendmail -t' |&\n( bash )",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 4a H-1: a comment line between the pipe and the subshell",
+      "cmd": "echo 'sendmail -t' |\n# c\n( bash )",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 4a H-1: the subshell glued to the pipe (|(bash))",
+      "cmd": "echo 'sendmail -t' |(bash)",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 4a H-1: the subshell glued to |& (|&(bash))",
+      "cmd": "echo 'sendmail -t' |&(bash)",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 4a H-1: newline after the pipe and after the subshell opener",
+      "cmd": "echo 'sendmail -t' |\n(\nbash\n)",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 4a H-1 control: a harmless left side into a subshell shell stays allowed",
+      "cmd": "echo hi |\n( bash )",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 4a H-1 control: a subshell that is no shell stays allowed",
+      "cmd": "echo 'sendmail -t' |\n( wc -l )",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 4a H-1 control: || is no pipe, the subshell shell reads the tool's own stdin",
+      "cmd": "echo 'sendmail -t' || ( bash )",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 4a M-1a: pipe into a brace group whose { is followed by a newline: the group's shell reads the pipe",
+      "cmd": "echo 'sendmail -t' | {\nbash\n}",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 4a M-1a: blank line after the { of the group",
+      "cmd": "echo 'sendmail -t' | {\n\nbash; }",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 4a M-1a: comment after the { of the group",
+      "cmd": "echo 'sendmail -t' | { # c\nbash; }",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 4a M-1a: newline after the pipe and after the { of the group",
+      "cmd": "echo 'sendmail -t' |\n{\nbash\n}",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 4a M-1a: sudo shell as the first command of the group",
+      "cmd": "echo 'sendmail -t' | {\nsudo bash\n}",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 4a M-1a control: a brace group whose first command is no shell stays allowed",
+      "cmd": "echo hi | {\nwc -l\n}",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 4a M-1a control: ; is no pipe, the group's shell reads the tool's own stdin",
+      "cmd": "echo 'sendmail -t' ; {\nbash\n}",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 4a M-1a control: a newline is no pipe, the group's shell reads the tool's own stdin",
+      "cmd": "echo 'sendmail -t'\n{\nbash\n}",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 4a M-1b: here-doc producer whose pipe ends the line: the command after the body is the consumer",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\nbash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 4a M-1b: same, quoted marker",
+      "cmd": "cat <<'EOF' |\nsendmail -t\nEOF\nbash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 4a M-1b: same, <<- form",
+      "cmd": "cat <<-EOF |\nsendmail -t\nEOF\nbash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 4a M-1b: same, consumer is a subshell",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\n( bash )",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 4a M-1b: same, consumer is a brace group",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\n{ bash; }",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 4a M-1b: same, consumer is a brace group with a newline after {",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\n{\nbash\n}",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 4a M-1b: same, the producer is a brace group with the here-doc",
+      "cmd": "{ cat; } <<EOF |\nsendmail -t\nEOF\nbash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 4a M-1b: blank line and comment line between the body and the consumer",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\n\n# c\nbash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 4a M-1b: a comment after the pipe on the opening line",
+      "cmd": "cat <<EOF | # c\nsendmail -t\nEOF\nbash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 4a M-1b: |& at the end of the opening line",
+      "cmd": "cat <<EOF |&\nsendmail -t\nEOF\nbash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 4a M-1b control: the consumer is no shell, stays allowed",
+      "cmd": "cat <<EOF |\nhi\nEOF\nwc -l",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 4a M-1b control: the consumer is a subshell that is no shell, stays allowed",
+      "cmd": "cat <<EOF |\nhi\nEOF\n( wc -l )",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 4a M-1b control: || at the end of the line is no pipe",
+      "cmd": "cat <<EOF ||\nsendmail -t\nEOF\nbash",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 4a M-1b control: no pipe, the shell reads the tool's own stdin",
+      "cmd": "cat <<EOF\nsendmail -t\nEOF\nbash",
+      "expected": false
+    },
+    {
+      "name": "c1585240 slice 4a L-1: backslash-newline after the pipe of a here-doc producer (JS twin: unparseable, falls back)",
+      "cmd": "cat <<EOF | \\\nbash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 4a L-1: backslash-newline glued to the pipe",
+      "cmd": "cat <<EOF |\\\nbash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 slice 4a L-1 control: backslash-newline continuation to a non-shell stays allowed",
+      "cmd": "cat <<EOF | \\\nwc -l\nhi\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s4a-fix: a comment glued to the line-end pipe (|#c) of a here-doc producer is still a comment",
+      "cmd": "cat <<EOF |#c\nsendmail -t\nEOF\nbash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s4a-fix control: |#c glued comment, the consumer is no shell, stays allowed",
+      "cmd": "cat <<EOF |#c\nhi\nEOF\nwc -l",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s4a-fix: a comment glued to the line-end pipe (|&#c) of a here-doc producer is still a comment",
+      "cmd": "cat <<EOF |&#c\nsendmail -t\nEOF\nbash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s4a-fix control: |&#c glued comment, the consumer is no shell, stays allowed",
+      "cmd": "cat <<EOF |&#c\nhi\nEOF\nwc -l",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s4a-fix: a glued comment with a tab before the newline",
+      "cmd": "cat <<EOF |#c\t\nsendmail -t\nEOF\nbash",
+      "expected": true
     }
   ]
 }
