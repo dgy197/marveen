@@ -2610,7 +2610,21 @@ _HEREDOC_INTERP = re.compile(
 )
 
 
-_HEREDOC_PIPE = re.compile(r"\|\s*(?:\S*/)?(python3?(?:\.\d+)?|node|tsx|ts-node|deno|bun|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)\b", re.I)
+# s6 (s4a review F4/F5): the consumer after the pipe may sit in a group or subshell opened on the same line
+# (`| ( bash )`, `| { bash; }`) and behind exec / command / env / sudo (with their options), an assignment prefix
+# (`x=1 bash`), or be quoted or escaped (`"bash"`, `b\ash`): matched on the line with its quotes and backslashes
+# removed (_heredoc_pipe). The repetitions are bounded, so a long line stays linear.
+_HEREDOC_PIPE = re.compile(r"\|&?\s*(?:[({]\s*){0,8}(?:(?:exec|command|env|sudo|\w+=\S*|-\S+(?:\s+(?!-)[\w.@:%+-]+)?)\s+){0,8}(?:\S*/)?(python3?(?:\.\d+)?|node|tsx|ts-node|deno|bun|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)\b", re.I)
+_HEREDOC_UNQUOTE = re.compile(r"[\"'\\]")
+
+
+def _heredoc_pipe(src: str):
+    """s6: the shell or interpreter a here-doc is piped into, read with quotes and backslashes removed; returns the match
+    and the normalized line the match indexes. Mirrored in email-send-gate.mjs (heredocPipe)."""
+    s = _HEREDOC_UNQUOTE.sub("", src)
+    return _HEREDOC_PIPE.search(s), s
+
+
 # M-1 (b): an opening line that ends in a pipe (a trailing comment allowed), and what may sit between the closing
 # marker and the consumer (blank lines, comment lines, a group opener, a backslash-newline)
 _HEREDOC_PIPE_EOL = re.compile(r"(?<![|>])\|&?(?:[ \t]*#[^\n]*)?[ \t]*\Z")
@@ -2789,19 +2803,19 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
         if w:
             written[w.group(2)] = cmd[m.end(1) + 1:m.end() - len(m.group(2))]
         src = m.group(1)
-        piped = _HEREDOC_PIPE.search(src)
+        piped, psrc = _heredoc_pipe(src)
         if not piped and _HEREDOC_PIPE_EOL.search(src):
             # M-1 (b): the pipe ends the opening line, so the command after the body is its consumer
             # (`cat <<EOF |<nl>BODY<nl>EOF<nl>bash`, also as `( bash )` / `{ bash; }`): the body is its stdin
             at = _HEREDOC_AFTER.match(cmd, m.end()).end()
             eol = cmd.find("\n", at)
             src = "| " + cmd[at:len(cmd) if eol < 0 else eol]
-            piped = _HEREDOC_PIPE.search(src)
+            piped, psrc = _heredoc_pipe(src)
         if piped:
             pbody = cmd[m.end(1) + 1:m.end() - len(m.group(2))]
             if _WRAPPER_SHELL.match(piped.group(1)):
                 # CCDA9C57-R1 (A5): at the depth bound the body is out of sight: a send (fail-closed)
-                data = _shell_runs_script_file(src[piped.end(1):])
+                data = _shell_runs_script_file(psrc[piped.end(1):])
                 if not data and _heredoc_body_unsure(m, pbody, names):
                     return True   # s5b
                 if depth >= 3 or _body_sends(pbody, depth, names, data):
