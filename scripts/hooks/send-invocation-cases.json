@@ -8354,6 +8354,266 @@
       "name": "c1585240 s7 control: a word that only starts with bash, harmless body",
       "cmd": "cat <<EOF | bashé\necho hi\nEOF",
       "expected": false
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-bom sm, s7 review row 0)",
+      "cmd": "cat <<EOF | /x\ufeff/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-bom unsure, s7 review row 1)",
+      "cmd": "cat <<EOF | /x\ufeff/bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-bom sm, s7 review row 2)",
+      "cmd": "cat <<EOF | x\ufeff/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-bom unsure, s7 review row 3)",
+      "cmd": "cat <<EOF | x\ufeff/bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-bom sm, s7 review row 4)",
+      "cmd": "cat <<EOF | /usr/b\ufeffin/sh\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-bom unsure, s7 review row 5)",
+      "cmd": "cat <<EOF | /usr/b\ufeffin/sh\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-eol-bom sm, s7 review row 12)",
+      "cmd": "cat <<EOF | /x\ufeff/bash |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-eol-bom unsure, s7 review row 13)",
+      "cmd": "cat <<EOF | /x\ufeff/bash |\n$1\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-x1c sm, s7 review row 22)",
+      "cmd": "cat <<EOF | /x\u001c/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-x1c unsure, s7 review row 23)",
+      "cmd": "cat <<EOF | /x\u001c/bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-x1c sm, s7 review row 24)",
+      "cmd": "cat <<EOF | x\u001c/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-x1c unsure, s7 review row 25)",
+      "cmd": "cat <<EOF | x\u001c/bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-x1c sm, s7 review row 26)",
+      "cmd": "cat <<EOF | /usr/b\u001cin/sh\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-x1c unsure, s7 review row 27)",
+      "cmd": "cat <<EOF | /usr/b\u001cin/sh\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-eol-x1c sm, s7 review row 34)",
+      "cmd": "cat <<EOF | /x\u001c/bash |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-eol-x1c unsure, s7 review row 35)",
+      "cmd": "cat <<EOF | /x\u001c/bash |\n$1\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-x1f sm, s7 review row 44)",
+      "cmd": "cat <<EOF | /x\u001f/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-x1f unsure, s7 review row 45)",
+      "cmd": "cat <<EOF | /x\u001f/bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-x1f sm, s7 review row 46)",
+      "cmd": "cat <<EOF | x\u001f/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-x1f unsure, s7 review row 47)",
+      "cmd": "cat <<EOF | x\u001f/bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-x1f sm, s7 review row 48)",
+      "cmd": "cat <<EOF | /usr/b\u001fin/sh\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-x1f unsure, s7 review row 49)",
+      "cmd": "cat <<EOF | /usr/b\u001fin/sh\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-eol-x1f sm, s7 review row 56)",
+      "cmd": "cat <<EOF | /x\u001f/bash |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-eol-x1f unsure, s7 review row 57)",
+      "cmd": "cat <<EOF | /x\u001f/bash |\n$1\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-nel sm, s7 review row 66)",
+      "cmd": "cat <<EOF | /x\u0085/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-nel unsure, s7 review row 67)",
+      "cmd": "cat <<EOF | /x\u0085/bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-nel sm, s7 review row 68)",
+      "cmd": "cat <<EOF | x\u0085/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-nel unsure, s7 review row 69)",
+      "cmd": "cat <<EOF | x\u0085/bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-nel sm, s7 review row 70)",
+      "cmd": "cat <<EOF | /usr/b\u0085in/sh\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-nel unsure, s7 review row 71)",
+      "cmd": "cat <<EOF | /usr/b\u0085in/sh\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-eol-nel sm, s7 review row 78)",
+      "cmd": "cat <<EOF | /x\u0085/bash |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: bash keeps the character inside the path word, a shell (H12-path-eol-nel unsure, s7 review row 79)",
+      "cmd": "cat <<EOF | /x\u0085/bash |\n$1\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: env then a path word with U+FEFF inside, a shell",
+      "cmd": "cat <<EOF | env /x\ufeff/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: sudo then a relative path word with U+FEFF inside, a shell",
+      "cmd": "cat <<EOF | sudo x\ufeff/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: a subshell around a path word with U+FEFF inside, a shell",
+      "cmd": "cat <<EOF | ( /x\ufeff/bash )\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1 control: a path word with U+FEFF inside, harmless body",
+      "cmd": "cat <<EOF | /x\ufeff/bash\necho hi\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s7-r1 control: a path word with U+FEFF inside ending in sort",
+      "cmd": "cat <<EOF | /x\ufeff/sort\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s7-r1: env then a path word with U+001C inside, a shell",
+      "cmd": "cat <<EOF | env /x\u001c/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: sudo then a relative path word with U+001C inside, a shell",
+      "cmd": "cat <<EOF | sudo x\u001c/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: a subshell around a path word with U+001C inside, a shell",
+      "cmd": "cat <<EOF | ( /x\u001c/bash )\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1 control: a path word with U+001C inside, harmless body",
+      "cmd": "cat <<EOF | /x\u001c/bash\necho hi\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s7-r1 control: a path word with U+001C inside ending in sort",
+      "cmd": "cat <<EOF | /x\u001c/sort\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s7-r1: env then a path word with U+001F inside, a shell",
+      "cmd": "cat <<EOF | env /x\u001f/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: sudo then a relative path word with U+001F inside, a shell",
+      "cmd": "cat <<EOF | sudo x\u001f/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: a subshell around a path word with U+001F inside, a shell",
+      "cmd": "cat <<EOF | ( /x\u001f/bash )\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1 control: a path word with U+001F inside, harmless body",
+      "cmd": "cat <<EOF | /x\u001f/bash\necho hi\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s7-r1 control: a path word with U+001F inside ending in sort",
+      "cmd": "cat <<EOF | /x\u001f/sort\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s7-r1: env then a path word with U+0085 inside, a shell",
+      "cmd": "cat <<EOF | env /x\u0085/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: sudo then a relative path word with U+0085 inside, a shell",
+      "cmd": "cat <<EOF | sudo x\u0085/bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1: a subshell around a path word with U+0085 inside, a shell",
+      "cmd": "cat <<EOF | ( /x\u0085/bash )\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s7-r1 control: a path word with U+0085 inside, harmless body",
+      "cmd": "cat <<EOF | /x\u0085/bash\necho hi\nEOF",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s7-r1 control: a path word with U+0085 inside ending in sort",
+      "cmd": "cat <<EOF | /x\u0085/sort\nsendmail -t\nEOF",
+      "expected": false
     }
   ]
 }
