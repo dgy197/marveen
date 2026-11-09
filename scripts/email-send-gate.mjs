@@ -906,9 +906,12 @@ export function segmentsTokens(cmd, comments = true) {
     for (let k = 0; k < b.length; k++) { a.push(b[k]); if (b.q && b.q[k]) { if (!a.q) a.q = []; a.q[a.length - 1] = true } }
     return a
   }
-  const pushSeg = () => {
+  const pushSeg = (lone = false) => {
     pushTok()
-    if (cur.length) { if (cont) cur.cont = true; else if (piped) cur.piped = true; segments.push(cur); piped = false }
+    // M-1 (a): the newline (or comment) after the `{` that follows a pipe is whitespace: the group's first command reads
+    // the pipe, so the lone `{` is no segment and the pipe stays pending (lone: the operator run is `;` characters only)
+    if (cur.length && lone && piped && !cont && cur.length === 1 && cur[0] === '{') { /* dropped, piped stays */ }
+    else if (cur.length) { if (cont) cur.cont = true; else if (piped) cur.piped = true; segments.push(cur); piped = false }
     if (amp) extendTok(chain || (chain = []), cur)
     else {
       if (chain && chain.length) segments.push(extendTok(extendTok([], chain), cur)) // the reading in which `&>` / `>|` is a redirection: the command runs on
@@ -930,7 +933,17 @@ export function segmentsTokens(cmd, comments = true) {
     if (ch === "'" || ch === '"') { q = ch; hasTok = true; continue }
     if (ch === '\\' && i + 1 < s.length) { tok += s[++i]; hasTok = true; continue }
     if (ch === ' ' || ch === '\t') { pushTok(); continue }
-    if ('|&;()'.includes(ch)) { pushSeg(); if (ch === '|' && s[i - 1] !== '|' && s[i + 1] !== '|') piped = true; continue }
+    if (ch === '\\') throw new Error('no escaped character') // L-1: a trailing backslash is unparseable, as shlex says (the caller falls back)
+    if ('|&;()'.includes(ch)) {
+      let lone = false
+      if (ch === ';' && piped) pushTok() // the word before the run is complete (pushSeg would do it next)
+      if (ch === ';' && piped && cur.length === 1 && cur[0] === '{') { // only here the run is measured (a `;;;…` run stays linear)
+        let j = i
+        while (s[j] === ';') j++
+        lone = !(j < s.length && '|&()'.includes(s[j]))
+      }
+      pushSeg(lone)
+      if (ch === '|' && s[i - 1] !== '|' && s[i + 1] !== '|') piped = true; continue }
     if ((ch === '<' || ch === '>') && (tok === '' || FD_PREFIX.test(tok))) opened = true
     tok += ch
     hasTok = true
@@ -2018,6 +2031,10 @@ const HEREDOC_SHELL = /(?:^|[\s;&|(])['"]*(?:\S*\/)?(?:bash|sh|zsh|dash|ksh|mksh
 const HEREDOC_SOURCE = /(?:^|[;&|(])[ \t]*(?:source|\.)[ \t]+[^\n]*$/
 const HEREDOC_INTERP = /(?:^|[\s;&|(])(?:\S*\/)?(python3?(?:\.\d+)?|node|tsx|ts-node|deno|bun)\b[^\n<]*$/i
 const HEREDOC_PIPE = /\|\s*(?:\S*\/)?(python3?(?:\.\d+)?|node|tsx|ts-node|deno|bun|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)\b/i
+// M-1 (b): an opening line that ends in a pipe (a trailing comment allowed), and what may sit between the closing
+// marker and the consumer (blank lines, comment lines, a group opener, a backslash-newline). Mirrors _HEREDOC_PIPE_EOL / _HEREDOC_AFTER.
+const HEREDOC_PIPE_EOL = /(?<![|>])\|&?(?:[ \t]+#[^\n]*)?[ \t]*$/
+const HEREDOC_AFTER = /(?:[ \t\n;(){}]|\\\n|#[^\n]*)*/y
 const HEREDOC_REDIRECT = /(?:^|[\s;&|(])(?:cat|tee)\b[^\n]*?(?:>>?|\btee(?:\s+-a)?)\s*(['"]?)([^\s'"<>;&|]+)\1/
 function writtenThenRun(cmd, written, depth, names = null) {
   if (!written.size) return false
@@ -2158,12 +2175,23 @@ function heredocProgramSends(cmd, depth = 0, names = null) {
     const opener = cmd.slice(cmd.lastIndexOf('\n', m.index - 1) + 1, m.index) + m[1]
     const w = HEREDOC_REDIRECT.exec(opener)
     if (w) written.set(w[2], cmd.slice(m.index + m[1].length + 1, m.index + m[0].length - m[2].length))
-    const piped = HEREDOC_PIPE.exec(m[1])
+    let src = m[1]
+    let piped = HEREDOC_PIPE.exec(src)
+    if (!piped && HEREDOC_PIPE_EOL.test(src)) {
+      // M-1 (b): the pipe ends the opening line, so the command after the body is its consumer
+      // (`cat <<EOF |<nl>BODY<nl>EOF<nl>bash`, also as `( bash )` / `{ bash; }`): the body is its stdin
+      HEREDOC_AFTER.lastIndex = m.index + m[0].length
+      HEREDOC_AFTER.exec(cmd)
+      const at = HEREDOC_AFTER.lastIndex
+      const eol = cmd.indexOf('\n', at)
+      src = '| ' + cmd.slice(at, eol < 0 ? cmd.length : eol)
+      piped = HEREDOC_PIPE.exec(src)
+    }
     if (piped) {
       const pbody = cmd.slice(m.index + m[1].length + 1, m.index + m[0].length - m[2].length)
       if (WRAPPER_SHELL.test(piped[1])) {
         // CCDA9C57-R1 (A5): at the depth bound the body is out of sight: a send (fail-closed)
-        if (depth >= 3 || bodySends(pbody, depth, names, shellRunsScriptFile(m[1].slice(piped.index + piped[0].length)))) return true
+        if (depth >= 3 || bodySends(pbody, depth, names, shellRunsScriptFile(src.slice(piped.index + piped[0].length)))) return true
       } else if (heredocBodySends(pbody, langOf(piped[1]))) return true
     }
     const lineStart = cmd.lastIndexOf('\n', m.index - 1) + 1
