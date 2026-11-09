@@ -569,6 +569,10 @@ _CONT = "\x01"
 # separator for a shell that does not know the operator (the old reading, kept) and the middle of a redirection
 # for one that does: _segments_tokens also yields the segment that runs on across it. OURS: input is scrubbed.
 _AMP = "\x06"
+# s5b: a `$` inside single quotes (or an ANSI-C literal) expands nothing. The mask writes it as this one-character marker,
+# _segments_tokens restores the `$` and keeps the marked text on the word (_RawTok.raw), so the parameter-reference scan
+# (_param_uncertain) can tell it from a live one. OURS: input is scrubbed. Mirrored in email-send-gate.mjs (INERT).
+_INERT = "\x05"
 _CASE_WORD = re.compile(r"\bcase\b")
 # CCDA9C57-R1 (A2): the first unquoted `)` closes a `$(` only when the inner text holds neither the word `case`
 # (a pattern `)`) nor a comment (`#` at a word start): then the close is not trusted and the substitution runs to the end.
@@ -764,6 +768,12 @@ _FD_PREFIX = re.compile(r"[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\}")
 _REDIR_HEAD = re.compile(r"(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?(?:<<<|<<|<>|>>|>|<)(.*)\Z", re.S)
 
 
+class _RawTok(str):
+    """s5b: a word with a single-quoted `$`. Same text as a plain str; .raw is the text with each such `$` written as
+    _INERT. A word rebuilt from it is plain (its `$` then counts as live: fail-closed)."""
+    raw = ""
+
+
 class _QuotedTok(str):
     """A word that reads like a redirection (`>x`, `2>x`) but whose `<` / `>` was quoted or backslash-escaped, so
     it is an ordinary argument (`flock '>x' sendmail`). Same text as a plain str; only _redir_width looks at the
@@ -856,7 +866,7 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
         newline is not a continuation). comments=False reads every word instead:
         the reading for a shell that does not take `#` as a comment.
     Mirrored in email-send-gate.mjs (maskSubshellMarkers)."""
-    cmd = cmd.replace(_CONT, "\x02").replace("\x03", "\x02").replace("\x04", "\x02").replace(_AMP, "\x02")   # the markers are ours alone
+    cmd = cmd.replace(_CONT, "\x02").replace("\x03", "\x02").replace("\x04", "\x02").replace(_AMP, "\x02").replace(_INERT, "\x02")   # the markers are ours alone
     out = []
     q = None  # None | "'" | '"'
     i, n = 0, len(cmd)
@@ -876,7 +886,7 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
                     out.append(span[1]); i = span[0]; continue
             if ch == q:
                 q = None
-            out.append(ch); i += 1; continue
+            out.append(_INERT if ch == "$" and q == "'" else ch); i += 1; continue   # s5b: a single-quoted `$` expands nothing
         if comments and ch == "#" and (i == 0 or cmd[i - 1] in _WORD_BREAK):
             j = cmd.find("\n", i)
             i = n if j == -1 else j  # the newline itself stays: it ends the command
@@ -904,7 +914,7 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
         if ch == "$" and i + 1 < n and cmd[i + 1] == "'":
             j = _ansi_c_end(cmd, i)
             if j != -1:
-                out.append("'" + _ansi_c_decode(cmd[i + 2:j]).replace("'", "'\"'\"'") + "'")
+                out.append("'" + _ansi_c_decode(cmd[i + 2:j]).replace("$", _INERT).replace("'", "'\"'\"'") + "'")
                 i = j + 1
                 continue
         if ch == "(":
@@ -1053,7 +1063,9 @@ def _segments_tokens(cmd: str, comments: bool = True):
             if cur:
                 # M-1 (a): the newline (or comment) after the `{` that follows a pipe is whitespace: the group's first
                 # command reads the pipe, so the lone `{` is no segment and the pipe stays pending
-                if not (piped and not cont and cur == ["{"] and not tok.strip(";")):
+                # s5b: after a pipe, a line that is only `\r`, or (read without comments) a comment line, is whitespace too
+                if not (piped and not cont and not tok.strip(";")
+                        and (cur == ["{"] or (len(cur) == 1 and set(cur[0]) == {"\r"}) or cur[0].startswith("#"))):
                     segments.append(_mk_seg(cur, cont, piped, pgrp))
                     piped = False
             # HIGH-1 (delta review of b31e181e): a newline after the pipe is a line continuation; the mask wrote it
@@ -1085,8 +1097,14 @@ def _segments_tokens(cmd: str, comments: bool = True):
             last_close = False
             t, k = tok.replace("\x03", "&"), tok.find("\x04")
             t = t.replace("\x04", "")
+            raw = t if _INERT in t else None
+            if raw is not None:
+                t = t.replace(_INERT, "$")
             if _REDIR_HEAD.match(t) and not (k != -1 and (k == 0 or _FD_PREFIX.fullmatch(t[:k]))):
                 t = _QuotedTok(t)   # reads like a redirection, but its operator was quoted or escaped
+            elif raw is not None:
+                t = _RawTok(t)
+                t.raw = raw
             cur.append(t)
     if cur:
         segments.append(_mk_seg(cur, cont, piped, pgrp))
@@ -1816,7 +1834,7 @@ def _runtime_word_sends(h, depth: int, names, prev=None, structural: bool = Fals
     for w in words:
         toks = [x for x in _IFS_SPLIT.split(w) if x] + h[1:]
         for h2 in _command_heads(toks, 1):
-            if _head_is_send(h2, depth, names) or (h2 and _reads_program_from_stdin(h2) and _stdin_is_opaque(h2, prev, structural)):
+            if _head_is_send(h2, depth, names) or (h2 and _reads_program_from_stdin(h2) and _stdin_is_opaque(h2, prev, structural, names)):
                 return True
     return False
 
@@ -1834,7 +1852,7 @@ def _opaque_var_head(h, names, prev, structural: bool) -> bool:
         return False
     if any(not t.startswith("-") for t in h[1:]):
         return False                       # a program with arguments of its own (`$F message post ...`, pinned FLEETTOFLAG1025 rows)
-    return prev is not None and (structural or not _literal_producer(prev))
+    return prev is not None and (structural or not _literal_producer(prev, names))
 
 
 _HERESTR = re.compile(r"(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?<<<(.*)\Z", re.S)
@@ -1943,21 +1961,48 @@ _SHELL_NOARG_LONG = frozenset(("--norc", "--noprofile", "--posix", "--login", "-
                                "--noediting", "--debugger", "--dump-strings", "--dump-po-strings", "--pretty-print", "--protected"))
 
 
-def _literal_producer(prev) -> bool:
+# s5b: a parameter reference the line does not assign makes the text at run time -- `bash -c 'echo "$1" | bash' _ ARG`,
+# `echo "$X" | bash`. Uncertain: an unquoted or double-quoted `$0`-`$9`, `$@`, `$*`, `${N}`, any `$NAME` / `${NAME...}` not
+# assigned a literal earlier on the line (names), `$(...)`, a backtick. Single-quoted text is literal (the word's .raw marks
+# those `$`). Mirrors paramUncertain in email-send-gate.mjs; the here-string twin is _herestring_nonliteral.
+_PARAM_REF = re.compile(r"\$(?:\{([^}]*)\}|([A-Za-z_][A-Za-z0-9_]*)|([0-9@*])|(\())|`")
+_PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+
+
+def _param_uncertain(text: str, names, escapes: bool = False) -> bool:
+    if "$" not in text and "`" not in text:
+        return False
+    if escapes:
+        text = re.sub(r"\\.", "", text, flags=re.S)   # an unquoted here-doc body: `\$` is a literal dollar
+    for m in _PARAM_REF.finditer(text):
+        name = m.group(1) if m.group(1) is not None else m.group(2)
+        if name is not None and _PLAIN_NAME.match(name) and names and name in names[0] and name not in names[1]:
+            continue
+        return True
+    return False
+
+
+def _tok_param_uncertain(t, names) -> bool:
+    return _param_uncertain(getattr(t, "raw", None) or t, names)
+
+
+def _literal_producer(prev, names=None) -> bool:
     """The left side of a pipe whose output the stdin reader decodes: echo / printf, or cat / tee fed by a here-string
     or here-doc of its own (`cat <<< 'x' | bash`; a here-doc body is judged by the heredoc scanner)."""
     heads = _command_heads(prev)
     if not heads or any(x is None for x in heads):
         return False
     live = [x for x in heads if x]
-    return bool(live) and all(_producer_decodes(x) for x in live)
+    return bool(live) and all(_producer_decodes(x, names) for x in live)
 
 
-def _producer_decodes(x) -> bool:
+def _producer_decodes(x, names=None) -> bool:
     """One head of a producer, as the stdin reader reads it: echo / printf whose text the reader can decode, or cat / tee
     fed by a here-string or here-doc of its own. An echo with a `\\0NNN` octal escape (bash -e, zsh) and a printf whose
     format spells text around its conversions (`printf 'send%sl -t' mai`, `%c`) are an UNCERTAIN literal: not decoded here."""
     prog, args = _basename(x[0]), x[1:]
+    if prog in ("echo", "printf") and any(_tok_param_uncertain(args[i], names) for i in _word_index(args)):
+        return False                       # s5b: a parameter the line does not assign is made at run time: no literal
     if prog == "echo":
         return not any(re.search(r"\\0[0-7]", args[i]) for i in _word_index(args))
     if prog == "printf":
@@ -1980,7 +2025,7 @@ def _herestring_nonliteral(words) -> bool:
     return False
 
 
-def _stdin_is_opaque(h, prev, structural: bool) -> bool:
+def _stdin_is_opaque(h, prev, structural: bool, names=None) -> bool:
     """h reads its program from stdin (_reads_program_from_stdin): is that stdin NOT a literal? structural: the
     segment sits behind a closed group or is the sink of a `>(...)` (see _segments_send).
     s5a-r2: a SHELL head (or `source` / `.`) is default-deny: unless its stdin is a decodable literal -- its own
@@ -1999,7 +2044,7 @@ def _stdin_is_opaque(h, prev, structural: bool) -> bool:
         # (SUBAGENTMAILGATE1016 controls: `python3 - < scripts/report.py`, `python3 <(echo ...)` stay allowed)
         return shellish
     if prev is not None:
-        return structural or not _literal_producer(prev)
+        return structural or not _literal_producer(prev, names)
     words = [rest[i] for i in _word_index(rest)]
     if shellish:
         return structural or _STDIN_INHERITED[0] or words not in (["--version"], ["--help"])
@@ -2115,7 +2160,7 @@ def _segment_is_send(toks, depth: int, names=None, prev=None, structural: bool =
     for h in _command_heads(_fold_subst_values(toks)):
         if _head_is_send_inheriting(h, depth, names, has_stdin):
             return True
-        if h and not comment and _reads_program_from_stdin(h) and _stdin_is_opaque(h, prev, structural):   # HIGH-2
+        if h and not comment and _reads_program_from_stdin(h) and _stdin_is_opaque(h, prev, structural, names):   # HIGH-2
             return True
         if stdin and h and _stdin_sends(h, prev, depth, names):
             return True
@@ -2719,6 +2764,12 @@ def _body_sends(body: str, depth: int, names, is_data: bool) -> bool:
         _WORD_RULES[0] = prev
 
 
+def _heredoc_body_unsure(m, body: str, names) -> bool:
+    """s5b: the body of an UNQUOTED here-doc that a shell reads as its program expands its parameters first: one the line does
+    not assign (`bash <<EOF\\n$1\\nEOF`) is a text made at run time, no literal (_param_uncertain). A quoted marker is literal."""
+    return not _HEREDOC_QUOTED.match(m.group(1)) and _param_uncertain(body, names, True)
+
+
 def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
     written = {}
     # CCDA9C57 (D3): the shell runs the substitutions of an UNQUOTED heredoc body, so each is
@@ -2749,7 +2800,10 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
             pbody = cmd[m.end(1) + 1:m.end() - len(m.group(2))]
             if _WRAPPER_SHELL.match(piped.group(1)):
                 # CCDA9C57-R1 (A5): at the depth bound the body is out of sight: a send (fail-closed)
-                if depth >= 3 or _body_sends(pbody, depth, names, _shell_runs_script_file(src[piped.end(1):])):
+                data = _shell_runs_script_file(src[piped.end(1):])
+                if not data and _heredoc_body_unsure(m, pbody, names):
+                    return True   # s5b
+                if depth >= 3 or _body_sends(pbody, depth, names, data):
                     return True
             elif _heredoc_body_sends(pbody, _lang_of(piped.group(1))):
                 return True
@@ -2764,8 +2818,10 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
         # interpreter reading: an interpreter word anywhere earlier on the line (`echo python3; bash <<EOF`)
         # used to pick the interpreter branch alone and hide the shell body (present on the base too).
         sh = _HEREDOC_SHELL.search(head) or _HEREDOC_SOURCE.search(head)
-        if sh and (depth >= 3 or _body_sends(body, depth, names, _shell_runs_script_file(_after_first_word(sh.group(0))))):
-            return True
+        if sh:
+            data = _shell_runs_script_file(_after_first_word(sh.group(0)))
+            if (not data and _heredoc_body_unsure(m, body, names)) or depth >= 3 or _body_sends(body, depth, names, data):   # s5b
+                return True
     return _written_then_run(cmd, written, depth, names)
 
 

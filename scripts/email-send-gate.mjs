@@ -478,6 +478,10 @@ const CONT = '\x01'
 // separator for a shell that does not know the operator (the old reading, kept) and the middle of a redirection
 // for one that does: segmentsTokens also yields the segment that runs on across it. OURS: input is scrubbed.
 const AMP = '\x06'
+// s5b: a `$` inside single quotes (or an ANSI-C literal) expands nothing. segmentsTokens writes it as this one-character
+// marker while it reads the word, restores the `$` and keeps the marked text in toks.r[i], so the parameter-reference scan
+// (paramUncertain) can tell it from a live one. OURS: input is scrubbed. Mirrors _INERT in hooks/outgoing-copy-gate.py.
+const INERT = '\x05'
 const CASE_WORD = /\bcase\b/g
 // CCDA9C57-R1 (A2): the first unquoted `)` closes a `$(` only when the inner text holds neither the word `case`
 // (a pattern `)`) nor a comment (`#` at a word start): then the close is not trusted and the substitution runs
@@ -619,6 +623,7 @@ const REDIR_HEAD = /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?(?:<<<|<<|<>|>>|>|<)(
 function sliceTok(toks, a, b, head = []) {
   const r = [...head, ...toks.slice(a, b)]
   if (toks.q) r.q = Array(head.length).concat(toks.q.slice(a, b))
+  if (toks.r) r.r = Array(head.length).concat(toks.r.slice(a, b)) // s5b: the single-quoted-`$` text of the words
   return r
 }
 
@@ -679,7 +684,7 @@ function gluedBeforeRedir(out) {
 }
 
 export function maskSubshellMarkers(cmd, comments = true) {
-  cmd = cmd.split(CONT).join('\x02').split('\x03').join('\x02').split(AMP).join('\x02') // the markers are ours alone
+  cmd = cmd.split(CONT).join('\x02').split('\x03').join('\x02').split(AMP).join('\x02').split(INERT).join('\x02') // the markers are ours alone
   const out = [] // the pieces built so far (a string grown by += is flattened by every backward look in gluedBeforeRedir)
   let q = null
   const stack = [] // open parentheses outside quotes: [kind, index], kind 'P' group or 'S' substitution
@@ -896,8 +901,10 @@ export function segmentsTokens(cmd, comments = true) {
       if (tok === CONT) { if (!cur.length) cont = true } // CCDA9C57 (N4b, S): the segment that starts here continues a command
       else if (tok === AMP) amp = true // GLUEDREDIR1108: the separator that follows is also half a redirection
       else {
-        const t = tok.split('\x03').join('&')
+        const raw = tok.includes(INERT) ? tok.split('\x03').join('&') : null
+        const t = raw === null ? tok.split('\x03').join('&') : raw.split(INERT).join('$')
         if (!opened && REDIR_HEAD.test(t)) { if (!cur.q) cur.q = []; cur.q[cur.length] = true } // quoted operator: see redirWidth
+        else if (raw !== null) { if (!cur.r) cur.r = []; cur.r[cur.length] = raw } // s5b: the word has a single-quoted `$`
         cur.push(t)
       }
       tok = ''
@@ -906,14 +913,19 @@ export function segmentsTokens(cmd, comments = true) {
     opened = false
   }
   const extendTok = (a, b) => { // a += b, the quoted-operator flags (q) carried along
-    for (let k = 0; k < b.length; k++) { a.push(b[k]); if (b.q && b.q[k]) { if (!a.q) a.q = []; a.q[a.length - 1] = true } }
+    for (let k = 0; k < b.length; k++) {
+      a.push(b[k])
+      if (b.q && b.q[k]) { if (!a.q) a.q = []; a.q[a.length - 1] = true }
+      if (b.r && b.r[k] !== undefined) { if (!a.r) a.r = []; a.r[a.length - 1] = b.r[k] }
+    }
     return a
   }
   const pushSeg = (lone = false) => {
     pushTok()
     // M-1 (a): the newline (or comment) after the `{` that follows a pipe is whitespace: the group's first command reads
     // the pipe, so the lone `{` is no segment and the pipe stays pending (lone: the operator run is `;` characters only)
-    if (cur.length && lone && piped && !cont && cur.length === 1 && cur[0] === '{') { /* dropped, piped stays */ }
+    // s5b: so is a line that is only `\r`, or (read without comments) a comment line
+    if (cur.length && lone && piped && !cont && ((cur.length === 1 && (cur[0] === '{' || /^\r+$/.test(cur[0]))) || cur[0].startsWith('#'))) { /* dropped, piped stays */ }
     else if (cur.length) { if (cont) cur.cont = true; else if (piped) { cur.piped = true; cur.grp = grpPipe } segments.push(cur); piped = false }
     if (amp) extendTok(chain || (chain = []), cur)
     else {
@@ -930,7 +942,7 @@ export function segmentsTokens(cmd, comments = true) {
       // inside double quotes bash drops a backslash only before $ ` " \ and a newline; before anything else it stays (`\>` is a backslash and `>`)
       if (ch === '\\' && q === '"' && i + 1 < s.length) { if ('$`"\\\n'.includes(s[i + 1])) tok += s[++i]; else tok += ch; continue }
       if (ch === q) { q = null; continue }
-      tok += ch
+      tok += q === "'" && ch === '$' ? INERT : ch
       continue
     }
     if (ch === "'" || ch === '"') { q = ch; hasTok = true; continue }
@@ -940,7 +952,7 @@ export function segmentsTokens(cmd, comments = true) {
     if ('|&;()'.includes(ch)) {
       let lone = false
       if (ch === ';' && piped) pushTok() // the word before the run is complete (pushSeg would do it next)
-      if (ch === ';' && piped && cur.length === 1 && cur[0] === '{') { // only here the run is measured (a `;;;…` run stays linear)
+      if (ch === ';' && piped && !cont && cur.length > 0 && (cur[0] === '{' || cur[0].startsWith('#') || /^\r+$/.test(cur[0]))) { // only here the run is measured (a `;;;…` run stays linear)
         let j = i
         while (s[j] === ';') j++
         lone = !(j < s.length && '|&()'.includes(s[j]))
@@ -1812,7 +1824,7 @@ function runtimeWordSends(h, depth, names, prev = null, structural = false) {
   for (const w of words) {
     const toks = sliceTok(h, 1, undefined, w.split(IFS_SPLIT).filter(Boolean))
     for (const h2 of commandHeads(toks, 1)) {
-      if (headIsSend(h2, depth, names) || (h2 && h2.length && readsProgramFromStdin(h2) && stdinIsOpaque(h2, prev, structural))) return true // s5a-r2: `b=bash; cat f | $b`
+      if (headIsSend(h2, depth, names) || (h2 && h2.length && readsProgramFromStdin(h2) && stdinIsOpaque(h2, prev, structural, names))) return true // s5a-r2: `b=bash; cat f | $b`
     }
   }
   return false
@@ -1826,7 +1838,7 @@ function opaqueVarHead(h, names, prev, structural) {
   if (!mt) return false
   if (names && names.lit.has(mt[1] || mt[2])) return false
   if (h.slice(1).some((t) => !t.startsWith('-'))) return false // a program with arguments of its own (`$F message post ...`, pinned FLEETTOFLAG1025 rows)
-  return prev !== null && (structural || !literalProducer(prev))
+  return prev !== null && (structural || !literalProducer(prev, names))
 }
 
 const HERESTR = /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?<<<([\s\S]*)$/
@@ -1919,24 +1931,43 @@ function shellOptsScan(words) {
   return { noStdin: noexec || (hasC && i >= words.length), op: i, hasS }
 }
 
-function literalProducer(prev) {
+// s5b: a parameter reference the line does not assign makes the text at run time -- `bash -c 'echo "$1" | bash' _ ARG`,
+// `echo "$X" | bash`. Uncertain: an unquoted or double-quoted `$0`-`$9`, `$@`, `$*`, `${N}`, any `$NAME` / `${NAME...}` not
+// assigned a literal earlier on the line (names), `$(...)`, a backtick. Single-quoted text is literal (toks.r marks those `$`).
+// Mirrors _param_uncertain; the here-string twin is herestringNonliteral.
+const PARAM_REF = /\$(?:\{([^}]*)\}|([A-Za-z_][A-Za-z0-9_]*)|([0-9@*])|(\())|`/g
+const PLAIN_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
+function paramUncertain(text, names, escapes = false) {
+  if (!text.includes('$') && !text.includes('`')) return false
+  if (escapes) text = text.replace(/\\[\s\S]/g, '') // an unquoted here-doc body: `\$` is a literal dollar
+  for (const m of text.matchAll(PARAM_REF)) {
+    const name = m[1] !== undefined ? m[1] : m[2]
+    if (name !== undefined && PLAIN_NAME.test(name) && names && names.lit.has(name) && !names.rt.has(name)) continue
+    return true
+  }
+  return false
+}
+const tokParamUncertain = (toks, i, names) => paramUncertain((toks.r && toks.r[i]) || toks[i], names)
+
+function literalProducer(prev, names = null) {
   const heads = commandHeads(prev)
   if (!heads.length || heads.some((x) => x === null)) return false
   const live = heads.filter((x) => x && x.length)
-  return live.length > 0 && live.every(producerDecodes)
+  return live.length > 0 && live.every((x) => producerDecodes(x, names))
 }
 
 // One head of a producer, as the stdin reader reads it: echo / printf whose text the reader can decode, or cat / tee
 // fed by a here-string or here-doc of its own. An echo with a `\0NNN` octal escape (bash -e, zsh) and a printf whose
 // format spells text around its conversions (`printf 'send%sl -t' mai`, `%c`) are an UNCERTAIN literal: not decoded here.
-function producerDecodes(x) {
+function producerDecodes(x, names = null) {
   const prog = basename(x[0])
   const args = sliceTok(x, 1)
+  if ((prog === 'echo' || prog === 'printf') && wordIndex(args).some((i) => tokParamUncertain(args, i, names))) return false // s5b: a parameter the line does not assign is made at run time: no literal
   if (prog === 'echo') return !wordIndex(args).some((i) => /\\0[0-7]/.test(args[i]))
   if (prog === 'printf') {
     const words = wordIndex(args).map((i) => args[i]).filter((a) => !/^(?:-[neE]+|--)$/.test(a))
     if (words.length && words[0].includes('%b') && words.slice(1).some((a) => a.includes('\\'))) return false // s5a-r2: %b decodes \0NNN / \xHH in its argument: uncertain
-    return !words.length || words[0].replace(/%[sb]|%%|\\[\s\S]|\s/g, '') === '' || !words[0].includes('%')
+    return !words.length || words[0].replace(/%[sb]|%%|\\[^\n]|\s/g, '') === '' || !words[0].includes('%')
   }
   return ['cat', 'tee'].includes(prog) && literalStdinIn(args) && !herestringNonliteral(args)
 }
@@ -1958,7 +1989,7 @@ function herestringNonliteral(words) {
 // here-string / here-doc, or the pipe from a literal producer -- it is opaque, whether or not a stdin is visible
 // (`{ bash; } < f`, `<f bash`, `exec 0<f; bash`, `cat f | { :; bash; }`). The one exemption: `--version` / `--help` as the
 // single argument, no redirect, no pipe (the shell reads nothing). Mirrors _stdin_is_opaque.
-function stdinIsOpaque(h, prev, structural) {
+function stdinIsOpaque(h, prev, structural, names = null) {
   const rest = sliceTok(h, 1)
   const prog = basename(h[0])
   const shellish = WRAPPER_SHELL.test(prog) || prog === 'source' || prog === '.'
@@ -1969,7 +2000,7 @@ function stdinIsOpaque(h, prev, structural) {
     // (SUBAGENTMAILGATE1016 controls: `python3 - < scripts/report.py`, `python3 <(echo ...)` stay allowed)
     return shellish
   }
-  if (prev !== null) return structural || !literalProducer(prev)
+  if (prev !== null) return structural || !literalProducer(prev, names)
   const words = wordIndex(rest).map((i) => rest[i])
   if (shellish) return structural || stdinInherited || !(words.length === 1 && (words[0] === '--version' || words[0] === '--help'))
   if (structural || stdinInherited) return true // `tee >(python3)`, or an interpreter nested in a segment that has a stdin
@@ -2063,7 +2094,7 @@ function segmentIsSend(toksIn, depth, names = null, prev = null, structural = fa
   const comment = toksIn.length > 0 && plainTok(toksIn, 0) && toksIn[0].startsWith('#')
   for (const h of commandHeads(foldSubstValues(toksIn))) {
     if (headIsSendInheriting(h, depth, names, hasStdin)) return true
-    if (h && h.length && !comment && readsProgramFromStdin(h) && stdinIsOpaque(h, prev, structural)) return true // HIGH-2
+    if (h && h.length && !comment && readsProgramFromStdin(h) && stdinIsOpaque(h, prev, structural, names)) return true // HIGH-2
     if (stdin && h && h.length && stdinSends(h, prev, depth, names)) return true
     if (h && h.length && !cont && (runtimeWordSends(h, depth, names, prev, structural) || opaqueVarHead(h, names, prev, structural))) return true
   }
@@ -2370,6 +2401,13 @@ function bodySends(body, depth, names, isData) {
   try { return isSendInvocation(body, depth + 1, names) } finally { wordRules = prev }
 }
 
+// s5b: the body of an UNQUOTED here-doc that a shell reads as its program expands its parameters first: one the line does not
+// assign (`bash <<EOF\n$1\nEOF`) is a text made at run time, no literal (paramUncertain). A quoted marker is literal.
+// Mirrors _heredoc_body_unsure.
+function heredocBodyUnsure(m, body, names) {
+  return !HEREDOC_QUOTED.test(m[1]) && paramUncertain(body, names, true)
+}
+
 function heredocProgramSends(cmd, depth = 0, names = null) {
   const written = new Map()
   // CCDA9C57 (D3): the shell runs the substitutions of an UNQUOTED heredoc body, so each is a
@@ -2403,7 +2441,9 @@ function heredocProgramSends(cmd, depth = 0, names = null) {
       const pbody = cmd.slice(m.index + m[1].length + 1, m.index + m[0].length - m[2].length)
       if (WRAPPER_SHELL.test(piped[1])) {
         // CCDA9C57-R1 (A5): at the depth bound the body is out of sight: a send (fail-closed)
-        if (depth >= 3 || bodySends(pbody, depth, names, shellRunsScriptFile(src.slice(piped.index + piped[0].length)))) return true
+        const data = shellRunsScriptFile(src.slice(piped.index + piped[0].length))
+        if (!data && heredocBodyUnsure(m, pbody, names)) return true // s5b
+        if (depth >= 3 || bodySends(pbody, depth, names, data)) return true
       } else if (heredocBodySends(pbody, langOf(piped[1]))) return true
     }
     const lineStart = cmd.lastIndexOf('\n', m.index - 1) + 1
@@ -2417,7 +2457,10 @@ function heredocProgramSends(cmd, depth = 0, names = null) {
     // interpreter reading: an interpreter word anywhere earlier on the line (`echo python3; bash <<EOF`)
     // used to pick the interpreter branch alone and hide the shell body (present on the base too).
     const sh = HEREDOC_SHELL.exec(head) ?? HEREDOC_SOURCE.exec(head)
-    if (sh && (depth >= 3 || bodySends(body, depth, names, shellRunsScriptFile(afterFirstWord(sh[0]))))) return true
+    if (sh) {
+      const data = shellRunsScriptFile(afterFirstWord(sh[0]))
+      if ((!data && heredocBodyUnsure(m, body, names)) || depth >= 3 || bodySends(body, depth, names, data)) return true // s5b
+    }
   }
   return writtenThenRun(cmd, written, depth, names)
 }
