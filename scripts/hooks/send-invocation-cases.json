@@ -7769,6 +7769,101 @@
       "name": "c1585240 s5a-r2 (intentional, fail-closed): {} spliced into the -c code of xargs sh -c is code from stdin (a file name can carry code)",
       "cmd": "find . -name x | xargs -I{} sh -c 'ls \"{}\"'",
       "expected": true
+    },
+    {
+      "name": "c1585240 s5b: positional $1 in an echo producer inside bash -c",
+      "cmd": "bash -c 'echo \"$1\" | bash' _ \"$(cat f)\"",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s5b: positional $0 in an echo producer inside sh -c",
+      "cmd": "sh -c 'echo \"$0\" | sh' \"$(cat f)\"",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s5b: xargs -0 hands the data as $0 to an echo producer",
+      "cmd": "cat f | xargs -0 sh -c 'echo \"$0\" | sh'",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s5b: $@ in a printf producer inside bash -c",
+      "cmd": "bash -c 'printf \"%s\\n\" \"$@\" | bash' _ x",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s5b: ${1} in an unquoted-delimiter here-doc body fed to bash",
+      "cmd": "bash -c 'bash <<EOF\n${1}\nEOF' _ x",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s5b: $1 in a here-doc producer piped to bash",
+      "cmd": "bash -c 'cat <<EOF | bash\n$1\nEOF' _ x",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s5b: an unassigned $X in an echo producer",
+      "cmd": "echo \"$X\" | bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s5b: a command substitution in an echo producer",
+      "cmd": "echo \"$(cat f)\" | bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s5b: parity: printf with a backslash-newline in the format and a $X argument",
+      "cmd": "printf \"%s\\\n\" \"$X\" | bash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s5b: a8 shape with an opaque producer: pipe continued after CRLF",
+      "cmd": "cat f |\r\nbash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s5b: a8 shape with an opaque producer: pipe continued after a comment line",
+      "cmd": "cat f | # x\nbash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s5b-r1: a line that is only CR after a pipe is a command word that takes the pipe; the shell below reads its own stdin (real bash ran it, s5b review)",
+      "cmd": "echo ls |\r\nbash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s5b-r1: a line that is only CR after a pipe is a command word that takes the pipe; the shell below reads its own stdin (real bash ran it, s5b review)",
+      "cmd": "echo ls |\r\n\r\nbash",
+      "expected": true
+    },
+    {
+      "name": "c1585240 s5b control: a literal producer through a comment after the pipe",
+      "cmd": "echo ls | # x\nbash",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s5b control: a literal producer through two comment lines",
+      "cmd": "echo ls | #x\n#y\nbash",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s5b control: a literal producer through a comment line",
+      "cmd": "echo ls |\n# c\nbash",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s5b control: a variable assigned earlier on the line is a literal",
+      "cmd": "X=ls; echo \"$X\" | bash",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s5b control: a single-quoted $1 is literal text",
+      "cmd": "echo '$1' | bash",
+      "expected": false
+    },
+    {
+      "name": "c1585240 s5b control: a quoted-delimiter here-doc keeps $1 literal",
+      "cmd": "bash <<'EOF'\necho $1\nEOF",
+      "expected": false
     }
   ]
 }
