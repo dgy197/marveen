@@ -1789,8 +1789,9 @@ def _word_refs(word: str):
             i += 2   # $$ $? $! $# $- or a bare `$`: a parameter from outside, R3
 
 
-def _runtime_word_sends(h, depth: int, names) -> bool:
-    """R1 + R2 on the program word h[0] (see the block above)."""
+def _runtime_word_sends(h, depth: int, names, prev=None, structural: bool = False) -> bool:
+    """R1 + R2 on the program word h[0] (see the block above). s5a-r2: a resolved head that reads its program from stdin
+    (`b=bash; cat f | $b`) is judged with the segment's stdin (prev, structural) like a literal head."""
     word = h[0]
     if "$" not in word and "`" not in word:
         return False
@@ -1814,9 +1815,26 @@ def _runtime_word_sends(h, depth: int, names) -> bool:
         return False
     for w in words:
         toks = [x for x in _IFS_SPLIT.split(w) if x] + h[1:]
-        if any(_head_is_send(h2, depth, names) for h2 in _command_heads(toks, 1)):
-            return True
+        for h2 in _command_heads(toks, 1):
+            if _head_is_send(h2, depth, names) or (h2 and _reads_program_from_stdin(h2) and _stdin_is_opaque(h2, prev, structural)):
+                return True
     return False
+
+
+_BARE_VAR_WORD = re.compile(r"""["']?\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})["']?\Z""")
+
+
+def _opaque_var_head(h, names, prev, structural: bool) -> bool:
+    """s5a-r2: the program word is a bare `$VAR` / `${VAR}` the line never assigns (`cat f | $SHELL`): what runs is
+    unknown, and it gets a stdin that is not a literal -- fail closed. A resolved name is judged by _runtime_word_sends."""
+    mt = _BARE_VAR_WORD.match(h[0])
+    if not mt:
+        return False
+    if (mt.group(1) or mt.group(2)) in (names[0] if names else ()):
+        return False
+    if any(not t.startswith("-") for t in h[1:]):
+        return False                       # a program with arguments of its own (`$F message post ...`, pinned FLEETTOFLAG1025 rows)
+    return prev is not None and (structural or not _literal_producer(prev))
 
 
 _HERESTR = re.compile(r"(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?<<<(.*)\Z", re.S)
@@ -1859,7 +1877,10 @@ def _file_stdin_in(words) -> bool:
 def _reads_program_from_stdin(h) -> bool:
     """True when the head h takes its PROGRAM from stdin: a shell with no -c string and no script operand
     (`bash`, `bash -s`, `bash -`, `bash /dev/stdin`), `source` / `.` with no file or with the stdin device, an
-    interpreter with no program operand. A script operand (`bash script.sh < in.txt`) makes stdin DATA."""
+    interpreter with no program operand. A script operand (`bash script.sh < in.txt`) makes stdin DATA. A word that
+    starts with `#` at the command position (a shebang line in a here-doc body) is a comment, never a head (s5a-r2)."""
+    if h[0].startswith("#"):
+        return False
     prog, rest = _basename(h[0]), h[1:]
     if _WRAPPER_SHELL.match(prog):
         words = [rest[i] for i in _word_index(rest)]
@@ -1869,13 +1890,13 @@ def _reads_program_from_stdin(h) -> bool:
         if has_s or op >= len(words):
             return True                    # `bash`, `bash -s args`, `bash -eo pipefail`
         w = words[op]                      # the first operand: a script file, unless it is `-` or the stdin device
-        return w == "-" or bool(_STDIN_OPERAND.fullmatch(re.sub(r"/+", "/", w.replace("/./", "/").strip("'\""))))
+        return w == "-" or _stdin_operand_word(w)
     if prog in ("source", "."):
         words = [rest[i] for i in _word_index(rest)]
         if not words:
             # a bare `.` / `source` reads nothing ("filename argument required"); `source <(...)` leaves a `<` token
             return _file_stdin_in(rest)
-        return bool(_STDIN_OPERAND.fullmatch(re.sub(r"/+", "/", words[0].replace("/./", "/").strip("'\""))))
+        return _stdin_operand_word(words[0])
     if _PYTHON.match(prog):
         return not any(re.match(r"^-[cm]", t) for t in rest) and _python_script_operand(rest)[0] is None
     if prog.lower() == "node":
@@ -1884,11 +1905,13 @@ def _reads_program_from_stdin(h) -> bool:
 
 
 def _shell_opts_scan(words):
-    """s5a: the leading options of a shell (words = its non-redirection words). Returns (no_stdin, first operand
-    index, has -s). no_stdin: `-n` / `-o noexec` reads and runs nothing, and a `-c` whose string is missing (the `&`
-    reading of `bash -c &>x 'str'`) exits with an error. An option cluster with `o` / `O` (`-eo pipefail`) takes the
-    next word as its argument. Only the options before the first operand count: after it they are the script's."""
-    i, has_c, has_s = 0, False, False
+    """s5a-r2: the leading options of a shell (words = its non-redirection words). Returns (no_stdin, first operand
+    index, has -s). no_stdin: `-n` / `-o noexec` reads and runs nothing (the LAST toggle wins: `-n +n` runs, and so do
+    `-o noexec +o noexec`, `-xon pipefail +n`), and a `-c` whose string is missing (the `&` reading of `bash -c &>x 'str'`)
+    exits with an error. An option cluster with `o` / `O` (`-eo pipefail`, `-On extglob`) takes the next word as its
+    argument; `-onoexec` glued carries the `n`. An unknown long option takes an argument (`zsh --emulate sh`: fail
+    closed -- `sh` is then not read as the script). Only the options before the first operand count."""
+    i, has_c, has_s, noexec = 0, False, False, False
     while i < len(words):
         w = words[i]
         if w == "--":
@@ -1896,23 +1919,28 @@ def _shell_opts_scan(words):
             break
         if w == "-":
             break                          # the operand `-`: the script is stdin
-        if w in ("--rcfile", "--init-file"):
-            i += 2
-            continue
         if re.fullmatch(r"[-+][A-Za-z]+", w):
-            if w[0] == "-" and "n" in w:
-                return True, i, has_s
-            if w[0] == "-":
-                has_c, has_s = has_c or "c" in w, has_s or "s" in w
-            if w[1:] == "o" and w[0] == "-" and i + 1 < len(words) and words[i + 1] == "noexec":
-                return True, i, has_s
-            i += 2 if ("o" in w[1:] or "O" in w[1:]) else 1
+            on, body = w[0] == "-", w[1:]
+            if "n" in body:
+                noexec = on
+            if on:
+                has_c, has_s = has_c or "c" in body, has_s or "s" in body
+            if re.search(r"[oO]", body):
+                if i + 1 < len(words) and words[i + 1] == "noexec" and body.endswith("o"):
+                    noexec = on
+                i += 2
+            else:
+                i += 1
             continue
         if w.startswith("--"):
-            i += 1
+            i += 1 if "=" in w or w in _SHELL_NOARG_LONG else 2
             continue
         break
-    return has_c and i >= len(words), i, has_s
+    return noexec or (has_c and i >= len(words)), i, has_s
+
+
+_SHELL_NOARG_LONG = frozenset(("--norc", "--noprofile", "--posix", "--login", "--restricted", "--verbose", "--version", "--help",
+                               "--noediting", "--debugger", "--dump-strings", "--dump-po-strings", "--pretty-print", "--protected"))
 
 
 def _literal_producer(prev) -> bool:
@@ -1934,36 +1962,69 @@ def _producer_decodes(x) -> bool:
         return not any(re.search(r"\\0[0-7]", args[i]) for i in _word_index(args))
     if prog == "printf":
         words = [args[i] for i in _word_index(args) if not re.fullmatch(r"-[neE]+|--", args[i])]
+        if words and "%b" in words[0] and any("\\" in a for a in words[1:]):
+            return False                   # s5a-r2: %b decodes \0NNN / \xHH in its argument (`printf %b 'send\0155ail -t'`): uncertain
         return not words or re.sub(r"%[sb]|%%|\\.|\s", "", words[0]) == "" or "%" not in words[0]
-    return prog in ("cat", "tee") and _literal_stdin_in(args)
+    return prog in ("cat", "tee") and _literal_stdin_in(args) and not _herestring_nonliteral(args)
+
+
+def _herestring_nonliteral(words) -> bool:
+    """s5a-r2: a here-string whose operand is not a single-quoted (or ANSI-C) literal and holds a `$` or a backtick
+    (`bash <<< "$(curl x)"`) is no literal: the text is made at run time. Mirrored in email-send-gate.mjs."""
+    for i, t in enumerate(words):
+        mt = None if isinstance(t, _QuotedTok) else _HERESTR.match(t)
+        if mt and (mt.group(1) or i + 1 < len(words)):
+            op = mt.group(1) or words[i + 1]
+            if not op.startswith(("'", "$'")) and re.search(r"[$`]", op):
+                return True
+    return False
 
 
 def _stdin_is_opaque(h, prev, structural: bool) -> bool:
     """h reads its program from stdin (_reads_program_from_stdin): is that stdin NOT a literal? structural: the
-    segment sits behind a closed group or is the sink of a `>(...)` (see _segments_send)."""
+    segment sits behind a closed group or is the sink of a `>(...)` (see _segments_send).
+    s5a-r2: a SHELL head (or `source` / `.`) is default-deny: unless its stdin is a decodable literal -- its own
+    here-string / here-doc, or the pipe from a literal producer -- it is opaque, whether or not a stdin is visible
+    (`{ bash; } < f`, `<f bash`, `exec 0<f; bash`, `cat f | { :; bash; }`). The one exemption: `--version` / `--help` as
+    the single argument, no redirect, no pipe (the shell reads nothing)."""
     rest = h[1:]
+    prog = _basename(h[0])
+    shellish = bool(_WRAPPER_SHELL.match(prog)) or prog in ("source", ".")
+    if _herestring_nonliteral(rest):
+        return True
     if _literal_stdin_in(rest):
         return False                       # the here-string / here-doc is its stdin: judged as a body
     if _file_stdin_in(rest):
         # `bash < FILE`, `bash <(...)`, `bash < <(...)`: content unknown. An interpreter keeps its pinned decision
         # (SUBAGENTMAILGATE1016 controls: `python3 - < scripts/report.py`, `python3 <(echo ...)` stay allowed)
-        return bool(_WRAPPER_SHELL.match(_basename(h[0]))) or _basename(h[0]) in ("source", ".")
+        return shellish
     if prev is not None:
         return structural or not _literal_producer(prev)
-    if structural or _STDIN_INHERITED[0]:
-        return True                        # `tee >(bash)`, or a shell nested in a segment that has a stdin
     words = [rest[i] for i in _word_index(rest)]
-    return any(_STDIN_OPERAND.fullmatch(re.sub(r"/+", "/", w.replace("/./", "/").strip("'\""))) for w in words)   # `bash /dev/stdin`
+    if shellish:
+        return structural or _STDIN_INHERITED[0] or words not in (["--version"], ["--help"])
+    if structural or _STDIN_INHERITED[0]:
+        return True                        # `tee >(python3)`, or an interpreter nested in a segment that has a stdin
+    return any(_stdin_operand_word(w) for w in words)   # `python3 /dev/stdin`
 
 
 def _xargs_command_from_stdin(toks) -> bool:
-    """`xargs sh -c`, `xargs -I{} sh -c {}`: the shell's command string is the data xargs reads from stdin."""
-    for j, t in enumerate(toks):
-        if _basename(t) != "xargs":
+    """`xargs sh -c`, `xargs -I{} sh -c {}`, `xargs -I{} env sh -c {}`: the shell's command string is the data xargs
+    reads from stdin. s5a-r2: ONE forward pass over the command-word position (env assignments, wrappers and options
+    are stepped over, the first other word stops it), so every xargs of a chain is examined once and
+    _shell_command_strings runs at most once per real xargs (the old per-token rescan was quadratic)."""
+    n, j = len(toks), 0
+
+    def skippable(x):
+        return _ENV_ASSIGN.match(x) or _basename(x) in _WRAPPERS or x.startswith("-") or x.isdigit()
+
+    while j < n:
+        if _basename(toks[j]) != "xargs":
+            if not skippable(toks[j]):
+                return False
+            j += 1
             continue
-        if not all(_ENV_ASSIGN.match(x) or _basename(x) in _WRAPPERS or x.startswith("-") or x.isdigit() for x in toks[:j]):
-            continue
-        repl, i, n = None, j + 1, len(toks)
+        repl, i = None, j + 1
         while i < n:
             o = toks[i]
             if o == "--":
@@ -1982,16 +2043,19 @@ def _xargs_command_from_stdin(toks) -> bool:
                 i += 2 if o in ("--max-args", "--max-procs", "--max-lines", "--delimiter", "--arg-file", "--eof", "--max-chars") and i + 1 < n else 1
             else:
                 break
+        while i < n and _basename(toks[i]) != "xargs" and skippable(toks[i]):
+            i += 1                         # s5a-r2: env / sudo / nice ... between xargs and the shell
+        if i < n and _basename(toks[i]) == "xargs":
+            j = i                          # a chain: the next xargs is examined by the same pass
+            continue
         cmd = toks[i:]
         if not cmd or not _WRAPPER_SHELL.match(_basename(cmd[0])):
-            continue
+            return False
         strings = _shell_command_strings(cmd[1:])
         if not strings:
-            if any(re.match(r"^-[a-zA-Z]*c", x) for x in cmd[1:] if _plain_tok(x)):
-                return True                # the string is missing: xargs appends its input as the string
-            continue
-        if repl is not None and repl in strings:
-            return True
+            return any(re.match(r"^-[a-zA-Z]*c", x) for x in cmd[1:] if _plain_tok(x))   # the string is missing: xargs appends its input as the string
+        # the replacement string anywhere in the -c string or in a positional after it lands in the command string / "$1"
+        return repl is not None and any(repl in x for x in cmd[1:])
     return False
 
 
@@ -2027,7 +2091,7 @@ def _stdin_sends(h, prev, depth: int, names=None) -> bool:
 
 def _head_is_send_inheriting(h, depth: int, names, inherit: bool) -> bool:
     """_head_is_send; a shell's -c string is judged with the segment's stdin handed down (HIGH-2: `bash -c 'bash' <<< x`)."""
-    if not inherit or not h or not _WRAPPER_SHELL.match(_basename(h[0])):
+    if not inherit or not h or not (_WRAPPER_SHELL.match(_basename(h[0])) or _basename(h[0]) == "eval"):   # s5a-r2: eval WORDS runs a nested command too
         return _head_is_send(h, depth, names)
     saved = _STDIN_INHERITED[0]
     _STDIN_INHERITED[0] = True
@@ -2045,14 +2109,17 @@ def _segment_is_send(toks, depth: int, names=None, prev=None, structural: bool =
     has_stdin = stdin or structural or _STDIN_INHERITED[0] or any(_plain_tok(t) and _STDIN_ANY_REDIRECT.match(t) for t in toks)
     if _xargs_command_from_stdin(toks):   # HIGH-2
         return True
+    # s5a-r2: a segment whose first word starts with `#` is a comment line (`#!/usr/bin/env bash` in a here-doc body):
+    # the env wrapper must not turn its `bash` into a stdin-reading head
+    comment = bool(toks) and _plain_tok(toks[0]) and toks[0].startswith("#")
     for h in _command_heads(_fold_subst_values(toks)):
         if _head_is_send_inheriting(h, depth, names, has_stdin):
             return True
-        if h and _reads_program_from_stdin(h) and _stdin_is_opaque(h, prev, structural):   # HIGH-2
+        if h and not comment and _reads_program_from_stdin(h) and _stdin_is_opaque(h, prev, structural):   # HIGH-2
             return True
         if stdin and h and _stdin_sends(h, prev, depth, names):
             return True
-        if h and not cont and _runtime_word_sends(h, depth, names):
+        if h and not cont and (_runtime_word_sends(h, depth, names, prev, structural) or _opaque_var_head(h, names, prev, structural)):
             return True
     return False
 
@@ -2593,6 +2660,15 @@ def _after_first_word(text: str) -> str:
 
 
 _STDIN_OPERAND = re.compile(r"/dev/stdin|/dev/fd/0+|/proc/(?:self|\d+|\$\$)/fd/0+")
+
+
+def _stdin_operand_word(w: str) -> bool:
+    """s5a-r2: is the word the stdin device? Quotes cut, `/./` and `//` folded, then the path normalised (`..` resolved:
+    `/dev/fd/../fd/0`, `/dev/../dev/stdin`). Mirrored in email-send-gate.mjs (stdinOperandWord)."""
+    w = re.sub(r"/+", "/", w.replace("/./", "/").strip("'\""))
+    return _STDIN_OPERAND.fullmatch(os.path.normpath(w) if w.startswith("/") else w) is not None
+
+
 _REDIRECT_WORD = re.compile(r"(?:\d*|&)(?:<<?<?|>>?|>&|<&|<>|>\|)(.*)\Z", re.S)
 
 
@@ -2621,7 +2697,7 @@ def _shell_runs_script_file(rest: str) -> bool:
                 return False
             i += 1
             continue
-        return not _STDIN_OPERAND.fullmatch(re.sub(r"/+", "/", w.replace("/./", "/").strip("'\"")))
+        return not _stdin_operand_word(w)
     return False
 
 

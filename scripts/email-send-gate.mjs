@@ -33,7 +33,7 @@
 
 import { closeSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, posix, resolve } from 'node:path'
 import { homedir } from 'node:os'
 
 // HOOKDEPLOAD1008: the ledger module is a DYNAMIC import. As a static import, a
@@ -1790,7 +1790,7 @@ function wordRefs(word) {
 }
 
 // R1 + R2 on the program word h[0] (see the block above).
-function runtimeWordSends(h, depth, names) {
+function runtimeWordSends(h, depth, names, prev = null, structural = false) {
   const word = h[0]
   if (!word.includes('$') && !word.includes('`')) return false
   const rt = names ? names.rt : NO_RT
@@ -1811,9 +1811,22 @@ function runtimeWordSends(h, depth, names) {
   if (!resolved) return false
   for (const w of words) {
     const toks = sliceTok(h, 1, undefined, w.split(IFS_SPLIT).filter(Boolean))
-    if (commandHeads(toks, 1).some((h2) => headIsSend(h2, depth, names))) return true
+    for (const h2 of commandHeads(toks, 1)) {
+      if (headIsSend(h2, depth, names) || (h2 && h2.length && readsProgramFromStdin(h2) && stdinIsOpaque(h2, prev, structural))) return true // s5a-r2: `b=bash; cat f | $b`
+    }
   }
   return false
+}
+
+// s5a-r2: the program word is a bare `$VAR` / `${VAR}` the line never assigns (`cat f | $SHELL`): what runs is unknown, and it
+// gets a stdin that is not a literal -- fail closed. A resolved name is judged by runtimeWordSends. Mirrors _opaque_var_head.
+const BARE_VAR_WORD = /^["']?\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})["']?$/
+function opaqueVarHead(h, names, prev, structural) {
+  const mt = BARE_VAR_WORD.exec(h[0])
+  if (!mt) return false
+  if (names && names.lit.has(mt[1] || mt[2])) return false
+  if (h.slice(1).some((t) => !t.startsWith('-'))) return false // a program with arguments of its own (`$F message post ...`, pinned FLEETTOFLAG1025 rows)
+  return prev !== null && (structural || !literalProducer(prev))
 }
 
 const HERESTR = /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?<<<([\s\S]*)$/
@@ -1841,9 +1854,17 @@ const STDIN_ANY_REDIRECT = /^(?:0|\{[A-Za-z_][A-Za-z0-9_]*\})?</
 const plainTok = (toks, i) => !(toks.q && toks.q[i])
 const literalStdinIn = (words) => words.some((t, i) => plainTok(words, i) && OWN_STDIN_LITERAL.test(t))
 const fileStdinIn = (words) => words.some((t, i) => plainTok(words, i) && STDIN_FILE_REDIRECT.test(t))
-const stdinOperandWord = (w) => STDIN_OPERAND.test(w.replaceAll('/./', '/').replace(/^['"]+|['"]+$/g, '').replace(/\/+/g, '/'))
+// s5a-r2: quotes cut, `/./` and `//` folded, then the path normalised (`/dev/fd/../fd/0`, `/dev/../dev/stdin`). Mirrors _stdin_operand_word.
+const stdinOperandWord = (w) => {
+  const t = w.replaceAll('/./', '/').replace(/^['"]+|['"]+$/g, '').replace(/\/+/g, '/')
+  if (!t.startsWith('/')) return STDIN_OPERAND.test(t)
+  let n = posix.normalize(t)
+  if (n.length > 1 && n.endsWith('/')) n = n.slice(0, -1)
+  return STDIN_OPERAND.test(n)
+}
 
 function readsProgramFromStdin(h) {
+  if (h[0].startsWith('#')) return false // s5a-r2: a word that starts with `#` at the command position (a shebang line in a here-doc body) is a comment, never a head
   const prog = basename(h[0])
   const rest = sliceTok(h, 1)
   if (WRAPPER_SHELL.test(prog)) {
@@ -1864,31 +1885,38 @@ function readsProgramFromStdin(h) {
   return false
 }
 
-// s5a: the leading options of a shell (words = its non-redirection words). Returns { noStdin, op (first operand index),
-// hasS }. noStdin: `-n` / `-o noexec` reads and runs nothing, and a `-c` whose string is missing (the `&` reading of
-// `bash -c &>x 'str'`) exits with an error. An option cluster with `o` / `O` (`-eo pipefail`) takes the next word as its
-// argument. Only the options before the first operand count: after it they are the script's. Mirrors _shell_opts_scan.
+// s5a-r2: the leading options of a shell (words = its non-redirection words). Returns { noStdin, op (first operand
+// index), hasS }. noStdin: `-n` / `-o noexec` reads and runs nothing (the LAST toggle wins: `-n +n` runs, and so do
+// `-o noexec +o noexec`, `-xon pipefail +n`), and a `-c` whose string is missing (the `&` reading of `bash -c &>x 'str'`)
+// exits with an error. An option cluster with `o` / `O` (`-eo pipefail`, `-On extglob`) takes the next word as its
+// argument; `-onoexec` glued carries the `n`. An unknown long option takes an argument (`zsh --emulate sh`: fail closed --
+// `sh` is then not read as the script). Only the options before the first operand count. Mirrors _shell_opts_scan.
+const SHELL_NOARG_LONG = new Set(['--norc', '--noprofile', '--posix', '--login', '--restricted', '--verbose', '--version', '--help',
+  '--noediting', '--debugger', '--dump-strings', '--dump-po-strings', '--pretty-print', '--protected'])
 function shellOptsScan(words) {
   let i = 0
   let hasC = false
   let hasS = false
+  let noexec = false
   while (i < words.length) {
     const w = words[i]
     if (w === '--') { i++; break }
     if (w === '-') break // the operand `-`: the script is stdin
-    if (w === '--rcfile' || w === '--init-file') { i += 2; continue }
     if (/^[-+][A-Za-z]+$/.test(w)) {
-      if (w[0] === '-' && w.includes('n')) return { noStdin: true, op: i, hasS }
-      if (w[0] === '-') { hasC = hasC || w.includes('c'); hasS = hasS || w.includes('s') }
-      if (w === '-o' && i + 1 < words.length && words[i + 1] === 'noexec') return { noStdin: true, op: i, hasS }
-      const t = w.slice(1)
-      i += (t.includes('o') || t.includes('O')) ? 2 : 1
+      const on = w[0] === '-'
+      const body = w.slice(1)
+      if (body.includes('n')) noexec = on
+      if (on) { hasC = hasC || body.includes('c'); hasS = hasS || body.includes('s') }
+      if (/[oO]/.test(body)) {
+        if (i + 1 < words.length && words[i + 1] === 'noexec' && body.endsWith('o')) noexec = on
+        i += 2
+      } else i++
       continue
     }
-    if (w.startsWith('--')) { i++; continue }
+    if (w.startsWith('--')) { i += (w.includes('=') || SHELL_NOARG_LONG.has(w)) ? 1 : 2; continue }
     break
   }
-  return { noStdin: hasC && i >= words.length, op: i, hasS }
+  return { noStdin: noexec || (hasC && i >= words.length), op: i, hasS }
 }
 
 function literalProducer(prev) {
@@ -1907,33 +1935,64 @@ function producerDecodes(x) {
   if (prog === 'echo') return !wordIndex(args).some((i) => /\\0[0-7]/.test(args[i]))
   if (prog === 'printf') {
     const words = wordIndex(args).map((i) => args[i]).filter((a) => !/^(?:-[neE]+|--)$/.test(a))
+    if (words.length && words[0].includes('%b') && words.slice(1).some((a) => a.includes('\\'))) return false // s5a-r2: %b decodes \0NNN / \xHH in its argument: uncertain
     return !words.length || words[0].replace(/%[sb]|%%|\\[\s\S]|\s/g, '') === '' || !words[0].includes('%')
   }
-  return ['cat', 'tee'].includes(prog) && literalStdinIn(args)
+  return ['cat', 'tee'].includes(prog) && literalStdinIn(args) && !herestringNonliteral(args)
 }
 
+// s5a-r2: a here-string whose operand is not a single-quoted (or ANSI-C) literal and holds a `$` or a backtick
+// (`bash <<< "$(curl x)"`) is no literal: the text is made at run time. Mirrors _herestring_nonliteral.
+function herestringNonliteral(words) {
+  for (let i = 0; i < words.length; i++) {
+    const m = words.q && words.q[i] ? null : HERESTR.exec(words[i])
+    if (m && (m[1] || i + 1 < words.length)) {
+      const op = m[1] || words[i + 1]
+      if (!op.startsWith("'") && !op.startsWith("$'") && /[$`]/.test(op)) return true
+    }
+  }
+  return false
+}
+
+// s5a-r2: a SHELL head (or `source` / `.`) is default-deny: unless its stdin is a decodable literal -- its own
+// here-string / here-doc, or the pipe from a literal producer -- it is opaque, whether or not a stdin is visible
+// (`{ bash; } < f`, `<f bash`, `exec 0<f; bash`, `cat f | { :; bash; }`). The one exemption: `--version` / `--help` as the
+// single argument, no redirect, no pipe (the shell reads nothing). Mirrors _stdin_is_opaque.
 function stdinIsOpaque(h, prev, structural) {
   const rest = sliceTok(h, 1)
+  const prog = basename(h[0])
+  const shellish = WRAPPER_SHELL.test(prog) || prog === 'source' || prog === '.'
+  if (herestringNonliteral(rest)) return true
   if (literalStdinIn(rest)) return false // the here-string / here-doc is its stdin: judged as a body
   if (fileStdinIn(rest)) {
     // `bash < FILE`, `bash <(...)`, `bash < <(...)`: content unknown. An interpreter keeps its pinned decision
     // (SUBAGENTMAILGATE1016 controls: `python3 - < scripts/report.py`, `python3 <(echo ...)` stay allowed)
-    return WRAPPER_SHELL.test(basename(h[0])) || ['source', '.'].includes(basename(h[0]))
+    return shellish
   }
   if (prev !== null) return structural || !literalProducer(prev)
-  if (structural || stdinInherited) return true // `tee >(bash)`, or a shell nested in a segment that has a stdin
-  return wordIndex(rest).some((i) => stdinOperandWord(rest[i])) // `bash /dev/stdin`
+  const words = wordIndex(rest).map((i) => rest[i])
+  if (shellish) return structural || stdinInherited || !(words.length === 1 && (words[0] === '--version' || words[0] === '--help'))
+  if (structural || stdinInherited) return true // `tee >(python3)`, or an interpreter nested in a segment that has a stdin
+  return words.some((w) => stdinOperandWord(w)) // `python3 /dev/stdin`
 }
 
-// `xargs sh -c`, `xargs -I{} sh -c {}`: the shell's command string is the data xargs reads from stdin.
+// `xargs sh -c`, `xargs -I{} sh -c {}`, `xargs -I{} env sh -c {}`: the shell's command string is the data xargs reads from
+// stdin. s5a-r2: ONE forward pass over the command-word position (env assignments, wrappers and options are stepped over,
+// the first other word stops it), so every xargs of a chain is examined once and shellCommandStrings runs at most once per
+// real xargs (the old per-token rescan was quadratic). Mirrors _xargs_command_from_stdin.
 function xargsCommandFromStdin(toks) {
-  for (let j = 0; j < toks.length; j++) {
-    if (basename(toks[j]) !== 'xargs') continue
-    if (!toks.slice(0, j).every((x) => ENV_ASSIGN.test(x) || WRAPPERS.has(basename(x)) || x.startsWith('-') || /^[0-9]+$/.test(x))) continue
+  const n = toks.length
+  const skippable = (x) => ENV_ASSIGN.test(x) || WRAPPERS.has(basename(x)) || x.startsWith('-') || /^[0-9]+$/.test(x)
+  const longVal = ['--max-args', '--max-procs', '--max-lines', '--delimiter', '--arg-file', '--eof', '--max-chars']
+  let j = 0
+  while (j < n) {
+    if (basename(toks[j]) !== 'xargs') {
+      if (!skippable(toks[j])) return false
+      j++
+      continue
+    }
     let repl = null
     let i = j + 1
-    const n = toks.length
-    const longVal = ['--max-args', '--max-procs', '--max-lines', '--delimiter', '--arg-file', '--eof', '--max-chars']
     while (i < n) {
       const o = toks[i]
       if (o === '--') { i++; break }
@@ -1944,15 +2003,15 @@ function xargsCommandFromStdin(toks) {
       else if (o.startsWith('-') && o.length > 1) i += longVal.includes(o) && i + 1 < n ? 2 : 1
       else break
     }
+    while (i < n && basename(toks[i]) !== 'xargs' && skippable(toks[i])) i++ // env / sudo / nice ... between xargs and the shell
+    if (i < n && basename(toks[i]) === 'xargs') { j = i; continue } // a chain: the next xargs is examined by the same pass
     const cmd = sliceTok(toks, i)
-    if (!cmd.length || !WRAPPER_SHELL.test(basename(cmd[0]))) continue
+    if (!cmd.length || !WRAPPER_SHELL.test(basename(cmd[0]))) return false
     const cargs = sliceTok(cmd, 1)
     const strings = shellCommandStrings(cargs)
-    if (!strings.length) {
-      if (cargs.some((x, k) => plainTok(cargs, k) && /^-[a-zA-Z]*c/.test(x))) return true // the string is missing: xargs appends its input as the string
-      continue
-    }
-    if (repl !== null && strings.includes(repl)) return true
+    if (!strings.length) return cargs.some((x, k) => plainTok(cargs, k) && /^-[a-zA-Z]*c/.test(x)) // the string is missing: xargs appends its input as the string
+    // the replacement string anywhere in the -c string or in a positional after it lands in the command string / "$1"
+    return repl !== null && cargs.some((x) => x.includes(repl))
   }
   return false
 }
@@ -1987,7 +2046,7 @@ function stdinSends(h, prev, depth, names) {
 
 // headIsSend; a shell's -c string is judged with the segment's stdin handed down (HIGH-2: `bash -c 'bash' <<< x`).
 function headIsSendInheriting(h, depth, names, inherit) {
-  if (!inherit || !h || !h.length || !WRAPPER_SHELL.test(basename(h[0]))) return headIsSend(h, depth, names)
+  if (!inherit || !h || !h.length || !(WRAPPER_SHELL.test(basename(h[0])) || basename(h[0]) === 'eval')) return headIsSend(h, depth, names) // s5a-r2: eval WORDS runs a nested command too
   const saved = stdinInherited
   stdinInherited = true
   try { return headIsSend(h, depth, names) } finally { stdinInherited = saved }
@@ -1999,11 +2058,14 @@ function segmentIsSend(toksIn, depth, names = null, prev = null, structural = fa
   const stdin = prev !== null || toksIn.some((t) => t.includes('<<<')) // a pipe into this segment, or a here-string in it
   const hasStdin = stdin || structural || stdinInherited || toksIn.some((t, i) => plainTok(toksIn, i) && STDIN_ANY_REDIRECT.test(t))
   if (xargsCommandFromStdin(toksIn)) return true // HIGH-2
+  // s5a-r2: a segment whose first word starts with `#` is a comment line (`#!/usr/bin/env bash` in a here-doc body):
+  // the env wrapper must not turn its `bash` into a stdin-reading head
+  const comment = toksIn.length > 0 && plainTok(toksIn, 0) && toksIn[0].startsWith('#')
   for (const h of commandHeads(foldSubstValues(toksIn))) {
     if (headIsSendInheriting(h, depth, names, hasStdin)) return true
-    if (h && h.length && readsProgramFromStdin(h) && stdinIsOpaque(h, prev, structural)) return true // HIGH-2
+    if (h && h.length && !comment && readsProgramFromStdin(h) && stdinIsOpaque(h, prev, structural)) return true // HIGH-2
     if (stdin && h && h.length && stdinSends(h, prev, depth, names)) return true
-    if (h && h.length && !cont && runtimeWordSends(h, depth, names)) return true
+    if (h && h.length && !cont && (runtimeWordSends(h, depth, names, prev, structural) || opaqueVarHead(h, names, prev, structural))) return true
   }
   return false
 }
