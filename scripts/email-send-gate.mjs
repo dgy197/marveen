@@ -885,11 +885,14 @@ export function segmentsTokens(cmd, comments = true) {
   let q = null
   let cont = false
   let piped = false // the segment being read is the right side of a pipe (MEDIUM-1)
+  let grpPipe = false // HIGH-2: that pipe's left side was a closed group `( ... )`
+  let lastClose = false // the previous word was a `)`
   let chain = null // GLUEDREDIR1108: the words before a separator that is also half a redirection (AMP)
   let amp = false
   let opened = false // the word being read began with an unquoted, unescaped `<` / `>` (after an optional fd prefix)
   const pushTok = () => {
     if (hasTok) {
+      lastClose = false
       if (tok === CONT) { if (!cur.length) cont = true } // CCDA9C57 (N4b, S): the segment that starts here continues a command
       else if (tok === AMP) amp = true // GLUEDREDIR1108: the separator that follows is also half a redirection
       else {
@@ -911,7 +914,7 @@ export function segmentsTokens(cmd, comments = true) {
     // M-1 (a): the newline (or comment) after the `{` that follows a pipe is whitespace: the group's first command reads
     // the pipe, so the lone `{` is no segment and the pipe stays pending (lone: the operator run is `;` characters only)
     if (cur.length && lone && piped && !cont && cur.length === 1 && cur[0] === '{') { /* dropped, piped stays */ }
-    else if (cur.length) { if (cont) cur.cont = true; else if (piped) cur.piped = true; segments.push(cur); piped = false }
+    else if (cur.length) { if (cont) cur.cont = true; else if (piped) { cur.piped = true; cur.grp = grpPipe } segments.push(cur); piped = false }
     if (amp) extendTok(chain || (chain = []), cur)
     else {
       if (chain && chain.length) segments.push(extendTok(extendTok([], chain), cur)) // the reading in which `&>` / `>|` is a redirection: the command runs on
@@ -942,8 +945,11 @@ export function segmentsTokens(cmd, comments = true) {
         while (s[j] === ';') j++
         lone = !(j < s.length && '|&()'.includes(s[j]))
       }
+      const afterClose = lastClose && !hasTok // HIGH-2: `)` then the pipe, nothing between
       pushSeg(lone)
-      if (ch === '|' && s[i - 1] !== '|' && s[i + 1] !== '|') piped = true; continue }
+      if (ch === '|' && s[i - 1] !== '|' && s[i + 1] !== '|') { piped = true; grpPipe = afterClose }
+      lastClose = ch === ')'
+      continue }
     if ((ch === '<' || ch === '>') && (tok === '' || FD_PREFIX.test(tok))) opened = true
     tok += ch
     hasTok = true
@@ -1822,6 +1828,135 @@ function herestringOperands(rest) {
   return out
 }
 
+// HIGH-2 (card c1585240, slice 4b; Brainy's ruling): a shell (or an interpreter) that READS ITS PROGRAM FROM STDIN, and gets
+// a stdin this reader cannot read as a literal, is a send (fail-closed), whatever the producer is. A literal is an
+// echo/printf argument, a here-string or a here-doc body (judged by stdinSends and the heredoc scanner). Anything else
+// -- a filter or a group or curl on the left of the pipe, a process substitution, `< FILE`, `/dev/stdin` with no literal
+// behind it, a nested shell that inherits such a stdin, xargs handing the command string over -- is DENY.
+// Mirrors _reads_program_from_stdin, _stdin_is_opaque, _literal_producer, _xargs_command_from_stdin in outgoing-copy-gate.py.
+let stdinInherited = false // judging the -c string of a segment that has a stdin: a bare shell inside reads that stdin
+const OWN_STDIN_LITERAL = /^(?:0|\{[A-Za-z_][A-Za-z0-9_]*\})?<</ // <<< here-string, << here-doc
+const STDIN_FILE_REDIRECT = /^(?:0|\{[A-Za-z_][A-Za-z0-9_]*\})?<(?!<)/ // < FILE, <&N, <>FILE, and the `<` left by `<(...)`
+const STDIN_ANY_REDIRECT = /^(?:0|\{[A-Za-z_][A-Za-z0-9_]*\})?</
+const plainTok = (toks, i) => !(toks.q && toks.q[i])
+const literalStdinIn = (words) => words.some((t, i) => plainTok(words, i) && OWN_STDIN_LITERAL.test(t))
+const fileStdinIn = (words) => words.some((t, i) => plainTok(words, i) && STDIN_FILE_REDIRECT.test(t))
+const stdinOperandWord = (w) => STDIN_OPERAND.test(w.replaceAll('/./', '/').replace(/^['"]+|['"]+$/g, '').replace(/\/+/g, '/'))
+
+function readsProgramFromStdin(h) {
+  const prog = basename(h[0])
+  const rest = sliceTok(h, 1)
+  if (WRAPPER_SHELL.test(prog)) {
+    const words = wordIndex(rest).map((i) => rest[i])
+    const { noStdin, op, hasS } = shellOptsScan(words)
+    if (noStdin || shellCommandStrings(rest).length) return false
+    if (hasS || op >= words.length) return true // `bash`, `bash -s args`, `bash -eo pipefail`
+    return words[op] === '-' || stdinOperandWord(words[op]) // the first operand: a script file, unless `-` or the stdin device
+  }
+  if (prog === 'source' || prog === '.') {
+    const words = wordIndex(rest).map((i) => rest[i])
+    // a bare `.` / `source` reads nothing ("filename argument required"); `source <(...)` leaves a `<` token
+    if (!words.length) return fileStdinIn(rest)
+    return stdinOperandWord(words[0])
+  }
+  if (PYTHON.test(prog)) return !rest.some((t) => /^-[cm]/.test(t)) && pythonScriptOperand(rest).script === null
+  if (prog.toLowerCase() === 'node') return !rest.some((t) => ['-e', '--eval', '-p', '--print'].includes(t)) && pythonScriptOperand(rest).script === null
+  return false
+}
+
+// s5a: the leading options of a shell (words = its non-redirection words). Returns { noStdin, op (first operand index),
+// hasS }. noStdin: `-n` / `-o noexec` reads and runs nothing, and a `-c` whose string is missing (the `&` reading of
+// `bash -c &>x 'str'`) exits with an error. An option cluster with `o` / `O` (`-eo pipefail`) takes the next word as its
+// argument. Only the options before the first operand count: after it they are the script's. Mirrors _shell_opts_scan.
+function shellOptsScan(words) {
+  let i = 0
+  let hasC = false
+  let hasS = false
+  while (i < words.length) {
+    const w = words[i]
+    if (w === '--') { i++; break }
+    if (w === '-') break // the operand `-`: the script is stdin
+    if (w === '--rcfile' || w === '--init-file') { i += 2; continue }
+    if (/^[-+][A-Za-z]+$/.test(w)) {
+      if (w[0] === '-' && w.includes('n')) return { noStdin: true, op: i, hasS }
+      if (w[0] === '-') { hasC = hasC || w.includes('c'); hasS = hasS || w.includes('s') }
+      if (w === '-o' && i + 1 < words.length && words[i + 1] === 'noexec') return { noStdin: true, op: i, hasS }
+      const t = w.slice(1)
+      i += (t.includes('o') || t.includes('O')) ? 2 : 1
+      continue
+    }
+    if (w.startsWith('--')) { i++; continue }
+    break
+  }
+  return { noStdin: hasC && i >= words.length, op: i, hasS }
+}
+
+function literalProducer(prev) {
+  const heads = commandHeads(prev)
+  if (!heads.length || heads.some((x) => x === null)) return false
+  const live = heads.filter((x) => x && x.length)
+  return live.length > 0 && live.every(producerDecodes)
+}
+
+// One head of a producer, as the stdin reader reads it: echo / printf whose text the reader can decode, or cat / tee
+// fed by a here-string or here-doc of its own. An echo with a `\0NNN` octal escape (bash -e, zsh) and a printf whose
+// format spells text around its conversions (`printf 'send%sl -t' mai`, `%c`) are an UNCERTAIN literal: not decoded here.
+function producerDecodes(x) {
+  const prog = basename(x[0])
+  const args = sliceTok(x, 1)
+  if (prog === 'echo') return !wordIndex(args).some((i) => /\\0[0-7]/.test(args[i]))
+  if (prog === 'printf') {
+    const words = wordIndex(args).map((i) => args[i]).filter((a) => !/^(?:-[neE]+|--)$/.test(a))
+    return !words.length || words[0].replace(/%[sb]|%%|\\[\s\S]|\s/g, '') === '' || !words[0].includes('%')
+  }
+  return ['cat', 'tee'].includes(prog) && literalStdinIn(args)
+}
+
+function stdinIsOpaque(h, prev, structural) {
+  const rest = sliceTok(h, 1)
+  if (literalStdinIn(rest)) return false // the here-string / here-doc is its stdin: judged as a body
+  if (fileStdinIn(rest)) {
+    // `bash < FILE`, `bash <(...)`, `bash < <(...)`: content unknown. An interpreter keeps its pinned decision
+    // (SUBAGENTMAILGATE1016 controls: `python3 - < scripts/report.py`, `python3 <(echo ...)` stay allowed)
+    return WRAPPER_SHELL.test(basename(h[0])) || ['source', '.'].includes(basename(h[0]))
+  }
+  if (prev !== null) return structural || !literalProducer(prev)
+  if (structural || stdinInherited) return true // `tee >(bash)`, or a shell nested in a segment that has a stdin
+  return wordIndex(rest).some((i) => stdinOperandWord(rest[i])) // `bash /dev/stdin`
+}
+
+// `xargs sh -c`, `xargs -I{} sh -c {}`: the shell's command string is the data xargs reads from stdin.
+function xargsCommandFromStdin(toks) {
+  for (let j = 0; j < toks.length; j++) {
+    if (basename(toks[j]) !== 'xargs') continue
+    if (!toks.slice(0, j).every((x) => ENV_ASSIGN.test(x) || WRAPPERS.has(basename(x)) || x.startsWith('-') || /^[0-9]+$/.test(x))) continue
+    let repl = null
+    let i = j + 1
+    const n = toks.length
+    const longVal = ['--max-args', '--max-procs', '--max-lines', '--delimiter', '--arg-file', '--eof', '--max-chars']
+    while (i < n) {
+      const o = toks[i]
+      if (o === '--') { i++; break }
+      if (['-I', '-L', '-n', '-P', '-s', '-d', '-E', '-a'].includes(o) && i + 1 < n) { if (o === '-I') repl = toks[i + 1]; i += 2 }
+      else if (o.startsWith('-I') && o.length > 2) { repl = o.slice(2); i++ }
+      else if (o === '-i' || o === '--replace') { repl = '{}'; i++ }
+      else if ((o.startsWith('-i') || o.startsWith('--replace=')) && o.length > 2) { repl = o.startsWith('-i') ? o.slice(2) : o.slice(10); i++ }
+      else if (o.startsWith('-') && o.length > 1) i += longVal.includes(o) && i + 1 < n ? 2 : 1
+      else break
+    }
+    const cmd = sliceTok(toks, i)
+    if (!cmd.length || !WRAPPER_SHELL.test(basename(cmd[0]))) continue
+    const cargs = sliceTok(cmd, 1)
+    const strings = shellCommandStrings(cargs)
+    if (!strings.length) {
+      if (cargs.some((x, k) => plainTok(cargs, k) && /^-[a-zA-Z]*c/.test(x))) return true // the string is missing: xargs appends its input as the string
+      continue
+    }
+    if (repl !== null && strings.includes(repl)) return true
+  }
+  return false
+}
+
 // MEDIUM-1 (card c1585240, review): the text a shell or an interpreter gets on stdin from a here-string
 // (`bash <<< 'STR'`) or from a pipe (`echo 'STR' | bash`, `cat <<< 'STR' | bash`; prev = the left side) is its
 // program, judged like a heredoc body (bodySends / heredocBodySends). A shell with a -c string or an
@@ -1829,7 +1964,8 @@ function herestringOperands(rest) {
 function stdinSends(h, prev, depth, names) {
   const prog = basename(h[0])
   const rest = sliceTok(h, 1)
-  const shell = WRAPPER_SHELL.test(prog)
+  let shell = WRAPPER_SHELL.test(prog)
+  if ((prog === 'source' || prog === '.') && readsProgramFromStdin(h)) shell = true // HIGH-2: `source /dev/stdin <<< 'STR'` runs STR like a shell reading it
   if (shell && shellCommandStrings(rest).length) return false
   if (!shell && !((PYTHON.test(prog) || NODEISH.test(prog)) && !rest.some((t) => t === '-c' || t === '-e' || t === '--eval'))) return false
   let bodies = herestringOperands(rest)
@@ -1849,12 +1985,23 @@ function stdinSends(h, prev, depth, names) {
   return depth >= 3 || bodies.some((b) => bodySends(b, depth, names, data))
 }
 
-function segmentIsSend(toksIn, depth, names = null, prev = null) {
+// headIsSend; a shell's -c string is judged with the segment's stdin handed down (HIGH-2: `bash -c 'bash' <<< x`).
+function headIsSendInheriting(h, depth, names, inherit) {
+  if (!inherit || !h || !h.length || !WRAPPER_SHELL.test(basename(h[0]))) return headIsSend(h, depth, names)
+  const saved = stdinInherited
+  stdinInherited = true
+  try { return headIsSend(h, depth, names) } finally { stdinInherited = saved }
+}
+
+function segmentIsSend(toksIn, depth, names = null, prev = null, structural = false) {
   const cont = toksIn.cont === true // CCDA9C57 (N4b, S): a continuation is no command start: R1/R2 skip it
   if (toksIn.some((t) => t.includes('\0'))) return true // the NUL marker kept by nulSegments: eval / source / . read the text themselves
   const stdin = prev !== null || toksIn.some((t) => t.includes('<<<')) // a pipe into this segment, or a here-string in it
+  const hasStdin = stdin || structural || stdinInherited || toksIn.some((t, i) => plainTok(toksIn, i) && STDIN_ANY_REDIRECT.test(t))
+  if (xargsCommandFromStdin(toksIn)) return true // HIGH-2
   for (const h of commandHeads(foldSubstValues(toksIn))) {
-    if (headIsSend(h, depth, names)) return true
+    if (headIsSendInheriting(h, depth, names, hasStdin)) return true
+    if (h && h.length && readsProgramFromStdin(h) && stdinIsOpaque(h, prev, structural)) return true // HIGH-2
     if (stdin && h && h.length && stdinSends(h, prev, depth, names)) return true
     if (h && h.length && !cont && runtimeWordSends(h, depth, names)) return true
   }
@@ -1869,12 +2016,15 @@ const REEXEC = /(?:^|[ \t\n\r\f\v;&|(){}])(?:for|while|until|select|function|tra
 
 function segmentsSend(segments, depth, names = null, base = null) {
   const prevOf = (k) => (k && segments[k].piped ? segments[k - 1] : null)
-  if (base === null) return segments.some((toks, k) => segmentIsSend(toks, depth, names, prevOf(k)))
+  // HIGH-2: a segment whose stdin the list cannot name: behind a closed group `( ... ) | bash`, or the body of a `>(...)`
+  // (the segment before it ends in the lone `>` the mask leaves: `tee >(bash)`)
+  const structOf = (k) => segments[k].grp === true || (k > 0 && !segments[k].piped && segments[k - 1].length > 0 && segments[k - 1][segments[k - 1].length - 1] === '>')
+  if (base === null) return segments.some((toks, k) => segmentIsSend(toks, depth, names, prevOf(k), structOf(k)))
   const view = { lit: new Map([...base.lit].map(([k, v]) => [k, [...v]])), rt: names.rt }
   for (let k = 0; k < segments.length; k++) {
     const toks = segments[k]
     collectNames([toks], { lit: view.lit, rt: new Set() }) // this segment's own assignments count (`s=x $s y`), runtime ones are already in names
-    if (segmentIsSend(toks, depth, view, prevOf(k))) return true
+    if (segmentIsSend(toks, depth, view, prevOf(k), structOf(k))) return true
   }
   return false
 }

@@ -591,7 +591,20 @@ class _Seg(list):
 
 
 class _PipeSeg(list):
-    """A segment (list of words) that is the right side of a `|` / `|&` (card c1585240, review MEDIUM-1)."""
+    """A segment (list of words) that is the right side of a `|` / `|&` (card c1585240, review MEDIUM-1).
+    grp: the left side was a closed group (`( ... ) | bash`), whose output the segment list cannot name (HIGH-2)."""
+    grp = False
+
+
+def _mk_seg(cur, cont, piped, grp):
+    """The segment object for the words in cur: a continuation, the right side of a pipe, or a plain list."""
+    if cont:
+        return _Seg(cur)
+    if piped:
+        seg = _PipeSeg(cur)
+        seg.grp = grp
+        return seg
+    return cur
 
 
 def _arith_close(cmd: str, j: int) -> int:
@@ -1024,6 +1037,8 @@ def _segments_tokens(cmd: str, comments: bool = True):
     segments, cur, cont = [], [], False
     chain, amp = None, False   # GLUEDREDIR1108: the words before a separator that is also half a redirection (_AMP)
     piped = False   # the segment being read is the right side of a pipe (MEDIUM-1)
+    pgrp = False    # HIGH-2: that pipe's left side was a closed group `( ... )`
+    last_close = False   # the previous word was a `)`
     for tok in lex:
         # SEGSPLIT923: shlex(punctuation_chars) returns a RUN of operator
         # characters as ONE token, so `$(date); sendmail ...` (after the
@@ -1034,18 +1049,23 @@ def _segments_tokens(cmd: str, comments: bool = True):
         # the conformance list covered it. A token made ONLY of operator
         # characters is always an operator sequence, so it separates.
         if tok in ("|", "||", "&", "&&", ";", "(", ")", ";;", "|&") or (tok and set(tok) <= set("();|&")):
+            was_empty = not cur
             if cur:
                 # M-1 (a): the newline (or comment) after the `{` that follows a pipe is whitespace: the group's first
                 # command reads the pipe, so the lone `{` is no segment and the pipe stays pending
                 if not (piped and not cont and cur == ["{"] and not tok.strip(";")):
-                    segments.append(_Seg(cur) if cont else _PipeSeg(cur) if piped else cur)
+                    segments.append(_mk_seg(cur, cont, piped, pgrp))
                     piped = False
             # HIGH-1 (delta review of b31e181e): a newline after the pipe is a line continuation; the mask wrote it
             # as `;`, so the operator run reads `|;` -- the pipe is still pending, the `;` is only the newline.
             # H-1: a `(` glued to the pipe (`|(`, `|&(`, `|;(` after a newline) is the next token in the spaced form
             core = tok.rstrip(";(")
             if core.endswith("|&") or (core.endswith("|") and not core.endswith("||")):
+                left = core[:-2] if core.endswith("|&") else core[:-1]
+                # HIGH-2: `( ... ) | bash`, `(...)|bash`: the left side is a closed group (a `)` token just before the pipe)
+                pgrp = ")" in left or (was_empty and last_close and not left.strip(";"))
                 piped = True
+            last_close = tok.rstrip(";(").endswith(")")
             if amp:
                 if chain is None:
                     chain = []
@@ -1058,16 +1078,18 @@ def _segments_tokens(cmd: str, comments: bool = True):
         elif tok == _AMP:
             amp = True
         elif tok == _CONT:
+            last_close = False
             if not cur:   # CCDA9C57 (N4b, S): the segment that starts here continues a command
                 cont = True
         else:
+            last_close = False
             t, k = tok.replace("\x03", "&"), tok.find("\x04")
             t = t.replace("\x04", "")
             if _REDIR_HEAD.match(t) and not (k != -1 and (k == 0 or _FD_PREFIX.fullmatch(t[:k]))):
                 t = _QuotedTok(t)   # reads like a redirection, but its operator was quoted or escaped
             cur.append(t)
     if cur:
-        segments.append(_Seg(cur) if cont else _PipeSeg(cur) if piped else cur)
+        segments.append(_mk_seg(cur, cont, piped, pgrp))
     if chain:
         segments.append(chain + cur)
     return _nul_segments(segments) if "\0" in masked else segments
@@ -1810,6 +1832,169 @@ def _herestring_operands(rest):
     return out
 
 
+# HIGH-2 (card c1585240, slice 4b; Brainy's ruling): a shell (or an interpreter) that READS ITS PROGRAM FROM STDIN, and gets
+# a stdin this reader cannot read as a literal, is a send (fail-closed), whatever the producer is. A literal is an
+# echo/printf argument, a here-string or a here-doc body (judged by _stdin_sends and the heredoc scanner). Anything else
+# -- a filter or a group or curl on the left of the pipe, a process substitution, `< FILE`, `/dev/stdin` with no literal
+# behind it, a nested shell that inherits such a stdin, xargs handing the command string over -- is DENY.
+# Mirrored in email-send-gate.mjs (readsProgramFromStdin, stdinIsOpaque, xargsCommandFromStdin).
+_STDIN_INHERITED = [False]   # judging the -c string of a segment that has a stdin: a bare shell inside reads that stdin
+_OWN_STDIN_LITERAL = re.compile(r"(?:0|\{[A-Za-z_][A-Za-z0-9_]*\})?<<")        # <<< here-string, << here-doc
+_STDIN_FILE_REDIRECT = re.compile(r"(?:0|\{[A-Za-z_][A-Za-z0-9_]*\})?<(?!<)")   # < FILE, <&N, <>FILE, and the `<` left by `<(...)`
+_STDIN_ANY_REDIRECT = re.compile(r"(?:0|\{[A-Za-z_][A-Za-z0-9_]*\})?<")
+
+
+def _plain_tok(t) -> bool:
+    return not isinstance(t, _QuotedTok)
+
+
+def _literal_stdin_in(words) -> bool:
+    return any(_plain_tok(t) and _OWN_STDIN_LITERAL.match(t) for t in words)
+
+
+def _file_stdin_in(words) -> bool:
+    return any(_plain_tok(t) and _STDIN_FILE_REDIRECT.match(t) for t in words)
+
+
+def _reads_program_from_stdin(h) -> bool:
+    """True when the head h takes its PROGRAM from stdin: a shell with no -c string and no script operand
+    (`bash`, `bash -s`, `bash -`, `bash /dev/stdin`), `source` / `.` with no file or with the stdin device, an
+    interpreter with no program operand. A script operand (`bash script.sh < in.txt`) makes stdin DATA."""
+    prog, rest = _basename(h[0]), h[1:]
+    if _WRAPPER_SHELL.match(prog):
+        words = [rest[i] for i in _word_index(rest)]
+        no_stdin, op, has_s = _shell_opts_scan(words)
+        if no_stdin or _shell_command_strings(rest):
+            return False
+        if has_s or op >= len(words):
+            return True                    # `bash`, `bash -s args`, `bash -eo pipefail`
+        w = words[op]                      # the first operand: a script file, unless it is `-` or the stdin device
+        return w == "-" or bool(_STDIN_OPERAND.fullmatch(re.sub(r"/+", "/", w.replace("/./", "/").strip("'\""))))
+    if prog in ("source", "."):
+        words = [rest[i] for i in _word_index(rest)]
+        if not words:
+            # a bare `.` / `source` reads nothing ("filename argument required"); `source <(...)` leaves a `<` token
+            return _file_stdin_in(rest)
+        return bool(_STDIN_OPERAND.fullmatch(re.sub(r"/+", "/", words[0].replace("/./", "/").strip("'\""))))
+    if _PYTHON.match(prog):
+        return not any(re.match(r"^-[cm]", t) for t in rest) and _python_script_operand(rest)[0] is None
+    if prog.lower() == "node":
+        return not any(t in ("-e", "--eval", "-p", "--print") for t in rest) and _python_script_operand(rest)[0] is None
+    return False
+
+
+def _shell_opts_scan(words):
+    """s5a: the leading options of a shell (words = its non-redirection words). Returns (no_stdin, first operand
+    index, has -s). no_stdin: `-n` / `-o noexec` reads and runs nothing, and a `-c` whose string is missing (the `&`
+    reading of `bash -c &>x 'str'`) exits with an error. An option cluster with `o` / `O` (`-eo pipefail`) takes the
+    next word as its argument. Only the options before the first operand count: after it they are the script's."""
+    i, has_c, has_s = 0, False, False
+    while i < len(words):
+        w = words[i]
+        if w == "--":
+            i += 1
+            break
+        if w == "-":
+            break                          # the operand `-`: the script is stdin
+        if w in ("--rcfile", "--init-file"):
+            i += 2
+            continue
+        if re.fullmatch(r"[-+][A-Za-z]+", w):
+            if w[0] == "-" and "n" in w:
+                return True, i, has_s
+            if w[0] == "-":
+                has_c, has_s = has_c or "c" in w, has_s or "s" in w
+            if w[1:] == "o" and w[0] == "-" and i + 1 < len(words) and words[i + 1] == "noexec":
+                return True, i, has_s
+            i += 2 if ("o" in w[1:] or "O" in w[1:]) else 1
+            continue
+        if w.startswith("--"):
+            i += 1
+            continue
+        break
+    return has_c and i >= len(words), i, has_s
+
+
+def _literal_producer(prev) -> bool:
+    """The left side of a pipe whose output the stdin reader decodes: echo / printf, or cat / tee fed by a here-string
+    or here-doc of its own (`cat <<< 'x' | bash`; a here-doc body is judged by the heredoc scanner)."""
+    heads = _command_heads(prev)
+    if not heads or any(x is None for x in heads):
+        return False
+    live = [x for x in heads if x]
+    return bool(live) and all(_producer_decodes(x) for x in live)
+
+
+def _producer_decodes(x) -> bool:
+    """One head of a producer, as the stdin reader reads it: echo / printf whose text the reader can decode, or cat / tee
+    fed by a here-string or here-doc of its own. An echo with a `\\0NNN` octal escape (bash -e, zsh) and a printf whose
+    format spells text around its conversions (`printf 'send%sl -t' mai`, `%c`) are an UNCERTAIN literal: not decoded here."""
+    prog, args = _basename(x[0]), x[1:]
+    if prog == "echo":
+        return not any(re.search(r"\\0[0-7]", args[i]) for i in _word_index(args))
+    if prog == "printf":
+        words = [args[i] for i in _word_index(args) if not re.fullmatch(r"-[neE]+|--", args[i])]
+        return not words or re.sub(r"%[sb]|%%|\\.|\s", "", words[0]) == "" or "%" not in words[0]
+    return prog in ("cat", "tee") and _literal_stdin_in(args)
+
+
+def _stdin_is_opaque(h, prev, structural: bool) -> bool:
+    """h reads its program from stdin (_reads_program_from_stdin): is that stdin NOT a literal? structural: the
+    segment sits behind a closed group or is the sink of a `>(...)` (see _segments_send)."""
+    rest = h[1:]
+    if _literal_stdin_in(rest):
+        return False                       # the here-string / here-doc is its stdin: judged as a body
+    if _file_stdin_in(rest):
+        # `bash < FILE`, `bash <(...)`, `bash < <(...)`: content unknown. An interpreter keeps its pinned decision
+        # (SUBAGENTMAILGATE1016 controls: `python3 - < scripts/report.py`, `python3 <(echo ...)` stay allowed)
+        return bool(_WRAPPER_SHELL.match(_basename(h[0]))) or _basename(h[0]) in ("source", ".")
+    if prev is not None:
+        return structural or not _literal_producer(prev)
+    if structural or _STDIN_INHERITED[0]:
+        return True                        # `tee >(bash)`, or a shell nested in a segment that has a stdin
+    words = [rest[i] for i in _word_index(rest)]
+    return any(_STDIN_OPERAND.fullmatch(re.sub(r"/+", "/", w.replace("/./", "/").strip("'\""))) for w in words)   # `bash /dev/stdin`
+
+
+def _xargs_command_from_stdin(toks) -> bool:
+    """`xargs sh -c`, `xargs -I{} sh -c {}`: the shell's command string is the data xargs reads from stdin."""
+    for j, t in enumerate(toks):
+        if _basename(t) != "xargs":
+            continue
+        if not all(_ENV_ASSIGN.match(x) or _basename(x) in _WRAPPERS or x.startswith("-") or x.isdigit() for x in toks[:j]):
+            continue
+        repl, i, n = None, j + 1, len(toks)
+        while i < n:
+            o = toks[i]
+            if o == "--":
+                i += 1
+                break
+            if o in ("-I", "-L", "-n", "-P", "-s", "-d", "-E", "-a") and i + 1 < n:
+                repl = toks[i + 1] if o == "-I" else repl
+                i += 2
+            elif o.startswith("-I") and len(o) > 2:
+                repl, i = o[2:], i + 1
+            elif o == "-i" or o == "--replace":
+                repl, i = "{}", i + 1
+            elif o.startswith(("-i", "--replace=")) and len(o) > 2:
+                repl, i = (o[2:] if o.startswith("-i") else o[10:]), i + 1
+            elif o.startswith("-") and len(o) > 1:
+                i += 2 if o in ("--max-args", "--max-procs", "--max-lines", "--delimiter", "--arg-file", "--eof", "--max-chars") and i + 1 < n else 1
+            else:
+                break
+        cmd = toks[i:]
+        if not cmd or not _WRAPPER_SHELL.match(_basename(cmd[0])):
+            continue
+        strings = _shell_command_strings(cmd[1:])
+        if not strings:
+            if any(re.match(r"^-[a-zA-Z]*c", x) for x in cmd[1:] if _plain_tok(x)):
+                return True                # the string is missing: xargs appends its input as the string
+            continue
+        if repl is not None and repl in strings:
+            return True
+    return False
+
+
 def _stdin_sends(h, prev, depth: int, names=None) -> bool:
     """MEDIUM-1 (card c1585240, review): the text a shell or an interpreter gets on stdin from a here-string
     (`bash <<< 'STR'`) or from a pipe (`echo 'STR' | bash`, `cat <<< 'STR' | bash`; prev = the left side) is its
@@ -1817,6 +2002,8 @@ def _stdin_sends(h, prev, depth: int, names=None) -> bool:
     interpreter with -c / -e takes its program there. Mirrored in email-send-gate.mjs (stdinSends)."""
     prog, rest = _basename(h[0]), h[1:]
     shell = _WRAPPER_SHELL.match(prog) is not None
+    if prog in ("source", ".") and _reads_program_from_stdin(h):
+        shell = True   # HIGH-2: `source /dev/stdin <<< 'STR'` runs STR like a shell reading it
     if shell and _shell_command_strings(rest):
         return False
     if not shell and not ((_PYTHON.match(prog) or _NODEISH.match(prog)) and not {"-c", "-e", "--eval"} & set(rest)):
@@ -1838,13 +2025,30 @@ def _stdin_sends(h, prev, depth: int, names=None) -> bool:
     return depth >= 3 or any(_body_sends(b, depth, names, data) for b in bodies)
 
 
-def _segment_is_send(toks, depth: int, names=None, prev=None) -> bool:
+def _head_is_send_inheriting(h, depth: int, names, inherit: bool) -> bool:
+    """_head_is_send; a shell's -c string is judged with the segment's stdin handed down (HIGH-2: `bash -c 'bash' <<< x`)."""
+    if not inherit or not h or not _WRAPPER_SHELL.match(_basename(h[0])):
+        return _head_is_send(h, depth, names)
+    saved = _STDIN_INHERITED[0]
+    _STDIN_INHERITED[0] = True
+    try:
+        return _head_is_send(h, depth, names)
+    finally:
+        _STDIN_INHERITED[0] = saved
+
+
+def _segment_is_send(toks, depth: int, names=None, prev=None, structural: bool = False) -> bool:
     cont = isinstance(toks, _Seg)   # CCDA9C57 (N4b, S): a continuation is no command start: R1/R2 skip it
     if any("\0" in t for t in toks):   # the NUL marker kept by _nul_segments: eval / source / . read the text themselves
         return True
     stdin =prev is not None or any("<<<" in t for t in toks)   # a pipe into this segment, or a here-string in it
+    has_stdin = stdin or structural or _STDIN_INHERITED[0] or any(_plain_tok(t) and _STDIN_ANY_REDIRECT.match(t) for t in toks)
+    if _xargs_command_from_stdin(toks):   # HIGH-2
+        return True
     for h in _command_heads(_fold_subst_values(toks)):
-        if _head_is_send(h, depth, names):
+        if _head_is_send_inheriting(h, depth, names, has_stdin):
+            return True
+        if h and _reads_program_from_stdin(h) and _stdin_is_opaque(h, prev, structural):   # HIGH-2
             return True
         if stdin and h and _stdin_sends(h, prev, depth, names):
             return True
@@ -1862,12 +2066,16 @@ _REEXEC = re.compile(r"(?:^|[ \t\n\r\f\v;&|(){}])(?:for|while|until|select|funct
 
 def _segments_send(segments, depth: int, names=None, base=None) -> bool:
     prevs = [segments[k - 1] if k and isinstance(toks, _PipeSeg) else None for k, toks in enumerate(segments)]
+    # HIGH-2: a segment whose stdin the list cannot name: behind a closed group `( ... ) | bash`, or the body of a `>(...)`
+    # (the segment before it ends in the lone `>` the mask leaves: `tee >(bash)`)
+    structs = [bool(getattr(toks, "grp", False)) or (k > 0 and not isinstance(toks, _PipeSeg) and bool(segments[k - 1]) and segments[k - 1][-1] == ">")
+               for k, toks in enumerate(segments)]
     if base is None:
-        return any(_segment_is_send(toks, depth, names, prev) for toks, prev in zip(segments, prevs))
+        return any(_segment_is_send(toks, depth, names, prev, st) for toks, prev, st in zip(segments, prevs, structs))
     view = ({k: list(v) for k, v in base[0].items()}, names[1])
-    for toks, prev in zip(segments, prevs):
+    for toks, prev, st in zip(segments, prevs, structs):
         _collect_names([toks], (view[0], set()))   # this segment's own assignments count (`s=x $s y`), runtime ones are already in names
-        if _segment_is_send(toks, depth, view, prev):
+        if _segment_is_send(toks, depth, view, prev, st):
             return True
     return False
 
