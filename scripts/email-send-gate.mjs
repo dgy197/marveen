@@ -2274,10 +2274,25 @@ const heredocBodySends = (body, lang = null) => {
 const HEREDOC_SHELL = /(?:^|[\s;&|(])['"]*(?:\S*\/)?(?:bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)(?![\w.+-])[^\n]*$/i
 const HEREDOC_SOURCE = /(?:^|[;&|(])[ \t]*(?:source|\.)[ \t]+[^\n]*$/
 const HEREDOC_INTERP = /(?:^|[\s;&|(])(?:\S*\/)?(python3?(?:\.\d+)?|node|tsx|ts-node|deno|bun)\b[^\n<]*$/i
-// s6 (s4a review F4/F5): group or subshell opener, exec / command / env / sudo, assignment prefix, quoted or escaped
-// consumer word. Mirrors _HEREDOC_PIPE / _heredoc_pipe.
-const HEREDOC_PIPE = /\|&?\s*(?:[({]\s*){0,8}(?:(?:exec|command|env|sudo|\w+=\S*|-\S+(?:\s+(?!-)[\w.@:%+-]+)?)\s+){0,8}(?:\S*\/)?(python3?(?:\.\d+)?|node|tsx|ts-node|deno|bun|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)\b/i
-const heredocPipe = (src) => { const s = src.replace(/["'\\]/g, ''); return [HEREDOC_PIPE.exec(s), s] }
+// s6 (s4a review F4/F5), s7 (s6 review N1-N4): group or subshell opener, exec / command / env / sudo / doas / nice /
+// nohup / time / timeout / stdbuf with options, assignment prefix, quoted or escaped consumer word, `$SHELL`; explicit
+// classes identical to the Python twin, no prefix item crosses a `|`, past 16 prefix items a shell (fail-closed).
+// Mirrors _HEREDOC_PIPE / _HEREDOC_PIPE_VAR / _HEREDOC_PIPE_OVER / _heredoc_pipe.
+const HEREDOC_PIPE = /\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}(?:[^\s\x1c-\x1f\x85\ufeff|]*\/)?(python3?(?:\.[0-9]+)?|node|tsx|ts-node|deno|bun|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)(?![A-Za-z0-9_])/i
+const HEREDOC_PIPE_VAR = /\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}\$(?:SHELL(?![A-Za-z0-9_])|\{SHELL\})/
+const HEREDOC_PIPE_OVER = /\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){17}/i
+const heredocPipe = (src) => {
+  let s = src.replace(/["'\\]/g, '')
+  const m = HEREDOC_PIPE.exec(s)
+  if (m) return [m, s]
+  const v = HEREDOC_PIPE_VAR.exec(s)
+  if (v) {
+    s = '| bash' + s.slice(v.index + v[0].length)
+    return [HEREDOC_PIPE.exec(s), s]
+  }
+  if (HEREDOC_PIPE_OVER.test(s)) return [HEREDOC_PIPE.exec('| bash'), '| bash']
+  return [null, s]
+}
 // M-1 (b): an opening line that ends in a pipe (a trailing comment allowed), and what may sit between the closing
 // marker and the consumer (blank lines, comment lines, a group opener, a backslash-newline). Mirrors _HEREDOC_PIPE_EOL / _HEREDOC_AFTER.
 const HEREDOC_PIPE_EOL = /(?<![|>])\|&?(?:[ \t]*#[^\n]*)?[ \t]*$/

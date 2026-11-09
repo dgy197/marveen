@@ -2610,19 +2610,34 @@ _HEREDOC_INTERP = re.compile(
 )
 
 
-# s6 (s4a review F4/F5): the consumer after the pipe may sit in a group or subshell opened on the same line
-# (`| ( bash )`, `| { bash; }`) and behind exec / command / env / sudo (with their options), an assignment prefix
-# (`x=1 bash`), or be quoted or escaped (`"bash"`, `b\ash`): matched on the line with its quotes and backslashes
-# removed (_heredoc_pipe). The repetitions are bounded, so a long line stays linear.
-_HEREDOC_PIPE = re.compile(r"\|&?\s*(?:[({]\s*){0,8}(?:(?:exec|command|env|sudo|\w+=\S*|-\S+(?:\s+(?!-)[\w.@:%+-]+)?)\s+){0,8}(?:\S*/)?(python3?(?:\.\d+)?|node|tsx|ts-node|deno|bun|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)\b", re.I)
+# s6 (s4a review F4/F5), s7 (s6 review N1-N4): the consumer after the pipe may sit in a group or subshell opened on the
+# same line (`| ( bash )`, `| { bash; }`) and behind exec / command / env / sudo / doas / nice / nohup / time / timeout /
+# stdbuf with their options, an assignment prefix (`x=1 bash`), or be quoted or escaped (`"bash"`, `b\ash`); `$SHELL` /
+# `${SHELL}` is a shell too. Matched on the line with its quotes and backslashes removed (_heredoc_pipe). The classes are
+# explicit and identical in both twins (no \w, \d, \b or bare \s: those differ between Python and JS), and no prefix item
+# crosses a `|`, so a run of pipes is not rescanned from every pipe. More than 16 prefix items is read as a shell
+# (fail-closed: past the bound the consumer is out of sight). Built from one source string; mirrored in email-send-gate.mjs.
+_HEREDOC_PIPE = re.compile(r"\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}(?:[^\s\x1c-\x1f\x85\ufeff|]*/)?(python3?(?:\.[0-9]+)?|node|tsx|ts-node|deno|bun|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)(?![A-Za-z0-9_])", re.I)
+_HEREDOC_PIPE_VAR = re.compile(r"\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}\$(?:SHELL(?![A-Za-z0-9_])|\{SHELL\})")
+_HEREDOC_PIPE_OVER = re.compile(r"\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){17}", re.I)
 _HEREDOC_UNQUOTE = re.compile(r"[\"'\\]")
 
 
 def _heredoc_pipe(src: str):
-    """s6: the shell or interpreter a here-doc is piped into, read with quotes and backslashes removed; returns the match
-    and the normalized line the match indexes. Mirrored in email-send-gate.mjs (heredocPipe)."""
+    """s6/s7: the shell or interpreter a here-doc is piped into, read with quotes and backslashes removed; returns the
+    match and the line it indexes. `$SHELL` reads as bash with its arguments; past the prefix bound as a bare bash (its
+    words are not trusted to name a script file). Mirrored in email-send-gate.mjs (heredocPipe)."""
     s = _HEREDOC_UNQUOTE.sub("", src)
-    return _HEREDOC_PIPE.search(s), s
+    m = _HEREDOC_PIPE.search(s)
+    if m:
+        return m, s
+    v = _HEREDOC_PIPE_VAR.search(s)
+    if v:
+        s = "| bash" + s[v.end():]
+        return _HEREDOC_PIPE.search(s), s
+    if _HEREDOC_PIPE_OVER.search(s):
+        return _HEREDOC_PIPE.search("| bash"), "| bash"
+    return None, s
 
 
 # M-1 (b): an opening line that ends in a pipe (a trailing comment allowed), and what may sit between the closing
