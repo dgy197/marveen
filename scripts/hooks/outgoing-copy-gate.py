@@ -1063,9 +1063,10 @@ def _segments_tokens(cmd: str, comments: bool = True):
             if cur:
                 # M-1 (a): the newline (or comment) after the `{` that follows a pipe is whitespace: the group's first
                 # command reads the pipe, so the lone `{` is no segment and the pipe stays pending
-                # s5b: after a pipe, a line that is only `\r`, or (read without comments) a comment line, is whitespace too
+                # s5b: after a pipe, a comment line (read without comments) is whitespace too. A line that is only `\r`
+                # is NOT: bash reads `\r` as a command word that takes the pipe (s5b review, measured in a real shell)
                 if not (piped and not cont and not tok.strip(";")
-                        and (cur == ["{"] or (len(cur) == 1 and set(cur[0]) == {"\r"}) or cur[0].startswith("#"))):
+                        and (cur == ["{"] or cur[0].startswith("#"))):
                     segments.append(_mk_seg(cur, cont, piped, pgrp))
                     piped = False
             # HIGH-1 (delta review of b31e181e): a newline after the pipe is a line continuation; the mask wrote it

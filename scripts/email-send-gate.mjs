@@ -924,8 +924,9 @@ export function segmentsTokens(cmd, comments = true) {
     pushTok()
     // M-1 (a): the newline (or comment) after the `{` that follows a pipe is whitespace: the group's first command reads
     // the pipe, so the lone `{` is no segment and the pipe stays pending (lone: the operator run is `;` characters only)
-    // s5b: so is a line that is only `\r`, or (read without comments) a comment line
-    if (cur.length && lone && piped && !cont && ((cur.length === 1 && (cur[0] === '{' || /^\r+$/.test(cur[0]))) || cur[0].startsWith('#'))) { /* dropped, piped stays */ }
+    // s5b: so is (read without comments) a comment line. A line that is only `\r` is NOT: bash reads `\r` as a command word
+    // that takes the pipe (s5b review, measured in a real shell), so the shell on the next line reads its own stdin
+    if (cur.length && lone && piped && !cont && ((cur.length === 1 && cur[0] === '{') || cur[0].startsWith('#'))) { /* dropped, piped stays */ }
     else if (cur.length) { if (cont) cur.cont = true; else if (piped) { cur.piped = true; cur.grp = grpPipe } segments.push(cur); piped = false }
     if (amp) extendTok(chain || (chain = []), cur)
     else {
@@ -952,7 +953,7 @@ export function segmentsTokens(cmd, comments = true) {
     if ('|&;()'.includes(ch)) {
       let lone = false
       if (ch === ';' && piped) pushTok() // the word before the run is complete (pushSeg would do it next)
-      if (ch === ';' && piped && !cont && cur.length > 0 && (cur[0] === '{' || cur[0].startsWith('#') || /^\r+$/.test(cur[0]))) { // only here the run is measured (a `;;;…` run stays linear)
+      if (ch === ';' && piped && !cont && cur.length > 0 && (cur[0] === '{' || cur[0].startsWith('#'))) { // only here the run is measured (a `;;;…` run stays linear)
         let j = i
         while (s[j] === ';') j++
         lone = !(j < s.length && '|&()'.includes(s[j]))
