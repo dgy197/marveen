@@ -961,13 +961,19 @@ with tempfile.TemporaryDirectory() as td:
         finally:
             con.close()
 
-    def refused_as_mismatch(label, st, payload, code_out_err=None):
+    def refused_as_mismatch(label, st, payload, code_out_err=None, earlier_reason=None):
         """exit 2, the new reason named, the anchor printed, and no 'goes without approval' text anywhere.
-        The trace check is "no NEW line": a store may hold the line of an earlier allowed control send."""
+        The trace check is "no NEW line": a store may hold the line of an earlier allowed control send.
+        earlier_reason: the letter is refused by a check that runs BEFORE the template match (no anchor is issued then);
+        the first check then reads that reason instead."""
         before = slog_lines(st) if code_out_err is None else []
         code, out, err = code_out_err or run_gate(st, payload)
-        check(f"N3b {label}: DENIED with {MISMATCH} and the content anchor",
-              code == 2 and MISMATCH in err and deny_anchor(err) is not None, f"exit={code} err={err[:300]!r}")
+        if earlier_reason is None:
+            check(f"N3b {label}: DENIED with {MISMATCH} and the content anchor",
+                  code == 2 and MISMATCH in err and deny_anchor(err) is not None, f"exit={code} err={err[:300]!r}")
+        else:
+            check(f"N3b {label}: DENIED with {earlier_reason} (earlier than the template match)",
+                  code == 2 and earlier_reason in err, f"exit={code} err={err[:300]!r}")
         check(f"N3b {label}: no systemMessage or text says the letter may go without approval",
               "jovahagyas nelkul" not in out and "jovahagyas nelkul mehet" not in err
               and "allando cimzett, a kuldes" not in out, f"out={out[:200]!r} err={err[:200]!r}")
@@ -1144,8 +1150,10 @@ with tempfile.TemporaryDirectory() as td:
           f"exit={code} out={out[:160]!r}")
     st = n3b_store("n4-two-line-subj", templates=two_line)
     ml_subj = mcp_send(to=A, subject=N_SUBJ + "\nSzia!", body="Új irat érkezett.")
+    # deny kept, now refused earlier as header injection (card 4407c5bb): a line break in the subject never reaches the
+    # template match, so there is no standing_template_mismatch reason and no anchor.
     refused_as_mismatch("N4 a multi-line subject that would rebuild the template text", st, ml_subj,
-                        run_gate(st, ml_subj, NO_DASH))
+                        run_gate(st, ml_subj, NO_DASH), earlier_reason="fejlec-injekcio")
 
     # W1 (slice-2 security review): the MCP branch sees no attachments, HTML flag, from or reply-to, so a send
     # with ANY key besides to / subject / body must never match a template (the CLI and sender_check refuse
@@ -1414,15 +1422,62 @@ with tempfile.TemporaryDirectory() as td:
     code, _, err = run_gate(store, LS, gate=broken)
     check("HOOKDEPLOAD1008: broken email_extract.py -> a non-send Bash still passes (the extractor is not needed)",
           code == 0, f"exit={code} err={err[:200]!r}")
-    # Levels 1 and 3 never read the letter, so they decide as before. At level
-    # 3 the send itself is still stopped by the copy gate: its guarded import
-    # turns a missing or broken extractor into a deny (the missing-module case
-    # is email-extract-parity.test.py, section 3).
-    for level, want in ((1, 2), (3, 0)):
+    # Level 1 never reads the letter, so it decides as before. Level 3 used to let the SEND through here (the copy
+    # gate stopped it later); since card 4407c5bb (R1-E1, Brainy decision 8643) the approval gate itself denies a
+    # send whose header injection check cannot load (the expectation for level 3 changed from 0 to 2).
+    for level, want in ((1, 2), (3, 2)):
         code, _, err = run_gate(make_store(os.path.join(td, f"dep-l{level}"), level=level),
                                 mcp_send(), gate=broken)
         check(f"HOOKDEPLOAD1008: broken email_extract.py -> level {level} decides as before (exit {want})",
               code == want, f"exit={code} err={err[:200]!r}")
+
+    # card 4407c5bb (R1-E1, Brainy decision 8643): a SEND (the gate's own classification, no extractor) whose header
+    # injection check cannot load is denied at level 3 with the load failure named and a line in the gate's log; a
+    # draft keeps today's verdict (exit 0 at level 3, fail-open, HOOKDEPLOAD1008).
+    st_r1 = make_store(os.path.join(td, "dep-r1e1"), level=3)
+    r1_log = os.path.join(st_r1, "email-standing-sends.log")
+    for name in ("mcp__server-gmail-autoauth-mcp__send_email", "mcp__gmail__send_draft", "mcp__gmail__v2_reply_all",
+                 "mcp__harder-mail__send_mail", "mcp__x__manage_email",
+                 # BE2-1: a send word in a middle segment, as the loaded classifier reads it
+                 "mcp__x__send__v2", "mcp__x__reply__now"):
+        ti = {"to": ["a@b.hu"], "subject": "Teszt targy", "body": "Kedves Ugyfelunk! Torzs."}
+        if name.endswith("manage_email"):
+            ti["operation"] = "send"
+        code, _, err = run_gate(st_r1, {"tool_name": name, "tool_input": ti}, gate=broken)
+        check(f"R1-E1: broken email_extract.py -> {name} at level 3 DENIED, naming header_injection_reason and the load failure",
+              code == 2 and "header_injection_reason" in err and "nem toltheto be" in err,
+              f"exit={code} err={err[:200]!r}")
+    r1_text = open(r1_log, encoding="utf-8").read() if os.path.exists(r1_log) else ""
+    check("R1-E1: the denied sends left HEADER-CHECK-LOAD-FAILURE lines in the gate's log",
+          r1_text.count("HEADER-CHECK-LOAD-FAILURE") == 7, f"log={r1_text[:300]!r}")
+    lines_before = r1_text.count("\n")
+    for name, ti in (("mcp__gmail__create_draft", {"to": ["a@b.hu"], "subject": "x", "body": "y"}),
+                     ("mcp__gmail__draft_email", {"to": ["a@b.hu"], "subject": "x", "body": "y"}),
+                     ("mcp__gmail__create_reply_draft", {"to": ["a@b.hu"], "subject": "x", "body": "y"}),
+                     ("mcp__x__manage_email", {"operation": "reply", "draft": True, "body": "y"}),
+                     ("mcp__x__manage_email", {"operation": "search", "query": "x"})):
+        code, _, err = run_gate(st_r1, {"tool_name": name, "tool_input": ti}, gate=broken)
+        check(f"R1-E1: broken email_extract.py -> {name} ({ti.get('operation', 'draft')}) at level 3 keeps today's verdict (exit 0)",
+              code == 0, f"exit={code} err={err[:200]!r}")
+    r1_after = open(r1_log, encoding="utf-8").read() if os.path.exists(r1_log) else ""
+    check("R1-E1: the drafts and the read wrote no log line", r1_after.count("\n") == lines_before,
+          f"log={r1_after[-300:]!r}")
+    # a header-injected SEND with an INTACT extractor is still denied by the check itself (not by the load rule)
+    code, _, err = run_gate(st_r1, mcp_send(subject="Hi\r\nBcc: x@evil.example"))
+    check("R1-E1: control: the intact extractor refuses an injected send by its own reason (exit 2, not the load deny)",
+          code == 2 and "fejlec-injekcio" in err and "nem toltheto be" not in err, f"exit={code} err={err[:200]!r}")
+
+    # card 4407c5bb (BE-B3): names the prefilter does not match are still sends / drafts by their ACTION
+    for name in ("compose_email", "create_message", "new_message", "create_email", "update_email"):
+        tool = "mcp__x__" + name
+        code, _, err = run_gate(st_r1, {"tool_name": tool, "tool_input": {
+            "to": ["a@b.hu"], "subject": "Hi\r\nBcc: x@evil.example", "body": "Kedves Ugyfelunk!"}})
+        check(f"BE-B3: {tool} with an injected subject is DENIED by the approval gate at level 3",
+              code == 2 and "fejlec-injekcio" in err, f"exit={code} err={err[:200]!r}")
+        code, _, err = run_gate(st_r1, {"tool_name": tool, "tool_input": {
+            "to": ["a@b.hu"], "subject": "Teszt targy", "body": "Kedves Ugyfelunk!"}})
+        check(f"BE-B3: {tool} with a clean subject keeps today's verdict (exit 0 at level 3)",
+              code == 0, f"exit={code} err={err[:200]!r}")
 
     broken = copy_hook_tree(os.path.join(td, "broken-classifier"))
     break_module(broken, "outgoing-copy-gate.py")
@@ -1572,7 +1627,8 @@ with tempfile.TemporaryDirectory() as td:
     # change what levels 1 and 3 decide for a name-classified tool either.
     broken = copy_hook_tree(os.path.join(td, "broken-extract-names"))
     break_module(broken, "email_extract.py")
-    for level, payload, want in ((1, SEND_DRAFT, 2), (3, SEND_DRAFT, 0),
+    # (3, SEND_DRAFT): a send_draft is a send; since card 4407c5bb (R1-E1) a broken extractor denies it at level 3 (was 0).
+    for level, payload, want in ((1, SEND_DRAFT, 2), (3, SEND_DRAFT, 2),
                                  (1, {"tool_name": "mcp__gmail__v2_reply_all", "tool_input": {"messageId": "m"}}, 2),
                                  (1, {"tool_name": "mcp__gmail__read_email", "tool_input": {"messageId": "m"}}, 0),
                                  (1, {"tool_name": "mcp__x__manage_email", "tool_input": {"operation": "search"}}, 0)):
@@ -1901,11 +1957,15 @@ with tempfile.TemporaryDirectory() as td:
               for pid in [f"A{n}" for n in range(1, 15)] + [f"G{n}" for n in range(1, 9)] + ["O1", "O2"]))
     for s in r3_rows:
         code, _, err = run_gate(st, {"tool_name": s["tool"], "tool_input": json.loads(json.dumps(s["input"]))})
-        name = f"ledger cd5dfa13 R3 {s['tool']}: {s['label']} -> {s['js'] or 'allow'}"
-        if s["js"] is None:
+        # `py` / `py_addresses` override `js` / `addresses` for a row the JS gate refuses earlier as header injection
+        # (card 4407c5bb): the hook decides it in its ledger gate first, so its reason is the old one.
+        want = s["py"] if "py" in s else s["js"]
+        addrs = s.get("py_addresses", s.get("addresses", []))
+        name = f"ledger cd5dfa13 R3 {s['tool']}: {s['label']} -> {want or 'allow'}"
+        if want is None:
             check(name, code == 0, f"exit={code} err={err[:200]!r}")
-        elif s["js"] == "unverified-recipient":
-            check(name, code == 2 and "Nem igazolt cimzett" in err and all(a in err for a in s.get("addresses", [])),
+        elif want == "unverified-recipient":
+            check(name, code == 2 and "Nem igazolt cimzett" in err and all(a in err for a in addrs),
                   f"exit={code} err={err[:200]!r}")
         else:
             check(name, code == 2 and "Nem ertelmezheto cimzett" in err, f"exit={code} err={err[:200]!r}")
@@ -1969,8 +2029,12 @@ with tempfile.TemporaryDirectory() as td:
         fh.write(src.replace("def extended_recipient_values(", "def extended_recipient_values_renamed("))
     for label, gate_copy in (("broken", broken), ("without the collector", stale)):
         code, _, err = run_gate(st, mcp_send(to="known@example.com"), gate=gate_copy)
-        check(f"ledger e057e7bf N3: {label} extractor -> a flat-only send to a known address passes as before",
-              code == 0, f"exit={code} err={err[:200]!r}")
+        # card 4407c5bb (R1-E1): a send whose extractor does not load at all is denied (was: passes as before); the
+        # stale copy still loads, so its header check runs and the send passes.
+        want_flat = 2 if label == "broken" else 0
+        check(f"ledger e057e7bf N3: {label} extractor -> a flat-only send to a known address "
+              f"{'is denied: the header check cannot load' if want_flat == 2 else 'passes as before'}",
+              code == want_flat, f"exit={code} err={err[:200]!r}")
         code, _, err = run_gate(st, mcp_send(to="invented@example.org"), gate=gate_copy)
         check(f"ledger e057e7bf N3: {label} extractor -> the flat ledger check still denies an unknown address",
               code == 2 and "Nem igazolt cimzett" in err, f"exit={code} err={err[:200]!r}")
@@ -2165,7 +2229,8 @@ with tempfile.TemporaryDirectory() as td:
         check(f"broken email_extract.py -> {name} at level 3 without the owner DENIED, naming the owner",
               code == 2 and OWNER in err, f"exit={code} err={err[:200]!r}")
         if HM_NAMES["cases"][name]["kind"] == "connector_send":
-            for level, want in ((1, 2), (3, 0)):
+            # card 4407c5bb (R1-E1): the level-3 expectation changed from 0 to 2 (a send whose header check cannot load)
+            for level, want in ((1, 2), (3, 2)):
                 code, _, err = run_gate(make_store(os.path.join(td, f"hm-dn-{level}-{name}"), level=level),
                                         payload, gate=broken)
                 check(f"broken email_extract.py -> {name} at level {level} exits {want}",

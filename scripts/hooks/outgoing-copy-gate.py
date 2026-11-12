@@ -4278,6 +4278,41 @@ except Exception:  # noqa: BLE001 -- deliberate fail-closed stub: everything is 
     def manage_email_op_closed(op):
         return True
 
+# Card 4407c5bb (N2): header injection / raw MIME in a mail send or draft call. A separate guarded import, like the
+# ones above. R1-E1 (Brainy decision 8643): when it does not load, the stub REFUSES a call this gate itself classifies
+# as a send (by the tool name or the manage_email operation, which need no extractor), with a reason naming the load
+# failure and a line in the gate log; a draft or any other call keeps None, as before (the stubs above already take an
+# unreadable MCP call for a send, and the approval gate denies the same load failure at level 2).
+try:
+    from email_extract import header_injection_reason  # noqa: E402
+except Exception as _hdr_exc:  # noqa: BLE001 -- the stub refuses a send, passes the rest
+    _HDR_ERR = repr(_hdr_exc)
+    _HDR_SEND_WORD = re.compile(r"send|reply|forward|fwd", re.I)
+
+    def header_injection_reason(tool_name, tool_input):
+        name = tool_name if isinstance(tool_name, str) else ""
+        if re.match(r"mcp__plugin_(?:telegram|discord|slack)[-_]", name):
+            return None  # a channel plugin is never a letter
+        ti = tool_input if isinstance(tool_input, dict) else {}
+        if "manage_email" in name.lower():
+            action = ti.get("action")
+            is_send = (_manage_email_outbound(ti.get("operation"))
+                       or (isinstance(action, str) and manage_email_op_outbound(action))) and ti.get("draft") is not True
+        else:
+            # Every segment after mcp__<server>__ (the whole name otherwise), as the loaded classifier reads them:
+            # mcp__x__send__v2 is a send (card 4407c5bb, BE2-1). A draft segment counts only when it also says send.
+            low = name.lower()
+            segs = (low.split("__")[2:] or [low]) if low.startswith("mcp__") else [low]
+            is_send = any(bool(_HDR_SEND_WORD.search(seg)) and not ("draft" in seg and "send" not in seg)
+                          for seg in segs)
+        if not is_send:
+            return None
+        _gate_log("outgoing-copy-gate: a fejlec-injekcio ellenorzes nem toltheto be, a kuldes tiltva "
+                  f"(tool={name[:80]!r}, {_HDR_ERR[:200]}).")
+        return ("a level fejlecet nem lehet megvizsgalni: a fejlec-injekcio ellenorzes (scripts/hooks/email_extract.py: "
+                f"header_injection_reason) nem toltheto be ({_HDR_ERR[:300]}) -- fail-closed: a kuldes nem mehet ki, "
+                "amig a modul nem javul")
+
 
 # The pre-r5 test (Python strip() takes Unicode whitespace that the shared ASCII
 # strip does not), OR-ed in so this gate is never narrower than it was (AC3).
@@ -4893,6 +4928,21 @@ def main():
     # while the same text was blocked on the Telegram path. Same class as the
     # email-send-gate's MANAGEOP904 fix: a multiplexer cannot be classified by
     # its name, only by the operation it was asked to perform.
+    # Card 4407c5bb (N2): a line break or encoded word in a single-line header field, a headers-like or raw / MIME key,
+    # or a base64 run that decodes to a header line is refused for every mail send or draft call, before the
+    # per-kind exits below (an update draft that carries only a changed subject, a bare forward) can skip it.
+    # Out of scope (not a mail send / draft): None. Bash is the CLI's own refusal (N3), not decided here.
+    if tool != "Bash":
+        header_why = header_injection_reason(tool, tool_input)
+        if header_why:
+            sys.stderr.write(
+                "KIMENO-SZOVEG KAPU: TILTVA, fejlec-injekcio / nyers MIME gyanu.\n"
+                f"Ok: {header_why}.\n\n"
+                "Fejlec-mezoben (targy, in_reply_to, references, nev, reply_to) nem lehet sortores vagy kodolt "
+                "szo; egyedi headers-mezo es nyers MIME (raw, mime, rfc822, eml) nem megengedett. "
+                "Kuldd ujra tiszta mezokkel.\n"
+            )
+            sys.exit(2)
     mail_kind = classify_mail_tool(tool)
     if mail_kind == "manage_email":
         # Same rule as the other two gates: the raw `operation` goes to the shared

@@ -3580,6 +3580,200 @@ function shapeWalk(toolInput, addresses, unparseable) {
   return false
 }
 
+// card 4407c5bb (N1): header injection and raw MIME in a mail tool call. A line break in a single-line field can open a
+// new header line (a hidden Bcc:), and a raw / MIME body hides To / Cc / Bcc lines in base64. Refusal, not measurement
+// (the target tool's own encoding is not measurable here). Explicit character classes only (no \s, no multiline flag,
+// no splitLines) keep this function and its twin _header_injection_reason (scripts/hooks/email_extract.py) on the same
+// verdict; scripts/hooks/mail-header-cases.json binds them.
+// The closed list of text-body keys (normalized): the ONLY strings that may hold line breaks. Adding to it is a loosening.
+const HDR_BODY_KEYS = new Set(['body', 'text', 'html', 'content', 'message', 'htmlbody', 'textbody', 'comment',
+  'forwardtext', 'signature', 'description'])
+const HDR_HEADERS_KEYS = new Set(['headers', 'internetmessageheaders', 'customheaders', 'extraheaders'])
+const HDR_RAW_KEYS = new Set(['raw', 'rawmessage', 'mime', 'mimecontent', 'mimemessage', 'rfc822', 'rfc2822', 'rfc5322',
+  'eml'])
+// NUL, LF, CR, VT, FF, FS, GS, RS, NEL, LS, PS.
+const HDR_LB = /[\x00\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]/
+// A line break written as text: a backslash before r / n / v / f / 0, or the HTML entity &NewLine;. ONE backslash, not a
+// run: a field of N backslashes would backtrack O(N^2), and the match set is the same (a run before n still matches at
+// its last backslash) (card 4407c5bb, BE-B1).
+const HDR_LITERAL_ESCAPE = /\\(?:[rnvf]|0)|&newline;/i
+// The UTF-8 bytes of NEL / LS / PS written as percent escapes: shapeUnescape reads a percent escape as ASCII only, so
+// these stay as text after decoding, and a lenient mail library may decode them to a line break (BE-B4).
+const HDR_PCT_UTF8_LB = /%c2%85|%e2%80%a[89]/i
+// ASCII whitespace stripped from the ends of a key before the headers / raw membership test (BE-B2). Twin: _hdr_key.
+const HDR_KEY_WS = /^[ \t\r\n\x0b\x0c]+|[ \t\r\n\x0b\x0c]+$/g
+const hdrKey = (k) => shapeNormKey(k).replace(HDR_KEY_WS, '')
+const HDR_ENCODED_WORD = /=\?[^?]*\?[BbQq]\?[^?]*\?=/
+const HDR_B64_RUN = /[A-Za-z0-9+/_-]{24,}={0,2}/g
+// What may sit between two runs of one folded base64 text: CR, LF, space, tab (R1-E2).
+const HDR_B64_GAP = /^[\r\n \t]+$/
+// A header line at the start of the decoded text or after any line-break character.
+const HDR_LINE = /(?:^|[\n\r\x0b\x0c\x1c-\x1e\x85])(?:resent-)?(?:to|cc|bcc|from|sender|reply-to|subject)[ \t]*:/i
+const HDR_B64_RUN_MAX = 65536
+const HDR_B64_TOTAL_MAX = 1048576
+
+function hdrShow(s) {
+  return String(s).slice(0, 60).replace(/[^\x20-\x7e]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))
+}
+function hdrLabel(parent, key) { return (parent + '.' + hdrShow(key)).slice(-150) }
+function hdrEmpty(v) {
+  if (v === null || v === undefined || v === '') return true
+  if (Array.isArray(v)) return v.length === 0
+  return typeof v === 'object' && Object.keys(v).length === 0
+}
+
+const HDR_THREADING_NAMES = new Set(['message-id', 'in-reply-to', 'references'])
+
+// Lower-case ASCII letters only: no Unicode case folding (the Kelvin sign and the long s must not fold onto k and s), the
+// same as the Python twin.
+function hdrAsciiLower(s) { return s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32)) }
+
+// True when x is a plain object whose keys are Message-ID, In-Reply-To and References (ASCII case-insensitive, no other
+// spelling) and whose values are all strings. Anything else (a list, a string, another key, a nested value) is false.
+function hdrThreadingOnly(x) {
+  if (x === null || typeof x !== 'object' || Array.isArray(x)) return false
+  for (const [k, v] of Object.entries(x)) {
+    if (typeof v !== 'string') return false
+    if (!HDR_THREADING_NAMES.has(hdrAsciiLower(k))) return false
+  }
+  return true
+}
+
+// A reason when t (base64 / base64url, padding already stripped) is over the decode cap or decodes to bytes that hold a
+// header line; else null. total: { n } the decoded bytes so far.
+function hdrB64Check(t, total) {
+  const size = Math.floor((t.length * 3) / 4)
+  total.n += size
+  if (size > HDR_B64_RUN_MAX || total.n > HDR_B64_TOTAL_MAX) return 'a base64 run above the decode cap'
+  t = t.replace(/-/g, '+').replace(/_/g, '/')
+  if (t.length % 4 === 1) t = t.slice(0, -1)
+  t += '='.repeat((4 - (t.length % 4)) % 4)
+  let dec = Buffer.from(t, 'base64').toString('latin1')
+  while (dec.startsWith('\xef\xbb\xbf')) dec = dec.slice(3) // a UTF-8 BOM before the first header line (BE-B4)
+  if (HDR_LINE.test(dec)) return 'a base64 run that decodes to a mail header line'
+  return null
+}
+
+// A reason when a base64 / base64url run (24+ characters, padding optional) of s, or the concatenation of adjacent runs
+// separated only by CR / LF / space / tab (a folded base64 text, split at any width), is over the decode cap or decodes to
+// bytes that hold a header line; else null. total: { n } the decoded bytes so far.
+function hdrB64Scan(s, total) {
+  let chain = []
+  let prevEnd = 0
+  for (const m of s.matchAll(HDR_B64_RUN)) {
+    const t = m[0].replace(/=+$/, '')
+    const why = hdrB64Check(t, total)
+    if (why) return why
+    if (chain.length && HDR_B64_GAP.test(s.slice(prevEnd, m.index))) {
+      chain.push(t)
+    } else {
+      if (chain.length > 1) {
+        const w2 = hdrB64Check(chain.join(''), total)
+        if (w2) return w2
+      }
+      chain = [t]
+    }
+    prevEnd = m.index + m[0].length
+  }
+  if (chain.length > 1) return hdrB64Check(chain.join(''), total)
+  return null
+}
+
+// The reason one string value is refused, or null. exempt: a text-body value (line breaks allowed there; only the base64
+// reading applies).
+function hdrString(s, label, exempt, total) {
+  let texts = [s]
+  if (!exempt) {
+    if (HDR_LB.test(s)) return `${label}: a line break character in a single-line field (${hdrShow(s)})`
+    const d = shapeDecode(s)
+    if (d === null) return `${label}: an escape chain that never settles`
+    texts = d !== s ? [s, d] : [s]
+    for (const t of texts) {
+      if (HDR_LB.test(t) || HDR_LITERAL_ESCAPE.test(t)) return `${label}: an encoded line break in a single-line field (${hdrShow(s)})`
+      if (HDR_PCT_UTF8_LB.test(t)) return `${label}: a percent-encoded UTF-8 line break in a single-line field (${hdrShow(s)})`
+      if (HDR_ENCODED_WORD.test(t)) return `${label}: an RFC 2047 encoded word (${hdrShow(s)})`
+    }
+  }
+  for (const t of texts) {
+    const why = hdrB64Scan(t, total)
+    if (why) return `${label}: ${why}`
+  }
+  return null
+}
+
+function headerInjectionWalk(toolInput) {
+  let nodes = 0
+  const total = { n: 0 }
+  const stack = [[toolInput, 0, 'input', false]]
+  while (stack.length) {
+    const [v, depth, label, exempt] = stack.pop()
+    if (depth > FORWARD_WALK_MAX_DEPTH) return `${label}: nested deeper than the ${FORWARD_WALK_MAX_DEPTH}-level walk limit`
+    if (typeof v === 'string') {
+      const why = hdrString(v, label, exempt, total)
+      if (why) return why
+    } else if (Array.isArray(v)) {
+      for (let i = 0; i < v.length; i++) {
+        if (++nodes > FORWARD_WALK_MAX_NODES) return `${label}: more than ${FORWARD_WALK_MAX_NODES} nodes (walk limit)`
+        stack.push([v[i], depth + 1, `${label}[${i}]`, exempt])
+      }
+    } else if (typeof v === 'object' && v !== null) {
+      for (const [key, x] of Object.entries(v)) {
+        if (++nodes > FORWARD_WALK_MAX_NODES) return `${label}: more than ${FORWARD_WALK_MAX_NODES} nodes (walk limit)`
+        const kl = hdrLabel(label, key)
+        if (HDR_LB.test(key)) return `${kl}: a line break character in a field name`
+        const dk = shapeDecode(key)
+        if (dk === null) return `${kl}: an escape chain that never settles in a field name`
+        const names = [hdrKey(key), hdrKey(dk)] // the body-key test below stays exact: a stripped key must not exempt
+        if (!hdrEmpty(x)) {
+          if (names.some((n) => HDR_HEADERS_KEYS.has(n))) {
+            // Decision 6: a plain `headers` object may carry the three threading headers and nothing else; the values
+            // are then read by this same walk as single-line fields.
+            if (!(hdrAsciiLower(key) === 'headers' && dk === key && hdrThreadingOnly(x))) {
+              return `${kl}: custom header fields are refused (a hidden Bcc / Resent-To would pass)`
+            }
+          }
+          if (names.some((n) => HDR_RAW_KEYS.has(n))) return `${kl}: a raw / MIME message body is refused (its To / Cc / Bcc lines are not measured)`
+        }
+        stack.push([x, depth + 1, kl, HDR_BODY_KEYS.has(shapeNormKey(key))])
+      }
+    }
+  }
+  return null
+}
+
+// A send or a draft call: the mailToolAction / classifyMailTool classes, and manage_email with an outbound or unreadable
+// operation (a manage_email search is a read).
+function headerInjectionInScope(toolName, toolInput) {
+  const action = mailToolAction(toolName, toolInput)
+  if (action === 'send' || action === 'draft') return true
+  const kind = classifyMailTool(toolName)
+  if (kind === 'send_email' || kind === 'connector_send' || kind === 'send_draft' || kind === 'draft') return true
+  if (kind === 'manage_email' || String(toolName).toLowerCase().includes('manage_email')) {
+    const ti = toolInput !== null && typeof toolInput === 'object' && !Array.isArray(toolInput) ? toolInput : {}
+    return Boolean(manageEmailOpClosed(ti.operation) || (typeof ti.action === 'string' && manageEmailOpOutbound(ti.action)))
+  }
+  return false
+}
+
+// Why a mail send / draft call is refused for header injection or raw MIME, or null (card 4407c5bb, spec A1-A8). Out of
+// scope (not a send or draft): null. Every string value at any depth whose normalized key is not on the closed text-body
+// list (HDR_BODY_KEYS) must hold no line-break character, raw or decoded (shapeDecode, literal \r \n), and no RFC 2047
+// encoded word; a non-empty headers-like or raw / MIME key is refused whatever it holds, except a plain `headers` object
+// whose keys are only Message-ID, In-Reply-To and References with string values (those values are single-line fields
+// like any other; decision 6); a base64 run of 24+ characters
+// in ANY string (body included) that decodes to a header line is refused, and so is one over the decode cap. The walk
+// limits are the shared ones; over them is a refusal. Never throws: an exception is a refusal (fail closed).
+// Twin: header_injection_reason in scripts/hooks/email_extract.py.
+export function headerInjectionReason(toolName, toolInput) {
+  try {
+    if (!headerInjectionInScope(toolName, toolInput)) return null
+    const why = headerInjectionWalk(toolInput)
+    return why ? 'header injection: ' + why : null
+  } catch (err) {
+    return 'header injection: the check failed closed (' + (err?.name ?? 'Error') + ')'
+  }
+}
+
 // `calendarLike` (review round 2): also measure the CALENDAR_RECIPIENT_KEYS at any depth under any parent, read as
 // attendee keys (a calendar reader is no exception: no verb is exempt). Default false: the collector is as before.
 // `draftLike` (card cd5dfa13, R2): the UNION of two readings, a call is denied when either denies. The key-based walk below
@@ -4442,6 +4636,10 @@ export function gateDecision(toolName, toolInput, isVerified = null, cwd = proce
   // sends mail out is denied outright, before any name branch, whatever the ledger
   // says about an address in it (mailRuleForward).
   if (mailRuleForward(name, toolInput)) return { deny: true, kind: 'mail-rule-forward' }
+  // Card 4407c5bb (N2): header injection / raw MIME in a send or draft call, before every name branch, so no branch
+  // below (the thread-reply narrowing of a send_email, a draft: true manage_email, a ledger-clean draft) can pass it.
+  const headerReason = headerInjectionReason(name, toolInput)
+  if (headerReason) return { deny: true, kind: 'header-injection', reason: headerReason }
   // A calendar-like tool (calendarLikeTool): whatever its verb, the attendee / forward keys and the to / cc / bcc /
   // recipients keys at any depth are measured (card e057e7bf review round 2; no reader exemption).
   const calendarLike = calendarLikeTool(name)
@@ -4606,6 +4804,15 @@ export function buildRuleForwardMsg() {
     'Tovabbito szabaly / szuro tiltott (mail-rule-forward): a szabaly a beerkezo leveleket ' +
     'tartosan kifele kuldene. Hozz letre szabalyt tovabbitas / atiranyitas nelkul ' +
     '(csak cimke, mappa, olvasottnak jeloles), a tovabbitast a gazda allitja be.'
+  )
+}
+
+// Deny wording for header injection / raw MIME (card 4407c5bb). No ledger entry helps: the fix is clean fields.
+export function buildHeaderInjectionMsg(reason) {
+  return (
+    'Level-fejlec injekcio / nyers MIME gyanu miatt tiltott (header-injection): ' + String(reason ?? '') + '. ' +
+    'Fejlec-mezoben (targy, in_reply_to, references, nev, reply_to) nem lehet sortores vagy kodolt szo ' +
+    '(egy sorba, szokozzel elvalasztva); egyedi headers-mezo es nyers MIME (raw, mime, rfc822, eml) nem megengedett.'
   )
 }
 
@@ -4875,6 +5082,7 @@ if (isInvokedDirectly()) {
     if (kind === 'draft-required') deny(buildDraftOnlyMsg(ownerName))
     if (kind === 'wrapper-depth') deny(buildWrapperDepthMsg())
     if (kind === 'mail-rule-forward') deny(buildRuleForwardMsg())
+    if (kind === 'header-injection') deny(buildHeaderInjectionMsg(decision.reason))
     // Thread-scoped narrowing: only when the scaffold wired this agent's hook
     // command with the flag (capability-driven, regenerated on every spawn),
     // and only for the direct send_email tool. Bash send routes and

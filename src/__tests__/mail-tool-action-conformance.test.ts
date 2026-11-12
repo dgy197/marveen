@@ -171,9 +171,18 @@ describe('manage_email operations: the sub-agent gate follows the block', () => 
   OPS.forEach((r) => {
     // card d8d3441e: the closed rule (outbound OR unreadable) decides, same row as the twins
     const closed = r.closed ?? r.outbound
-    it(`${JSON.stringify(r.op)}: ${closed ? 'draft-required' : 'passes'}`, () => {
+    // deny kept, now refused earlier as header injection (card 4407c5bb): an operation with a line break character
+    // (CR, LF, VT, FF, U+0085, U+2028, U+2029) is refused by the header check before the draft-required rule
+    const lineBreak = typeof r.op === 'string' && [0x0a, 0x0d, 0x0b, 0x0c, 0x85, 0x2028, 0x2029].some((cp) => (r.op as string).includes(String.fromCharCode(cp)))
+    const expectedKind = lineBreak ? 'header-injection' : 'draft-required'
+    it(`${JSON.stringify(r.op)}: ${closed ? expectedKind : 'passes'}`, () => {
       const v = gateDecision(ME, { operation: r.op, to: ['a@b.hu'], body: 'Kedves Ugyfelunk!' }, () => true)
-      expect(v).toEqual(closed ? { deny: true, kind: 'draft-required' } : { deny: false })
+      if (lineBreak) {
+        expect(closed, 'a line-break row stays a deny').toBe(true)
+        expect(v).toMatchObject({ deny: true, kind: 'header-injection' })
+      } else {
+        expect(v).toEqual(closed ? { deny: true, kind: 'draft-required' } : { deny: false })
+      }
     })
   })
 
@@ -717,6 +726,13 @@ describe('mail-writing endpoint table (card 31d8fc36 N0): JS and python agree on
       expect(py[i], `py ${id}`).toBe('send')
       const d = gateDecision(r.tool, r.input, none)
       expect(d.deny, `deny ${id}`).toBe(true)
+      // deny kept, now refused earlier as header injection (card 4407c5bb): a row that carries a raw MIME key
+      // (here body.raw of the Gmail messages/send row) is refused before every name branch; it is still a send above
+      const carriesRaw = /"(raw|mime|rfc822|eml)"\s*:/i.test(JSON.stringify(r.input))
+      if (carriesRaw) {
+        expect(d.kind, `kind ${id}`).toBe('header-injection')
+        return
+      }
       // the forward rule runs first: a path with a forward word on a non-reader name stays mail-rule-forward
       const kind = mailRuleForwardJs(r.tool, r.input) ? 'mail-rule-forward' : 'mail-tool-send'
       expect(d.kind, `kind ${id}`).toBe(kind)

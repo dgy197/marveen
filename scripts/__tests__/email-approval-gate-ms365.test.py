@@ -419,14 +419,16 @@ with tempfile.TemporaryDirectory() as td:
           code == 2 and "email_extract.py" in err and "nem toltheto be" in err, f"exit={code} err={err[:200]!r}")
     code, _, err = run_gate(st, {"tool_name": "mcp__harder-mail__send_mail", "tool_input": {
         "account": "ceges", "to": [OWNER], "subject": "Teszt targy", "body": "Kedves Ugyfelunk!"}}, gate=bg)
-    check("broken extractor, owner CC: the harder-mail send_mail (Graph's name, underscored) passes as before",
-          code == 0, f"exit={code} err={err[:200]!r}")
+    # card 4407c5bb (R1-E1): a send whose header check cannot load is denied (the expectation changed from 0 to 2)
+    check("broken extractor, owner CC: the harder-mail send_mail (Graph's name, underscored) is denied, the header check cannot load",
+          code == 2 and "email_extract.py" in err and "nem toltheto be" in err, f"exit={code} err={err[:200]!r}")
     st = ledger_store(os.path.join(td, "broken-ledger"), 3, ["known@example.com"])
     flat = lambda to: {"tool_name": "mcp__x__send-email", "tool_input": {
         "to": [to], "subject": "Teszt targy", "body": "Kedves Ugyfelunk!"}}
     code, _, err = run_gate(st, flat("known@example.com"), gate=bg)
-    check("broken extractor, ledger on: a hyphenated non-Graph send to a known address passes as before",
-          code == 0, f"exit={code} err={err[:200]!r}")
+    # card 4407c5bb (R1-E1): the expectation changed from 0 to 2 (a send whose header check cannot load)
+    check("broken extractor, ledger on: a hyphenated non-Graph send to a known address is denied, the header check cannot load",
+          code == 2 and "email_extract.py" in err and "nem toltheto be" in err, f"exit={code} err={err[:200]!r}")
     code, _, err = run_gate(st, flat("invented@example.org"), gate=bg)
     check("broken extractor, ledger on: its flat ledger check still runs (an unknown address is denied)",
           code == 2 and "Nem igazolt cimzett: invented@example.org" in err, f"exit={code} err={err[:200]!r}")

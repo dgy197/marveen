@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -56,24 +56,32 @@ const SHAPES: Array<[string, string, boolean]> = [
 ]
 
 // One child process per shape, so a shape that never returns costs its timeout, not the whole run.
+// The command goes to the child in a temp file, not on stdin: with ~200 KB piped through execFileSync's `input`,
+// the child sometimes never got past readFileSync(0) and the run hit the 6 s timeout with empty output
+// (card 6e70950c: 7 of 10 runs of this file failed on the base, on varying shapes, while a passing shape took ~150 ms).
 const CHILD = `
 import { readFileSync } from 'node:fs'
-const [gate, cases, cwd] = process.argv.slice(1)
+const [gate, cases, cwd, cmdFile] = process.argv.slice(1)
 const g = await import(gate)
 g.setKnownAgentsOverride(JSON.parse(readFileSync(cases, 'utf-8')).known_agents)
-const cmd = JSON.parse(readFileSync(0, 'utf-8'))
+const cmd = JSON.parse(readFileSync(cmdFile, 'utf-8'))
 const run = (f) => { const t = performance.now(); let v; try { v = f() } catch (e) { v = 'E:' + String(e.message).slice(0, 40) } return [v, performance.now() - t] }
 console.log(JSON.stringify({ si: run(() => g.isSendInvocation(cmd)), sr: run(() => g.scriptRunSends(cmd, cwd)) }))
 `
 
 function measure(cmd: string): { si: [boolean | string, number]; sr: [boolean | string, number] } | 'timeout' {
+  const dir = mkdtempSync(join(tmpdir(), 'glued-redir-perf-'))
+  const cmdFile = join(dir, 'cmd.json')
+  writeFileSync(cmdFile, JSON.stringify(cmd))
   try {
-    const out = execFileSync(process.execPath, ['--input-type=module', '-e', CHILD, pathToFileURL(GATE).href, CASES, tmpdir()],
-      { encoding: 'utf-8', input: JSON.stringify(cmd), timeout: 6000, maxBuffer: 1 << 20 })
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e', CHILD, pathToFileURL(GATE).href, CASES, tmpdir(), cmdFile],
+      { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 6000, maxBuffer: 1 << 20 })
     return JSON.parse(out.trim())
   } catch (e) {
     if ((e as { code?: string }).code === 'ETIMEDOUT') return 'timeout'
     throw e
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 }
 

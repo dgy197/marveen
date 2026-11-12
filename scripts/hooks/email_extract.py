@@ -34,6 +34,7 @@ guessed what a shell would make of such a command are gone.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import html
 import json
@@ -1055,6 +1056,230 @@ def _shape_walk(tool_input, parse, addresses, unparseable) -> bool:
                     return True
                 stack.append((x, depth + 1, not graphql and _shape_norm_key(key) in _SHAPE_CONTENT_KEYS))
     return False
+
+
+# card 4407c5bb (N1): header injection and raw MIME in a mail tool call. A line break in a single-line field can open a
+# new header line (a hidden Bcc:), and a raw / MIME body hides To / Cc / Bcc lines in base64. Refusal, not measurement
+# (the target tool's own encoding is not measurable here). Every explicit character class below (no \s, no
+# str.splitlines, no re.M) is what keeps this function and its twin headerInjectionReason (scripts/email-send-gate.mjs)
+# on the same verdict; scripts/hooks/mail-header-cases.json binds them.
+# The closed list of text-body keys (normalized): the ONLY strings that may hold line breaks. Adding to it is a loosening.
+_HDR_BODY_KEYS = frozenset({"body", "text", "html", "content", "message", "htmlbody", "textbody", "comment",
+                            "forwardtext", "signature", "description"})
+_HDR_HEADERS_KEYS = frozenset({"headers", "internetmessageheaders", "customheaders", "extraheaders"})
+_HDR_RAW_KEYS = frozenset({"raw", "rawmessage", "mime", "mimecontent", "mimemessage", "rfc822", "rfc2822", "rfc5322",
+                           "eml"})
+# NUL, LF, CR, VT, FF, FS, GS, RS, NEL, LS, PS.
+_HDR_LB = re.compile(r"[\x00\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+# A line break written as text: a backslash before r / n / v / f / 0, or the HTML entity &NewLine;. ONE backslash, not a
+# run: a field of N backslashes would backtrack O(N^2) (80k took 14.8 s), and the match set is the same (a run before n
+# still matches at its last backslash) (card 4407c5bb, BE-B1).
+# ASCII-only case folding (re.A): the HTML entity name is ASCII, so a dotless i (U+0131) must not match i, the same as
+# the JS twin (card 4407c5bb, R1-E3).
+_HDR_LITERAL_ESCAPE = re.compile(r"\\(?:[rnvf]|0)|&newline;", re.I | re.A)
+# The UTF-8 bytes of NEL / LS / PS written as percent escapes: _shape_unescape reads a percent escape as ASCII only, so
+# these stay as text after decoding, and a lenient mail library may decode them to a line break (BE-B4).
+_HDR_PCT_UTF8_LB = re.compile(r"%c2%85|%e2%80%a[89]", re.I | re.A)
+# ASCII whitespace stripped from the ends of a key before the headers / raw membership test (BE-B2).
+_HDR_KEY_WS = " \t\r\n\x0b\x0c"
+
+
+def _hdr_key(k) -> str:
+    """The normalized key (_shape_norm_key) without ASCII whitespace at either end: 'headers ' and ' raw' are the
+    headers / raw keys for the membership tests. Twin: hdrKey."""
+    return _shape_norm_key(k).strip(_HDR_KEY_WS)
+
+
+_HDR_ENCODED_WORD = re.compile(r"=\?[^?]*\?[BbQq]\?[^?]*\?=")
+_HDR_B64_RUN = re.compile(r"[A-Za-z0-9+/_-]{24,}={0,2}")
+# What may sit between two runs of one folded base64 text: CR, LF, space, tab (R1-E2).
+_HDR_B64_GAP = re.compile(r"[\r\n \t]+")
+# A header line at the start of the decoded text or after any line-break character.
+_HDR_LINE = re.compile(r"(?:^|[\n\r\x0b\x0c\x1c-\x1e\x85])(?:resent-)?(?:to|cc|bcc|from|sender|reply-to|subject)[ \t]*:",
+                       re.I)
+_HDR_B64_RUN_MAX = 65536
+_HDR_B64_TOTAL_MAX = 1048576
+
+
+def _hdr_show(s) -> str:
+    return str(s)[:60].encode("unicode_escape").decode("ascii")
+
+
+def _hdr_label(parent: str, key: str) -> str:
+    return (parent + "." + _hdr_show(key))[-150:]
+
+
+def _hdr_empty(v) -> bool:
+    return v is None or (isinstance(v, (str, list, tuple, dict)) and len(v) == 0)
+
+
+_HDR_THREADING_NAMES = frozenset({"message-id", "in-reply-to", "references"})
+
+
+def _hdr_ascii_lower(s: str) -> str:
+    """Lower-case ASCII letters only: no Unicode case folding (the Kelvin sign and the long s must not fold onto k and s),
+    the same as the JS twin."""
+    return "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in s)
+
+
+def _hdr_threading_only(x) -> bool:
+    """True when x is an object whose keys are Message-ID, In-Reply-To and References (ASCII case-insensitive, no other
+    spelling) and whose values are all strings. Anything else (a list, a string, another key, a nested value) is False."""
+    if not isinstance(x, dict):
+        return False
+    for k, v in x.items():
+        if not isinstance(k, str) or not isinstance(v, str):
+            return False
+        if _hdr_ascii_lower(k) not in _HDR_THREADING_NAMES:
+            return False
+    return True
+
+
+def _hdr_b64_check(t: str, total):
+    """A reason when t (base64 / base64url, padding already stripped) is over the decode cap or decodes to bytes that hold
+    a header line; else None. total: one-element list, the decoded bytes so far."""
+    size = len(t) * 3 // 4
+    total[0] += size
+    if size > _HDR_B64_RUN_MAX or total[0] > _HDR_B64_TOTAL_MAX:
+        return "a base64 run above the decode cap"
+    t = t.replace("-", "+").replace("_", "/")
+    if len(t) % 4 == 1:
+        t = t[:-1]
+    t += "=" * (-len(t) % 4)
+    dec = base64.b64decode(t).decode("latin-1")
+    while dec.startswith("\xef\xbb\xbf"):  # a UTF-8 BOM before the first header line (BE-B4)
+        dec = dec[3:]
+    if _HDR_LINE.search(dec):
+        return "a base64 run that decodes to a mail header line"
+    return None
+
+
+def _hdr_b64_scan(s: str, total):
+    """A reason when a base64 / base64url run (24+ characters, padding optional) of s, or the concatenation of adjacent
+    runs separated only by CR / LF / space / tab (a folded base64 text, split at any width), is over the decode cap or
+    decodes to bytes that hold a header line; else None. total: one-element list, the decoded bytes so far."""
+    chain = []
+    prev_end = 0
+    for m in _HDR_B64_RUN.finditer(s):
+        t = m.group(0).rstrip("=")
+        why = _hdr_b64_check(t, total)
+        if why:
+            return why
+        if chain and _HDR_B64_GAP.fullmatch(s[prev_end:m.start()]):
+            chain.append(t)
+        else:
+            if len(chain) > 1:
+                why = _hdr_b64_check("".join(chain), total)
+                if why:
+                    return why
+            chain = [t]
+        prev_end = m.end()
+    if len(chain) > 1:
+        return _hdr_b64_check("".join(chain), total)
+    return None
+
+
+def _hdr_string(s: str, label: str, exempt: bool, total):
+    """The reason one string value is refused, or None. exempt: a text-body value (line breaks allowed there; only the
+    base64 reading applies)."""
+    texts = (s,)
+    if not exempt:
+        if _HDR_LB.search(s):
+            return "%s: a line break character in a single-line field (%s)" % (label, _hdr_show(s))
+        d = _shape_decode(s)
+        if d is None:
+            return "%s: an escape chain that never settles" % label
+        texts = (s, d) if d != s else (s,)
+        for t in texts:
+            if _HDR_LB.search(t) or _HDR_LITERAL_ESCAPE.search(t):
+                return "%s: an encoded line break in a single-line field (%s)" % (label, _hdr_show(s))
+            if _HDR_PCT_UTF8_LB.search(t):
+                return "%s: a percent-encoded UTF-8 line break in a single-line field (%s)" % (label, _hdr_show(s))
+            if _HDR_ENCODED_WORD.search(t):
+                return "%s: an RFC 2047 encoded word (%s)" % (label, _hdr_show(s))
+    for t in texts:
+        why = _hdr_b64_scan(t, total)
+        if why:
+            return "%s: %s" % (label, why)
+    return None
+
+
+def _header_injection_walk(tool_input):
+    nodes = 0
+    total = [0]
+    stack = [(tool_input, 0, "input", False)]
+    while stack:
+        v, depth, label, exempt = stack.pop()
+        if depth > _FORWARD_WALK_MAX_DEPTH:
+            return "%s: nested deeper than the %d-level walk limit" % (label, _FORWARD_WALK_MAX_DEPTH)
+        if isinstance(v, str):
+            why = _hdr_string(v, label, exempt, total)
+            if why:
+                return why
+        elif isinstance(v, (list, tuple)):
+            for i, x in enumerate(v):
+                nodes += 1
+                if nodes > _FORWARD_WALK_MAX_NODES:
+                    return "%s: more than %d nodes (walk limit)" % (label, _FORWARD_WALK_MAX_NODES)
+                stack.append((x, depth + 1, "%s[%d]" % (label, i), exempt))
+        elif isinstance(v, dict):
+            for k, x in v.items():
+                nodes += 1
+                if nodes > _FORWARD_WALK_MAX_NODES:
+                    return "%s: more than %d nodes (walk limit)" % (label, _FORWARD_WALK_MAX_NODES)
+                key = k if isinstance(k, str) else str(k)
+                kl = _hdr_label(label, key)
+                if _HDR_LB.search(key):
+                    return "%s: a line break character in a field name" % kl
+                dk = _shape_decode(key)
+                if dk is None:
+                    return "%s: an escape chain that never settles in a field name" % kl
+                names = {_hdr_key(key), _hdr_key(dk)}  # the body-key test below stays exact: a stripped key must not exempt
+                if not _hdr_empty(x):
+                    if names & _HDR_HEADERS_KEYS:
+                        # Decision 6: a plain `headers` object may carry the three threading headers and nothing else;
+                        # the values are then read by this same walk as single-line fields.
+                        if not (_hdr_ascii_lower(key) == "headers" and dk == key and _hdr_threading_only(x)):
+                            return "%s: custom header fields are refused (a hidden Bcc / Resent-To would pass)" % kl
+                    if names & _HDR_RAW_KEYS:
+                        return "%s: a raw / MIME message body is refused (its To / Cc / Bcc lines are not measured)" % kl
+                stack.append((x, depth + 1, kl, _shape_norm_key(key) in _HDR_BODY_KEYS))
+    return None
+
+
+def _header_injection_in_scope(tool_name, tool_input) -> bool:
+    """A send or a draft call: the mail_tool_action / classify_mail_tool classes, and manage_email with an outbound or
+    unreadable operation (a manage_email search is a read)."""
+    if mail_tool_action(tool_name, tool_input) in ("send", "draft"):
+        return True
+    kind = classify_mail_tool(tool_name)
+    if kind in ("send_email", "connector_send", "send_draft", "draft"):
+        return True
+    if kind == "manage_email" or "manage_email" in str(tool_name).lower():
+        ti = tool_input if isinstance(tool_input, dict) else {}
+        action = ti.get("action")
+        return bool(manage_email_op_closed(ti.get("operation"))
+                    or (isinstance(action, str) and manage_email_op_outbound(action)))
+    return False
+
+
+def header_injection_reason(tool_name, tool_input):
+    """Why a mail send / draft call is refused for header injection or raw MIME, or None (card 4407c5bb, spec A1-A8).
+    Out of scope (not a send or draft): None. Every string value at any depth whose normalized key is not on the closed
+    text-body list (_HDR_BODY_KEYS) must hold no line-break character, raw or decoded (_shape_decode, literal \\r \\n),
+    and no RFC 2047 encoded word; a non-empty headers-like or raw / MIME key is refused whatever it holds, except a plain
+    `headers` object whose keys are only Message-ID, In-Reply-To and References with string values (those values are
+    single-line fields like any other; decision 6); a base64 run
+    of 24+ characters in ANY string (body included) that decodes to a header line is refused, and so is one over the
+    decode cap. The walk limits are the shared ones; over them is a refusal. Never raises: an exception is a refusal
+    (fail closed). Twin: headerInjectionReason in scripts/email-send-gate.mjs."""
+    try:
+        if not _header_injection_in_scope(tool_name, tool_input):
+            return None
+        why = _header_injection_walk(tool_input)
+        return "header injection: " + why if why else None
+    except Exception as exc:  # noqa: BLE001 -- fail closed
+        return "header injection: the check failed closed (%s)" % type(exc).__name__
 
 
 def extended_recipient_values(tool_input, parse_addresses=None, calendar_like=False, draft_like=False):
@@ -2634,6 +2859,10 @@ def _forbidden_codepoint(text: str):
 # is read by collect_bash_body, by the ONE strict reader). reason: why a deny is one,
 # never quoting a comment or a body.
 _GM_BANNED = (("\x00", "NUL"), ("\r", "CR"), ("\n", "ujsor"),
+              # card 4407c5bb (N3): the rest of the line-break set of header_injection_reason (VT, FF, FS, GS, RS, NEL,
+              # LS, PS): a command text with one of them is a header line break once the CLI value reaches a header.
+              ("\x0b", "VT (fuggoleges tab)"), ("\x0c", "FF (lapdobas)"), ("\x1c", "FS"), ("\x1d", "GS"),
+              ("\x1e", "RS"), ("\x85", "NEL (U+0085)"), (chr(0x2028), "LS (U+2028)"), (chr(0x2029), "PS (U+2029)"),
               ("$", "dollarjel ($: valtozo vagy parancs-behelyettesites)"),
               ("`", "backtick (parancs-behelyettesites)"), ("\\", "backslash"))
 _GM_READ_HEADS = frozenset(("cat", "grep", "head", "tail", "wc", "ls"))
@@ -3180,6 +3409,8 @@ def collect_email_envelope(tool_name: str, tool_input: dict):
             # strictly read, so the anchor covers it or the caller denies, instead
             # of sliding to the flat path where its recipients were never seen.
             to, cc, bcc, text, reason = ms365_send_fields(ti, tool_name)
+            # Card 4407c5bb (N2): a header-injected or raw-MIME send has no envelope an approval could anchor.
+            reason = reason or header_injection_reason(tool_name, tool_input)
             return {"to": to, "cc": cc, "bcc": bcc, "text": text, "unreadable_reason": reason}
         text = collect_mcp_body(ti, tool_name)
         to, cc, bcc, reason = collect_mcp_recipients(ti)
@@ -3191,6 +3422,8 @@ def collect_email_envelope(tool_name: str, tool_input: dict):
             to = [f"messageId:{ti['messageId']}"]
         if is_harder_mail_tool(tool_name):
             to, reason, harder = _harder_send_envelope(ti, to, reason)
+        # Card 4407c5bb (N2): same refusal as the Graph branch; runs after every other collector.
+        reason = reason or header_injection_reason(tool_name, tool_input)
     elif mail_tool_action(tool_name, tool_input) == "send":
         # graph-forward N1b (G5): a send the NAME patterns above do not know,
         # recognised by its action. Same collectors and the same messageId
@@ -3202,6 +3435,7 @@ def collect_email_envelope(tool_name: str, tool_input: dict):
         if not to and ti.get("messageId"):
             to = [f"messageId:{ti['messageId']}"]
         reason = reason or _stored_content_reason(tool_name, ti)
+        reason = reason or header_injection_reason(tool_name, tool_input)  # card 4407c5bb (N2)
         if mail_endpoint_call(tool_name, tool_input):
             # card 31d8fc36 (Q1): a gateway call carries its recipients in the raw API request
             # (toRecipients, MIME), which no collector above reads. The flat fields may not be

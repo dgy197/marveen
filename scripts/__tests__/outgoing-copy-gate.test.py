@@ -690,6 +690,31 @@ def main():
         check_true("AC6: email_extract does not load -> a non-string operation never crashes (exit 0 or 2)",
                    code in (0, 2) and "Traceback" not in err, f"exit={code} err={err[:200]!r}")
 
+        # Card 4407c5bb (BE2-1): the header-check stub reads every name segment after mcp__<server>__, not only the
+        # last one. Measured on the stub itself, because the stubs above already block these names end to end.
+        probe = (
+            "import importlib.util, json, sys\n"
+            "spec = importlib.util.spec_from_file_location('ocg', sys.argv[1])\n"
+            "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+            "m._gate_log = lambda *a, **k: None\n"
+            "out = {}\n"
+            "for n in ('mcp__x__send__v2', 'mcp__x__reply__now', 'mcp__x__send_email', 'mcp__gmail__create_reply_draft',\n"
+            "          'mcp__sendgrid__list_contacts', 'mcp__x__search__v2'):\n"
+            "    out[n] = m.header_injection_reason(n, {'subject': 'x', 'body': 'y'}) is not None\n"
+            "print(json.dumps(out))\n")
+        p = subprocess.run([sys.executable, "-c", probe, hook_copy], capture_output=True, text=True, timeout=20,
+                           env=dict(os.environ, OUTGOING_COPY_GATE_RULES=active))
+        try:
+            got = json.loads(p.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            got = {}
+        want = {"mcp__x__send__v2": True, "mcp__x__reply__now": True, "mcp__x__send_email": True,
+                "mcp__gmail__create_reply_draft": False, "mcp__sendgrid__list_contacts": False,
+                "mcp__x__search__v2": False}
+        check_true("BE2-1: broken email_extract -> the copy-gate header stub refuses a send word in ANY tool segment "
+                   "(mcp__x__send__v2, mcp__x__reply__now), not the server name, not a reply draft",
+                   got == want, f"got={got} rc={p.returncode} err={p.stderr[-300:]!r}")
+
     if FAILS:
         print(f"\n{len(FAILS)} FAILED: {FAILS}", file=sys.stderr)
         sys.exit(1)
