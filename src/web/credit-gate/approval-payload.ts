@@ -2,7 +2,7 @@
 // N2b): their categories, their bound payloads, and the binding of a payload
 // to the approval's content_hash.
 //
-// Four categories travel the strict Telegram button path of card 345f34e2
+// Five categories travel the strict Telegram button path of card 345f34e2
 // (owner:telegram:<id>, a nonce per button, one conditional UPDATE):
 //   credit_gate_calibration    a Console reading, grant by grant (G-02, D-01)
 //   credit_gate_canary         the one canary run (K-01)
@@ -10,6 +10,10 @@
 //   credit_gate_enforce        card 40e03382: the ONE button of the grant_model
 //                              calibration -- the grant-model config hash, enforce
 //                              and the canary's terms in one approval
+//   credit_gate_reservation_void  card 77853600: the owner voids ONE batch
+//                              reservation that stays 'unknown' for good; the
+//                              RAG root authority ledger's evidence (nothing was
+//                              ever sent) travels in the payload
 // The gate itself (consume, calibration, the INCIDENT lift) is node N2c; this
 // module only decides what such an approval may carry and whether its payload
 // is the one its content_hash approves.
@@ -42,6 +46,7 @@ export const CREDIT_GATE_APPROVAL_CATEGORIES = [
   'credit_gate_canary',
   'credit_gate_incident_clear',
   'credit_gate_enforce',
+  'credit_gate_reservation_void',
 ] as const
 
 export type CreditGateApprovalCategory = (typeof CREDIT_GATE_APPROVAL_CATEGORIES)[number]
@@ -57,7 +62,7 @@ const RESERVED_PREFIX = 'credit_gate_'
 /**
  * True when the category claims the reserved credit_gate_ prefix (case and
  * whitespace do not matter). The route accepts such a category only when it is
- * exactly one of the three above.
+ * exactly one of the categories above.
  */
 export function claimsCreditGatePrefix(c: unknown): boolean {
   return typeof c === 'string' && c.replace(/\s/g, '').toLowerCase().startsWith(RESERVED_PREFIX)
@@ -156,7 +161,43 @@ export interface EnforcePayload {
   readonly canary: EnforceCanaryTerms
 }
 
-export type CreditGatePayload = CalibrationPayload | CanaryPayload | IncidentClearPayload | EnforcePayload
+/**
+ * Card 77853600: the owner voids one 'unknown' batch reservation. The
+ * `reservation` block is what the gate's own row must still say; the `authority`
+ * block is the RAG root authority ledger's evidence that the run never sent
+ * anything. attempts, charged and reserved are exactly "0": a void must never
+ * release something that may have been charged.
+ */
+export interface ReservationVoidPayload {
+  readonly v: 1
+  readonly kind: 'credit_gate_reservation_void'
+  /** credit_reservations.id (lowercase UUID). */
+  readonly reservation_id: string
+  readonly reservation: {
+    readonly kind: 'batch'
+    readonly caller: string
+    /** Strict decimal string of micro-USD, > 0 and <= MAX_GRANT_USD_MICRO. */
+    readonly amount_micro: string
+    /** Strict decimal string of epoch milliseconds (13 digits). */
+    readonly created_at_ms: string
+  }
+  readonly authority: {
+    readonly run_id: string
+    readonly head: string
+    readonly attempts: '0'
+    readonly charged_micro: '0'
+    readonly reserved_micro: '0'
+    /** sha256 hex of the authority ledger the evidence was read from. */
+    readonly ledger_sha256: string
+  }
+}
+
+export type CreditGatePayload =
+  | CalibrationPayload
+  | CanaryPayload
+  | IncidentClearPayload
+  | EnforcePayload
+  | ReservationVoidPayload
 
 export type CreditGatePayloadResult =
   | { readonly ok: true; readonly payload: CreditGatePayload; readonly canonical: string; readonly contentHash: string }
@@ -178,6 +219,11 @@ const SCREENSHOT_CHARS_RE = new RegExp(`^[${CREDIT_GATE_TEXT_CHARS}]+$`)
 const DOT_SEGMENT_RE = /(^|\/)\.{1,2}(\/|$)/
 // The runs API's node id alphabet.
 const NODE_ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/
+// Card 77853600 (reservation void): strict decimal strings, no sign, no leading zero.
+const AMOUNT_MICRO_RE = /^(0|[1-9][0-9]{0,11})$/
+const EPOCH_MS_RE = /^[1-9][0-9]{12}$/
+const HEAD_RE = /^[1-9][0-9]{0,9}$/
+const AUTHORITY_RUN_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
 
 class Bad extends Error {
   constructor(readonly field: string) {
@@ -308,6 +354,32 @@ function checkIncidentClear(o: Record<string, unknown>): void {
   if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) throw new Bad('incident_event_id')
 }
 
+function checkReservationVoid(o: Record<string, unknown>): void {
+  exactKeys(o, ['v', 'kind', 'reservation_id', 'reservation', 'authority'], '')
+  const id = o['reservation_id']
+  if (typeof id !== 'string' || !UUID_RE.test(id)) throw new Bad('reservation_id')
+  const r = exactKeys(o['reservation'], ['kind', 'caller', 'amount_micro', 'created_at_ms'], 'reservation')
+  if (r['kind'] !== 'batch') throw new Bad('reservation.kind')
+  const caller = r['caller']
+  if (typeof caller !== 'string' || !CREDIT_GATE_REQUESTER_RE.test(caller)) throw new Bad('reservation.caller')
+  const amount = r['amount_micro']
+  if (typeof amount !== 'string' || !AMOUNT_MICRO_RE.test(amount)) throw new Bad('reservation.amount_micro')
+  const amountN = Number(amount)
+  if (amountN <= 0 || amountN > MAX_GRANT_USD_MICRO) throw new Bad('reservation.amount_micro')
+  const created = r['created_at_ms']
+  if (typeof created !== 'string' || !EPOCH_MS_RE.test(created)) throw new Bad('reservation.created_at_ms')
+  const a = exactKeys(o['authority'], ['run_id', 'head', 'attempts', 'charged_micro', 'reserved_micro', 'ledger_sha256'], 'authority')
+  const runId = a['run_id']
+  if (typeof runId !== 'string' || !AUTHORITY_RUN_ID_RE.test(runId)) throw new Bad('authority.run_id')
+  const head = a['head']
+  if (typeof head !== 'string' || !HEAD_RE.test(head)) throw new Bad('authority.head')
+  if (a['attempts'] !== '0') throw new Bad('authority.attempts')
+  if (a['charged_micro'] !== '0') throw new Bad('authority.charged_micro')
+  if (a['reserved_micro'] !== '0') throw new Bad('authority.reserved_micro')
+  const ledger = a['ledger_sha256']
+  if (typeof ledger !== 'string' || !SHA256_HEX_RE.test(ledger)) throw new Bad('authority.ledger_sha256')
+}
+
 /**
  * Strictly parse the action_payload of a credit-gate approval of `category`.
  * Accepted only when every field is valid AND the text is exactly the
@@ -331,6 +403,7 @@ export function parseCreditGatePayload(category: unknown, raw: unknown): CreditG
     if (category === 'credit_gate_calibration') checkCalibration(obj)
     else if (category === 'credit_gate_canary') checkCanary(obj)
     else if (category === 'credit_gate_enforce') checkEnforce(obj)
+    else if (category === 'credit_gate_reservation_void') checkReservationVoid(obj)
     else checkIncidentClear(obj)
   } catch (err) {
     if (err instanceof Bad) return { ok: false, field: err.field }
