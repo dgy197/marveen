@@ -501,7 +501,7 @@ describe('graph-mail CLI + stub authorizer', () => {
     expect(head).toContain('graph-mail: REFUSED <reason>')
     expect(head).toMatch(/CONSUMED/)
     // exit 3 covers the send as well as the forward (card 4b18e4b4)
-    expect(head).toMatch(/\n\/\/   3  the send or forward request got no answer/)
+    expect(head).toMatch(/\n\/\/   3  the forward request got no answer: the outcome is UNKNOWN\. The same for\n\/\/      a send that got no answer/)
   })
 
   // --- card 4b18e4b4: the send hits a timeout, a network error or a 5xx ---------------------

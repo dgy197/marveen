@@ -98,9 +98,9 @@
 //      --folder sentitems` command), do not blindly run it again.
 //   2  refused locally (arguments, gate capability, comment or body file, subject
 //      mismatch, send authorization); nothing went out
-//   3  the send or forward request got no answer (abort, network error): the
-//      outcome is UNKNOWN. Check Sent Items; do not blindly run it again (the
-//      approval is consumed).
+//   3  the forward request got no answer: the outcome is UNKNOWN. The same for
+//      a send that got no answer (abort, network error). Check Sent Items; do
+//      not blindly run it again (the approval is consumed).
 // Nothing is ever retried automatically.
 //
 // --attach does NOT take an arbitrary path. The file must sit inside the
