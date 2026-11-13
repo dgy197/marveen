@@ -14,7 +14,9 @@ Használat:
   kontextus-profil.py <ugynok> --vege                                  vissza könnyűre (feladat vége)
   kontextus-profil.py --lejart                                         lejárt mély profilok visszaállítása
   kontextus-profil.py --allapot                                        jelenlegi profilok
+  kontextus-profil.py <ugynok> --allapot                               egy ügynök profilja (csak olvas)
   --dry: csak kiírja a döntést, nem állít semmit.
+Ismeretlen vagy érték nélküli kapcsolóra a szkript hibával (nem 0 kóddal) áll meg, és nem állít semmit.
 A becslés determinisztikus (szövegkinyerés + karakterszám), modellt nem hív."""
 import json, os, re, subprocess, sys, time, urllib.request
 
@@ -172,16 +174,20 @@ def main(argv):
             print('SKIP')
         return
     ugynok, rest = argv[0], argv[1:]
+    if ugynok.startswith('-'):
+        sys.exit(f'HIBA: ismeretlen kapcsoló: {ugynok} (semmi nem változott; súgó: --help)')
     if ugynok not in UGYNOKOK:
         print(f'figyelem: {ugynok} nincs a profilozott ügynökök között ({", ".join(UGYNOKOK)})', file=sys.stderr)
-    if '--vege' in rest:
-        beallit(ugynok, 'konnyu', 'feladat vége', dry=dry)
-        return
-    feladat, ok, profil, utak = '', None, None, []
+    # Strict parse BEFORE any write: an unknown or valueless switch must never fall through
+    # as a "path" and silently reset the agent to KÖNNYŰ (2026-11-12: "tuzvedelem --allapot"
+    # did exactly that, twice, to a deep profile).
+    feladat, ok, profil, utak, vege, csak_allapot = '', None, None, [], False, False
     i = 0
     while i < len(rest):
         a = rest[i]
-        if a in ('--feladat', '--ok', '--profil') and i + 1 < len(rest):
+        if a in ('--feladat', '--ok', '--profil'):
+            if i + 1 >= len(rest) or rest[i + 1].startswith('--'):
+                sys.exit(f'HIBA: a {a} kapcsolóhoz érték kell (semmi nem változott)')
             val = rest[i + 1]
             if a == '--feladat':
                 feladat = val
@@ -193,8 +199,25 @@ def main(argv):
                     sys.exit('a --profil értéke konnyu vagy mely')
             i += 2
             continue
-        utak.append(a)
+        if a == '--vege':
+            vege = True
+        elif a == '--allapot':
+            csak_allapot = True
+        elif a.startswith('-'):
+            sys.exit(f'HIBA: ismeretlen kapcsoló: {a} (semmi nem változott; súgó: --help)')
+        else:
+            utak.append(a)
         i += 1
+    if csak_allapot:
+        if vege or profil or utak or feladat or ok:
+            sys.exit('HIBA: az --allapot csak olvas, más kapcsolóval vagy úttal nem kombinálható (semmi nem változott)')
+        print(json.dumps({ugynok: allapot_olvas().get(ugynok)}, ensure_ascii=False, indent=2))
+        return
+    if vege:
+        if profil or utak:
+            sys.exit('HIBA: a --vege nem kombinálható --profil kapcsolóval vagy úttal (semmi nem változott)')
+        beallit(ugynok, 'konnyu', 'feladat vége', dry=dry)
+        return
     if profil:
         beallit(ugynok, profil, ok or 'kézi beállítás', dry=dry)
         return
