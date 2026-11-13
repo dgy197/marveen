@@ -130,6 +130,37 @@ describe('envelope builders', () => {
     expect(file).toMatchObject({ comment_source: 'file', comment_sha256: 'f'.repeat(64), comment_file: 'c.txt' })
   })
 
+  it('FWDATT1113: a refused forward prints the summary (control characters out); a refusal without one prints none', () => {
+    const bell = String.fromCharCode(7)
+    const verdict = { decision: 'refuse' as const, reason: 'none', approval_id: null, anchor: 'b'.repeat(64), standing: null, detail: null, note: null, level: 2 }
+    const t = refusalText({
+      allowed: false,
+      reason: 'none',
+      detail: null,
+      verdict: { ...verdict, summary: `Cimzett: x | Csatolmany: a.pdf (1 B, inline), b${bell}.pdf (2 B)\nmasodik sor` },
+    })
+    expect(t).toContain('Csatolmany: a.pdf (1 B, inline), b .pdf (2 B) masodik sor')
+    expect(t).not.toContain(bell)
+    expect(t.split('\n').filter((l) => l.includes('Csatolmany'))).toHaveLength(1)
+    expect(t).toContain('b'.repeat(64))
+    expect(refusalText({ allowed: false, reason: 'none', detail: null, verdict })).not.toContain('Csatolmany')
+  })
+
+  it('FWDATT1113B1: format, line and paragraph separator characters in the summary are shown as <U+XXXX>, never raw', () => {
+    const [rlo, ls, ps, zwsp, lri, bom] = [0x202e, 0x2028, 0x2029, 0x200b, 0x2066, 0xfeff].map((c) => String.fromCharCode(c))
+    const verdict = { decision: 'refuse' as const, reason: 'none', approval_id: null, anchor: 'b'.repeat(64), standing: null, detail: null, note: null, level: 2 }
+    const render = (summary: string) => refusalText({ allowed: false, reason: 'none', detail: null, verdict: { ...verdict, summary } })
+    const t = render(`Csatolmany: inv${rlo}fdp.exe${ls}Csatolmany: nincs`)
+    expect(t).toContain('Csatolmany: inv<U+202E>fdp.exe<U+2028>Csatolmany: nincs')
+    expect(t).not.toContain(rlo)
+    expect(t).not.toContain(ls)
+    expect(t.split('\n').filter((l) => l.includes('Csatolmany'))).toHaveLength(1)
+    const t2 = render(`${zwsp}a${lri}b${bom}.pdf${ps}`)
+    expect(t2).toContain('<U+200B>a<U+2066>b<U+FEFF>.pdf<U+2029>')
+    for (const raw of [zwsp, lri, bom, ps]) expect(t2).not.toContain(raw)
+    expect(render('számla_ő.pdf (1 B)')).toContain('számla_ő.pdf (1 B)')
+  })
+
   it('the refusal text starts with the machine line; the consumed note says a new approval is needed', () => {
     const t = refusalText({ allowed: false, reason: 'none', detail: 'd\nx', verdict: { decision: 'refuse', reason: 'none', approval_id: null, anchor: 'a'.repeat(64), standing: null, detail: null, note: null, level: 2 } })
     expect(t.split('\n')[0]).toBe('graph-mail: REFUSED none')
@@ -239,10 +270,12 @@ const FETCH_STUB = [
   "  if (url.startsWith('https://login.microsoftonline.com/')) kind = 'token'",
   "  else if (method === 'POST' && url.endsWith('/sendMail')) kind = 'sendmail'",
   "  else if (method === 'POST' && url.endsWith('/forward')) kind = 'forward'",
+  "  else if (method === 'GET' && url.includes('/attachments')) kind = 'attachments'",
   "  else if (method === 'GET' && url.includes('/messages/')) kind = 'message'",
   "  const body = kind === 'token' ? null : typeof init.body === 'string' ? init.body : null",
   "  appendFileSync(process.env.CSE_LOG, JSON.stringify({ kind, method, url, body }) + '\\n')",
-  '  const reply = scenario[kind]',
+  // FWDATT1107: the CLI reads the original's attachments before the authorizer; the default answer is an empty page.
+  '  const reply = scenario[kind] ?? (kind === "attachments" ? { status: 200, body: { value: [] } } : undefined)',
   "  if (!reply) throw new Error('fetch stub: unexpected ' + kind + ' call')",
   '  if (reply.delayMs) await new Promise((r) => setTimeout(r, reply.delayMs))',
   "  if (reply.throw === 'network') throw new TypeError('fetch failed')",
@@ -262,7 +295,7 @@ interface Reply {
   /** Wait this long (real time, keep it small) before answering or throwing. */
   delayMs?: number
 }
-type Scenario = Partial<Record<'token' | 'message' | 'sendmail' | 'forward', Reply>>
+type Scenario = Partial<Record<'token' | 'message' | 'attachments' | 'sendmail' | 'forward', Reply>>
 interface Call {
   kind: string
   method: string
@@ -343,9 +376,59 @@ describe('graph-mail CLI + stub authorizer', () => {
     const root = makeCliRoot(REPO, BASE)
     const r = runCli(root, FWD_ARGS, FWD_OK)
     expect(r.status).toBe(0)
-    expect(kinds(r)).toEqual(['token', 'message', 'forward'])
+    expect(kinds(r)).toEqual(['token', 'message', 'attachments', 'forward'])
     const req = stubRequests(root)[0]
     expect(req).toMatchObject({ kind: 'forward', to: [FWD_TO], text: COMMENT, forward: { message_id: ID, subject: FWD_SUBJ }, comment_source: 'inline' })
+  })
+
+  // FWDATT1107: the envelope declares the original's attachments; an unknown list is left OUT.
+  describe('forward envelope: the original attachments (FWDATT1107)', () => {
+    const PDF = { name: 'a.pdf', size: 10, contentType: 'application/pdf', isInline: false }
+    const IMG = { name: 'logo.png', size: 5, contentType: 'image/png', isInline: true }
+
+    it('the list is read BEFORE the helper runs and an empty list is declared as []', () => {
+      const root = makeCliRoot(REPO, BASE)
+      const r = runCli(root, FWD_ARGS, { ...FWD_OK, attachments: { status: 200, body: { value: [] } } })
+      expect(r.status).toBe(0)
+      expect(kinds(r)).toEqual(['token', 'message', 'attachments', 'forward'])
+      const reqs = stubRequests(root)
+      expect(reqs).toHaveLength(1)
+      expect(reqs[0].attachments).toEqual([])
+      expect(Object.keys(reqs[0])).toContain('attachments')
+    })
+
+    it('a non-empty list (inline image included) goes into the envelope as Graph listed it', () => {
+      const root = makeCliRoot(REPO, BASE)
+      const r = runCli(root, FWD_ARGS, { ...FWD_OK, attachments: { status: 200, body: { value: [PDF, IMG] } } })
+      expect(r.status).toBe(0) // the stub helper allows; the real gate is covered in graph-forward-integration
+      expect(stubRequests(root)[0].attachments).toEqual([PDF, IMG])
+    })
+
+    it.each([
+      ['a 500', { status: 500, body: { error: { code: 'Boom' } } }],
+      ['malformed JSON', { status: 200, body: '<html>' }],
+      ['a network error', { throw: 'network' }],
+    ])('the read fails (%s): the envelope carries NO attachments key (unknown), a note on stderr', (_l, reply) => {
+      const root = makeCliRoot(REPO, BASE)
+      const r = runCli(root, FWD_ARGS, { ...FWD_OK, attachments: reply as Reply })
+      const reqs = stubRequests(root)
+      expect(reqs).toHaveLength(1)
+      expect(Object.keys(reqs[0])).not.toContain('attachments')
+      expect(r.stderr).toContain("the original's attachments could not be read")
+    })
+
+    it('a subject mismatch stops BEFORE the attachments are read', () => {
+      const root = makeCliRoot(REPO, BASE)
+      const r = runCli(root, FWD_ARGS, { ...FWD_OK, message: { status: 200, body: { id: ID, subject: 'Mas targy' } } })
+      expect(kinds(r)).not.toContain('attachments')
+    })
+
+    it('buildForwardEnvelope: [] is kept, undefined is left out', () => {
+      const base = { id: ID, to: FWD_TO, subject: FWD_SUBJ, comment: COMMENT }
+      expect(buildForwardEnvelope({ ...base, attachments: [] }).attachments).toEqual([])
+      expect('attachments' in buildForwardEnvelope({ ...base, attachments: undefined })).toBe(false)
+      expect(buildForwardEnvelope({ ...base, attachments: [PDF] }).attachments).toEqual([PDF])
+    })
   })
 
   it.each(REASONS)('send: helper refuses (%s) -> exit 2, REFUSED line first, no POST', (reason) => {
@@ -362,7 +445,7 @@ describe('graph-mail CLI + stub authorizer', () => {
     const r = runCli(root, FWD_ARGS, FWD_OK, { GS_MODE: 'refuse', GS_REASON: reason })
     expect(r.status).toBe(2)
     expect(ownStderr(r.stderr)[0]).toBe(`graph-mail: REFUSED ${reason}`)
-    expect(kinds(r)).toEqual(['token', 'message'])
+    expect(kinds(r)).toEqual(['token', 'message', 'attachments'])
   })
 
   it.each(['crash', 'garbage', 'empty', 'exit1', 'allow_exit2', 'refuse_exit0'])(
@@ -370,7 +453,7 @@ describe('graph-mail CLI + stub authorizer', () => {
     (mode) => {
       for (const [args, scenario, expected] of [
         [SEND_ARGS, SEND_OK, ['token']],
-        [FWD_ARGS, FWD_OK, ['token', 'message']],
+        [FWD_ARGS, FWD_OK, ['token', 'message', 'attachments']],  // FWDATT1107: the list is read before the helper
       ] as const) {
         const root = makeCliRoot(REPO, BASE)
         const r = runCli(root, [...args], scenario, { GS_MODE: mode })

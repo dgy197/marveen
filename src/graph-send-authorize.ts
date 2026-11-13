@@ -34,6 +34,18 @@ export interface EnvelopeAttachment {
   size: number
 }
 
+/**
+ * FWDATT1107: one attachment of the ORIGINAL letter of a forward, as Graph lists it (no bytes,
+ * so no sha256). The forward envelope declares this list: [] = the original has none, an absent
+ * list = unknown (never read as none by the gate).
+ */
+export interface ForwardEnvelopeAttachment {
+  name: string
+  size: number
+  contentType: string
+  isInline: boolean
+}
+
 /** The request the helper reads on stdin (see the helper's module docstring). */
 export interface SendEnvelope {
   kind: 'send' | 'forward'
@@ -43,7 +55,7 @@ export interface SendEnvelope {
   bcc: string[]
   /** subject + body joined by LF in command-line flag order (send), or the comment (forward). */
   text: string
-  attachments?: EnvelopeAttachment[]
+  attachments?: EnvelopeAttachment[] | ForwardEnvelopeAttachment[]
   forward?: { message_id: string; subject: string }
   comment_source?: 'inline' | 'file'
   comment_sha256?: string
@@ -61,6 +73,8 @@ export interface HelperVerdict {
   detail: string | null
   note: string | null
   level: number | null
+  /** FWDATT1113: only on a refused forward: the gate's readable summary (names every attachment). */
+  summary?: string
 }
 
 export type Authorization =
@@ -134,6 +148,12 @@ export interface ForwardEnvelopeInput {
   comment: string
   /** For a file comment: its path (<outbox>/<name>) and the sha256 of the bytes that were read. */
   file?: { path: string; sha256: string }
+  /**
+   * FWDATT1107: the original's attachments as the CLI read them (inline images included).
+   * [] = none; undefined = the read failed (UNKNOWN: the envelope then carries no list, and the
+   * gate treats an absent list on a forward as a mismatch of the max-0 standing template).
+   */
+  attachments?: ForwardEnvelopeAttachment[]
 }
 
 export function buildForwardEnvelope(input: ForwardEnvelopeInput, ref: string = newRef('forward')): SendEnvelope {
@@ -144,6 +164,8 @@ export function buildForwardEnvelope(input: ForwardEnvelopeInput, ref: string = 
     bcc: [],
     text: input.comment,
     forward: { message_id: input.id, subject: input.subject },
+    // FWDATT1107: an empty list is declared (the original has none); an unknown list is left out.
+    ...(input.attachments ? { attachments: input.attachments } : {}),
     comment_source: input.file ? 'file' : 'inline',
     comment_sha256: input.file ? input.file.sha256 : sha256Hex(input.comment),
     ...(input.file ? { comment_file: basename(input.file.path) } : {}),
@@ -184,6 +206,7 @@ function parseVerdict(stdout: string): HelperVerdict | null {
     detail: strOrNull(o.detail),
     note: strOrNull(o.note),
     level: typeof o.level === 'number' ? o.level : null,
+    ...(typeof o.summary === 'string' ? { summary: o.summary } : {}),
   }
 }
 
@@ -241,7 +264,11 @@ export function authorizeSend(
 
 /** One printable line: control characters out, length capped. */
 function oneLine(text: string, max = 300): string {
-  const clean = text.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').trim()
+  // B1: format / line / paragraph separator characters (U+202E, U+2028, U+200B ...) are shown as <U+XXXX>.
+  const clean = text
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
+    .replace(/[\p{Cf}\p{Zl}\p{Zp}]/gu, (ch) => `<U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}>`)
+    .trim()
   return clean.length > max ? `${clean.slice(0, max)}...` : clean
 }
 
@@ -262,6 +289,11 @@ export function refusalText(auth: Extract<Authorization, { allowed: false }>): s
   if (auth.detail) lines.push(`  detail: ${oneLine(auth.detail)}`)
   const v = auth.verdict
   if (v?.note) lines.push(`  note: ${oneLine(v.note)}`)
+  if (v?.summary) {
+    // FWDATT1113: a forward's refusal names the attachments the approval would let go (the text comes
+    // from the python summarize(), so the hook and the CLI agree). Control characters out, length capped.
+    lines.push(`  letter (what the approval for this anchor lets go): ${oneLine(v.summary, 2000)}`)
+  }
   if (v?.anchor) {
     lines.push(
       `  anchor (content_hash of the email_send approval this letter needs): ${v.anchor}`,

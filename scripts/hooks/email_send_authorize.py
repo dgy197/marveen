@@ -11,6 +11,8 @@ Contract (one JSON object on stdin, one JSON line on stdout):
   stdin : {"mode": "consume"|"peek", "tool": "graph-mail", "kind": "send"|"forward",
            "to": [str], "cc": [str], "bcc": [str], "text": str,
            "html_sha256": str?, "attachments": [{"name","sha256","size"}]?,
+           (kind "forward": "attachments" = the original's [{"name","size","contentType","isInline"}],
+            [] = none, absent = unknown -> no standing template can match; FWDATT1107)
            "forward": {"message_id","subject"}?   (kind "forward" only, required there)
            "comment_source"?, "comment_sha256"?, "comment_file"?  (forward trace only)
            "ref": str?   (idempotency key -> approvals.consumed_ref)}
@@ -21,7 +23,8 @@ Contract (one JSON object on stdin, one JSON line on stdout):
   stdout: {"decision": "allow"|"refuse", "reason": str, "approval_id": str|null,
            "anchor": str|null, "standing": str|null, "detail": str|null,
            "note": str|null, "owner_gap": str|null, "level": int|null,
-           "mode": str}
+           "mode": str, "summary": str?   (only on a REFUSED forward: the gate's readable summary,
+           incl. "Csatolmany: <names>|nincs|ismeretlen"; FWDATT1113)}
   exit  : 0 = allow, 2 = refuse (any refusal, bad input and internal errors
           included). Anything else (1, signal, no JSON) is a refusal for the caller.
   reasons: allow -> approval | standing | level3;
@@ -128,7 +131,24 @@ def build_env(req):
     if html:
         env["html_sha256"] = html
     atts = req.get("attachments")
-    if atts:
+    if kind == "forward":
+        # FWDATT1107: a forward declares the ORIGINAL's attachments, as Graph lists them (name, size,
+        # contentType, isInline; no bytes). [] = none, which is DECLARED (env carries the empty list);
+        # an absent key = unknown, and the standing-template engine reads an absent list as a mismatch.
+        # A non-empty list joins the content anchor (content_anchor hashes env["attachments"]).
+        if atts is not None:
+            if not isinstance(atts, list):
+                raise ValueError("attachments must be a list")
+            norm = []
+            for a in atts:
+                if not (isinstance(a, dict) and isinstance(a.get("name"), str)
+                        and isinstance(a.get("size"), int) and not isinstance(a.get("size"), bool)
+                        and isinstance(a.get("contentType"), str) and isinstance(a.get("isInline"), bool)):
+                    raise ValueError("forward attachment needs name, size, contentType, isInline")
+                norm.append({"name": a["name"], "size": a["size"], "contentType": a["contentType"],
+                             "isInline": a["isInline"]})
+            env["attachments"] = norm
+    elif atts:
         if not isinstance(atts, list):
             raise ValueError("attachments must be a list")
         norm = []
@@ -178,7 +198,16 @@ def run(req, paths=None):
         res = gate.authorize(env, mode, paths=paths or derived_paths(), consumer="graph-mail",
                              ref=ref, run_qa=True, unreadable_level=1, window=window,
                              bare_recipients=True)
-        return _out(res)
+        extra = {}
+        if req.get("kind") == "forward" and res.get("decision") == "refuse":
+            # FWDATT1113: the refusal of a forward carries the gate's own readable summary, which names
+            # every attachment of the original (or says nincs / ismeretlen), so the owner sees what the
+            # approval for the printed anchor lets go. One text, from summarize(): hook and CLI agree.
+            try:
+                extra["summary"] = gate.summarize(env)
+            except Exception:  # noqa: BLE001 -- the summary is a courtesy, the refusal stands without it
+                pass
+        return _out(res, **extra)
     except Exception as exc:  # noqa: BLE001 -- "cannot decide" is a refusal
         return {"decision": "refuse", "reason": "internal_error", "detail": repr(exc)}
 

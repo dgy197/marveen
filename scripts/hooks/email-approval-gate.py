@@ -945,7 +945,15 @@ def standing_template_check(env: dict, addr: str, paths=None, now=None):
         # The CLI authorizer, sender_check and the Bash path put the attachments into env when there are
         # any; absent means none there (they parse the whole letter), so they declare the empty list.
         env = dict(env)
-        env.setdefault("attachments", [])
+        if env.get("forward"):
+            # FWDATT1107: a forward's attachments are the ORIGINAL letter's, which only the CLI can read
+            # (Graph /forward sends them). An absent list is UNKNOWN, never "none": the engine reads it as
+            # a mismatch. The one exception is the hook's own PEEK of a graph-mail forward (it cannot see
+            # the original); the CLI's consume call then decides on the list it measured.
+            if env.get("attachments_forward_peek") is True and not isinstance(env.get("attachments"), list):
+                env["attachments"] = []
+        else:
+            env.setdefault("attachments", [])
     try:
         sys.path.insert(0, _HERE)
         import standing_templates
@@ -1052,6 +1060,12 @@ def content_anchor(env: dict) -> str:
         fields["html_sha256"] = env["html_sha256"]
     if env.get("attachments"):
         fields["attachments"] = env["attachments"]
+    elif env.get("attachments_unknown") is True:
+        # FWDATT1113: a forward whose attachment list is UNKNOWN (the CLI's read failed) has its own
+        # anchor: a fixed marker that no declared list (not even []) can produce, so an approval given for
+        # "no attachments" cannot release it. Set by authorize() on a consuming forward without a list only;
+        # a declared [] is falsy here and leaves the canon (and every older anchor) unchanged.
+        fields["attachments"] = "unknown"
     # HARDERMAILGATES1019: a harder-mail send names its account (the From), a
     # non-plain body_format and, for a reply, the original message; they join
     # the canon only when present, so every other anchor stays byte-identical.
@@ -1739,6 +1753,13 @@ def authorize(env: dict, mode: str, paths=None, consumer="email-approval-gate", 
     if mode == "consume" and env.get("attachments_deferred"):
         # Card eab94ec4: deferral is a peek-only declaration; a consuming caller is measured on its real list.
         env = {k: v for k, v in env.items() if k != "attachments_deferred"}
+    if mode == "consume" and env.get("attachments_forward_peek"):
+        # FWDATT1107: like attachments_deferred, a peek-only declaration; a consuming caller needs the real list.
+        env = {k: v for k, v in env.items() if k != "attachments_forward_peek"}
+    if mode == "consume" and env.get("forward") and not isinstance(env.get("attachments"), list):
+        # FWDATT1113: a consuming forward without a declared list is UNKNOWN, not "none": it gets its own
+        # anchor (content_anchor reads this marker), so the [] anchor's approval cannot release it.
+        env = dict(env, attachments_unknown=True)
     if not env.get("to"):
         return done("refuse", "no_recipient", note=prefix)
 
@@ -1984,10 +2005,49 @@ def _classify_graph_mail_or_deny(cmd: str):
     return kind, fields
 
 
+_FWD_ATT_SHOWN = 10
+_CONTROL_RUN = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
+
+
+def _escape_invisible(text: str) -> str:
+    """B1: format (Cf), line (Zl) and paragraph (Zp) separator characters (U+202E, U+2028, U+200B,
+    U+2066, U+FEFF ...) are made visible as <U+XXXX>; display only, never part of the anchor."""
+    import unicodedata
+    return "".join(
+        "<U+%04X>" % ord(ch) if unicodedata.category(ch) in ("Cf", "Zl", "Zp") else ch
+        for ch in text
+    )
+
+
+def _forward_attachments_text(env: dict) -> str:
+    """FWDATT1113: what the approval text says about the ORIGINAL's attachments, which Graph's forward
+    sends along. `nincs` = a declared empty list, `ismeretlen` = no list (the hook cannot see the original;
+    the CLI's read failed). A list names every attachment (name, size, inline flag), the first
+    _FWD_ATT_SHOWN of them, then `es meg N`; control characters are out of the names."""
+    atts = env.get("attachments")
+    if env.get("attachments_unknown") is True or not isinstance(atts, list):
+        return "ismeretlen"
+    if not atts:
+        return "nincs"
+    shown = []
+    for a in atts[:_FWD_ATT_SHOWN]:
+        a = a if isinstance(a, dict) else {}
+        name = _escape_invisible(_CONTROL_RUN.sub(" ", str(a.get("name", "?")))).strip()[:80] or "?"
+        flag = ", inline" if a.get("isInline") is True else ""
+        shown.append(f"{name} ({a.get('size', '?')} B{flag})")
+    more = len(atts) - _FWD_ATT_SHOWN
+    return ", ".join(shown) + (f" es meg {more}" if more > 0 else "")
+
+
 def summarize(env: dict) -> str:
-    to = ", ".join(env["to"]) or "(nincs)"
-    cc = ", ".join(env["cc"]) or "-"
-    head = env["text"].replace("\n", " ")[:120]
+    def shown_text(value) -> str:
+        # B2: display only (the anchor hashes the raw values): control characters become spaces,
+        # format / line / paragraph separators are made visible
+        return _escape_invisible(_CONTROL_RUN.sub(" ", str(value)))
+
+    to = shown_text(", ".join(env["to"])) or "(nincs)"
+    cc = shown_text(", ".join(env["cc"])) or "-"
+    head = shown_text(env["text"])[:120]
     if env.get("forward"):
         # spec C6 + spec-delta KC4: the forwarded letter, then the comment's
         # facts and its first 120 characters -- never the whole comment, which
@@ -1995,21 +2055,22 @@ def summarize(env: dict) -> str:
         # action_description (dashboard tooltip, Telegram text).
         fwd = env["forward"]
         src, sha, chars, lines = _comment_facts(env)
-        shown = "fajl " + str(env.get("comment_file") or "?") if src == "file" else "inline"
-        return (f"Cimzett: {to} | CC: {cc} | Tovabbitott level: {fwd['subject']} | "
-                f"id: {fwd['message_id'][:16]}... | Komment: {shown} | sha256: {sha[:16]} | "
-                f"{chars} karakter, {lines} sor | Szoveg eleje: {head}")
+        shown = "fajl " + shown_text(env.get("comment_file") or "?") if src == "file" else "inline"
+        return (f"Cimzett: {to} | CC: {cc} | Tovabbitott level: {shown_text(fwd['subject'])} | "
+                f"id: {shown_text(fwd['message_id'][:16])}... | Komment: {shown} | sha256: {sha[:16]} | "
+                f"{chars} karakter, {lines} sor | Szoveg eleje: {head} | "
+                f"Csatolmany: {_forward_attachments_text(env)}")
     extra = ""
     if env.get("html_sha256"):
         extra += f" | HTML sha256: {env['html_sha256'][:16]}"
     if env.get("attachments"):
-        extra += " | Csatolmany: " + ", ".join(f"{a['name']} ({a['sha256'][:16]})" for a in env["attachments"])
+        extra += " | Csatolmany: " + ", ".join(f"{shown_text(a['name'])} ({a['sha256'][:16]})" for a in env["attachments"])
     if env.get("account"):
-        extra += f" | Fiok: {env['account']}"
+        extra += f" | Fiok: {shown_text(env['account'])}"
     if env.get("body_format"):
-        extra += f" | Formatum: {env['body_format']}"
+        extra += f" | Formatum: {shown_text(env['body_format'])}"
     if env.get("reply_to"):
-        extra += f" | Valasz erre: {env['reply_to'][0]} / uid {env['reply_to'][1]}"
+        extra += f" | Valasz erre: {shown_text(env['reply_to'][0])} / uid {shown_text(env['reply_to'][1])}"
     return f"Cimzett: {to} | CC: {cc} | Szoveg eleje: {head}{extra}"
 
 
@@ -2196,6 +2257,13 @@ def main():
     if tool == "Bash" and graph_mail and mode == "peek" and env.get("attach_flag"):
         # Card eab94ec4: the CLI is the only sender and measures the real files in its own consume call.
         env["attachments_deferred"] = True
+    if tool == "Bash" and graph_mail and mode == "peek" and env.get("forward"):
+        # FWDATT1107: the hook cannot see the original's attachments; the CLI measures them in its own
+        # consume call, and an absent list there is a mismatch (standing_template_check).
+        # KNOWN LIMITATION FWDATT1113 (Brainy decision 10636): a button-approval forward whose original has
+        # attachments needs TWO approvals: this peek's anchor has no list, the CLI's consume anchor carries
+        # the measured one. Fail-closed (stricter than before), no behaviour change here.
+        env["attachments_forward_peek"] = True
     # A call that names its original (a connector reply, reply_all or forward) is
     # never a standing-list send, whatever `to` says (PR #2098): decided on the call.
     res = authorize(env, mode, level_info=(level, note), bare_recipients=graph_mail,

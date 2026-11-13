@@ -578,6 +578,94 @@ export async function getMessage(
   return json as GraphMessageDetail
 }
 
+/** One attachment of a message as Graph lists it (no bytes): what the forward envelope declares. */
+export interface GraphAttachmentInfo {
+  name: string
+  size: number
+  contentType: string
+  isInline: boolean
+}
+
+/** FWDATT1107: at most this many pages of 50 attachments; a longer walk is a read error. */
+const ATTACHMENT_PAGE_SIZE = 50
+const ATTACHMENT_MAX_PAGES = 20
+
+/**
+ * FWDATT1107: the attachments of one message of the scoped mailbox, inline images included
+ * (`GET .../messages/{id}/attachments?$select=name,size,contentType,isInline`), following
+ * `@odata.nextLink`. Read-only, no bytes. Graph's /forward sends the original's attachments, so
+ * the forward envelope must declare this list; ANY failure (non-2xx, malformed JSON, a malformed
+ * entry, a nextLink outside the Graph base URL, a failing later page, a repeated or endless
+ * walk) throws, and the caller must then treat the attachments as UNKNOWN (never as none).
+ */
+export async function listMessageAttachments(id: string): Promise<GraphAttachmentInfo[]> {
+  if (!isGraphMessageId(id)) throw new Error('graph-mail: listMessageAttachments refused: not a Graph message id')
+  const first =
+    `${mailboxPath()}/messages/${encodeURIComponent(id)}/attachments` +
+    `?$select=name,size,contentType,isInline&$top=${ATTACHMENT_PAGE_SIZE}`
+  const graphOrigin = new URL(GRAPH_BASE).origin
+  const followed = new Set<string>()
+  const out: GraphAttachmentInfo[] = []
+  let path = first
+  for (let page = 0; ; page++) {
+    const res = await graphFetch(path)
+    if (!res.ok) throw new GraphRequestError('listMessageAttachments', res.status, await graphErrorCode(res))
+    let json: unknown
+    try {
+      json = await res.json()
+    } catch {
+      throw new Error('graph-mail: listMessageAttachments: response is not JSON')
+    }
+    const body = json as { value?: unknown; '@odata.nextLink'?: unknown } | null
+    if (!body || typeof body !== 'object' || !Array.isArray(body.value)) {
+      throw new Error('graph-mail: listMessageAttachments: unexpected response')
+    }
+    const before = out.length
+    for (const raw of body.value as unknown[]) {
+      const a = raw as Record<string, unknown> | null
+      if (
+        !a ||
+        typeof a !== 'object' ||
+        typeof a.name !== 'string' ||
+        typeof a.size !== 'number' ||
+        !Number.isInteger(a.size) ||
+        a.size < 0 ||
+        typeof a.isInline !== 'boolean' ||
+        !(a.contentType === undefined || a.contentType === null || typeof a.contentType === 'string')
+      ) {
+        throw new Error('graph-mail: listMessageAttachments: malformed attachment entry')
+      }
+      out.push({ name: a.name, size: a.size, contentType: typeof a.contentType === 'string' ? a.contentType : '', isInline: a.isInline })
+    }
+    const next = body['@odata.nextLink']
+    if (next === undefined || next === null) return out
+    // The bearer token must never go to another host or path: same rule as collectPages.
+    let u: URL
+    try {
+      u = new URL(String(next))
+    } catch {
+      throw new Error('graph-mail: refusing nextLink outside the Graph base URL')
+    }
+    if (
+      typeof next !== 'string' ||
+      u.protocol !== 'https:' ||
+      u.origin !== graphOrigin ||
+      u.username !== '' ||
+      u.password !== '' ||
+      u.port !== '' ||
+      !u.pathname.startsWith('/v1.0/') ||
+      !u.href.startsWith(`${GRAPH_BASE}/`)
+    ) {
+      throw new Error('graph-mail: refusing nextLink outside the Graph base URL')
+    }
+    if (out.length === before) throw new Error('graph-mail: empty page with a nextLink')
+    if (followed.has(u.href)) throw new Error('graph-mail: repeated nextLink')
+    if (page + 1 >= ATTACHMENT_MAX_PAGES) throw new Error('graph-mail: nextLink page cap exceeded')
+    followed.add(u.href)
+    path = u.href.slice(GRAPH_BASE.length)
+  }
+}
+
 export interface ForwardMailOptions {
   /** Graph message id of the letter to forward (spec E2). */
   id: string

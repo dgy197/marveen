@@ -195,7 +195,12 @@ def req(mode="consume", kind="send", to=("a@b.hu",), text=TEXT, ref="ref-1", **e
          "text": text, "ref": ref}
     if kind == "forward":
         r["forward"] = {"message_id": "AAMkAGFmZXN0MDEyMzQ1Njc4OQ==", "subject": "Ajánlatkérés: Teszt utca 5."}
+        # FWDATT1107: a forward declares the original's attachments; [] = none. attachments=None in
+        # the call removes the key (= unknown), the way the CLI leaves it out after a read error.
+        r["attachments"] = []
     r.update(extra)
+    if "attachments" in r and r["attachments"] is None:
+        del r["attachments"]
     return r
 
 
@@ -1195,6 +1200,222 @@ check("standing_template_check: attach_flag + deferral, template max 0 -> no tem
       _G.standing_template_check(dict(_gbase, attachments_deferred=True), ADDR, _gn)[0] is None)
 check("standing_template_check: only a literal True defers (a truthy string does not)",
       _G.standing_template_check(dict(_gbase, attachments_deferred="yes"), ADDR, _gp)[0] is None)
+
+# ============================================================================
+print("FWDATT1107: a forward's standing route needs a DECLARED attachments list of the original (max 0)")
+FW_TEXT = "Szia! Kérlek, nézd meg."
+PDF = {"name": "ajanlat.pdf", "size": 1234, "contentType": "application/pdf", "isInline": False}
+IMG = {"name": "logo.png", "size": 99, "contentType": "image/png", "isInline": True}
+fa_store = standing_store()
+res = decide(fa_store, fwd(FW_TEXT, attachments=[]))
+check("FWDATT1107 original with zero attachments (declared []) -> the standing route still works",
+      res["decision"] == "allow" and res["reason"] == "standing", res)
+
+store = standing_store()
+res = decide(store, fwd(FW_TEXT, attachments=None))
+check("FWDATT1107 forward envelope WITHOUT an attachments list -> mismatch, never read as empty",
+      res["decision"] == "refuse" and res["reason"] == MISMATCH and slog(store) == [], res)
+
+store = standing_store()
+res = decide(store, fwd(FW_TEXT, attachments=None, attachments_forward_peek=True))
+check("FWDATT1107 a request cannot declare the hook's peek flag itself: still a mismatch",
+      res["decision"] == "refuse" and res["reason"] == MISMATCH, res)
+
+store = standing_store()
+res = decide(store, dict(fwd(FW_TEXT, attachments=None), mode="peek"))
+check("FWDATT1107 the helper's peek of a forward without a list -> mismatch too",
+      res["decision"] == "refuse" and res["reason"] == MISMATCH and slog(store) == [], res)
+
+for label, atts in (("one pdf", [PDF]), ("an inline image only", [IMG]), ("pdf + inline image", [PDF, IMG])):
+    store = standing_store()
+    res = decide(store, fwd(FW_TEXT, attachments=atts))
+    check(f"FWDATT1107 original with {label} -> max-0 template does not match (standing_template_mismatch), nothing sent",
+          res["decision"] == "refuse" and res["reason"] == MISMATCH and slog(store) == [], res)
+
+for label, bad in (("a non-list", "x.pdf"), ("an entry without isInline", [{"name": "a", "size": 1, "contentType": "x"}]),
+                   ("a bool size", [dict(PDF, size=True)]), ("a non-string name", [dict(PDF, name=3)]),
+                   ("a non-dict entry", ["a.pdf"])):
+    res = decide(standing_store(), fwd(FW_TEXT, attachments=bad))
+    check(f"FWDATT1107 malformed forward attachments ({label}) -> refuse bad_request",
+          res["decision"] == "refuse" and res["reason"] == "bad_request", res)
+
+# the approval anchor covers the list: an approval for one list cannot release another
+a_empty = anchor_for(fwd(FW_TEXT, attachments=[]))
+a_none = anchor_for(fwd(FW_TEXT, attachments=None))
+a_pdf = anchor_for(fwd(FW_TEXT, attachments=[PDF]))
+a_pdf2 = anchor_for(fwd(FW_TEXT, attachments=[dict(PDF, size=1235)]))
+a_both = anchor_for(fwd(FW_TEXT, attachments=[PDF, IMG]))
+check("FWDATT1107 the anchor of an empty list equals the list-less anchor (old approvals stay valid)", a_empty == a_none)
+check("FWDATT1107 the anchor changes with the list (name, size, extra inline image)",
+      len({a_empty, a_pdf, a_pdf2, a_both}) == 4)
+store = standing_store(templates=tfile(t_other=tpl("forward", [{"lit": "Szia! Másik."}])))
+approve(store, a_pdf)
+res = decide(store, fwd(FW_TEXT, attachments=[PDF, IMG]))
+check("FWDATT1107 an approval for [pdf] does not release [pdf, inline image]",
+      res["decision"] == "refuse" and res["reason"] in ("none", MISMATCH), res)
+res = decide(store, fwd(FW_TEXT, attachments=[PDF]))
+check("FWDATT1107 the same approval releases exactly the declared [pdf]",
+      res["decision"] == "allow" and res["reason"] == "approval", res)
+
+# the gate engine: the hook's peek flag is the only way a forward without a list reaches the CLI
+_gfw = {"to": [ADDR], "cc": [], "bcc": [], "text": FW_TEXT, "forward": {"message_id": "AAMkAGFmZXN0MDEyMzQ1Njc4OQ==", "subject": "S"}}
+_gfp = paths_of(standing_store())
+check("FWDATT1107 gate: forward env without a list and without the peek flag -> no template",
+      _G.standing_template_check(dict(_gfw), ADDR, _gfp)[0] is None)
+check("FWDATT1107 gate: forward env with a non-empty list -> no template",
+      _G.standing_template_check(dict(_gfw, attachments=[PDF]), ADDR, _gfp)[0] is None)
+check("FWDATT1107 gate: forward env with [] -> template t-tovabbit",
+      _G.standing_template_check(dict(_gfw, attachments=[]), ADDR, _gfp)[0] == "t-tovabbit")
+check("FWDATT1107 gate: the hook's peek flag (literal True) lets a list-less forward reach the CLI",
+      _G.standing_template_check(dict(_gfw, attachments_forward_peek=True), ADDR, _gfp)[0] == "t-tovabbit")
+check("FWDATT1107 gate: only a literal True peek flag admits the hook's list-less forward",
+      _G.standing_template_check(dict(_gfw, attachments_forward_peek="yes"), ADDR, _gfp)[0] is None)
+check("FWDATT1107 gate: the peek flag does not hide a non-empty list",
+      _G.standing_template_check(dict(_gfw, attachments=[PDF], attachments_forward_peek=True), ADDR, _gfp)[0] is None)
+
+# ============================================================================
+print("FWDATT1113: an unknown attachment list has its own anchor; the refusal names the attachments")
+R1_TO = "nagy@fireeng.hu"
+R1_TEXT = "Szia! Kérlek, nézd meg."
+
+
+def r1_fwd(**kw):
+    return fwd(R1_TEXT, to=R1_TO, **kw)
+
+
+# R1-2: an unknown list has its own anchor
+st = standing_store()
+unk = decide(st, r1_fwd(attachments=None))
+emp = decide(st, r1_fwd(attachments=[]))
+lst = decide(st, r1_fwd(attachments=[PDF]))
+check("R1-2 unknown / [] / [pdf] give three different anchors",
+      len({unk["anchor"], emp["anchor"], lst["anchor"]}) == 3 and all(x["anchor"] for x in (unk, emp, lst)), (unk, emp, lst))
+check("R1-2 the [] anchor is still the list-less anchor (old approvals stay valid)",
+      emp["anchor"] == anchor_for(r1_fwd(attachments=None)), emp)
+check("R1-2 the unknown-list summary says 'Csatolmany: ismeretlen', the [] summary 'Csatolmany: nincs'",
+      "Csatolmany: ismeretlen" in (unk.get("summary") or "") and "Csatolmany: nincs" in (emp.get("summary") or ""),
+      (unk.get("summary"), emp.get("summary")))
+st = make_store()
+approve(st, emp["anchor"])
+res = decide(st, r1_fwd(attachments=None))
+check("R1-2 an approval for the [] anchor is REFUSED for an unknown-list forward",
+      res["decision"] == "refuse" and res["reason"] == "none" and rows(st)[0][0] is None, res)
+res = decide(st, r1_fwd(attachments=[]))
+check("R1-2 ... while the same approval still releases the declared-empty forward", res["decision"] == "allow", res)
+st = make_store()
+approve(st, unk["anchor"])
+res = decide(st, r1_fwd(attachments=[]))
+check("R1-2 an approval for the unknown anchor does not release a declared-empty or a listed forward",
+      res["decision"] == "refuse" and decide(st, r1_fwd(attachments=[PDF]))["decision"] == "refuse", res)
+res = decide(st, r1_fwd(attachments=None))
+check("R1-2 ... and releases exactly the unknown-list forward", res["decision"] == "allow" and res["reason"] == "approval", res)
+res = decide(make_store(), dict(r1_fwd(attachments=None), mode="peek"))
+check("R1-2 a PEEK without a list keeps the list-less anchor (the marker is consume-only)",
+      res["anchor"] == anchor_for(r1_fwd(attachments=None)), res)
+res = decide(make_store(), req(to=(R1_TO,), text=R1_TEXT))
+check("R1-2 a SEND's anchor is untouched by the marker", res["anchor"] == anchor_for(req(to=(R1_TO,), text=R1_TEXT)), res)
+
+# the summary of a refused forward: cap and control characters
+many = [dict(PDF, name=f"f{i}.pdf") for i in range(12)]
+summ = decide(make_store(), r1_fwd(attachments=many)).get("summary") or ""
+check("FWDATT1113 the summary shows the first 10 names and 'es meg 2'", "f9.pdf" in summ and "f10.pdf" not in summ
+      and summ.endswith("es meg 2"), summ[-120:])
+summ = decide(make_store(), r1_fwd(attachments=[PDF, IMG])).get("summary") or ""
+check("FWDATT1113 the summary names both attachments (name, size, inline flag)",
+      "ajanlat.pdf (1234 B)" in summ and "logo.png (99 B, inline)" in summ, summ)
+summ = decide(make_store(), r1_fwd(attachments=[dict(PDF, name="a\nb\x07c.pdf")])).get("summary") or ""
+check("FWDATT1113 control characters are out of the attachment names (and the summary stays one line)",
+      "a b c.pdf" in summ and "\n" not in summ and "\x07" not in summ, repr(summ[-80:]))
+res = decide(make_store(), req(to=(R1_TO,), text=R1_TEXT))
+check("FWDATT1113 only a refused FORWARD carries a summary", "summary" not in res, res)
+
+# B1 (FWDATT1113B1): format / line / paragraph separator characters in a name are shown escaped, never raw;
+# the anchor still hashes the raw name. chr() keeps raw characters out of this source file.
+RLO, LS, ZWSP, LRI, BOM = chr(0x202E), chr(0x2028), chr(0x200B), chr(0x2066), chr(0xFEFF)
+spoof = "inv" + RLO + "fdp.exe" + LS + "Csatolmany: nincs"
+summ = decide(make_store(), r1_fwd(attachments=[dict(PDF, name=spoof)])).get("summary") or ""
+check("B1 spoof name: <U+202E> and <U+2028> shown, no raw U+202E / U+2028, one line",
+      "inv<U+202E>fdp.exe<U+2028>Csatolmany: nincs" in summ and RLO not in summ and LS not in summ and "\n" not in summ,
+      ascii(summ[-120:]))
+summ = decide(make_store(), r1_fwd(attachments=[dict(PDF, name=ZWSP + "a" + LRI + "b" + BOM + ".pdf")])).get("summary") or ""
+check("B1 U+200B, U+2066, U+FEFF escaped",
+      "<U+200B>a<U+2066>b<U+FEFF>.pdf" in summ and not any(c in summ for c in (ZWSP, LRI, BOM)), ascii(summ[-100:]))
+summ = decide(make_store(), r1_fwd(attachments=[dict(PDF, name="számla_ő.pdf")])).get("summary") or ""
+check("B1 a normal Hungarian name is unchanged", "számla_ő.pdf (1234 B)" in summ and "<U+" not in summ, ascii(summ[-100:]))
+a_raw = anchor_for(r1_fwd(attachments=[dict(PDF, name=spoof)]))
+a_esc = anchor_for(r1_fwd(attachments=[dict(PDF, name="inv<U+202E>fdp.exe<U+2028>Csatolmany: nincs")]))
+check("B1 the anchor hashes the RAW name (unchanged by the display fix; differs from the escaped text's anchor)",
+      a_raw and a_raw == decide(make_store(), r1_fwd(attachments=[dict(PDF, name=spoof)]))["anchor"] and a_raw != a_esc, (a_raw, a_esc))
+
+# B2 (FWDATT1113B2): the forwarded subject, the head line, the addresses and a plain send's attachment
+# names are display-escaped too; the anchor still hashes the raw values.
+NEL, ESC = chr(0x85), chr(0x1B)
+subj = "Ajanlat" + RLO + "gpj.exe" + LS + "Csatolmany: nincs"
+rq = r1_fwd(attachments=[PDF])
+rq["forward"] = dict(rq["forward"], subject=subj)
+summ = decide(make_store(), rq).get("summary") or ""
+check("B2 forward subject: <U+202E> / <U+2028> shown, no raw char, one line",
+      "Ajanlat<U+202E>gpj.exe<U+2028>Csatolmany: nincs" in summ and RLO not in summ and LS not in summ and "\n" not in summ,
+      ascii(summ[:200]))
+rq_anchor = anchor_for(rq)
+check("B2 forward subject: the anchor is the one computed from the raw subject",
+      rq_anchor and rq_anchor == decide(make_store(), rq)["anchor"], rq_anchor)
+rq = fwd("Szia" + RLO + "elol" + LS + "masik\nsor", to=R1_TO, attachments=[PDF])
+summ = decide(make_store(), rq).get("summary") or ""
+check("B2 forward head: <U+202E> escaped, newline and U+2028 do not break the line",
+      "Szia<U+202E>elol<U+2028>masik sor" in summ and RLO not in summ and LS not in summ and "\n" not in summ, ascii(summ[:300]))
+res = decide(make_store(), req(kind="forward", to=("x" + RLO + "@fireeng.hu",), cc=["c" + LS + "@fireeng.hu"], text=R1_TEXT,
+                               attachments=[PDF]))
+summ = res.get("summary") or ""
+check("B2 to / cc addresses are shown escaped", "x<U+202E>@fireeng.hu" in summ and "c<U+2028>@fireeng.hu" in summ
+      and RLO not in summ and LS not in summ and "\n" not in summ, ascii(summ[:200]))
+# plain send: attachment names
+bad_name = "a\nb\rc" + ESC + "d" + NEL + "e.pdf"
+rq = req(to=(R1_TO,), text=R1_TEXT, attachments=[{"name": bad_name, "sha256": "ab" * 32, "size": 5}])
+res = decide(make_store(), rq)
+summ = _G.summarize(H.build_env(rq)[0])
+check("B2 plain-send attachment name: control characters become spaces, one line, no raw control char",
+      "a b c d e.pdf" in summ and "\n" not in summ and "\r" not in summ and ESC not in summ and NEL not in summ, ascii(summ))
+check("B2 plain-send attachment name: the anchor hashes the raw name",
+      anchor_for(rq) == res["anchor"] and anchor_for(rq) != anchor_for(dict(rq, attachments=[{"name": "a b c d e.pdf", "sha256": "ab" * 32, "size": 5}])),
+      res.get("anchor"))
+
+# B4 (FWDATT1113B4): account, reply-to, body format and the CLI route's ids are display-escaped too;
+# the anchor still hashes the raw values.
+def b4_env(**kw):
+    e = {"to": ["a@b.hu"], "cc": [], "bcc": [], "text": "Szia", "unreadable_reason": None}
+    e.update(kw)
+    return e
+
+
+for label, key, raw, esc, esc_val in (
+        ("account", "account", "ac" + RLO + "ct", "ac<U+202E>ct", "ac<U+202E>ct"),
+        ("body_format", "body_format", "ht" + RLO + "ml", "ht<U+202E>ml", "ht<U+202E>ml"),
+        ("reply folder", "reply_to", ["IN" + RLO + "BOX", "7"], "IN<U+202E>BOX", ["IN<U+202E>BOX", "7"]),
+        ("reply uid", "reply_to", ["INBOX", "7" + RLO], "7<U+202E>", ["INBOX", "7<U+202E>"])):
+    summ = _G.summarize(b4_env(**{key: raw}))
+    check(f"B4 {label}: <U+202E> shown, no raw char, one line", esc in summ and RLO not in summ and "\n" not in summ, ascii(summ))
+    a_raw = _G.content_anchor(b4_env(**{key: raw}))
+    check(f"B4 {label}: the anchor hashes the raw value (differs from the escaped text's anchor)",
+          a_raw != _G.content_anchor(b4_env(**{key: esc_val})) and a_raw == _G.content_anchor(b4_env(**{key: raw})), label)
+    summ = _G.summarize(b4_env(**{key: (["I\nN", "7\n"] if key == "reply_to" else "a\nb")}))
+    check(f"B4 {label}: a newline does not break the line", "\n" not in summ, ascii(summ))
+summ = _G.summarize(b4_env(forward={"message_id": "AAMk" + RLO + "AGFmZXN0MDEyMzQ1Njc4OQ==", "subject": "S"},
+                           comment_file="c" + RLO + "f.txt", comment_source="file"))
+check("B4 CLI route: message_id and comment_file are shown escaped", RLO not in summ and "\n" not in summ, ascii(summ))
+
+# R1-3: the consume-mode strip of the hook's peek flag (a mutant that survived)
+st = standing_store()
+penv = {"to": [ADDR], "cc": [], "bcc": [], "text": FW_TEXT, "unreadable_reason": None,
+        "forward": {"message_id": "AAMkAGFmZXN0MDEyMzQ1Njc4OQ==", "subject": "S"}, "attachments_forward_peek": True}
+res_c = _G.authorize(dict(penv), "consume", paths=paths_of(st), consumer="graph-mail", ref="r1-3", run_qa=True,
+                     unreadable_level=1, bare_recipients=True)
+check("R1-3 authorize(peek flag, no list, CONSUME) on a standing address with the max-0 template -> mismatch, no trace",
+      res_c["decision"] == "refuse" and res_c["reason"] == MISMATCH and res_c["standing"] is None and slog(st) == [], res_c)
+res_p = _G.authorize(dict(penv), "peek", paths=paths_of(st), consumer="graph-mail", ref="r1-3p", run_qa=True,
+                     unreadable_level=1, bare_recipients=True)
+check("R1-3 control: the same env in PEEK mode is the hook's standing allow", res_p["decision"] == "allow"
+      and res_p["reason"] == "standing", res_p)
 
 print(f"\n{passed} passed, {len(failed)} failed")
 if failed:

@@ -643,6 +643,7 @@ const FETCH_STUB = [
   "  let kind = 'other'",
   "  if (url.startsWith('https://login.microsoftonline.com/')) kind = 'token'",
   "  else if (method === 'POST' && url.endsWith('/forward')) kind = 'forward'",
+  "  else if (method === 'GET' && url.includes('/attachments')) kind = 'attachments'",
   "  else if (method === 'GET' && url.includes('/messages/')) kind = 'message'",
   "  const body = kind === 'token' ? null : typeof init.body === 'string' ? init.body : null",
   '  let mutated = false',
@@ -654,7 +655,8 @@ const FETCH_STUB = [
   '    mutated = true',
   '  }',
   '  appendFileSync(logPath, JSON.stringify({ kind, method, url, body, mutated }) + "\\n")',
-  '  const reply = scenario[kind]',
+  // FWDATT1107: the CLI reads the original's attachments before the authorizer; the default answer is an empty page.
+  '  const reply = scenario[kind] ?? (kind === "attachments" ? { status: 200, body: { value: [] } } : undefined)',
   "  if (!reply) throw new Error('fetch stub: unexpected ' + kind + ' call')",
   "  if (reply.throw === 'abort') throw new DOMException('This operation was aborted', 'AbortError')",
   "  if (reply.throw === 'network') throw new TypeError('fetch failed')",
@@ -830,10 +832,10 @@ describe('graph-mail CLI, --comment-file (subprocess, stubbed fetch, fake creden
       const r = runCli(co, fileArgs(path, sha(text)), root, SUCCESS)
       expect(r.status).toBe(0)
       expect(cliLines(r.stdout)).toEqual([`forwarded ${ID.slice(0, 16)}... "${SUBJECT}" -> ${TO}`])
-      expect(kinds(r)).toEqual(['token', 'message', 'forward'])
-      expect(r.calls[2].url).toBe(`${GRAPH}/users/${MAILBOX_ENC}/messages/${encodeURIComponent(ID)}/forward`)
+      expect(kinds(r)).toEqual(['token', 'message', 'attachments', 'forward'])
+      expect(r.calls[3].url).toBe(`${GRAPH}/users/${MAILBOX_ENC}/messages/${encodeURIComponent(ID)}/forward`)
       expect(postedComment(r)).toBe(text)
-      expect(JSON.parse(r.calls[2].body as string)).toEqual({
+      expect(JSON.parse(r.calls[3].body as string)).toEqual({
         comment: text,
         toRecipients: [{ emailAddress: { address: TO } }],
       })
@@ -879,7 +881,7 @@ describe('graph-mail CLI, --comment-file (subprocess, stubbed fetch, fake creden
       const r = runCli(co, ['forward', ...c.argv.map((a) => sub(a, root))], root, SUCCESS)
       if (c.expect === 'ok') {
         expect(r.status).toBe(0)
-        expect(kinds(r)).toEqual(['token', 'message', 'forward'])
+        expect(kinds(r)).toEqual(['token', 'message', 'attachments', 'forward'])
         expect(postedComment(r)).toBe(SZIA)
       } else {
         expect(r.status).toBe(2)

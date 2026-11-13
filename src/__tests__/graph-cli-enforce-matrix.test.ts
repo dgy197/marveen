@@ -117,10 +117,12 @@ const FETCH_STUB = [
   "  if (url.startsWith('https://login.microsoftonline.com/')) kind = 'token'",
   "  else if (method === 'POST' && url.endsWith('/sendMail')) kind = 'sendmail'",
   "  else if (method === 'POST' && url.endsWith('/forward')) kind = 'forward'",
+  "  else if (method === 'GET' && url.includes('/attachments')) kind = 'attachments'",
   "  else if (method === 'GET' && url.includes('/messages/')) kind = 'message'",
   "  const body = kind === 'token' ? null : typeof init.body === 'string' ? init.body : null",
   "  appendFileSync(process.env.MX_LOG, JSON.stringify({ kind, method, url, body }) + '\\n')",
-  '  const reply = scenario[kind]',
+  // FWDATT1107: the CLI reads the original's attachments before the authorizer; the default answer is an empty page.
+  '  const reply = scenario[kind] ?? (kind === "attachments" ? { status: 200, body: { value: [] } } : undefined)',
   "  if (!reply) throw new Error('fetch stub: unexpected ' + kind + ' call')",
   "  const text = reply.body === undefined ? null : typeof reply.body === 'string' ? reply.body : JSON.stringify(reply.body)",
   "  return new Response(text, { status: reply.status ?? 200, headers: { 'content-type': 'application/json' } })",

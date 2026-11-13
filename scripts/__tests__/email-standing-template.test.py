@@ -956,4 +956,19 @@ for why, ch in (("private use (Co)", PRIV), ("unassigned (Cn)", UNASSIGNED), ("a
     check(f"blokk refuses {why}", not matches(t_s1_blk, "Komment\nx" + ch, kind="forward"))
     check(f"a fixed literal's place refuses {why} in the text", not matches(ts, "T\nÜdvözlet,\nVége" + ch))
     bad_load(f"a literal with {why}", raw=json.dumps({"version": 1, "templates": {"t": tpl([L("a" + ch + "b")])}}, ensure_ascii=True))
+
+print("== FWDATT1107: a forward declares the ORIGINAL's attachments (Graph shape: no sha256) ==")
+t_fw0 = mk({"t": tpl([L("Nézd meg: "), S("sor", max=50), L("\n")], kind="forward")})[0]
+g_pdf = {"name": "irat.pdf", "size": 1000, "contentType": "application/pdf", "isInline": False}
+g_img = {"name": "logo.png", "size": 99, "contentType": "image/png", "isInline": True}
+check("FWDATT1107 forward max 0, original without attachments ([]): matches",
+      matches(t_fw0, "Nézd meg: valami\n", kind="forward", attachments=[]))
+check("FWDATT1107 forward max 0, original with a pdf: no match",
+      not matches(t_fw0, "Nézd meg: valami\n", kind="forward", attachments=[g_pdf]))
+check("FWDATT1107 forward max 0, original with an inline image only: no match",
+      not matches(t_fw0, "Nézd meg: valami\n", kind="forward", attachments=[g_img]))
+check("FWDATT1107 forward max 0, attachments list absent (None): no match",
+      not matches(t_fw0, "Nézd meg: valami\n", kind="forward", attachments=None))
+check("FWDATT1107 forward max 0, attachments not a list: no match",
+      not matches(t_fw0, "Nézd meg: valami\n", kind="forward", attachments={"name": "x"}))
 finish()
