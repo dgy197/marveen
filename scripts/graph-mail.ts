@@ -93,11 +93,14 @@
 //   0  sent / forwarded (one line: forwarded <id>... "<subject>" -> <address>)
 //   1  Graph refused or failed, or the token request failed. Before the
 //      authorization nothing is spent; AFTER it a line says the approval was
-//      CONSUMED (no refund) and a retry needs a NEW approval.
+//      CONSUMED (no refund) and a retry needs a NEW approval. A 5xx from Graph
+//      means the outcome is unknown: check Sent Items (the printed `list
+//      --folder sentitems` command), do not blindly run it again.
 //   2  refused locally (arguments, gate capability, comment or body file, subject
 //      mismatch, send authorization); nothing went out
-//   3  the forward request got no answer: the outcome is UNKNOWN. Check Sent
-//      Items; do not blindly run it again (the approval is consumed).
+//   3  the forward request got no answer: the outcome is UNKNOWN. The same for
+//      a send that got no answer (abort, network error). Check Sent Items; do
+//      not blindly run it again (the approval is consumed).
 // Nothing is ever retried automatically.
 //
 // --attach does NOT take an arbitrary path. The file must sit inside the
@@ -133,7 +136,9 @@ import {
   getMessage,
   listMessages,
   parseSince,
+  SendOutcomeUnknownError,
   sendMail,
+  sentItemsCheckCommand,
   verifyAccess,
 } from '../src/graph-mail.js'
 import { parseForwardArgv, parseSendArgv, parseShowArgv, quoteForDisplay } from '../src/graph-forward-validate.js'
@@ -745,6 +750,9 @@ async function send(argv: string[]): Promise<number> {
     console.error(refusalText(auth))
     return 2
   }
+  // Taken after the authorizer, right before the one POST: the Sent Items
+  // command below looks back from here.
+  const sendStartedAt = new Date()
   try {
     await sendMail({
       attachments: attachments.length ? attachments.map((a) => ({ name: a.name, contentBytes: a.contentBytes })) : undefined,
@@ -755,11 +763,25 @@ async function send(argv: string[]): Promise<number> {
       contentType: args.html ? 'HTML' : 'Text',
     })
   } catch (err) {
-    // An HTTP answer is a definite failure; anything else (no answer) may have gone out.
-    const unsure = errorText(err).startsWith('graph-mail: sendMail failed (')
-      ? ''
-      : ' The request got no clear answer: check Sent Items before anything else.'
-    console.error(`send: ${errorText(err)}.${unsure}`)
+    // The error class decides, not its text. No answer at all (abort, network
+    // error): the letter may have gone out -> exit 3. A 5xx answer: Graph may
+    // have accepted it before failing -> exit 1, same advice. Any other answer
+    // (4xx) is a definite refusal. Nothing is retried, here or in the library.
+    if (err instanceof SendOutcomeUnknownError) {
+      console.error(`send: kimenet ismeretlen: nézd meg az Elküldött elemeket, ne küldd újra vakon (${err.message})`)
+      console.error(`  ${sentItemsCheckCommand(sendStartedAt)}`)
+      console.error(consumedNote(auth.verdict))
+      return 3
+    }
+    if (err instanceof GraphRequestError && err.status >= 500) {
+      console.error(
+        `send: ${errorText(err)}. Graph answered with a server error: the outcome is unknown, check Sent Items, do not blindly run it again.`,
+      )
+      console.error(`  ${sentItemsCheckCommand(sendStartedAt)}`)
+      console.error(consumedNote(auth.verdict))
+      return 1
+    }
+    console.error(`send: ${errorText(err)}.`)
     console.error(consumedNote(auth.verdict))
     return 1
   }

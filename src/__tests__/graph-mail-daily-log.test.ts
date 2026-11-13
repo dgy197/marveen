@@ -30,6 +30,8 @@ const FWD_COMMENT = 'Szia Béla, Gyuri most úton van, ezért továbbítom neked
 const STUB_GRAPH_MAIL = [
   'export class GraphRequestError extends Error { status = 0 }',
   'export class ForwardOutcomeUnknownError extends Error {}',
+  'export class SendOutcomeUnknownError extends Error {}',
+  "export function sentItemsCheckCommand() { return 'STUB-SENTITEMS-COMMAND' }",
   'export function assertAttachmentsWithinLimit() {}',
   'export async function ensureToken() {}',
   'export async function listMessages() { return [] }',
@@ -44,6 +46,9 @@ const STUB_GRAPH_MAIL = [
   '  }',
   '}',
   'export async function sendMail(o: { to: string[]; cc?: string[]; subject: string; body: string }) {',
+  // Typed failures (card 4b18e4b4): no answer at all, and a Graph 5xx answer.
+  "  if (process.env.STUB_SEND_FAILS === 'noanswer') throw new SendOutcomeUnknownError('stub: no answer')",
+  "  if (process.env.STUB_SEND_FAILS === '502') { const e = new GraphRequestError('stub: 502'); e.status = 502; throw e }",
   "  if (process.env.STUB_SEND_FAILS) throw new Error('stub: graph refused the send')",
   "  console.log('STUB-SENT ' + JSON.stringify({ to: o.to, cc: o.cc }))",
   '  maybeBreakFetch()',
@@ -230,6 +235,20 @@ describe('graph-mail.ts send: daily-log entry after a successful send', () => {
     const r = await send(realRoot, letter(), { STUB_SEND_FAILS: '1' })
     expect(r.status).toBe(1)
     expect(r.stdout).not.toContain('sent to')
+    expect(hits).toHaveLength(0)
+  })
+
+  it('no entry when the send got no answer (exit 3) or Graph answered 502 (exit 1)', async () => {
+    await startServer(realRoot, (respond) => respond(200))
+    const noAnswer = await send(realRoot, letter(), { STUB_SEND_FAILS: 'noanswer' })
+    expect(noAnswer.status, noAnswer.stderr).toBe(3)
+    expect(noAnswer.stdout).not.toContain('sent to')
+    expect(noAnswer.stderr).toContain('kimenet ismeretlen')
+    expect(noAnswer.stderr).toContain('STUB-SENTITEMS-COMMAND')
+    const fiveXx = await send(realRoot, letter(), { STUB_SEND_FAILS: '502' })
+    expect(fiveXx.status, fiveXx.stderr).toBe(1)
+    expect(fiveXx.stdout).not.toContain('sent to')
+    expect(fiveXx.stderr).toContain('the outcome is unknown')
     expect(hits).toHaveLength(0)
   })
 

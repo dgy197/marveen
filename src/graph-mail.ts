@@ -23,6 +23,14 @@ const CREDS_PATH = process.env.MARVEEN_MAIL_CREDS || join(PROJECT_ROOT, 'marveen
 
 const GRAPH_BASE = 'https://graph.microsoft.com/v1.0'
 const REQUEST_TIMEOUT_MS = 20_000
+/**
+ * Timeout of the /sendMail POST when the message carries attachments: the body
+ * is up to ~4 MB of base64 and Graph needs longer than 20 s to answer. Every
+ * other request, the token request inside a send included, keeps
+ * REQUEST_TIMEOUT_MS. Sized with the 120 s default Bash timeout in mind:
+ * this + the token request (20 s) + margin stays below it.
+ */
+export const SEND_WITH_ATTACHMENTS_TIMEOUT_MS = 75_000
 
 export interface MailCredentials {
   tenantId: string
@@ -139,9 +147,12 @@ function loadCredentials(): MailCredentials {
 // it is within 60s of expiry so an in-flight request never races the cutover.
 let cachedToken: { value: string; expiresAt: number; clientId: string } | null = null
 
-async function withTimeout<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+async function withTimeout<T>(
+  fn: (signal: AbortSignal) => Promise<T>,
+  ms: number = REQUEST_TIMEOUT_MS,
+): Promise<T> {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+  const timer = setTimeout(() => controller.abort(), ms)
   try {
     return await fn(controller.signal)
   } finally {
@@ -251,6 +262,17 @@ function budapestOffsetMinutes(at: Date): number {
   const n = (t: string): number => Number(parts.find((p) => p.type === t)?.value)
   const asUtc = Date.UTC(n('year'), n('month') - 1, n('day'), n('hour'), n('minute'), n('second'))
   return Math.round((asUtc - Math.floor(at.getTime() / 1000) * 1000) / 60000)
+}
+
+/**
+ * The read-only command an operator runs to see whether a send whose outcome is
+ * unknown actually left: Sent Items since two minutes before the POST started.
+ * Only the folder and a time, never a subject or an address. The time is
+ * whole-second UTC (`...Z`), the shape parseSince accepts.
+ */
+export function sentItemsCheckCommand(sendStartedAt: Date): string {
+  const since = new Date(sendStartedAt.getTime() - 2 * 60_000).toISOString().replace(/\.\d{3}Z$/, 'Z')
+  return `npx tsx scripts/graph-mail.ts list --folder sentitems --since ${since}`
 }
 
 /**
@@ -424,13 +446,29 @@ export async function sendMail(options: SendMailOptions): Promise<void> {
       contentBytes: a.contentBytes,
     }))
   }
-  const res = await graphFetch(`${mailboxPath()}/sendMail`, {
-    method: 'POST',
-    body: JSON.stringify({ message, saveToSentItems: options.saveToSentItems ?? true }),
-  })
-  if (!res.ok && res.status !== 202) {
-    throw new Error(`graph-mail: sendMail failed (${res.status} ${await res.text()})`)
+  // Token first (its own 20 s timeout, plain error: nothing was sent yet), then
+  // the POST alone under the send timeout. No retry: a POST that got no answer
+  // may still have reached Graph, so it ends in SendOutcomeUnknownError.
+  const token = await getToken()
+  const url = `${GRAPH_BASE}${mailboxPath()}/sendMail`
+  const body = JSON.stringify({ message, saveToSentItems: options.saveToSentItems ?? true })
+  const timeoutMs = options.attachments?.length ? SEND_WITH_ATTACHMENTS_TIMEOUT_MS : REQUEST_TIMEOUT_MS
+  let res: Response
+  try {
+    res = await withTimeout(
+      (signal) =>
+        fetch(url, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body,
+          signal,
+        }),
+      timeoutMs,
+    )
+  } catch (err) {
+    throw new SendOutcomeUnknownError(err)
   }
+  if (!res.ok) throw new GraphRequestError('sendMail', res.status, await graphErrorCode(res))
   logger.info({ to: options.to, subject: options.subject }, 'graph-mail: sent')
 }
 
@@ -475,6 +513,20 @@ export class ForwardOutcomeUnknownError extends Error {
     const code = (cause as { cause?: { code?: unknown } } | null)?.cause?.code
     super(`graph-mail: forward request got no response (${name}${typeof code === 'string' ? ` ${code}` : ''})`)
     this.name = 'ForwardOutcomeUnknownError'
+  }
+}
+
+/**
+ * The sendMail POST got no response (network error, timeout, abort). The
+ * request may or may not have reached Graph, so the letter may or may not be
+ * on its way. The caller must NOT retry: the operator checks Sent Items.
+ */
+export class SendOutcomeUnknownError extends Error {
+  constructor(cause: unknown) {
+    const name = cause instanceof Error ? cause.name : typeof cause
+    const code = (cause as { cause?: { code?: unknown } } | null)?.cause?.code
+    super(`graph-mail: sendMail request got no response (${name}${typeof code === 'string' ? ` ${code}` : ''})`)
+    this.name = 'SendOutcomeUnknownError'
   }
 }
 
