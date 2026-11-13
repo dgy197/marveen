@@ -913,6 +913,13 @@ describe('voidReservation: the owner closes an unbound unknown batch, and nothin
     expect(h.gate.voidReservation(id, want, {})).toEqual({ ok: true })
   })
 
+  it('BE2-1: a same-caller released neighbour with a NULL reason still blocks (NULL is not rejected_4xx)', () => {
+    const { id, expect: want } = unknownBatch()
+    otherBatch({ created_at: want.created_at_ms + 10 * 60_000, status: 'released', reason: null })
+    expect(h.gate.voidReservation(id, want, {})).toEqual({ ok: false, reason: 'neighbor_reservation' })
+    expect(rowOf(id).status).toBe('unknown')
+  })
+
   it('BE1-4: a neighbour of ANOTHER caller that is released for another reason does not block', () => {
     const { id, expect: want } = unknownBatch()
     otherBatch({ caller: 'someone-else', created_at: want.created_at_ms + 10 * 60_000, status: 'released', reason: 'owner_void' })

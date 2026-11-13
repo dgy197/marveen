@@ -439,7 +439,7 @@ export function checkReservationVoidable(
   const neighbor = db.prepare(
     `SELECT id FROM credit_reservations
       WHERE kind = 'batch' AND id != ? AND caller IS ? AND ABS(created_at - ?) <= ?
-        AND NOT (status = 'released' AND reason = 'rejected_4xx') LIMIT 1`,
+        AND NOT (status = 'released' AND COALESCE(reason, '') = 'rejected_4xx') LIMIT 1`,
   ).get(r.id, r.caller, r.created_at, VOID_NEIGHBOR_WINDOW_MS)
   if (neighbor) return { ok: false, reason: 'neighbor_reservation' }
   const other = db.prepare(
