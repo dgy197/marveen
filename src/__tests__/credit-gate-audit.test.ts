@@ -97,9 +97,10 @@ const everything = (sent: { info: string[]; directive: string[]; daily: string[]
 describe('classification: which event asks for what', () => {
   const info = ['fault', 'batch_overrun', 'reservation_unknown', 'lowcal_fallback', 'guard_damage', 'guard_event', 'stop_race',
     'stop_exists', 'stop_place_failed', 'reservation_rejected', 'signal', 'incident_clear_refused', 'owner_changed',
-    'owner_change_reverted', 'calibration_error', 'canary_evaluated', 'approval_payload_mismatch']
+    'owner_change_reverted', 'calibration_error', 'canary_evaluated', 'approval_payload_mismatch', 'reservation_void_refused']
   const quiet = ['reservation_bound', 'reservation_released', 'reservation_settled', 'stop_placed', 'stop_released',
-    'incident_cause_cleared', 'incident_clear', 'owner_change_cleared', 'canary_consumed', 'guard_baseline']
+    'incident_cause_cleared', 'incident_clear', 'owner_change_cleared', 'canary_consumed', 'guard_baseline',
+    'reservation_void', 'reservation_voided']
 
   it('the state changes, the INCIDENT causes and the lowcal request are the ones that ask for an action', () => {
     expect(audit.classifyEvent({ kind: 'lowcal_request', to_state: null, reason: 'lowcal' })).toEqual({ notify: 'directive', daily: true })

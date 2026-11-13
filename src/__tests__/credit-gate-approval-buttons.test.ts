@@ -66,7 +66,9 @@ import { PROJECT_ROOT } from '../config.js'
 import { initDatabase, getDb, getApproval, resolveApprovalFromTelegram, resolveApproval, isOwnerVerified } from '../db.js'
 import { applyGateSchema } from '../web/credit-gate/schema-gate.js'
 import { logger } from '../logger.js'
-import { tryHandleApprovals, ownerNotificationsSettled, setOwnerNotificationSleep } from '../web/routes/approvals.js'
+import {
+  tryHandleApprovals, ownerNotificationsSettled, setOwnerNotificationSleep, creditGateReservationRow, reservationVoidMismatch,
+} from '../web/routes/approvals.js'
 import { parseCallbackData } from '../web/approval-callback-data.js'
 import { TEST_RUN_PREFIX } from '../test-run-marker.js'
 import {
@@ -850,5 +852,126 @@ describe('the owner\'s Telegram message of a credit_gate_* approval (N2b)', () =
     expect(tgCalls[0]!.body.reply_markup).toBeUndefined()
     expect(tgCalls[0]!.body.text).toContain(FREE_TEXT)
     expect(tgCalls[0]!.body.text).toContain('Döntés: Dashboard -> Jóváhagyások')
+  })
+})
+
+// Card 77853600: a reservation-void request follows the gate's own credit_reservations row.
+describe('credit_gate_reservation_void: the create and the buttons follow the gate\'s own row (card 77853600)', () => {
+  const VOID_ID = '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d'
+  const VOID_AT_MS = Date.UTC(2026, 9, 15, 6, 30, 0)
+
+  function seedReservation(over: Record<string, unknown> = {}): void {
+    const r = {
+      id: VOID_ID, kind: 'batch', ref: null, amount_micro: 4000, status: 'unknown', caller: 'rag-gold-label',
+      created_at: VOID_AT_MS, updated_at: VOID_AT_MS, reason: 'unknown_outcome', ...over,
+    }
+    getDb().exec('DELETE FROM credit_reservations')
+    getDb().prepare(`INSERT INTO credit_reservations (id, kind, ref, amount_micro, status, caller, created_at, updated_at, reason)
+      VALUES (@id, @kind, @ref, @amount_micro, @status, @caller, @created_at, @updated_at, @reason)`).run(r)
+  }
+
+  function voidPayload(over: { reservation?: Record<string, unknown>; reservation_id?: string } = {}): Record<string, unknown> {
+    return {
+      v: 1,
+      kind: 'credit_gate_reservation_void',
+      reservation_id: over.reservation_id ?? VOID_ID,
+      reservation: { kind: 'batch', caller: 'rag-gold-label', amount_micro: '4000', created_at_ms: String(VOID_AT_MS), ...over.reservation },
+      authority: { run_id: 'run-void-1', head: '12', attempts: '0', charged_micro: '0', reserved_micro: '0', ledger_sha256: 'ab'.repeat(32) },
+    }
+  }
+
+  beforeEach(() => {
+    seedReservation()
+  })
+
+  async function requestVoid(payload: Record<string, unknown> = voidPayload()) {
+    const created = await route('POST', '/api/approvals', JSON.stringify(createBody('credit_gate_reservation_void', payload)))
+    expect(created.status).toBe(201)
+    const id = created.body.id as string
+    await ownerNotificationsSettled()
+    expect(tgCalls).toHaveLength(1)
+    const call = tgCalls[0]!
+    const row = getApproval(id)!
+    const shown: Shown = { messageId: row.telegram_message_id!, text: call.body.text, keyboard: call.body.reply_markup, answers: [] }
+    return { id, shown, call }
+  }
+
+  it('a request for the row as it is: 201, the button message names the reservation and does not warn; the owner\'s button decides it', async () => {
+    const { id, shown, call } = await requestVoid()
+    expect(call.body.reply_markup).toBeTruthy()
+    expect(call.body.text).toContain('Kredit-kapu: foglalás érvénytelenítése (void)')
+    expect(call.body.text).toContain(`Foglalás azonosító: ${VOID_ID}`)
+    expect(call.body.text).not.toContain('FIGYELEM')
+    expect(await press(shown, 'approve')).toBe(MARVEEN_APV_TOAST.approved)
+    const row = getApproval(id)!
+    expect(row.status).toBe('approved')
+    expect(row.resolved_by).toBe(`owner:telegram:${OWNER}`)
+    expect(row.consumed_at).toBeNull()
+  })
+
+  const refused: Array<[string, string, () => void, Record<string, unknown>]> = [
+    ['no such reservation', 'reservation_id', () => {}, voidPayload({ reservation_id: '1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e' })],
+    ['an open reservation', 'reservation_id', () => seedReservation({ status: 'open' }), voidPayload()],
+    ['a settled reservation', 'reservation_id', () => seedReservation({ status: 'settled' }), voidPayload()],
+    ['a released reservation', 'reservation_id', () => seedReservation({ status: 'released' }), voidPayload()],
+    ['a bound reservation', 'reservation_id', () => seedReservation({ ref: 'msgbatch_01X' }), voidPayload()],
+    ['a headless reservation', 'reservation.kind', () => seedReservation({ kind: 'headless' }), voidPayload()],
+    ['a canary reservation', 'reservation.kind', () => seedReservation({ kind: 'canary' }), voidPayload()],
+    ['another amount', 'reservation.amount_micro', () => {}, voidPayload({ reservation: { amount_micro: '4001' } })],
+    ['another caller', 'reservation.caller', () => {}, voidPayload({ reservation: { caller: 'someone-else' } })],
+    ['another creation time', 'reservation.created_at_ms', () => {}, voidPayload({ reservation: { created_at_ms: String(VOID_AT_MS + 1) } })],
+  ]
+
+  it.each(refused)('the create is refused with 400, no row and no Telegram message: %s', async (_name, field, arrange, payload) => {
+    arrange()
+    const created = await route('POST', '/api/approvals', JSON.stringify(createBody('credit_gate_reservation_void', payload)))
+    expect(created.status).toBe(400)
+    expect(created.body.field).toBe(field)
+    await ownerNotificationsSettled()
+    expect(rowCount()).toBe(0)
+    expect(tgCalls).toHaveLength(0)
+  })
+
+  it('a create while the gate has no reservation table at all is refused', async () => {
+    getDb().exec('DROP TABLE credit_reservations')
+    const created = await route('POST', '/api/approvals', JSON.stringify(createBody('credit_gate_reservation_void', voidPayload())))
+    expect(created.status).toBe(400)
+    expect(created.body.field).toBe('reservation_id')
+    expect(rowCount()).toBe(0)
+  })
+
+  it('a row that changed between the create and the notification: no buttons (reservation_mismatch)', async () => {
+    const created = await route('POST', '/api/approvals', JSON.stringify(createBody('credit_gate_reservation_void', voidPayload())))
+    expect(created.status).toBe(201)
+    getDb().prepare(`UPDATE credit_reservations SET status = 'settled' WHERE id = ?`).run(VOID_ID)
+    await ownerNotificationsSettled()
+    expect(tgCalls).toHaveLength(1)
+    expect(tgCalls[0]!.body.reply_markup).toBeUndefined()
+    expect(logged.some((l) => l[0] === 'warn' && JSON.stringify(l).includes('reservation_mismatch'))).toBe(true)
+  })
+
+  it('a row that is gone by the notification: no buttons (reservation_unknown_row)', async () => {
+    const created = await route('POST', '/api/approvals', JSON.stringify(createBody('credit_gate_reservation_void', voidPayload())))
+    expect(created.status).toBe(201)
+    getDb().exec('DELETE FROM credit_reservations')
+    await ownerNotificationsSettled()
+    expect(tgCalls).toHaveLength(1)
+    expect(tgCalls[0]!.body.reply_markup).toBeUndefined()
+    expect(logged.some((l) => l[0] === 'warn' && JSON.stringify(l).includes('reservation_unknown_row'))).toBe(true)
+  })
+
+  it('creditGateReservationRow reads the gate\'s own row, and reservationVoidMismatch names the first difference', () => {
+    const view = creditGateReservationRow(VOID_ID)
+    expect(view).toEqual({ status: 'unknown', kind: 'batch', ref: null, amount_micro: 4000, caller: 'rag-gold-label', created_at_ms: VOID_AT_MS })
+    expect(creditGateReservationRow('nope')).toBeNull()
+    expect(creditGateReservationRow('')).toBeNull()
+    const p = voidPayload() as unknown as Parameters<typeof reservationVoidMismatch>[1]
+    expect(reservationVoidMismatch(view!, p)).toBeNull()
+    expect(reservationVoidMismatch({ ...view!, status: 'open' }, p)).toBe('status')
+    expect(reservationVoidMismatch({ ...view!, ref: 'msgbatch_01X' }, p)).toBe('ref')
+    expect(reservationVoidMismatch({ ...view!, kind: 'headless' }, p)).toBe('kind')
+    expect(reservationVoidMismatch({ ...view!, amount_micro: 4001 }, p)).toBe('amount_micro')
+    expect(reservationVoidMismatch({ ...view!, caller: 'x' }, p)).toBe('caller')
+    expect(reservationVoidMismatch({ ...view!, created_at_ms: VOID_AT_MS + 1 }, p)).toBe('created_at_ms')
   })
 })

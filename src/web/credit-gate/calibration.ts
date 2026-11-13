@@ -119,6 +119,7 @@ import {
   type CreditGateApprovalCategory,
   type EnforcePayload,
   type IncidentClearPayload,
+  type ReservationVoidPayload,
 } from './approval-payload.js'
 import { parseUtcInstant, type ConfigLoadResult, type CreditGateConfig } from './config.js'
 import { formatUsd, type Calibration, type CalibrationSource, type CanaryCloseResult, type PricingFileResult } from './gate.js'
@@ -148,9 +149,10 @@ const TELEGRAM_USER_ID_RE = /^[1-9][0-9]{0,15}$/
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/
 const RUN_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
 const DATE_ONLY_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/
-const PROCESSED: readonly CreditGateApprovalCategory[] = ['credit_gate_calibration', 'credit_gate_incident_clear']
+// credit_gate_reservation_void (card 77853600) is processed in both modes, in a HOLD too: it needs no reading.
+const PROCESSED: readonly CreditGateApprovalCategory[] = ['credit_gate_calibration', 'credit_gate_incident_clear', 'credit_gate_reservation_void']
 /** Under the grant model the owner's one button is the enforce approval; no Console reading is processed. */
-const PROCESSED_GRANT: readonly CreditGateApprovalCategory[] = ['credit_gate_enforce', 'credit_gate_incident_clear']
+const PROCESSED_GRANT: readonly CreditGateApprovalCategory[] = ['credit_gate_enforce', 'credit_gate_incident_clear', 'credit_gate_reservation_void']
 /** The HOLD of a reconstructed file (or its pricing) that cannot be trusted (A6). */
 const RECONSTRUCTED_BAD = 'grant_model_reconstructed_bad'
 /**
@@ -583,6 +585,12 @@ export interface CalibrationGatePort {
   raiseIncident(reason: string, detail: Record<string, unknown> | null, nowMs?: number, syncStop?: boolean): void
   raiseHold(reason: string, detail: Record<string, unknown> | null, nowMs?: number, syncStop?: boolean): void
   clearIncident(eventId: number, nowMs?: number): boolean
+  voidReservation(
+    id: string,
+    expect: { readonly amount_micro: number; readonly caller: string; readonly created_at_ms: number },
+    detail: Record<string, unknown>,
+    nowMs?: number,
+  ): { ok: true } | { ok: false; reason: string }
   resetGuardCursor(nowMs?: number): void
   closeCanary(afterCalibrationId: number, nowMs?: number, syncStop?: boolean): CanaryCloseResult
   syncStopFile(nowMs?: number): void
@@ -858,7 +866,9 @@ export class CalibrationProcessor {
           ? this.calibrationStep(a.id, owner, cfg, nowMs)
           : a.category === 'credit_gate_enforce'
             ? this.enforceStep(a.id, owner, grant, inputs, nowMs, rep)
-            : this.incidentClearStep(a.id, owner, nowMs)
+            : a.category === 'credit_gate_reservation_void'
+              ? this.reservationVoidStep(a.id, owner, nowMs)
+              : this.incidentClearStep(a.id, owner, nowMs)
         if (step === 'skipped') continue
         // Order matters (a clear counts only for readings after it): a deferred approval stops the pass.
         if (step === 'deferred') {
@@ -1392,6 +1402,48 @@ export class CalibrationProcessor {
       // A calibration INCIDENT is already raised; the canary only adds its own.
       if (v.outcome === 'incident' && outcome !== 'incident') this.gate.raiseIncident(`canary_${v.reason}`, detail, nowMs, false)
       else if (v.outcome === 'undecidable' && outcome === 'accepted') this.gate.raiseHold('canary_undecidable', detail, nowMs, false)
+    }
+  }
+
+  /**
+   * Card 77853600: the owner's void of ONE unbound 'unknown' batch reservation.
+   * Verify, consume and the gate's void in ONE transaction. The approval is
+   * spent whether or not the void applies (a row that changed since the owner saw
+   * it is refused and audited, never retried); the gate's state is not touched.
+   * Counts as 'cleared' when applied, 'refused' when the gate refused it.
+   */
+  private reservationVoidStep(id: string, owner: string, nowMs: number): Step {
+    try {
+      return this.tx((): Step => {
+        const a = this.verified(id, 'credit_gate_reservation_void', owner)
+        if (a === null) return 'skipped'
+        const p = (creditGateBinding(a) as { bound: true; payload: ReservationVoidPayload }).payload
+        this.consume(a, owner, `credit_reservations:${p.reservation_id}`, nowMs)
+        const detail = {
+          approval_id: a.id,
+          reservation_id: p.reservation_id,
+          amount_micro: p.reservation.amount_micro,
+          run_id: p.authority.run_id,
+          head: p.authority.head,
+          ledger_sha256: p.authority.ledger_sha256,
+        }
+        const res = this.gate.voidReservation(
+          p.reservation_id,
+          { amount_micro: Number(p.reservation.amount_micro), caller: p.reservation.caller, created_at_ms: Number(p.reservation.created_at_ms) },
+          detail,
+          nowMs,
+        )
+        if (!res.ok) {
+          this.gate.audit('reservation_void_refused', { reason: res.reason, detail }, nowMs)
+          return 'refused'
+        }
+        this.gate.audit('reservation_void', { reason: 'owner_void', detail }, nowMs)
+        return 'cleared'
+      })
+    } catch (err) {
+      if (err instanceof Rollback) return err.step
+      if (isBusy(err)) return 'deferred'
+      throw err
     }
   }
 

@@ -1098,6 +1098,57 @@ describe('A9: an INCIDENT ends the chain; only a new enforce approval, decided a
 // Config change, the reconstructed file (A6)
 // =====================================================================================
 
+// Card 77853600: the reservation void is processed in the grant-model mode too, in a HOLD.
+describe('credit_gate_reservation_void under grant_model', () => {
+  const unknownBatch = () => {
+    h.enforce()
+    const r = h.gate.reserve({ kind: 'batch', model: 'claude-sonnet-5-5', input_tokens_total: 1000, max_output_tokens_total: 0, request_count: 1, caller: 'rag-gold-label' })
+    if (!('ok' in r) || !r.ok) throw new Error('reserve')
+    expect(h.gate.release(r.reservation_id, 'unknown_outcome')).toMatchObject({ ok: true, status: 'unknown' })
+    const row = getDb().prepare('SELECT amount_micro, caller, created_at FROM credit_reservations WHERE id = ?').get(r.reservation_id) as
+      { amount_micro: number; caller: string; created_at: number }
+    return { id: r.reservation_id, row }
+  }
+  const voidPayload = (id: string, row: { amount_micro: number; caller: string; created_at: number }) => ({
+    v: 1,
+    kind: 'credit_gate_reservation_void',
+    reservation_id: id,
+    reservation: { kind: 'batch', caller: row.caller, amount_micro: String(row.amount_micro), created_at_ms: String(row.created_at) },
+    authority: { run_id: 'run-void-1', head: '12', attempts: '0', charged_micro: '0', reserved_micro: '0', ledger_sha256: 'ab'.repeat(32) },
+  })
+  const status = (id: string) => (getDb().prepare('SELECT status, reason FROM credit_reservations WHERE id = ?').get(id) as { status: string; reason: string })
+
+  it('an owner-approved void is applied while the gate is in HOLD, once; the approval is consumed and audited', () => {
+    const { id, row } = unknownBatch()
+    expect(h.state().state).toBe('HOLD')
+    const periodsBefore = h.periods().length
+    const ap = ownerApproved('credit_gate_reservation_void', voidPayload(id, row))
+    h.now += 5_000
+    expect(h.proc.process(h.now)).toMatchObject({ cleared: 1, refused: 0, errors: 0 })
+    expect(status(id)).toEqual({ status: 'released', reason: 'owner_void' })
+    expect(getApproval(ap)!.consumed_at).not.toBeNull()
+    expect(h.events('reservation_void')).toHaveLength(1)
+    expect(h.events('reservation_voided')).toHaveLength(1)
+    expect(h.state().state).toBe('HOLD')
+    expect(h.periods()).toHaveLength(periodsBefore)
+    // A replay does nothing.
+    h.now += 5_000
+    expect(h.proc.process(h.now)).toMatchObject({ cleared: 0, refused: 0 })
+    expect(h.events('reservation_void')).toHaveLength(1)
+  })
+
+  it('a row that settled since the owner saw it: the approval is spent and refused, the row untouched', () => {
+    const { id, row } = unknownBatch()
+    const ap = ownerApproved('credit_gate_reservation_void', voidPayload(id, row))
+    getDb().prepare(`UPDATE credit_reservations SET status = 'settled' WHERE id = ?`).run(id)
+    h.now += 5_000
+    expect(h.proc.process(h.now)).toMatchObject({ cleared: 0, refused: 1 })
+    expect(status(id).status).toBe('settled')
+    expect(getApproval(ap)!.consumed_at).not.toBeNull()
+    expect(h.events('reservation_void_refused')[0]).toMatchObject({ reason: 'status_settled' })
+  })
+})
+
 describe('a changed config is a new button: the old chain is no calibration', () => {
   it('any change of what the hash rests on closes the gate and stops the advance', () => {
     h.enforce()

@@ -756,6 +756,122 @@ describe('reservations', () => {
   })
 })
 
+// Card 77853600: the owner's void of one unbound 'unknown' batch reservation.
+describe('voidReservation: the owner closes an unbound unknown batch, and nothing else', () => {
+  type Expect = { amount_micro: number; caller: string; created_at_ms: number }
+
+  // A batch reservation that went unknown (HOLD reservation_unknown); `expect` is what the owner saw.
+  function unknownBatch(): { id: string; expect: Expect } {
+    harness({ cal: simpleCal(1, '100.00') })
+    h.gate.tick()
+    const r = h.gate.reserve(batch('claude-sonnet-5-5', 1000))
+    if (!('ok' in r) || !r.ok) throw new Error('reserve')
+    expect(h.gate.release(r.reservation_id, 'unknown_outcome')).toMatchObject({ ok: true, status: 'unknown' })
+    return { id: r.reservation_id, expect: seen(r.reservation_id) }
+  }
+  function seen(id: string): Expect {
+    const row = h.reservations().find((x) => x.id === id) as { amount_micro: number; caller: string; created_at: number }
+    return { amount_micro: row.amount_micro, caller: row.caller, created_at_ms: row.created_at }
+  }
+  const rowOf = (id: string) => h.reservations().find((x) => x.id === id) as Record<string, unknown>
+
+  it('voids an unknown unbound batch: released with reason owner_void, one event, open count 0, the gate state untouched', () => {
+    const { id, expect: want } = unknownBatch()
+    expect(h.gate.status().reservations.open_count).toBe(1)
+    const stateBefore = h.state()
+    h.now += 5_000
+    expect(h.gate.voidReservation(id, want, { approval_id: 'ap-1' })).toEqual({ ok: true })
+    expect(rowOf(id)).toMatchObject({ status: 'released', reason: 'owner_void', ref: null, updated_at: h.now })
+    expect(h.gate.status().reservations.open_count).toBe(0)
+    const ev = h.events('reservation_voided')
+    expect(ev).toHaveLength(1)
+    expect(ev[0]).toMatchObject({ reason: 'owner_void' })
+    expect(JSON.parse(ev[0]!.detail_json as string)).toMatchObject({ reservation_id: id, amount_micro: want.amount_micro, approval_id: 'ap-1' })
+    // No HOLD lift, no state write: the HOLD stays until the next calibration.
+    expect(h.state()).toEqual(stateBefore)
+    expect(stateOf(h)).toEqual({ state: 'HOLD', reason: 'reservation_unknown' })
+  })
+
+  it('a second call is refused (status_released) and writes nothing more', () => {
+    const { id, expect: want } = unknownBatch()
+    expect(h.gate.voidReservation(id, want, {})).toEqual({ ok: true })
+    expect(h.gate.voidReservation(id, want, {})).toEqual({ ok: false, reason: 'status_released' })
+    expect(h.events('reservation_voided')).toHaveLength(1)
+  })
+
+  it('refuses an open reservation (status_open), and leaves it open', () => {
+    harness({ cal: simpleCal(1, '100.00') })
+    h.gate.tick()
+    const r = h.gate.reserve(batch('claude-sonnet-5-5', 1000))
+    if (!('ok' in r) || !r.ok) throw new Error('reserve')
+    expect(h.gate.voidReservation(r.reservation_id, seen(r.reservation_id), {})).toEqual({ ok: false, reason: 'status_open' })
+    expect(rowOf(r.reservation_id).status).toBe('open')
+    expect(h.events('reservation_voided')).toHaveLength(0)
+  })
+
+  it('refuses a settled and a rejected_4xx-released reservation', () => {
+    const a = unknownBatch()
+    h.db.prepare(`UPDATE credit_reservations SET status = 'settled' WHERE id = ?`).run(a.id)
+    expect(h.gate.voidReservation(a.id, a.expect, {})).toEqual({ ok: false, reason: 'status_settled' })
+    expect(rowOf(a.id).status).toBe('settled')
+    h.cleanup()
+    harness({ cal: simpleCal(1, '100.00') })
+    h.gate.tick()
+    const r = h.gate.reserve(batch('claude-sonnet-5-5', 1000))
+    if (!('ok' in r) || !r.ok) throw new Error('reserve')
+    expect(h.gate.release(r.reservation_id, 'rejected_4xx')).toMatchObject({ ok: true, status: 'released' })
+    expect(h.gate.voidReservation(r.reservation_id, seen(r.reservation_id), {})).toEqual({ ok: false, reason: 'status_released' })
+    expect(rowOf(r.reservation_id).reason).toBe('rejected_4xx')
+  })
+
+  it('refuses a bound reservation, even one that went unknown (bound)', () => {
+    harness({ cal: simpleCal(1, '100.00') })
+    h.gate.tick()
+    const r = h.gate.reserve(batch('claude-sonnet-5-5', 1000))
+    if (!('ok' in r) || !r.ok) throw new Error('reserve')
+    expect(h.gate.bind(r.reservation_id, 'msgbatch_01V', 1).ok).toBe(true)
+    expect(h.gate.release(r.reservation_id, 'unknown_outcome')).toMatchObject({ ok: true, status: 'unknown' })
+    expect(rowOf(r.reservation_id)).toMatchObject({ status: 'unknown', ref: 'msgbatch_01V' })
+    expect(h.gate.voidReservation(r.reservation_id, seen(r.reservation_id), {})).toEqual({ ok: false, reason: 'bound' })
+    expect(rowOf(r.reservation_id).status).toBe('unknown')
+    expect(h.events('reservation_voided')).toHaveLength(0)
+  })
+
+  it('refuses a headless and a canary reservation (not_batch)', () => {
+    harness({ cal: simpleCal(1, '100.00') })
+    h.gate.tick()
+    const hr = h.gate.reserve(headless(1))
+    if (!('ok' in hr) || !hr.ok) throw new Error('reserve')
+    expect(h.gate.release(hr.reservation_id, 'unknown_outcome')).toMatchObject({ ok: true, status: 'unknown' })
+    expect(h.gate.voidReservation(hr.reservation_id, seen(hr.reservation_id), {})).toEqual({ ok: false, reason: 'not_batch' })
+    expect(rowOf(hr.reservation_id).status).toBe('unknown')
+    // A canary row (made by hand: the canary path needs the whole approval chain).
+    h.db.prepare(`UPDATE credit_reservations SET kind = 'canary' WHERE id = ?`).run(hr.reservation_id)
+    expect(h.gate.voidReservation(hr.reservation_id, seen(hr.reservation_id), {})).toEqual({ ok: false, reason: 'not_batch' })
+    expect(rowOf(hr.reservation_id).status).toBe('unknown')
+  })
+
+  it('refuses an amount, caller or created_at that is not the one the owner saw; the row is untouched', () => {
+    const { id, expect: want } = unknownBatch()
+    const before = rowOf(id)
+    expect(h.gate.voidReservation(id, { ...want, amount_micro: want.amount_micro + 1 }, {})).toEqual({ ok: false, reason: 'amount_mismatch' })
+    expect(h.gate.voidReservation(id, { ...want, caller: 'someone-else' }, {})).toEqual({ ok: false, reason: 'caller_mismatch' })
+    expect(h.gate.voidReservation(id, { ...want, created_at_ms: want.created_at_ms + 1 }, {})).toEqual({ ok: false, reason: 'created_at_mismatch' })
+    expect(rowOf(id)).toEqual(before)
+    expect(h.events('reservation_voided')).toHaveLength(0)
+  })
+
+  it('an unknown id, a malformed id and a row that changed under the owner are refused', () => {
+    const { id, expect: want } = unknownBatch()
+    expect(h.gate.voidReservation('nope', want, {})).toEqual({ ok: false, reason: 'not_found' })
+    expect(h.gate.voidReservation('x'.repeat(65), want, {})).toEqual({ ok: false, reason: 'not_found' })
+    // The amount changed after the owner saw it.
+    h.db.prepare('UPDATE credit_reservations SET amount_micro = amount_micro + 7 WHERE id = ?').run(id)
+    expect(h.gate.voidReservation(id, want, {})).toEqual({ ok: false, reason: 'amount_mismatch' })
+    expect(rowOf(id).status).toBe('unknown')
+  })
+})
+
 describe('BE-2: a ledger or pricing fault fails closed, with a reason, never silently', () => {
   const run = (over: Partial<HeadlessRun> = {}): HeadlessRun => ({
     run_id: 'run-1',
