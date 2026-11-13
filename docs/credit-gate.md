@@ -344,6 +344,7 @@ a bare agent id.
 | `credit_gate_calibration` | `captured_at_lb`, `grants[]` (granted, expires, original_usd, remaining_usd), `protected` (R, V), `screenshot` | One `credit_calibrations` row, whatever came of it |
 | `credit_gate_canary` | `config_hash`, `model`, `budget_usd` (below 1.00), `min_expected_usd` (0.10 up to the budget), `before_calibration_id` (the approval id of the before-reading), `node`, `cwd`, `prompt_sha256` | Lets exactly one canary run start (below) |
 | `credit_gate_incident_clear` | `incident_event_id` | Lifts the newest open INCIDENT cause it names |
+| `credit_gate_reservation_void` | `reservation_id`, `amount_usd`, `created_at`, `caller`, requester claim (`run_id`, `head`, `attempts` 0, `charged_usd` 0, `ledger_sha256`) | Releases ONE unbound (`ref` NULL) batch reservation in status `unknown` (reason `owner_void`); refused at create and at the tick when younger than `batchHorizonH` + 1 h, when a same-caller batch row lies within 15 min (except released `rejected_4xx`), or when any other batch row is open or unknown. The run link is the requester's claim: the gate cannot check it. HOLD and calibration are untouched. Card 77853600. |
 
 Who may decide: only the owner's Telegram button counts (`resolved_by =
 owner:telegram:<id>` with the button trace, `isOwnerVerified`). A PATCH-decided

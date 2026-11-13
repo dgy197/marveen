@@ -106,12 +106,27 @@ function incidentClear(over: Record<string, unknown> = {}): Record<string, unkno
   return { v: 1, kind: 'credit_gate_incident_clear', incident_event_id: 42, ...over }
 }
 
+// Card 77853600: the owner voids one 'unknown' batch reservation; the evidence is the RAG authority ledger's.
+const VOID_ID = '79b3dfa2-3d28-4736-8130-7f0da13d3b04'
+const VOID_LEDGER = '0123456789abcdef'.repeat(4)
+
+function reservationVoid(over: Record<string, unknown> = {}, reservation: Record<string, unknown> = {}, authority: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    v: 1,
+    kind: 'credit_gate_reservation_void',
+    reservation_id: VOID_ID,
+    reservation: { kind: 'batch', caller: 'gold', amount_micro: '32819712', created_at_ms: '1794507240716', ...reservation },
+    authority: { run_id: 's2-fe4179f4-20261112', head: '10', attempts: '0', charged_micro: '0', reserved_micro: '0', ledger_sha256: VOID_LEDGER, ...authority },
+    ...over,
+  }
+}
+
 const parse = (category: string, payload: unknown) => parseCreditGatePayload(category, canon(payload))
 const fieldOf = (r: ReturnType<typeof parseCreditGatePayload>) => (r.ok ? 'OK' : r.field)
 
 describe('the credit_gate_* categories', () => {
   it('are exactly the three of blueprint 3.7 and the enforce button of card 40e03382, and the prefix is recognised regardless of case and whitespace', () => {
-    expect([...CREDIT_GATE_APPROVAL_CATEGORIES]).toEqual(['credit_gate_calibration', 'credit_gate_canary', 'credit_gate_incident_clear', 'credit_gate_enforce'])
+    expect([...CREDIT_GATE_APPROVAL_CATEGORIES]).toEqual(['credit_gate_calibration', 'credit_gate_canary', 'credit_gate_incident_clear', 'credit_gate_enforce', 'credit_gate_reservation_void'])
     for (const c of CREDIT_GATE_APPROVAL_CATEGORIES) expect(isCreditGateCategory(c)).toBe(true)
     for (const c of ['credit_gate_open', 'Credit_Gate_Calibration', ' credit_gate_canary', 'email_send', '', null, 1]) {
       expect(isCreditGateCategory(c)).toBe(false)
@@ -175,6 +190,63 @@ describe('parseCreditGatePayload: the valid payloads', () => {
     expect(fieldOf(parse('credit_gate_canary', canary({ budget_usd: '0.99', min_expected_usd: '0.99' })))).toBe('OK')
     expect(fieldOf(parse('credit_gate_canary', canary({ budget_usd: '0.10', min_expected_usd: '0.10' })))).toBe('OK')
     expect(fieldOf(parse('credit_gate_incident_clear', incidentClear({ incident_event_id: 1 })))).toBe('OK')
+  })
+
+  it('credit_gate_reservation_void: the canonical example is accepted and the content hash binds exactly that text', () => {
+    const payload = reservationVoid()
+    const text = canon(payload)
+    const r = parseCreditGatePayload('credit_gate_reservation_void', text)
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.canonical).toBe(text)
+    expect(r.contentHash).toBe(sha(text))
+    expect(r.payload).toEqual(payload)
+    // Any other value hashes differently: the hash binds the amount, the run and the ledger.
+    for (const other of [
+      reservationVoid({}, { amount_micro: '32819713' }),
+      reservationVoid({}, {}, { run_id: 's2-fe4179f4-20261113' }),
+      reservationVoid({}, {}, { ledger_sha256: 'f'.repeat(64) }),
+      reservationVoid({ reservation_id: '79b3dfa2-3d28-4736-8130-7f0da13d3b05' }),
+    ]) {
+      const o = parseCreditGatePayload('credit_gate_reservation_void', canon(other))
+      expect(o.ok).toBe(true)
+      if (o.ok) expect(o.contentHash).not.toBe(r.contentHash)
+    }
+  })
+
+  it('credit_gate_reservation_void: the canonical form and hash equal Python\'s json.dumps(sort_keys, compact)', () => {
+    const ref = pythonCanonical([reservationVoid()])
+    const r = parseCreditGatePayload('credit_gate_reservation_void', ref[0]!.text)
+    expect(r.ok).toBe(true)
+    if (r.ok) expect(r.contentHash).toBe(ref[0]!.sha)
+  })
+
+  it('credit_gate_reservation_void: the boundary amounts are accepted (1 micro, the grant maximum)', () => {
+    expect(fieldOf(parse('credit_gate_reservation_void', reservationVoid({}, { amount_micro: '1' })))).toBe('OK')
+    expect(fieldOf(parse('credit_gate_reservation_void', reservationVoid({}, { amount_micro: String(MAX_GRANT_USD_MICRO) })))).toBe('OK')
+  })
+
+  it('credit_gate_reservation_void: the caller takes the gate\'s own caller alphabet (upper case, dot, 64 chars), nothing wider', () => {
+    for (const caller of ['Gold.Runner_2', 'a'.repeat(64), 'x']) {
+      expect(fieldOf(parse('credit_gate_reservation_void', reservationVoid({}, { caller })))).toBe('OK')
+    }
+    for (const caller of ['a'.repeat(65), 'gold runner', 'gold/x', '', 'gold:1']) {
+      expect(fieldOf(parse('credit_gate_reservation_void', reservationVoid({}, { caller })))).toBe('reservation.caller')
+    }
+  })
+
+  it('credit_gate_reservation_void: a text that is not the canonical form is refused (key order, spacing, escapes)', () => {
+    const p = canon(reservationVoid())
+    const nonCanonical = [
+      JSON.stringify(reservationVoid()), // key order as written
+      JSON.stringify(JSON.parse(p), null, 1), // whitespace
+      `${p}\n`,
+      ` ${p}`,
+      p.replace('"caller":"gold"', '"caller":"g\\u006fld"'), // an escape spelling
+    ]
+    for (const text of nonCanonical) {
+      expect(fieldOf(parseCreditGatePayload('credit_gate_reservation_void', text)), text).toBe('canonical_form')
+    }
   })
 })
 
@@ -261,6 +333,39 @@ describe('parseCreditGatePayload: everything else is refused, naming the field',
     ['the payload of another category', 'credit_gate_canary', calibration(), 'kind'],
     ['a list', 'credit_gate_incident_clear', [incidentClear()], 'json'],
     ['an unknown category', 'credit_gate_open', incidentClear(), 'category'],
+    // card 77853600: the reservation void
+    ['void: an extra top-level key', 'credit_gate_reservation_void', reservationVoid({ note: 'x' }), 'keys'],
+    ['void: a missing top-level key', 'credit_gate_reservation_void', (() => { const o = reservationVoid(); delete o['authority']; return o })(), 'keys'],
+    ['void: an extra reservation key', 'credit_gate_reservation_void', reservationVoid({}, { ref: null }), 'reservation.keys'],
+    ['void: a missing reservation key', 'credit_gate_reservation_void', reservationVoid({ reservation: { kind: 'batch', caller: 'gold', amount_micro: '32819712' } }), 'reservation.keys'],
+    ['void: an extra authority key', 'credit_gate_reservation_void', reservationVoid({}, {}, { note: 'x' }), 'authority.keys'],
+    ['void: a missing authority key', 'credit_gate_reservation_void', reservationVoid({ authority: { run_id: 'r', head: '1', attempts: '0', charged_micro: '0', ledger_sha256: VOID_LEDGER } }), 'authority.keys'],
+    ['void: an uppercase uuid', 'credit_gate_reservation_void', reservationVoid({ reservation_id: VOID_ID.toUpperCase() }), 'reservation_id'],
+    ['void: a uuid without dashes', 'credit_gate_reservation_void', reservationVoid({ reservation_id: VOID_ID.replace(/-/g, '') }), 'reservation_id'],
+    ['void: kind headless', 'credit_gate_reservation_void', reservationVoid({}, { kind: 'headless' }), 'reservation.kind'],
+    ['void: a caller with a space', 'credit_gate_reservation_void', reservationVoid({}, { caller: 'go ld' }), 'reservation.caller'],
+    ['void: a caller as a sentence', 'credit_gate_reservation_void', reservationVoid({}, { caller: 'gold please' }), 'reservation.caller'],
+    ['void: amount 0', 'credit_gate_reservation_void', reservationVoid({}, { amount_micro: '0' }), 'reservation.amount_micro'],
+    ['void: amount with decimals', 'credit_gate_reservation_void', reservationVoid({}, { amount_micro: '32.819712' }), 'reservation.amount_micro'],
+    ['void: amount with a leading zero', 'credit_gate_reservation_void', reservationVoid({}, { amount_micro: '032819712' }), 'reservation.amount_micro'],
+    ['void: amount negative', 'credit_gate_reservation_void', reservationVoid({}, { amount_micro: '-5' }), 'reservation.amount_micro'],
+    ['void: amount as a number', 'credit_gate_reservation_void', reservationVoid({}, { amount_micro: 32819712 }), 'reservation.amount_micro'],
+    ['void: amount above the grant maximum', 'credit_gate_reservation_void', reservationVoid({}, { amount_micro: String(MAX_GRANT_USD_MICRO + 1) }), 'reservation.amount_micro'],
+    ['void: created_at_ms with 12 digits', 'credit_gate_reservation_void', reservationVoid({}, { created_at_ms: '179450724071' }), 'reservation.created_at_ms'],
+    ['void: created_at_ms as a number', 'credit_gate_reservation_void', reservationVoid({}, { created_at_ms: 1794507240716 }), 'reservation.created_at_ms'],
+    ['void: created_at_ms with a leading zero', 'credit_gate_reservation_void', reservationVoid({}, { created_at_ms: '0794507240716' }), 'reservation.created_at_ms'],
+    ['void: a bad run_id', 'credit_gate_reservation_void', reservationVoid({}, {}, { run_id: 's2 fe41/79' }), 'authority.run_id'],
+    ['void: an empty run_id', 'credit_gate_reservation_void', reservationVoid({}, {}, { run_id: '' }), 'authority.run_id'],
+    ['void: head 0', 'credit_gate_reservation_void', reservationVoid({}, {}, { head: '0' }), 'authority.head'],
+    ['void: head with a leading zero', 'credit_gate_reservation_void', reservationVoid({}, {}, { head: '010' }), 'authority.head'],
+    ['void: head as a number', 'credit_gate_reservation_void', reservationVoid({}, {}, { head: 10 }), 'authority.head'],
+    ['void: attempts 1', 'credit_gate_reservation_void', reservationVoid({}, {}, { attempts: '1' }), 'authority.attempts'],
+    ['void: attempts as the number 0', 'credit_gate_reservation_void', reservationVoid({}, {}, { attempts: 0 }), 'authority.attempts'],
+    ['void: charged_micro 5', 'credit_gate_reservation_void', reservationVoid({}, {}, { charged_micro: '5' }), 'authority.charged_micro'],
+    ['void: reserved_micro 01', 'credit_gate_reservation_void', reservationVoid({}, {}, { reserved_micro: '01' }), 'authority.reserved_micro'],
+    ['void: a short ledger hash', 'credit_gate_reservation_void', reservationVoid({}, {}, { ledger_sha256: VOID_LEDGER.slice(0, 63) }), 'authority.ledger_sha256'],
+    ['void: an uppercase ledger hash', 'credit_gate_reservation_void', reservationVoid({}, {}, { ledger_sha256: VOID_LEDGER.toUpperCase() }), 'authority.ledger_sha256'],
+    ['void: the payload of another category', 'credit_gate_reservation_void', incidentClear(), 'kind'],
   ]
 
   it.each(cases)('%s', (_name, category, payload, field) => {
@@ -323,8 +428,98 @@ describe('creditGateBinding: the payload is the one its content_hash approves', 
   })
 })
 
+describe('creditGateBinding: the reservation void', () => {
+  const text = canon(reservationVoid())
+  const row = (over: Partial<{ category: string; content_hash: string | null; action_payload: string | null }> = {}) =>
+    ({ category: 'credit_gate_reservation_void', content_hash: sha(text), action_payload: text, ...over })
+
+  it('bound only on an exact match; a changed amount or an attempts of 1 is not bound', () => {
+    const b = creditGateBinding(row())
+    expect(b.bound).toBe(true)
+    if (b.bound) expect(b.payload).toEqual(reservationVoid())
+    expect(creditGateBinding(row({ action_payload: canon(reservationVoid({}, { amount_micro: '1' })) }))).toEqual({ bound: false, reason: 'hash_mismatch' })
+    expect(creditGateBinding(row({ action_payload: canon(reservationVoid({}, {}, { attempts: '1' })) }))).toEqual({ bound: false, reason: 'bad_payload' })
+    expect(creditGateBinding(row({ category: 'credit_gate_incident_clear' }))).toEqual({ bound: false, reason: 'bad_payload' })
+  })
+})
+
 describe('the owner\'s text of a credit-gate approval (plain text, bound fields only)', () => {
   const meta = { agentId: 'brainy', category: 'credit_gate_incident_clear', shortId: '1a2b3c4d', hash16: '0123456789abcdef', timeoutAt: null }
+
+  describe('reservation void', () => {
+    const p = reservationVoid() as unknown as CreditGatePayload
+    const vmeta = { ...meta, category: 'credit_gate_reservation_void' }
+    const goodView = { status: 'unknown', kind: 'batch', ref: null, amount_micro: 32819712, caller: 'gold', created_at_ms: 1794507240716, reason: 'stale' }
+
+    it('shows the full id, the 6-decimal amount, the run, the head, the zeros and the FULL ledger hash; no warning when the gate row matches', () => {
+      const text = buildCreditGateApprovalText(p, { ...vmeta, reservationVoid: goodView })
+      expect(text.split('\n')[0]).toBe('[JÓVÁHAGYÁS KELL] brainy | credit_gate_reservation_void')
+      expect(text).toContain(`Foglalás azonosító: ${VOID_ID}`)
+      expect(text).toContain('Összeg: 32.819712 USD')
+      expect(text).toContain('Hívó: gold, fajta: batch')
+      expect(text).toContain('A kérő szerint ehhez a futáshoz tartozik: s2-fe4179f4-20261112, főkönyv-fej: 10. A kapu ezt nem tudja összekötni.')
+      expect(text).not.toContain('\nFutás: ')
+      expect(text).toContain('kísérlet 0, terhelt 0, foglalt 0')
+      expect(text).toContain(`A kérő szerinti főkönyv sha256: ${VOID_LEDGER}`)
+      expect(text).toContain('A kérő állítása, a kapu NEM ellenőrizte')
+      // BE1-3: the run line sits after the claim header, among the requester's claims.
+      expect(text.indexOf('A kérő állítása, a kapu NEM ellenőrizte')).toBeLessThan(text.indexOf('A kérő szerint ehhez a futáshoz tartozik'))
+      expect(text).not.toContain('nézd meg a főkönyvet')
+      expect(text).toContain('Azt, hogy nem ment ki belőle semmi, a kérő állítja, a kapu nem ellenőrizte. Ha nem vagy benne biztos, utasítsd el.')
+      expect(text).not.toContain('a főkönyv szerint nem ment ki')
+      expect(text).toContain('A kapu saját oka: stale')
+      expect(text).toContain('\nLétrehozva (Budapest): 2026. 11. 12. 19:14:00\n')
+      expect(text).toContain('A kapu sora: státusz unknown, ref nincs')
+      expect(text).not.toContain('FIGYELEM')
+      expect(text.length + 300).toBeLessThanOrEqual(4096 - TEST_RUN_PREFIX.length)
+    })
+
+    it('formats small amounts with exactly six decimals', () => {
+      const one = buildCreditGateApprovalText(reservationVoid({}, { amount_micro: '1' }) as unknown as CreditGatePayload, { ...vmeta, reservationVoid: { ...goodView, amount_micro: 1 } })
+      expect(one).toContain('Összeg: 0.000001 USD')
+      const big = buildCreditGateApprovalText(reservationVoid({}, { amount_micro: '10000000000' }) as unknown as CreditGatePayload, vmeta)
+      expect(big).toContain('Összeg: 10000.000000 USD')
+    })
+
+    it('BE1-2: unknown_outcome adds a FIGYELEM line (the button stays); stale does not; a reason of odd shape or no reason reads ismeretlen', () => {
+      const unk = buildCreditGateApprovalText(p, { ...vmeta, reservationVoid: { ...goodView, reason: 'unknown_outcome' } })
+      expect(unk).toContain('A kapu saját oka: unknown_outcome')
+      expect(unk).toContain('FIGYELEM: nem ismert, hogy a kérés kiment-e a szolgáltatóhoz.')
+      expect(unk).toContain('biztos vagy benne, hogy batch nem indult el')
+      expect(buildCreditGateApprovalText(p, { ...vmeta, reservationVoid: goodView })).not.toContain('FIGYELEM')
+      for (const reason of ['Stale', 'a b', 'x'.repeat(41), 'ok\nFIGYELEM: x', '', null, undefined]) {
+        const text = buildCreditGateApprovalText(p, { ...vmeta, reservationVoid: { ...goodView, reason } })
+        expect(text, String(reason)).toContain('A kapu saját oka: ismeretlen')
+        expect(text, String(reason)).not.toContain('FIGYELEM')
+      }
+      // The longest allowed value is shown.
+      expect(buildCreditGateApprovalText(p, { ...vmeta, reservationVoid: { ...goodView, reason: 'a'.repeat(40) } })).toContain(`A kapu saját oka: ${'a'.repeat(40)}`)
+      expect(unk.length + 300).toBeLessThanOrEqual(4096 - TEST_RUN_PREFIX.length)
+    })
+
+    it('warns when the gate row is missing', () => {
+      expect(buildCreditGateApprovalText(p, vmeta)).toContain('FIGYELEM: a foglalás nem található a kapu saját sorai között.')
+      expect(buildCreditGateApprovalText(p, { ...vmeta, reservationVoid: null })).toContain('FIGYELEM: a foglalás nem található')
+    })
+
+    it.each([
+      ['a status that is not unknown', { status: 'released' }, 'státusz'],
+      ['a ref that is set', { ref: 'run-1' }, 'ref'],
+      ['another kind', { kind: 'headless' }, 'fajta'],
+      ['another amount', { amount_micro: 32819713 }, 'összeg'],
+      ['another caller', { caller: 'silver' }, 'hívó'],
+      ['another creation time', { created_at_ms: 1794507240717 }, 'létrehozás ideje'],
+    ])('warns when the gate row differs: %s', (_name, over, what) => {
+      const text = buildCreditGateApprovalText(p, { ...vmeta, reservationVoid: { ...goodView, ...over } })
+      expect(text).toMatch(new RegExp(`FIGYELEM: a kapu sora eltér a kérésben állítottól \\([^)]*${what}`))
+      expect(text).toContain('Ne hagyd jóvá, kérj új gombot.')
+    })
+
+    it('escapes what the gate row carries (a ref is shown through the closed alphabet)', () => {
+      const text = buildCreditGateApprovalText(p, { ...vmeta, reservationVoid: { ...goodView, ref: 'a\nb‮' } })
+      expect(text).toContain('ref a<U+000A>b<U+202E>')
+    })
+  })
 
   it('incident clear, line by line: the event\'s reason and time come from the gate\'s own event row', () => {
     const p = incidentClear() as unknown as CreditGatePayload
@@ -435,7 +630,7 @@ describe('the DB side: which rows a button may bind and decide (N2b)', () => {
 
   it.each(CREDIT_GATE_APPROVAL_CATEGORIES)('%s: the nonces bind, and the owner\'s press decides it once', (category) => {
     const text = canon(category === 'credit_gate_calibration' ? calibration() : category === 'credit_gate_canary' ? canary()
-      : category === 'credit_gate_enforce' ? enforce() : incidentClear())
+      : category === 'credit_gate_enforce' ? enforce() : category === 'credit_gate_reservation_void' ? reservationVoid() : incidentClear())
     pending('c1', category, text, sha(text))
     const b = bind('c1')
     expect(b.ok).toBe(true)

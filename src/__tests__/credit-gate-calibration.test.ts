@@ -1444,6 +1444,283 @@ describe('LOW-B / BE-3c P1b: the same reason with another detail is a cause of i
   })
 })
 
+// Card 77853600: the owner's void of one unbound 'unknown' batch reservation.
+describe('credit_gate_reservation_void: the owner-approved void is applied once, to exactly the row the owner saw', () => {
+  type Seen = { amount_micro: number; caller: string; created_at: number }
+
+  function voidPayload(id: string, row: Seen, over: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      v: 1,
+      kind: 'credit_gate_reservation_void',
+      reservation_id: id,
+      reservation: { kind: 'batch', caller: row.caller, amount_micro: String(row.amount_micro), created_at_ms: String(row.created_at) },
+      authority: { run_id: 'run-void-1', head: '12', attempts: '0', charged_micro: '0', reserved_micro: '0', ledger_sha256: 'ab'.repeat(32) },
+      ...over,
+    }
+  }
+
+  const rowOf = (id: string) => getDb().prepare('SELECT * FROM credit_reservations WHERE id = ?').get(id) as Record<string, unknown>
+
+  // One calibration (OPEN), then an unbound batch reservation whose outcome nobody knows (HOLD reservation_unknown).
+  function unknownBatch(): { id: string; seen: Seen } {
+    h.calibrate(LB1, [P2('200.00')])
+    const r = h.gate.reserve({ kind: 'batch', model: 'claude-sonnet-5-5', input_tokens_total: 1000, max_output_tokens_total: 0, request_count: 1, caller: 'rag-gold-label' })
+    if (!('ok' in r) || !r.ok) throw new Error('reserve')
+    expect(h.gate.release(r.reservation_id, 'unknown_outcome')).toMatchObject({ ok: true, status: 'unknown' })
+    // BE1-1: a void waits batchHorizonH (24) + 1 h after the reservation; make the row 25 h old (the clock stays put).
+    getDb().prepare('UPDATE credit_reservations SET created_at = created_at - ? WHERE id = ?').run(25 * HOUR, r.reservation_id)
+    const row = rowOf(r.reservation_id) as unknown as Seen
+    return { id: r.reservation_id, seen: { amount_micro: row.amount_micro, caller: row.caller, created_at: row.created_at } }
+  }
+
+  // BE1-1 / BE1-4: a second batch row, made by hand.
+  function otherBatch(created_at: number, status: string, caller = 'rag-gold-label', reason: string | null = null): void {
+    getDb().prepare(
+      `INSERT INTO credit_reservations (id, kind, ref, amount_micro, status, caller, created_at, updated_at, reason)
+       VALUES (?, 'batch', NULL, 1000, ?, ?, ?, ?, ?)`,
+    ).run(randomUUID(), status, caller, created_at, created_at, reason)
+  }
+
+  // The rules are the gate's (checkReservationVoidable); the tick applies them at consume time too.
+  const voidRules: Array<{ name: string; reason: string; arrange: (seen: Seen) => void }> = [
+    { name: 'a batch of the same caller appears 10 minutes later', reason: 'neighbor_reservation',
+      arrange: (s) => otherBatch(s.created_at + 10 * 60_000, 'settled') },
+    { name: 'another caller\'s batch is open', reason: 'other_open',
+      arrange: (s) => otherBatch(s.created_at + 6 * HOUR, 'open', 'someone-else') },
+    { name: 'another caller\'s batch is unknown', reason: 'other_open',
+      arrange: (s) => otherBatch(s.created_at - 6 * HOUR, 'unknown', 'someone-else') },
+  ]
+  for (const c of voidRules) {
+    it(`BE1-1/BE1-4 at consume time: ${c.name} after the owner pressed: approval consumed, refused (${c.reason}), row stays unknown`, () => {
+      h.cleanup()
+      h = new H()
+      const { id, seen } = unknownBatch()
+      const ap = ownerApproved('credit_gate_reservation_void', voidPayload(id, seen))
+      c.arrange(seen)
+      const before = rowOf(id)
+      h.now += 5_000
+      expect(h.proc.process(h.now)).toMatchObject({ cleared: 0, refused: 1, changed: true })
+      expect(rowOf(id)).toEqual(before)
+      expect(rowOf(id).status).toBe('unknown')
+      expect(getApproval(ap)!.consumed_at).not.toBeNull()
+      const ev = h.events('reservation_void_refused')
+      expect(ev).toHaveLength(1)
+      expect(ev[0]).toMatchObject({ reason: c.reason })
+      expect(h.events('reservation_void')).toHaveLength(0)
+      expect(h.events('reservation_voided')).toHaveLength(0)
+    })
+  }
+
+  it('BE1-1 at consume time: a row younger than batchHorizonH + 1 h is refused (too_young, earliest instant audited), approval consumed, row stays unknown', () => {
+    h.cleanup()
+    h = new H()
+    const { id } = unknownBatch()
+    // The owner was shown a 10 h old row (the route would have refused to ask; the tick must not rely on that).
+    const youngAt = T0 - 10 * HOUR
+    getDb().prepare('UPDATE credit_reservations SET created_at = ? WHERE id = ?').run(youngAt, id)
+    const row = rowOf(id) as unknown as Seen
+    const ap = ownerApproved('credit_gate_reservation_void', voidPayload(id, { amount_micro: row.amount_micro, caller: row.caller, created_at: row.created_at }))
+    const before = rowOf(id)
+    h.now += 5_000
+    expect(h.proc.process(h.now)).toMatchObject({ cleared: 0, refused: 1, changed: true })
+    expect(rowOf(id)).toEqual(before)
+    expect(getApproval(ap)!.consumed_at).not.toBeNull()
+    const ev = h.events('reservation_void_refused')
+    expect(ev).toHaveLength(1)
+    expect(ev[0]).toMatchObject({ reason: 'too_young' })
+    expect(JSON.parse(ev[0]!.detail_json as string)).toMatchObject({ reservation_id: id, refusal_detail: new Date(youngAt + 25 * HOUR).toISOString() })
+    expect(h.events('reservation_voided')).toHaveLength(0)
+  })
+
+  it('BE1-4: a same-caller neighbour that the API refused (released, rejected_4xx) does not block the tick', () => {
+    h.cleanup()
+    h = new H()
+    const { id, seen } = unknownBatch()
+    otherBatch(seen.created_at + 10 * 60_000, 'released', 'rag-gold-label', 'rejected_4xx')
+    ownerApproved('credit_gate_reservation_void', voidPayload(id, seen))
+    h.now += 5_000
+    expect(h.proc.process(h.now)).toMatchObject({ cleared: 1, refused: 0 })
+    expect(rowOf(id)).toMatchObject({ status: 'released', reason: 'owner_void' })
+  })
+
+  it('applies the void in a HOLD, with no calibration in the tick; the approval is consumed, audited, the HOLD stays', () => {
+    const { id, seen } = unknownBatch()
+    expect(h.state()).toEqual({ state: 'HOLD', reason: 'reservation_unknown' })
+    const calibrationsBefore = h.calibrations().length
+    const stateBefore = h.stateRow()
+    const ap = ownerApproved('credit_gate_reservation_void', voidPayload(id, seen))
+    h.now += 5_000
+    const rep = h.proc.process(h.now)
+    expect(rep).toMatchObject({ cleared: 1, refused: 0, errors: 0, changed: true })
+    expect(rowOf(id)).toMatchObject({ status: 'released', reason: 'owner_void', ref: null })
+    const a = getApproval(ap)!
+    expect(a.consumed_at).not.toBeNull()
+    expect(a.consumed_by).toBe('credit-gate')
+    expect(listApprovalEvents(ap).map((e) => e.event)).toEqual(['consumed'])
+    const ev = h.events('reservation_void')
+    expect(ev).toHaveLength(1)
+    expect(ev[0]).toMatchObject({ reason: 'owner_void' })
+    expect(JSON.parse(ev[0]!.detail_json as string)).toEqual({
+      approval_id: ap, reservation_id: id, amount_micro: String(seen.amount_micro), run_id: 'run-void-1', head: '12', ledger_sha256: 'ab'.repeat(32),
+    })
+    expect(h.events('reservation_voided')).toHaveLength(1)
+    expect(h.events('reservation_void_refused')).toHaveLength(0)
+    // No calibration was read, and the gate's state row was not touched: the HOLD stays until the next calibration.
+    expect(h.calibrations()).toHaveLength(calibrationsBefore)
+    expect(h.stateRow()).toEqual(stateBefore)
+    expect(h.cycle()).toEqual({ state: 'HOLD', reason: 'reservation_unknown' })
+  })
+
+  it('a second tick and a second consume do nothing', () => {
+    const { id, seen } = unknownBatch()
+    const ap = ownerApproved('credit_gate_reservation_void', voidPayload(id, seen))
+    h.now += 5_000
+    expect(h.proc.process(h.now).cleared).toBe(1)
+    const after = rowOf(id)
+    h.now += 5_000
+    expect(h.proc.process(h.now)).toMatchObject({ cleared: 0, refused: 0, changed: false })
+    expect(rowOf(id)).toEqual(after)
+    expect(h.events('reservation_void')).toHaveLength(1)
+    expect(h.events('reservation_voided')).toHaveLength(1)
+    expect(consumeCreditGateApproval({ id: ap, category: 'credit_gate_reservation_void', ownerId: OWNER, consumer: 'credit-gate' }))
+      .toMatchObject({ ok: false, reason: 'already_consumed' })
+  })
+
+  // The row changed after the owner saw it: the approval is spent, the void refused and audited, the row untouched.
+  const changed: Array<{ name: string; sql: string; reason: string }> = [
+    { name: 'settled', sql: `UPDATE credit_reservations SET status = 'settled' WHERE id = ?`, reason: 'status_settled' },
+    { name: 'released', sql: `UPDATE credit_reservations SET status = 'released' WHERE id = ?`, reason: 'status_released' },
+    { name: 'open again', sql: `UPDATE credit_reservations SET status = 'open' WHERE id = ?`, reason: 'status_open' },
+    { name: 'bound to a batch', sql: `UPDATE credit_reservations SET ref = 'msgbatch_01VOID' WHERE id = ?`, reason: 'bound' },
+    { name: 'another kind', sql: `UPDATE credit_reservations SET kind = 'headless' WHERE id = ?`, reason: 'not_batch' },
+    { name: 'another amount', sql: 'UPDATE credit_reservations SET amount_micro = amount_micro + 7 WHERE id = ?', reason: 'amount_mismatch' },
+    { name: 'another caller', sql: `UPDATE credit_reservations SET caller = 'someone-else' WHERE id = ?`, reason: 'caller_mismatch' },
+    { name: 'another creation time', sql: 'UPDATE credit_reservations SET created_at = created_at + 1 WHERE id = ?', reason: 'created_at_mismatch' },
+  ]
+  for (const c of changed) {
+    it(`a row that is ${c.name} since the owner saw it: approval consumed, refused (${c.reason}), row untouched`, () => {
+      h.cleanup()
+      h = new H()
+      const { id, seen } = unknownBatch()
+      const ap = ownerApproved('credit_gate_reservation_void', voidPayload(id, seen))
+      getDb().prepare(c.sql).run(id)
+      const before = rowOf(id)
+      h.now += 5_000
+      expect(h.proc.process(h.now)).toMatchObject({ cleared: 0, refused: 1, changed: true })
+      expect(rowOf(id)).toEqual(before)
+      expect(getApproval(ap)!.consumed_at).not.toBeNull()
+      const ev = h.events('reservation_void_refused')
+      expect(ev).toHaveLength(1)
+      expect(ev[0]).toMatchObject({ reason: c.reason })
+      expect(JSON.parse(ev[0]!.detail_json as string)).toMatchObject({ approval_id: ap, reservation_id: id })
+      expect(h.events('reservation_void')).toHaveLength(0)
+      expect(h.events('reservation_voided')).toHaveLength(0)
+      // Spent: a later tick (and a restored row) is not voided by the same approval.
+      getDb().prepare(`UPDATE credit_reservations SET status = 'unknown' WHERE id = ?`).run(id)
+      h.now += 5_000
+      expect(h.proc.process(h.now)).toMatchObject({ cleared: 0, refused: 0, changed: false })
+    })
+  }
+
+  it('a reservation that does not exist: the approval is spent and the refusal is audited (not_found)', () => {
+    unknownBatch()
+    const ghost = randomUUID()
+    const ap = ownerApproved('credit_gate_reservation_void', voidPayload(ghost, { amount_micro: 4000, caller: 'rag-gold-label', created_at: T0 }))
+    h.now += 5_000
+    expect(h.proc.process(h.now)).toMatchObject({ cleared: 0, refused: 1 })
+    expect(getApproval(ap)!.consumed_at).not.toBeNull()
+    expect(h.events('reservation_void_refused')[0]).toMatchObject({ reason: 'not_found' })
+  })
+
+  it('a non-owner press, a rejection, a legacy PATCH and a pending request are not processed', () => {
+    const { id, seen } = unknownBatch()
+    const stranger = ownerApproved('credit_gate_reservation_void', voidPayload(id, seen), STRANGER)
+    const legacy = requestApproval('credit_gate_reservation_void', voidPayload(id, seen))
+    expect(resolveApproval(legacy, 'approved', 'dashboard')).toBe(true)
+    const pending = requestApproval('credit_gate_reservation_void', voidPayload(id, seen))
+    const rejected = requestApproval('credit_gate_reservation_void', voidPayload(id, seen))
+    const yes = sha(randomBytes(16).toString('hex'))
+    const no = sha(randomBytes(16).toString('hex'))
+    expect(setApprovalCallbackNonceHashes(rejected, { approved: yes, rejected: no })).toBe(true)
+    const mid = msgSeq++
+    expect(setApprovalTelegramMessageId(rejected, mid)).toBe(true)
+    expect(resolveApprovalFromTelegram({ id: rejected, status: 'rejected', ownerId: OWNER, messageId: mid, nonceHash: no }).ok).toBe(true)
+    h.now += 5_000
+    expect(h.proc.process(h.now)).toMatchObject({ cleared: 0, refused: 0, changed: false })
+    expect(rowOf(id)).toMatchObject({ status: 'unknown', reason: 'unknown_outcome' })
+    for (const x of [stranger, legacy, pending, rejected]) expect(getApproval(x)!.consumed_at).toBeNull()
+    expect(h.events('reservation_void')).toHaveLength(0)
+    expect(h.events('reservation_voided')).toHaveLength(0)
+    expect(h.events('reservation_void_refused')).toHaveLength(0)
+  })
+
+  it('a payload swapped after the press is not processed (the hash no longer binds it)', () => {
+    const { id, seen } = unknownBatch()
+    const ap = ownerApproved('credit_gate_reservation_void', voidPayload(id, seen))
+    getDb().prepare('UPDATE approvals SET action_payload = ? WHERE id = ?').run(canon(voidPayload(id, { ...seen, amount_micro: seen.amount_micro + 1 })), ap)
+    h.now += 5_000
+    expect(h.proc.process(h.now)).toMatchObject({ cleared: 0, refused: 0 })
+    expect(getApproval(ap)!.consumed_at).toBeNull()
+    expect(rowOf(id).status).toBe('unknown')
+  })
+
+  it('a consume that fails rolls the step back: the row stays unknown, nothing is audited', () => {
+    const { id, seen } = unknownBatch()
+    const ap = ownerApproved('credit_gate_reservation_void', voidPayload(id, seen))
+    h.consumeOverride = () => ({ ok: false, reason: 'already_consumed' })
+    h.now += 5_000
+    h.proc.process(h.now)
+    expect(rowOf(id).status).toBe('unknown')
+    expect(getApproval(ap)!.consumed_at).toBeNull()
+    expect(h.events('reservation_void')).toHaveLength(0)
+    expect(h.events('reservation_void_refused')).toHaveLength(0)
+    expect(h.events('reservation_voided')).toHaveLength(0)
+  })
+
+  it('a void that throws after the consume rolls the consume back: the row stays unknown, the approval unspent', () => {
+    const { id, seen } = unknownBatch()
+    const ap = ownerApproved('credit_gate_reservation_void', voidPayload(id, seen))
+    const gate = h.gate as unknown as { voidReservation: (...a: unknown[]) => unknown }
+    const orig = gate.voidReservation
+    gate.voidReservation = () => { throw new Error('boom') }
+    h.now += 5_000
+    let rep: unknown = null
+    try { rep = h.proc.process(h.now) } catch { rep = 'threw' }
+    gate.voidReservation = orig
+    expect(rep === 'threw' || (rep as { errors: number }).errors >= 1).toBe(true)
+    expect(rowOf(id).status).toBe('unknown')
+    expect(getApproval(ap)!.consumed_at).toBeNull()
+    expect(h.events('reservation_void')).toHaveLength(0)
+    expect(h.events('reservation_voided')).toHaveLength(0)
+  })
+
+  it('a busy database defers the void: the approval stays unspent and the next pass applies it', () => {
+    const { id, seen } = unknownBatch()
+    const ap = ownerApproved('credit_gate_reservation_void', voidPayload(id, seen))
+    const gate = h.gate as unknown as { voidReservation: (...a: unknown[]) => unknown }
+    const orig = gate.voidReservation
+    gate.voidReservation = () => { throw Object.assign(new Error('busy'), { code: 'SQLITE_BUSY' }) }
+    h.now += 5_000
+    expect(h.proc.process(h.now)).toMatchObject({ deferred: 1, cleared: 0 })
+    expect(rowOf(id).status).toBe('unknown')
+    expect(getApproval(ap)!.consumed_at).toBeNull()
+    gate.voidReservation = orig
+    h.now += 5_000
+    expect(h.proc.process(h.now)).toMatchObject({ cleared: 1 })
+    expect(rowOf(id)).toMatchObject({ status: 'released', reason: 'owner_void' })
+  })
+
+  it('under an owner change the void waits (only the pinned owner\'s incident-clear is processed then)', () => {
+    const { id, seen } = unknownBatch()
+    h.ownerId = '3000000003'
+    const ap = ownerApproved('credit_gate_reservation_void', voidPayload(id, seen), '3000000003')
+    h.now += 5_000
+    h.proc.process(h.now)
+    expect(rowOf(id).status).toBe('unknown')
+    expect(getApproval(ap)!.consumed_at).toBeNull()
+  })
+})
+
 describe('N8: a calibration row whose approval the gate did not consume', () => {
   it('consumed_by other than credit-gate: not the calibration, the gate closes', () => {
     h.calibrate(LB1, [P2('200.00')])

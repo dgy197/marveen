@@ -28,14 +28,15 @@ import {
   buildBoundApprovalMessages, formatOutcomeText,
   buildCreditGateApprovalText, buildCreditGatePlainText, formatCreditGateOutcomeText,
   CREDIT_GATE_CHANGED_OUTCOME,
-  type CreditGateIncidentView, type EnforceConfigView, type EnvelopeView,
+  type CreditGateIncidentView, type EnforceConfigView, type EnvelopeView, type ReservationVoidView,
 } from '../approval-telegram-text.js'
 import { CONFIG_FILE, CREDIT_GATE_DIR, loadCreditGateConfigFile, PRICING_FILE } from '../credit-gate/config.js'
+import { checkReservationVoidable, type ReservationVoidCheck } from '../credit-gate/gate.js'
 import { enforceConfigView } from '../credit-gate/grant-status.js'
 import { getCreditGateRuntime, loadPricingFile } from '../credit-gate/runtime.js'
 import {
   CREDIT_GATE_REQUESTER_RE, claimsCreditGatePrefix, creditGateBinding, isCreditGateCategory, parseCreditGatePayload,
-  type CreditGateUnboundReason,
+  type CreditGateUnboundReason, type ReservationVoidPayload,
 } from '../credit-gate/approval-payload.js'
 import { mayActAsOwner, OWNER_SESSION_REQUIRED } from './auth.js'
 import type { RouteContext } from './types.js'
@@ -518,7 +519,7 @@ const REJECT_BUTTON_TEXT = '❌ Elutasítom'
 export type ApprovalButtonsWithheld =
   | EnvelopeUnboundReason
   | CreditGateUnboundReason
-  | 'bad_id' | 'bad_agent_id' | 'incident_unknown' | 'owner_unresolved' | 'owner_chat_mismatch' | 'state_dir_not_install_scoped'
+  | 'bad_id' | 'bad_agent_id' | 'incident_unknown' | 'reservation_unknown_row' | 'reservation_mismatch' | 'reservation_not_voidable' | 'owner_unresolved' | 'owner_chat_mismatch' | 'state_dir_not_install_scoped'
   | 'bot_mismatch' | 'too_long' | 'nonce_not_bound'
 
 // The everyday reasons (not an email, or a requester that sent no envelope)
@@ -604,6 +605,54 @@ export function creditGateIncidentEvent(eventId: number): CreditGateIncidentView
   return { reason: r.reason, atMs: r.at }
 }
 
+// Card 77853600: the gate's own credit_reservations row a reservation-void request
+// names, as the button text shows it. null = no such row (or no table because the
+// gate never ran, or a row whose columns are not of the expected types).
+export function creditGateReservationRow(reservationId: string): ReservationVoidView | null {
+  if (typeof reservationId !== 'string' || reservationId === '') return null
+  let r: { kind: unknown; ref: unknown; status: unknown; amount_micro: unknown; caller: unknown; created_at: unknown; reason: unknown } | undefined
+  try {
+    r = getDb().prepare('SELECT kind, ref, status, amount_micro, caller, created_at, reason FROM credit_reservations WHERE id = ?').get(reservationId) as typeof r
+  } catch {
+    return null
+  }
+  if (!r) return null
+  if (typeof r.kind !== 'string' || typeof r.status !== 'string') return null
+  if (r.ref !== null && typeof r.ref !== 'string') return null
+  if (typeof r.amount_micro !== 'number' || !Number.isSafeInteger(r.amount_micro)) return null
+  if (typeof r.created_at !== 'number' || !Number.isSafeInteger(r.created_at)) return null
+  return {
+    status: r.status, kind: r.kind, ref: r.ref, amount_micro: r.amount_micro,
+    caller: typeof r.caller === 'string' ? r.caller : '', created_at_ms: r.created_at,
+    reason: typeof r.reason === 'string' ? r.reason : null,
+  }
+}
+
+// Card 77853600 (BE1-1, BE1-4): the age and neighbour rules of a void, from the ONE
+// gate function, with the batch horizon of the config as it is now. An unreadable
+// config refuses (config_unavailable): no void is asked on a guess.
+export function creditGateVoidCheck(reservationId: string, nowMs: number = Date.now()): ReservationVoidCheck {
+  try {
+    const cfg = loadCreditGateConfigFile(join(getCreditGateRuntime().storeDir, CREDIT_GATE_DIR, CONFIG_FILE))
+    if (!cfg.ok) return { ok: false, reason: 'config_unavailable' }
+    return checkReservationVoidable(getDb(), reservationId, nowMs, cfg.config)
+  } catch {
+    return { ok: false, reason: 'config_unavailable' }
+  }
+}
+
+// The first field in which the gate's row differs from what the void payload
+// claims (or from what a void may touch at all); null when it is exactly the row.
+export function reservationVoidMismatch(view: ReservationVoidView, p: ReservationVoidPayload): 'status' | 'ref' | 'kind' | 'amount_micro' | 'caller' | 'created_at_ms' | null {
+  if (view.status !== 'unknown') return 'status'
+  if (view.ref !== null) return 'ref'
+  if (view.kind !== 'batch' || view.kind !== p.reservation.kind) return 'kind'
+  if (String(view.amount_micro) !== p.reservation.amount_micro) return 'amount_micro'
+  if (view.caller !== p.reservation.caller) return 'caller'
+  if (String(view.created_at_ms) !== p.reservation.created_at_ms) return 'created_at_ms'
+  return null
+}
+
 // Card 40e03382 (R2 MED-1): the grant-model config as it is now, for the enforce
 // button's text; an unreadable config (or any throw) is `unreadable`, never a guess.
 export function creditGateEnforceView(grantModelHash: string, nowMs: number = Date.now()): EnforceConfigView {
@@ -630,6 +679,15 @@ function planCreditGateButtons(approval: Approval, sendToken: string, ownerChat:
     incident = creditGateIncidentEvent(binding.payload.incident_event_id)
     if (!incident) return { ok: false, reason: 'incident_unknown' }
   }
+  // Card 77853600: no buttons unless the gate's own row is exactly the one the payload claims.
+  let reservationVoid: ReservationVoidView | null = null
+  if (binding.payload.kind === 'credit_gate_reservation_void') {
+    reservationVoid = creditGateReservationRow(binding.payload.reservation_id)
+    if (!reservationVoid) return { ok: false, reason: 'reservation_unknown_row' }
+    if (reservationVoidMismatch(reservationVoid, binding.payload) !== null) return { ok: false, reason: 'reservation_mismatch' }
+    // The age and neighbour rules hold now too: a row that turned voidable-no gets no button.
+    if (!creditGateVoidCheck(binding.payload.reservation_id).ok) return { ok: false, reason: 'reservation_not_voidable' }
+  }
   const refusal = buttonPreconditionRefusal(sendToken, ownerChat)
   if (refusal) return { ok: false, reason: refusal }
   const grantModel = binding.payload.kind === 'credit_gate_enforce' ? creditGateEnforceView(binding.payload.grant_model_hash) : null
@@ -641,6 +699,7 @@ function planCreditGateButtons(approval: Approval, sendToken: string, ownerChat:
     timeoutAt: approval.timeout_at,
     incident,
     grantModel,
+    reservationVoid,
   })
   if (message.length + APPROVAL_OUTCOME_RESERVE > TELEGRAM_TEXT_LIMIT - TEST_RUN_PREFIX.length) return { ok: false, reason: 'too_long' }
   return { ok: true, message }
@@ -1207,7 +1266,7 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     // first bad field, never the payload.
     const cat = category.trim()
     if (claimsCreditGatePrefix(cat) && !isCreditGateCategory(cat)) {
-      json(res, { error: 'category: the credit_gate_ prefix is reserved for credit_gate_calibration, credit_gate_canary, credit_gate_incident_clear and credit_gate_enforce' }, 400)
+      json(res, { error: 'category: the credit_gate_ prefix is reserved for credit_gate_calibration, credit_gate_canary, credit_gate_incident_clear, credit_gate_enforce and credit_gate_reservation_void' }, 400)
       return true
     }
     // e487f46c B1: an external_message (SMS) request that names a content_hash must carry
@@ -1252,6 +1311,30 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
       if (parsed.payload.kind === 'credit_gate_incident_clear' && !creditGateIncidentEvent(parsed.payload.incident_event_id)) {
         json(res, { error: 'incident_event_id names no INCIDENT event of the credit gate', field: 'incident_event_id' }, 400)
         return true
+      }
+      // Card 77853600: a void is asked only for the row the gate holds right now, exactly as the payload says.
+      if (parsed.payload.kind === 'credit_gate_reservation_void') {
+        const row = creditGateReservationRow(parsed.payload.reservation_id)
+        if (!row) {
+          json(res, { error: 'reservation_id names no reservation of the credit gate', field: 'reservation_id' }, 400)
+          return true
+        }
+        const diff = reservationVoidMismatch(row, parsed.payload)
+        if (diff !== null) {
+          json(res, { error: `the gate's reservation row does not match the payload (${diff})`, field: diff === 'status' || diff === 'ref' ? 'reservation_id' : `reservation.${diff}` }, 400)
+          return true
+        }
+        // Card 77853600 (BE1-1, BE1-4): too young, a neighbouring batch of the same caller, or another open/unknown batch: no approval, no button.
+        const voidable = creditGateVoidCheck(parsed.payload.reservation_id)
+        if (!voidable.ok) {
+          json(res, {
+            error: `the reservation cannot be voided now (${voidable.reason})`,
+            reason: voidable.reason,
+            ...(voidable.reason === 'too_young' && voidable.detail !== undefined ? { earliest: voidable.detail } : {}),
+            field: 'reservation_id',
+          }, 400)
+          return true
+        }
       }
     }
 

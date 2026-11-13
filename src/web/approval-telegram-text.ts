@@ -16,6 +16,7 @@
 import {
   CREDIT_GATE_TEXT_CHARS,
   type CalibrationPayload, type CanaryPayload, type CreditGatePayload, type EnforcePayload, type IncidentClearPayload,
+  type ReservationVoidPayload,
 } from './credit-gate/approval-payload.js'
 
 // The view the notifier builds from the verified envelope. Declared here so
@@ -264,6 +265,22 @@ export interface CreditGateApprovalMeta {
   // Enforce only (card 40e03382, R2 MED-1): what the credit-gate config says NOW,
   // read by the caller. null/absent reads as unreadable: the text then claims nothing.
   grantModel?: EnforceConfigView | null
+  // Reservation void only (card 77853600): the gate's own credit_reservations row,
+  // read by the caller. null/absent = not found: the text then warns.
+  reservationVoid?: ReservationVoidView | null
+}
+
+// The gate's own row of the reservation the owner is asked to void, as the
+// button text shows it next to the payload's claims.
+export interface ReservationVoidView {
+  status: string
+  kind: string
+  ref: string | null
+  amount_micro: number | string
+  caller: string
+  created_at_ms: number | string
+  // The gate's own reason on the row (stale, unknown_outcome, ...); null/absent = none stored.
+  reason?: string | null
 }
 
 // The grant-model config as the enforce button's text shows it. `match` only when
@@ -412,13 +429,71 @@ function incidentClearLines(p: IncidentClearPayload, incident: CreditGateInciden
   return lines
 }
 
+// micro-USD (a strict decimal string) as USD with exactly 6 decimals, by integer math.
+function microToUsd6(micro: string): string {
+  const n = BigInt(micro)
+  return `${String(n / 1_000_000n)}.${String(n % 1_000_000n).padStart(6, '0')}`
+}
+
+// Card 77853600: the owner voids one 'unknown' batch reservation. The text shows
+// the payload's claims IN FULL (id, hashes) and, next to them, what the gate's own
+// row says now; any difference (or a missing row) is a loud warning.
+const GATE_ROW_REASON_RE = /^[a-z0-9_]{1,40}$/
+
+function reservationVoidLines(p: ReservationVoidPayload, view: ReservationVoidView | null | undefined): string[] {
+  const r = p.reservation
+  const a = p.authority
+  const createdLocal = formatBudapest(Math.floor(Number(r.created_at_ms) / 1000))
+  const lines = [
+    'Kredit-kapu: foglalás érvénytelenítése (void)',
+    `Foglalás azonosító: ${cgVisible(p.reservation_id)}`,
+    `Összeg: ${microToUsd6(r.amount_micro)} USD`,
+    `Hívó: ${cgVisible(r.caller)}, fajta: ${cgVisible(r.kind)}`,
+    `Létrehozva (Budapest): ${createdLocal}`,
+    `A kérő állítása, a kapu NEM ellenőrizte (RAG gyökér-hatóság főkönyve): kísérlet ${cgVisible(a.attempts)}, terhelt ${cgVisible(a.charged_micro)}, foglalt ${cgVisible(a.reserved_micro)}`,
+    `A kérő szerint ehhez a futáshoz tartozik: ${cgVisible(a.run_id)}, főkönyv-fej: ${cgVisible(a.head)}. A kapu ezt nem tudja összekötni.`,
+    `A kérő szerinti főkönyv sha256: ${cgVisible(a.ledger_sha256)}`,
+  ]
+  if (!view) {
+    lines.push('FIGYELEM: a foglalás nem található a kapu saját sorai között. Ne hagyd jóvá, kérj új gombot.')
+  } else {
+    lines.push(`A kapu sora: státusz ${cgVisible(view.status)}, ref ${view.ref === null ? 'nincs' : cgVisible(view.ref)}`)
+    // The gate's own reason, shown only if it has the shape of one; anything else is "ismeretlen".
+    const gateReason = typeof view.reason === 'string' && GATE_ROW_REASON_RE.test(view.reason) ? view.reason : null
+    lines.push(`A kapu saját oka: ${gateReason === null ? 'ismeretlen' : cgVisible(gateReason)}`)
+    if (gateReason === 'unknown_outcome') {
+      lines.push('FIGYELEM: nem ismert, hogy a kérés kiment-e a szolgáltatóhoz. Csak akkor hagyd jóvá, ha biztos vagy benne, hogy batch nem indult el.')
+    }
+    const diffs: string[] = []
+    if (view.status !== 'unknown') diffs.push('státusz')
+    if (view.ref !== null) diffs.push('ref')
+    if (view.kind !== r.kind) diffs.push('fajta')
+    if (String(view.amount_micro) !== r.amount_micro) diffs.push('összeg')
+    if (view.caller !== r.caller) diffs.push('hívó')
+    if (String(view.created_at_ms) !== r.created_at_ms) diffs.push('létrehozás ideje')
+    if (diffs.length > 0) {
+      lines.push(
+        `FIGYELEM: a kapu sora eltér a kérésben állítottól (${diffs.join(', ')}). ` +
+          `A kapu sora: fajta ${cgVisible(view.kind)}, összeg ${cgVisible(String(view.amount_micro))} micro, ` +
+          `hívó ${cgVisible(view.caller)}, létrehozva ${cgVisible(String(view.created_at_ms))} ms. Ne hagyd jóvá, kérj új gombot.`,
+      )
+    }
+  }
+  lines.push(
+    'Csak ezt az egy foglalást szabadítja fel (ok: owner_void). Azt, hogy nem ment ki belőle semmi, a kérő állítja, a kapu nem ellenőrizte. ' +
+      'Ha nem vagy benne biztos, utasítsd el.',
+  )
+  return lines
+}
+
 /** The one button message of a bound credit-gate approval. */
 export function buildCreditGateApprovalText(payload: CreditGatePayload, meta: CreditGateApprovalMeta): string {
   const body =
     payload.kind === 'credit_gate_calibration' ? calibrationLines(payload)
       : payload.kind === 'credit_gate_canary' ? canaryLines(payload)
         : payload.kind === 'credit_gate_enforce' ? enforceLines(payload, meta.grantModel)
-          : incidentClearLines(payload, meta.incident)
+          : payload.kind === 'credit_gate_reservation_void' ? reservationVoidLines(payload, meta.reservationVoid)
+            : incidentClearLines(payload, meta.incident)
   const expires = meta.timeoutAt != null ? formatBudapest(meta.timeoutAt) : 'nincs'
   return [
     `[JÓVÁHAGYÁS KELL] ${cgVisible(meta.agentId)} | ${cgVisible(meta.category)}`,
