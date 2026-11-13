@@ -597,7 +597,7 @@ describe('the DB side: which rows a button may bind and decide (N2b)', () => {
 
   it.each(CREDIT_GATE_APPROVAL_CATEGORIES)('%s: the nonces bind, and the owner\'s press decides it once', (category) => {
     const text = canon(category === 'credit_gate_calibration' ? calibration() : category === 'credit_gate_canary' ? canary()
-      : category === 'credit_gate_enforce' ? enforce() : incidentClear())
+      : category === 'credit_gate_enforce' ? enforce() : category === 'credit_gate_reservation_void' ? reservationVoid() : incidentClear())
     pending('c1', category, text, sha(text))
     const b = bind('c1')
     expect(b.ok).toBe(true)
