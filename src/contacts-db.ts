@@ -35,8 +35,9 @@ export const SOURCE_HELP = 'mail:<messageId> | site:<url> | owner | crm:<ref> | 
 // The whole contacts DDL runs in one BEGIN IMMEDIATE transaction. As a bare
 // exec() two startups on the same file interleave, and the one that loses the
 // race on the FTS5 vtable dies with `SQLITE_SCHEMA: vtable constructor failed:
-// contacts_fts` (card 64fcfcfd). The vtable and its backfill are skipped when
-// contacts_fts already exists, so a restart on a migrated file does not touch it.
+// contacts_fts` (card 64fcfcfd). CREATE VIRTUAL TABLE is skipped when
+// contacts_fts already exists; the display_name backfill still runs on every
+// start-up (idempotent through its WHERE NOT EXISTS, and the self-heal).
 export function ensureContactsSchema(d: Database.Database): void {
   d.transaction(() => ensureContactsSchemaStep(d)).immediate()
 }
@@ -102,13 +103,11 @@ function ensureContactsSchemaStep(d: Database.Database): void {
     END;
 
   `)
-  if (!hasFts) {
-    d.exec(`
-      INSERT INTO contacts_fts(value, contact_id, value_id)
-        SELECT c.display_name, c.id, NULL FROM contacts c
-        WHERE NOT EXISTS (SELECT 1 FROM contacts_fts f WHERE f.contact_id = c.id AND f.value_id IS NULL)
-    `)
-  }
+  d.exec(`
+    INSERT INTO contacts_fts(value, contact_id, value_id)
+      SELECT c.display_name, c.id, NULL FROM contacts c
+      WHERE NOT EXISTS (SELECT 1 FROM contacts_fts f WHERE f.contact_id = c.id AND f.value_id IS NULL);
+  `)
   d.exec(`
     CREATE TRIGGER IF NOT EXISTS contact_values_fts_retract
     AFTER INSERT ON contact_values
