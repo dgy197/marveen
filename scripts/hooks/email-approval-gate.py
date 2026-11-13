@@ -794,7 +794,7 @@ def _forward_standing_trace(addr: str, env: dict, paths=None, template_id=None):
         f"## {datetime.now().astimezone().strftime('%H:%M')} -- Tovabbitas engedelyezve jovahagyas "
         "nelkul (allando cimzett); a tenyleges kuldest a CLI kimenete igazolja\n"
         f"Cimzett: {addr} | sablon={template_id}\n"
-        f"Tovabbitott level: {fwd['subject']} | id: {fwd['message_id'][:16]}...\n"
+        f"Tovabbitott level: {_shown_text(fwd['subject'])} | id: {fwd['message_id'][:16]}...\n"
         f"Komment: komment-forras={src} | komment-sha256={sha} | komment-hossz={chars}\n"
         f"Komment eleje: {head}\n"
         "A kapu a CLI futasa ELOTT ir: ha a CLI utana elutasitotta a hivast (targy- vagy "
@@ -802,7 +802,7 @@ def _forward_standing_trace(addr: str, env: dict, paths=None, template_id=None):
     ok, detail = _post_daily_log(owner_entry, paths["store"])
     _standing_log_append(
         "allando cimzett, tovabbitas engedelyezve jovahagyas nelkul; a tenyleges kuldest a CLI "
-        f"kimenete igazolja | cimzett={addr} | sablon={template_id} | tovabbitott-targy={fwd['subject']!r} | "
+        f"kimenete igazolja | cimzett={addr} | sablon={template_id} | tovabbitott-targy={_shown_text(fwd['subject'])!r} | "
         f"id={fwd['message_id'][:16]}... | komment-forras={src} | komment-sha256={sha} | "
         f"komment-hossz={chars} | komment-eleje={head!r} | gazda-ertesites="
         + ("ok" if ok else f"NEM MENT KI ({detail})"), paths["log"])
@@ -2009,14 +2009,43 @@ _FWD_ATT_SHOWN = 10
 _CONTROL_RUN = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
 
 
-def _escape_invisible(text: str) -> str:
-    """B1: format (Cf), line (Zl) and paragraph (Zp) separator characters (U+202E, U+2028, U+200B,
-    U+2066, U+FEFF ...) are made visible as <U+XXXX>; display only, never part of the anchor."""
+_HIDDEN_RANGES = (  # TWIN: src/graph-send-authorize.ts HIDDEN_RANGES must hold the identical set
+    (0x00A0, 0x00A0),
+    (0x00AD, 0x00AD),
+    (0x034F, 0x034F),
+    (0x061C, 0x061C),
+    (0x115F, 0x1160),
+    (0x1680, 0x1680),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x2000, 0x200F),
+    (0x202A, 0x202F),
+    (0x205F, 0x206F),
+    (0x2800, 0x2800),
+    (0x3000, 0x3000),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+)
+
+
+def _is_hidden(ch: str) -> bool:
     import unicodedata
-    return "".join(
-        "<U+%04X>" % ord(ch) if unicodedata.category(ch) in ("Cf", "Zl", "Zp") else ch
-        for ch in text
-    )
+    cp = ord(ch)
+    return (unicodedata.category(ch) in ("Cf", "Zl", "Zp")
+            or any(lo <= cp <= hi for lo, hi in _HIDDEN_RANGES))
+
+
+def _escape_invisible(text: str) -> str:
+    """B1/B3: format (Cf), line (Zl), paragraph (Zp) separators, default-ignorable and blank
+    look-alike characters and non-ASCII spaces (_HIDDEN_RANGES) are made visible as <U+XXXX>;
+    display only, never part of the anchor."""
+    return "".join("<U+%04X>" % ord(ch) if _is_hidden(ch) else ch for ch in text)
 
 
 def _forward_attachments_text(env: dict) -> str:
@@ -2039,11 +2068,14 @@ def _forward_attachments_text(env: dict) -> str:
     return ", ".join(shown) + (f" es meg {more}" if more > 0 else "")
 
 
+def _shown_text(value) -> str:
+    # B2: display only (the anchor hashes the raw values): control characters become spaces,
+    # hidden / blank characters are made visible
+    return _escape_invisible(_CONTROL_RUN.sub(" ", str(value)))
+
+
 def summarize(env: dict) -> str:
-    def shown_text(value) -> str:
-        # B2: display only (the anchor hashes the raw values): control characters become spaces,
-        # format / line / paragraph separators are made visible
-        return _escape_invisible(_CONTROL_RUN.sub(" ", str(value)))
+    shown_text = _shown_text
 
     to = shown_text(", ".join(env["to"])) or "(nincs)"
     cc = shown_text(", ".join(env["cc"])) or "-"
