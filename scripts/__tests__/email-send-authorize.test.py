@@ -1380,6 +1380,30 @@ check("B2 plain-send attachment name: the anchor hashes the raw name",
       anchor_for(rq) == res["anchor"] and anchor_for(rq) != anchor_for(dict(rq, attachments=[{"name": "a b c d e.pdf", "sha256": "ab" * 32, "size": 5}])),
       res.get("anchor"))
 
+# B4 (FWDATT1113B4): account, reply-to, body format and the CLI route's ids are display-escaped too;
+# the anchor still hashes the raw values.
+def b4_env(**kw):
+    e = {"to": ["a@b.hu"], "cc": [], "bcc": [], "text": "Szia", "unreadable_reason": None}
+    e.update(kw)
+    return e
+
+
+for label, key, raw, esc, esc_val in (
+        ("account", "account", "ac" + RLO + "ct", "ac<U+202E>ct", "ac<U+202E>ct"),
+        ("body_format", "body_format", "ht" + RLO + "ml", "ht<U+202E>ml", "ht<U+202E>ml"),
+        ("reply folder", "reply_to", ["IN" + RLO + "BOX", "7"], "IN<U+202E>BOX", ["IN<U+202E>BOX", "7"]),
+        ("reply uid", "reply_to", ["INBOX", "7" + RLO], "7<U+202E>", ["INBOX", "7<U+202E>"])):
+    summ = _G.summarize(b4_env(**{key: raw}))
+    check(f"B4 {label}: <U+202E> shown, no raw char, one line", esc in summ and RLO not in summ and "\n" not in summ, ascii(summ))
+    a_raw = _G.content_anchor(b4_env(**{key: raw}))
+    check(f"B4 {label}: the anchor hashes the raw value (differs from the escaped text's anchor)",
+          a_raw != _G.content_anchor(b4_env(**{key: esc_val})) and a_raw == _G.content_anchor(b4_env(**{key: raw})), label)
+    summ = _G.summarize(b4_env(**{key: (["I\nN", "7\n"] if key == "reply_to" else "a\nb")}))
+    check(f"B4 {label}: a newline does not break the line", "\n" not in summ, ascii(summ))
+summ = _G.summarize(b4_env(forward={"message_id": "AAMk" + RLO + "AGFmZXN0MDEyMzQ1Njc4OQ==", "subject": "S"},
+                           comment_file="c" + RLO + "f.txt", comment_source="file"))
+check("B4 CLI route: message_id and comment_file are shown escaped", RLO not in summ and "\n" not in summ, ascii(summ))
+
 # R1-3: the consume-mode strip of the hook's peek flag (a mutant that survived)
 st = standing_store()
 penv = {"to": [ADDR], "cc": [], "bcc": [], "text": FW_TEXT, "unreadable_reason": None,

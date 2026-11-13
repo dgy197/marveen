@@ -2055,9 +2055,9 @@ def summarize(env: dict) -> str:
         # action_description (dashboard tooltip, Telegram text).
         fwd = env["forward"]
         src, sha, chars, lines = _comment_facts(env)
-        shown = "fajl " + str(env.get("comment_file") or "?") if src == "file" else "inline"
+        shown = "fajl " + shown_text(env.get("comment_file") or "?") if src == "file" else "inline"
         return (f"Cimzett: {to} | CC: {cc} | Tovabbitott level: {shown_text(fwd['subject'])} | "
-                f"id: {fwd['message_id'][:16]}... | Komment: {shown} | sha256: {sha[:16]} | "
+                f"id: {shown_text(fwd['message_id'][:16])}... | Komment: {shown} | sha256: {sha[:16]} | "
                 f"{chars} karakter, {lines} sor | Szoveg eleje: {head} | "
                 f"Csatolmany: {_forward_attachments_text(env)}")
     extra = ""
@@ -2066,11 +2066,11 @@ def summarize(env: dict) -> str:
     if env.get("attachments"):
         extra += " | Csatolmany: " + ", ".join(f"{shown_text(a['name'])} ({a['sha256'][:16]})" for a in env["attachments"])
     if env.get("account"):
-        extra += f" | Fiok: {env['account']}"
+        extra += f" | Fiok: {shown_text(env['account'])}"
     if env.get("body_format"):
-        extra += f" | Formatum: {env['body_format']}"
+        extra += f" | Formatum: {shown_text(env['body_format'])}"
     if env.get("reply_to"):
-        extra += f" | Valasz erre: {env['reply_to'][0]} / uid {env['reply_to'][1]}"
+        extra += f" | Valasz erre: {shown_text(env['reply_to'][0])} / uid {shown_text(env['reply_to'][1])}"
     return f"Cimzett: {to} | CC: {cc} | Szoveg eleje: {head}{extra}"
 
 
