@@ -35,6 +35,8 @@ const STUB_GRAPH_MAIL = [
   'export function assertAttachmentsWithinLimit() {}',
   'export async function ensureToken() {}',
   'export async function listMessages() { return [] }',
+  // card 00361e95: the forward reads the original's attachment list first; the stub original has none.
+  'export async function listMessageAttachments() { return [] }',
   'export function parseSince(s) { return s }',
   "export async function verifyAccess() { return { mailbox: 'stub', messageCount: 0 } }",
   `export async function getMessage() { return { id: 'x', subject: process.env.STUB_SUBJECT ?? ${JSON.stringify(FWD_SUBJECT)} } }`,
