@@ -16,6 +16,7 @@ import {
   sendText,
   type SendEnvelope,
 } from '../graph-send-authorize.js'
+import { parseSince, sentItemsCheckCommand } from '../graph-mail.js'
 import { makeCliRoot, setStubEnv, stubRequests } from './graph-cli-root.js'
 
 // Card efa58ad2 (cli-send-enforce), node N2: scripts/graph-mail.ts `send` and
@@ -243,7 +244,9 @@ const FETCH_STUB = [
   "  appendFileSync(process.env.CSE_LOG, JSON.stringify({ kind, method, url, body }) + '\\n')",
   '  const reply = scenario[kind]',
   "  if (!reply) throw new Error('fetch stub: unexpected ' + kind + ' call')",
+  '  if (reply.delayMs) await new Promise((r) => setTimeout(r, reply.delayMs))',
   "  if (reply.throw === 'network') throw new TypeError('fetch failed')",
+  "  if (reply.throw === 'abort') throw new DOMException('This operation was aborted', 'AbortError')",
   "  const text = reply.body === undefined ? null : typeof reply.body === 'string' ? reply.body : JSON.stringify(reply.body)",
   "  return new Response(text, { status: reply.status ?? 200, headers: { 'content-type': 'application/json' } })",
   '}',
@@ -255,7 +258,9 @@ writeFileSync(STUB, FETCH_STUB)
 interface Reply {
   status?: number
   body?: unknown
-  throw?: 'network'
+  throw?: 'network' | 'abort'
+  /** Wait this long (real time, keep it small) before answering or throwing. */
+  delayMs?: number
 }
 type Scenario = Partial<Record<'token' | 'message' | 'sendmail' | 'forward', Reply>>
 interface Call {
@@ -495,6 +500,129 @@ describe('graph-mail CLI + stub authorizer', () => {
     for (const code of ['0', '1', '2', '3']) expect(head).toMatch(new RegExp(`\\n//   ${code}  `))
     expect(head).toContain('graph-mail: REFUSED <reason>')
     expect(head).toMatch(/CONSUMED/)
+    // exit 3 covers the send as well as the forward (card 4b18e4b4)
+    expect(head).toMatch(/\n\/\/   3  the send or forward request got no answer/)
+  })
+
+  // --- card 4b18e4b4: the send hits a timeout, a network error or a 5xx ---------------------
+
+  const MARKER = 'BODY-MARKER-do-not-leak-9c1e'
+  const SENT_ITEMS_RE = /npx tsx scripts\/graph-mail\.ts list --folder sentitems --since (\S+)/
+
+  /** The printed Sent Items command: exactly one, read-only, no subject / address / body in it. */
+  function sentItemsLine(stderr: string): string {
+    const lines = stderr.split('\n').filter((l) => l.includes('list --folder sentitems'))
+    expect(lines).toHaveLength(1)
+    return lines[0].trim()
+  }
+
+  it('sentItemsCheckCommand: whole-second UTC, two minutes back, accepted by parseSince', () => {
+    const cmd = sentItemsCheckCommand(new Date('2026-11-13T10:00:30.456Z'))
+    expect(cmd).toBe('npx tsx scripts/graph-mail.ts list --folder sentitems --since 2026-11-13T09:58:30Z')
+    const since = SENT_ITEMS_RE.exec(cmd)![1]
+    expect(parseSince(since)).toBe('2026-11-13T09:58:30.000Z')
+  })
+
+  it('send abort after an approval allow: exit 3, exactly one sendmail POST, one consume helper call before it, CONSUMED line, Sent Items command', () => {
+    const root = makeCliRoot(REPO, BASE)
+    const t0 = Date.now()
+    const r = runCli(root, SEND_ARGS, { token: TOKEN_OK, sendmail: { throw: 'abort', delayMs: 300 } })
+    expect(r.status).toBe(3)
+    expect(kinds(r)).toEqual(['token', 'sendmail'])
+    expect(stubRequests(root)).toHaveLength(1)
+    expect(stubRequests(root)[0].mode).toBe('consume')
+    expect(r.stdout).not.toContain('sent to')
+    expect(r.stderr).toContain('send: kimenet ismeretlen: nézd meg az Elküldött elemeket, ne küldd újra vakon')
+    expect(r.stderr).toContain('graph-mail: sendMail request got no response (AbortError)')
+    expect(r.stderr).toMatch(/approval was CONSUMED/)
+    // the printed command is a real, read-only `list` the CLI itself accepts
+    const since = SENT_ITEMS_RE.exec(sentItemsLine(r.stderr))![1]
+    const sinceMs = Date.parse(parseSince(since))
+    expect(sinceMs).toBeLessThanOrEqual(Date.now() - 2 * 60_000 + 1000)
+    expect(sinceMs).toBeGreaterThan(t0 - 2 * 60_000 - 10_000)
+    expect(sentItemsLine(r.stderr)).not.toContain(TO)
+    expect(sentItemsLine(r.stderr)).not.toContain(SUBJ)
+  })
+
+  it('send network error: exit 3, exactly one POST', () => {
+    const root = makeCliRoot(REPO, BASE)
+    const r = runCli(root, SEND_ARGS, { token: TOKEN_OK, sendmail: { throw: 'network' } })
+    expect(r.status).toBe(3)
+    expect(kinds(r)).toEqual(['token', 'sendmail'])
+    expect(stubRequests(root)).toHaveLength(1)
+    expect(r.stderr).toContain('graph-mail: sendMail request got no response (TypeError)')
+    expect(r.stderr).toMatch(/approval was CONSUMED/)
+    expect(sentItemsLine(r.stderr)).toMatch(SENT_ITEMS_RE)
+  })
+
+  it('send 502 after an approval allow: exit 1, exactly one POST, outcome-unknown text, CONSUMED line', () => {
+    const root = makeCliRoot(REPO, BASE)
+    const r = runCli(root, SEND_ARGS, { token: TOKEN_OK, sendmail: { status: 502, body: { error: { code: 'BadGateway' } } } })
+    expect(r.status).toBe(1)
+    expect(kinds(r)).toEqual(['token', 'sendmail'])
+    expect(stubRequests(root)).toHaveLength(1)
+    expect(r.stderr).toContain('send: graph-mail: sendMail failed (502 BadGateway). Graph answered with a server error: the outcome is unknown, check Sent Items, do not blindly run it again.')
+    expect(r.stderr).toMatch(/approval was CONSUMED/)
+    expect(sentItemsLine(r.stderr)).toMatch(SENT_ITEMS_RE)
+  })
+
+  it('send 504 / abort on the standing path: no CONSUMED line, exactly one POST', () => {
+    const a = makeCliRoot(REPO, BASE)
+    const ra = runCli(a, SEND_ARGS, { token: TOKEN_OK, sendmail: { throw: 'abort' } }, { GS_ALLOW_REASON: 'standing' })
+    expect(ra.status).toBe(3)
+    expect(kinds(ra)).toEqual(['token', 'sendmail'])
+    expect(ra.stderr).not.toMatch(/CONSUMED/)
+    expect(ra.stderr).toContain('standing recipient')
+    expect(sentItemsLine(ra.stderr)).toMatch(SENT_ITEMS_RE)
+    const b = makeCliRoot(REPO, BASE)
+    const rb = runCli(b, SEND_ARGS, { token: TOKEN_OK, sendmail: { status: 504 } }, { GS_ALLOW_REASON: 'standing' })
+    expect(rb.status).toBe(1)
+    expect(kinds(rb)).toEqual(['token', 'sendmail'])
+    expect(rb.stderr).not.toMatch(/CONSUMED/)
+    expect(rb.stderr).toContain('the outcome is unknown')
+    expect(sentItemsLine(rb.stderr)).toMatch(SENT_ITEMS_RE)
+  })
+
+  it('send 400: exit 1, no outcome-unknown text, no Sent Items command', () => {
+    const root = makeCliRoot(REPO, BASE)
+    const r = runCli(root, SEND_ARGS, { token: TOKEN_OK, sendmail: { status: 400, body: { error: { code: 'ErrorInvalidRecipients' } } } })
+    expect(r.status).toBe(1)
+    expect(kinds(r)).toEqual(['token', 'sendmail'])
+    expect(stubRequests(root)).toHaveLength(1)
+    expect(r.stderr).toContain('send: graph-mail: sendMail failed (400 ErrorInvalidRecipients).')
+    expect(r.stderr).not.toContain('outcome is unknown')
+    expect(r.stderr).not.toContain('kimenet ismeretlen')
+    expect(r.stderr).not.toContain('sentitems')
+    expect(r.stderr).toMatch(/approval was CONSUMED/)
+  })
+
+  it('send 5xx body marker never appears on stdout/stderr', () => {
+    const root = makeCliRoot(REPO, BASE)
+    const r = runCli(root, SEND_ARGS, {
+      token: TOKEN_OK,
+      sendmail: { status: 503, body: { error: { code: 'ServiceUnavailable', message: MARKER } } },
+    })
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain('(503 ServiceUnavailable)')
+    expect(r.stdout + r.stderr).not.toContain(MARKER)
+    const plain = makeCliRoot(REPO, BASE)
+    const rp = runCli(plain, SEND_ARGS, { token: TOKEN_OK, sendmail: { status: 500, body: `<html>${MARKER}</html>` } })
+    expect(rp.status).toBe(1)
+    expect(rp.stderr).toContain('(500 unknown)')
+    expect(rp.stdout + rp.stderr).not.toContain(MARKER)
+  })
+
+  it('slow-but-successful attachment send: exit 0, sent to, kinds token+sendmail, one consume call', () => {
+    const root = makeCliRoot(REPO, BASE)
+    const att = put(ATTACH, 'langsam.pdf', Buffer.from([0x25, 0x50, 0x44, 0x46, 0x01]))
+    const r = runCli(root, [...SEND_ARGS, '--attach', att], { token: TOKEN_OK, sendmail: { status: 202, delayMs: 300 } })
+    expect(r.status).toBe(0)
+    expect(kinds(r)).toEqual(['token', 'sendmail'])
+    expect(stubRequests(root)).toHaveLength(1)
+    expect(stubRequests(root)[0].mode).toBe('consume')
+    expect(r.stdout).toContain(`sent to ${TO}`)
+    expect(r.stderr).not.toContain('kimenet ismeretlen')
+    expect(r.stderr).not.toContain('sentitems')
   })
 
   it('no run printed the client secret or the access token', () => {

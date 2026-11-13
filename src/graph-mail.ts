@@ -265,6 +265,17 @@ function budapestOffsetMinutes(at: Date): number {
 }
 
 /**
+ * The read-only command an operator runs to see whether a send whose outcome is
+ * unknown actually left: Sent Items since two minutes before the POST started.
+ * Only the folder and a time, never a subject or an address. The time is
+ * whole-second UTC (`...Z`), the shape parseSince accepts.
+ */
+export function sentItemsCheckCommand(sendStartedAt: Date): string {
+  const since = new Date(sendStartedAt.getTime() - 2 * 60_000).toISOString().replace(/\.\d{3}Z$/, 'Z')
+  return `npx tsx scripts/graph-mail.ts list --folder sentitems --since ${since}`
+}
+
+/**
  * Parse the `--since` value into a UTC ISO string. Accepts ONLY `YYYY-MM-DD`
  * or `YYYY-MM-DDTHH:MM[:SS]` followed by `Z`, `+HH:MM` or `-HH:MM`; anything
  * else (and impossible dates such as 2026-02-30, checked by round-trip) throws.
