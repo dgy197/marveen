@@ -1329,6 +1329,24 @@ check("FWDATT1113 control characters are out of the attachment names (and the su
 res = decide(make_store(), req(to=(R1_TO,), text=R1_TEXT))
 check("FWDATT1113 only a refused FORWARD carries a summary", "summary" not in res, res)
 
+# B1 (FWDATT1113B1): format / line / paragraph separator characters in a name are shown escaped, never raw;
+# the anchor still hashes the raw name. chr() keeps raw characters out of this source file.
+RLO, LS, ZWSP, LRI, BOM = chr(0x202E), chr(0x2028), chr(0x200B), chr(0x2066), chr(0xFEFF)
+spoof = "inv" + RLO + "fdp.exe" + LS + "Csatolmany: nincs"
+summ = decide(make_store(), r1_fwd(attachments=[dict(PDF, name=spoof)])).get("summary") or ""
+check("B1 spoof name: <U+202E> and <U+2028> shown, no raw U+202E / U+2028, one line",
+      "inv<U+202E>fdp.exe<U+2028>Csatolmany: nincs" in summ and RLO not in summ and LS not in summ and "\n" not in summ,
+      ascii(summ[-120:]))
+summ = decide(make_store(), r1_fwd(attachments=[dict(PDF, name=ZWSP + "a" + LRI + "b" + BOM + ".pdf")])).get("summary") or ""
+check("B1 U+200B, U+2066, U+FEFF escaped",
+      "<U+200B>a<U+2066>b<U+FEFF>.pdf" in summ and not any(c in summ for c in (ZWSP, LRI, BOM)), ascii(summ[-100:]))
+summ = decide(make_store(), r1_fwd(attachments=[dict(PDF, name="számla_ő.pdf")])).get("summary") or ""
+check("B1 a normal Hungarian name is unchanged", "számla_ő.pdf (1234 B)" in summ and "<U+" not in summ, ascii(summ[-100:]))
+a_raw = anchor_for(r1_fwd(attachments=[dict(PDF, name=spoof)]))
+a_esc = anchor_for(r1_fwd(attachments=[dict(PDF, name="inv<U+202E>fdp.exe<U+2028>Csatolmany: nincs")]))
+check("B1 the anchor hashes the RAW name (unchanged by the display fix; differs from the escaped text's anchor)",
+      a_raw and a_raw == decide(make_store(), r1_fwd(attachments=[dict(PDF, name=spoof)]))["anchor"] and a_raw != a_esc, (a_raw, a_esc))
+
 # R1-3: the consume-mode strip of the hook's peek flag (a mutant that survived)
 st = standing_store()
 penv = {"to": [ADDR], "cc": [], "bcc": [], "text": FW_TEXT, "unreadable_reason": None,

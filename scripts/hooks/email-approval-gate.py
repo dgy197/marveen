@@ -2009,6 +2009,16 @@ _FWD_ATT_SHOWN = 10
 _CONTROL_RUN = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
 
 
+def _escape_invisible(text: str) -> str:
+    """B1: format (Cf), line (Zl) and paragraph (Zp) separator characters (U+202E, U+2028, U+200B,
+    U+2066, U+FEFF ...) are made visible as <U+XXXX>; display only, never part of the anchor."""
+    import unicodedata
+    return "".join(
+        "<U+%04X>" % ord(ch) if unicodedata.category(ch) in ("Cf", "Zl", "Zp") else ch
+        for ch in text
+    )
+
+
 def _forward_attachments_text(env: dict) -> str:
     """FWDATT1113: what the approval text says about the ORIGINAL's attachments, which Graph's forward
     sends along. `nincs` = a declared empty list, `ismeretlen` = no list (the hook cannot see the original;
@@ -2022,7 +2032,7 @@ def _forward_attachments_text(env: dict) -> str:
     shown = []
     for a in atts[:_FWD_ATT_SHOWN]:
         a = a if isinstance(a, dict) else {}
-        name = _CONTROL_RUN.sub(" ", str(a.get("name", "?"))).strip()[:80] or "?"
+        name = _escape_invisible(_CONTROL_RUN.sub(" ", str(a.get("name", "?")))).strip()[:80] or "?"
         flag = ", inline" if a.get("isInline") is True else ""
         shown.append(f"{name} ({a.get('size', '?')} B{flag})")
     more = len(atts) - _FWD_ATT_SHOWN
@@ -2049,7 +2059,7 @@ def summarize(env: dict) -> str:
     if env.get("html_sha256"):
         extra += f" | HTML sha256: {env['html_sha256'][:16]}"
     if env.get("attachments"):
-        extra += " | Csatolmany: " + ", ".join(f"{a['name']} ({a['sha256'][:16]})" for a in env["attachments"])
+        extra += " | Csatolmany: " + ", ".join(f"{_escape_invisible(str(a['name']))} ({a['sha256'][:16]})" for a in env["attachments"])
     if env.get("account"):
         extra += f" | Fiok: {env['account']}"
     if env.get("body_format"):

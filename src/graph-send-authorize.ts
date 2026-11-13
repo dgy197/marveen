@@ -264,7 +264,11 @@ export function authorizeSend(
 
 /** One printable line: control characters out, length capped. */
 function oneLine(text: string, max = 300): string {
-  const clean = text.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').trim()
+  // B1: format / line / paragraph separator characters (U+202E, U+2028, U+200B ...) are shown as <U+XXXX>.
+  const clean = text
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
+    .replace(/[\p{Cf}\p{Zl}\p{Zp}]/gu, (ch) => `<U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}>`)
+    .trim()
   return clean.length > max ? `${clean.slice(0, max)}...` : clean
 }
 

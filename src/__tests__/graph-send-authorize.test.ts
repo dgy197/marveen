@@ -146,6 +146,21 @@ describe('envelope builders', () => {
     expect(refusalText({ allowed: false, reason: 'none', detail: null, verdict })).not.toContain('Csatolmany')
   })
 
+  it('FWDATT1113B1: format, line and paragraph separator characters in the summary are shown as <U+XXXX>, never raw', () => {
+    const [rlo, ls, ps, zwsp, lri, bom] = [0x202e, 0x2028, 0x2029, 0x200b, 0x2066, 0xfeff].map((c) => String.fromCharCode(c))
+    const verdict = { decision: 'refuse' as const, reason: 'none', approval_id: null, anchor: 'b'.repeat(64), standing: null, detail: null, note: null, level: 2 }
+    const render = (summary: string) => refusalText({ allowed: false, reason: 'none', detail: null, verdict: { ...verdict, summary } })
+    const t = render(`Csatolmany: inv${rlo}fdp.exe${ls}Csatolmany: nincs`)
+    expect(t).toContain('Csatolmany: inv<U+202E>fdp.exe<U+2028>Csatolmany: nincs')
+    expect(t).not.toContain(rlo)
+    expect(t).not.toContain(ls)
+    expect(t.split('\n').filter((l) => l.includes('Csatolmany'))).toHaveLength(1)
+    const t2 = render(`${zwsp}a${lri}b${bom}.pdf${ps}`)
+    expect(t2).toContain('<U+200B>a<U+2066>b<U+FEFF>.pdf<U+2029>')
+    for (const raw of [zwsp, lri, bom, ps]) expect(t2).not.toContain(raw)
+    expect(render('számla_ő.pdf (1 B)')).toContain('számla_ő.pdf (1 B)')
+  })
+
   it('the refusal text starts with the machine line; the consumed note says a new approval is needed', () => {
     const t = refusalText({ allowed: false, reason: 'none', detail: 'd\nx', verdict: { decision: 'refuse', reason: 'none', approval_id: null, anchor: 'a'.repeat(64), standing: null, detail: null, note: null, level: 2 } })
     expect(t.split('\n')[0]).toBe('graph-mail: REFUSED none')
