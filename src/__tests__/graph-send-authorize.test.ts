@@ -161,6 +161,19 @@ describe('envelope builders', () => {
     expect(render('számla_ő.pdf (1 B)')).toContain('számla_ő.pdf (1 B)')
   })
 
+  it('FWDATT1113B3: default-ignorable, blank look-alike and non-ASCII space characters are shown as <U+XXXX>', () => {
+    const verdict = { decision: 'refuse' as const, reason: 'none', approval_id: null, anchor: 'b'.repeat(64), standing: null, detail: null, note: null, level: 2 }
+    const render = (summary: string) => refusalText({ allowed: false, reason: 'none', detail: null, verdict: { ...verdict, summary } })
+    const samples = [0x034f, 0x3164, 0x2800, 0xfe0f, 0xe0100, 0x00a0, 0x3000, 0x180e, 0x115f, 0x1160, 0xffa0, 0x17b4, 0x1680, 0x2000, 0x200a, 0x202f, 0x205f]
+    for (const cp of samples) {
+      const hex = cp.toString(16).toUpperCase().padStart(4, '0')
+      const t = render(`a${String.fromCodePoint(cp)}b.pdf`)
+      expect(t).toContain(`a<U+${hex}>b.pdf`)
+      expect(t).not.toContain(String.fromCodePoint(cp))
+    }
+    expect(render('szám la ő.pdf')).toContain('szám la ő.pdf')
+  })
+
   it('the refusal text starts with the machine line; the consumed note says a new approval is needed', () => {
     const t = refusalText({ allowed: false, reason: 'none', detail: 'd\nx', verdict: { decision: 'refuse', reason: 'none', approval_id: null, anchor: 'a'.repeat(64), standing: null, detail: null, note: null, level: 2 } })
     expect(t.split('\n')[0]).toBe('graph-mail: REFUSED none')

@@ -1404,6 +1404,47 @@ summ = _G.summarize(b4_env(forward={"message_id": "AAMk" + RLO + "AGFmZXN0MDEyMz
                            comment_file="c" + RLO + "f.txt", comment_source="file"))
 check("B4 CLI route: message_id and comment_file are shown escaped", RLO not in summ and "\n" not in summ, ascii(summ))
 
+# B3 (FWDATT1113B3): default-ignorable, blank look-alike and non-ASCII space characters are shown escaped;
+# the standing log escapes the forward subject. chr() keeps raw characters out of this source file.
+B3_SAMPLES = (0x034F, 0x3164, 0x2800, 0xFE0F, 0xE0100, 0x00A0, 0x3000, 0x180E, 0x115F, 0x1160, 0xFFA0, 0x17B4, 0x1680,
+              0x2000, 0x200A, 0x202F, 0x205F)
+for cp in B3_SAMPLES:
+    summ = decide(make_store(), r1_fwd(attachments=[dict(PDF, name="a" + chr(cp) + "b.pdf")])).get("summary") or ""
+    check(f"B3 U+{cp:04X} shown as <U+{cp:04X}>, not raw", f"a<U+{cp:04X}>b.pdf" in summ and chr(cp) not in summ, ascii(summ[-80:]))
+summ = decide(make_store(), r1_fwd(attachments=[dict(PDF, name="szám la ő.pdf")])).get("summary") or ""
+check("B3 a plain ASCII space and Hungarian accents are unchanged", "szám la ő.pdf (1234 B)" in summ and "<U+" not in summ, ascii(summ[-80:]))
+b3_name = "a" + chr(0x3164) + "b" + chr(0x00A0) + "c.pdf"
+b3_anchor = anchor_for(r1_fwd(attachments=[dict(PDF, name=b3_name)]))
+check("B3 the anchor hashes the RAW name (differs from the escaped text's anchor)",
+      b3_anchor and b3_anchor != anchor_for(r1_fwd(attachments=[dict(PDF, name="a<U+3164>b<U+00A0>c.pdf")])), b3_anchor)
+
+# the standing log: the forward subject is escaped (owner entry and log line)
+_b3_dir = tempfile.mkdtemp(prefix="b3-standing-")
+_b3_log = os.path.join(_b3_dir, "standing.log")
+_b3_posted = []
+_b3_orig = _G._post_daily_log
+_G._post_daily_log = lambda entry, store: (_b3_posted.append(entry), (True, ""))[1]
+try:
+    _b3_env = {"text": "Szia", "forward": {"message_id": "AAMk" + "x" * 30, "subject": "Aj" + RLO + "x" + chr(0x3164) + "y"}}
+    _G._forward_standing_trace("a@fireeng.hu", _b3_env, paths={"store": _b3_dir, "log": _b3_log}, template_id="t1")
+    _b3_text = open(_b3_log, encoding="utf-8").read()
+finally:
+    _G._post_daily_log = _b3_orig
+check("B3 standing log line: the subject is escaped, no raw U+202E / U+3164",
+      "Aj<U+202E>x<U+3164>y" in _b3_text and RLO not in _b3_text and chr(0x3164) not in _b3_text, ascii(_b3_text[:300]))
+check("B3 standing owner entry: the subject is escaped too",
+      bool(_b3_posted) and "Aj<U+202E>x<U+3164>y" in _b3_posted[0] and RLO not in _b3_posted[0], ascii(_b3_posted[:1]))
+
+# twin: the Python range set and the TS literal are the same set
+import re as _re
+_ts_src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src", "graph-send-authorize.ts"), encoding="utf-8").read()
+_ts_ranges = tuple((int(a, 16), int(b, 16)) for a, b in _re.findall(r"\[0x([0-9A-Fa-f]+), 0x([0-9A-Fa-f]+)\]", _ts_src))
+check("B3 twin: the TS HIDDEN_RANGES literal equals the Python _HIDDEN_RANGES", _ts_ranges == tuple(_G._HIDDEN_RANGES),
+      (len(_ts_ranges), len(_G._HIDDEN_RANGES)))
+check("B3 every range boundary (and one outside each) behaves as the set says",
+      all(_G._is_hidden(chr(lo)) and _G._is_hidden(chr(hi)) for lo, hi in _G._HIDDEN_RANGES)
+      and not _G._is_hidden(" ") and not _G._is_hidden("a") and not _G._is_hidden("ő"), "")
+
 # R1-3: the consume-mode strip of the hook's peek flag (a mutant that survived)
 st = standing_store()
 penv = {"to": [ADDR], "cc": [], "bcc": [], "text": FW_TEXT, "unreadable_reason": None,

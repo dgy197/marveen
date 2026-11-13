@@ -262,12 +262,42 @@ export function authorizeSend(
 
 // --- messages --------------------------------------------------------------------
 
+// TWIN: scripts/hooks/email-approval-gate.py _HIDDEN_RANGES must hold the identical set (plus Cf, Zl, Zp).
+const HIDDEN_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0x00A0, 0x00A0],
+  [0x00AD, 0x00AD],
+  [0x034F, 0x034F],
+  [0x061C, 0x061C],
+  [0x115F, 0x1160],
+  [0x1680, 0x1680],
+  [0x17B4, 0x17B5],
+  [0x180B, 0x180F],
+  [0x2000, 0x200F],
+  [0x202A, 0x202F],
+  [0x205F, 0x206F],
+  [0x2800, 0x2800],
+  [0x3000, 0x3000],
+  [0x3164, 0x3164],
+  [0xFE00, 0xFE0F],
+  [0xFEFF, 0xFEFF],
+  [0xFFA0, 0xFFA0],
+  [0xFFF0, 0xFFF8],
+  [0x1BCA0, 0x1BCA3],
+  [0x1D173, 0x1D17A],
+  [0xE0000, 0xE0FFF],
+]
+
+function isHidden(ch: string): boolean {
+  const cp = ch.codePointAt(0)!
+  return /[\p{Cf}\p{Zl}\p{Zp}]/u.test(ch) || HIDDEN_RANGES.some(([lo, hi]) => cp >= lo && cp <= hi)
+}
+
 /** One printable line: control characters out, length capped. */
 function oneLine(text: string, max = 300): string {
-  // B1: format / line / paragraph separator characters (U+202E, U+2028, U+200B ...) are shown as <U+XXXX>.
+  // B1/B3: hidden and blank characters (U+202E, U+2028, U+200B, U+3164, U+00A0 ...) are shown as <U+XXXX>.
   const clean = text
     .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
-    .replace(/[\p{Cf}\p{Zl}\p{Zp}]/gu, (ch) => `<U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}>`)
+    .replace(/[\s\S]/gu, (ch) => (isHidden(ch) ? `<U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}>` : ch))
     .trim()
   return clean.length > max ? `${clean.slice(0, max)}...` : clean
 }
