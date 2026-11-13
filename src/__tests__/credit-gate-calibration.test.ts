@@ -1605,6 +1605,39 @@ describe('credit_gate_reservation_void: the owner-approved void is applied once,
     expect(h.events('reservation_voided')).toHaveLength(0)
   })
 
+  it('a void that throws after the consume rolls the consume back: the row stays unknown, the approval unspent', () => {
+    const { id, seen } = unknownBatch()
+    const ap = ownerApproved('credit_gate_reservation_void', voidPayload(id, seen))
+    const gate = h.gate as unknown as { voidReservation: (...a: unknown[]) => unknown }
+    const orig = gate.voidReservation
+    gate.voidReservation = () => { throw new Error('boom') }
+    h.now += 5_000
+    let rep: unknown = null
+    try { rep = h.proc.process(h.now) } catch { rep = 'threw' }
+    gate.voidReservation = orig
+    expect(rep === 'threw' || (rep as { errors: number }).errors >= 1).toBe(true)
+    expect(rowOf(id).status).toBe('unknown')
+    expect(getApproval(ap)!.consumed_at).toBeNull()
+    expect(h.events('reservation_void')).toHaveLength(0)
+    expect(h.events('reservation_voided')).toHaveLength(0)
+  })
+
+  it('a busy database defers the void: the approval stays unspent and the next pass applies it', () => {
+    const { id, seen } = unknownBatch()
+    const ap = ownerApproved('credit_gate_reservation_void', voidPayload(id, seen))
+    const gate = h.gate as unknown as { voidReservation: (...a: unknown[]) => unknown }
+    const orig = gate.voidReservation
+    gate.voidReservation = () => { throw Object.assign(new Error('busy'), { code: 'SQLITE_BUSY' }) }
+    h.now += 5_000
+    expect(h.proc.process(h.now)).toMatchObject({ deferred: 1, cleared: 0 })
+    expect(rowOf(id).status).toBe('unknown')
+    expect(getApproval(ap)!.consumed_at).toBeNull()
+    gate.voidReservation = orig
+    h.now += 5_000
+    expect(h.proc.process(h.now)).toMatchObject({ cleared: 1 })
+    expect(rowOf(id)).toMatchObject({ status: 'released', reason: 'owner_void' })
+  })
+
   it('under an owner change the void waits (only the pinned owner\'s incident-clear is processed then)', () => {
     const { id, seen } = unknownBatch()
     h.ownerId = '3000000003'

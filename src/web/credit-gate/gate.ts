@@ -388,6 +388,7 @@ interface ReservationRow {
   overrun_at: number | null
   created_at: number
   updated_at: number
+  reason: string | null
 }
 
 /** K-01 (N7B1): the open canary window with its reservation. */
@@ -1859,7 +1860,7 @@ export class CreditGate {
       const n = this.db.prepare(`UPDATE credit_reservations SET status = 'released', reason = 'owner_void', updated_at = ?
         WHERE id = ? AND status = 'unknown' AND ref IS NULL`).run(nowMs, r.id).changes
       if (n !== 1) return { ok: false, reason: 'not_applied' }
-      this.event(nowMs, 'reservation_voided', { reason: 'owner_void', detail: { ...detail, reservation_id: r.id, amount_micro: r.amount_micro } })
+      this.event(nowMs, 'reservation_voided', { reason: 'owner_void', detail: { ...detail, reservation_id: r.id, amount_micro: r.amount_micro, previous_reason: r.reason } })
       return { ok: true }
     })
   }

@@ -226,6 +226,15 @@ describe('parseCreditGatePayload: the valid payloads', () => {
     expect(fieldOf(parse('credit_gate_reservation_void', reservationVoid({}, { amount_micro: String(MAX_GRANT_USD_MICRO) })))).toBe('OK')
   })
 
+  it('credit_gate_reservation_void: the caller takes the gate\'s own caller alphabet (upper case, dot, 64 chars), nothing wider', () => {
+    for (const caller of ['Gold.Runner_2', 'a'.repeat(64), 'x']) {
+      expect(fieldOf(parse('credit_gate_reservation_void', reservationVoid({}, { caller })))).toBe('OK')
+    }
+    for (const caller of ['a'.repeat(65), 'gold runner', 'gold/x', '', 'gold:1']) {
+      expect(fieldOf(parse('credit_gate_reservation_void', reservationVoid({}, { caller })))).toBe('reservation.caller')
+    }
+  })
+
   it('credit_gate_reservation_void: a text that is not the canonical form is refused (key order, spacing, escapes)', () => {
     const p = canon(reservationVoid())
     const nonCanonical = [
@@ -334,7 +343,7 @@ describe('parseCreditGatePayload: everything else is refused, naming the field',
     ['void: an uppercase uuid', 'credit_gate_reservation_void', reservationVoid({ reservation_id: VOID_ID.toUpperCase() }), 'reservation_id'],
     ['void: a uuid without dashes', 'credit_gate_reservation_void', reservationVoid({ reservation_id: VOID_ID.replace(/-/g, '') }), 'reservation_id'],
     ['void: kind headless', 'credit_gate_reservation_void', reservationVoid({}, { kind: 'headless' }), 'reservation.kind'],
-    ['void: a caller with a capital', 'credit_gate_reservation_void', reservationVoid({}, { caller: 'Gold' }), 'reservation.caller'],
+    ['void: a caller with a space', 'credit_gate_reservation_void', reservationVoid({}, { caller: 'go ld' }), 'reservation.caller'],
     ['void: a caller as a sentence', 'credit_gate_reservation_void', reservationVoid({}, { caller: 'gold please' }), 'reservation.caller'],
     ['void: amount 0', 'credit_gate_reservation_void', reservationVoid({}, { amount_micro: '0' }), 'reservation.amount_micro'],
     ['void: amount with decimals', 'credit_gate_reservation_void', reservationVoid({}, { amount_micro: '32.819712' }), 'reservation.amount_micro'],
@@ -450,7 +459,10 @@ describe('the owner\'s text of a credit-gate approval (plain text, bound fields 
       expect(text).toContain('Hívó: gold, fajta: batch')
       expect(text).toContain('Futás: s2-fe4179f4-20261112, főkönyv-fej: 10')
       expect(text).toContain('kísérlet 0, terhelt 0, foglalt 0')
-      expect(text).toContain(`Főkönyv sha256: ${VOID_LEDGER}`)
+      expect(text).toContain(`A kérő szerinti főkönyv sha256: ${VOID_LEDGER}`)
+      expect(text).toContain('A kérő állítása, a kapu NEM ellenőrizte')
+      expect(text).toContain('jóváhagyás előtt nézd meg a főkönyvet')
+      expect(text).not.toContain('a főkönyv szerint nem ment ki')
       expect(text).toContain('\nLétrehozva (Budapest): 2026. 11. 12. 19:14:00\n')
       expect(text).toContain('A kapu sora: státusz unknown, ref nincs')
       expect(text).not.toContain('FIGYELEM')

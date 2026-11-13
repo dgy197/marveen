@@ -447,8 +447,8 @@ function reservationVoidLines(p: ReservationVoidPayload, view: ReservationVoidVi
     `Hívó: ${cgVisible(r.caller)}, fajta: ${cgVisible(r.kind)}`,
     `Létrehozva (Budapest): ${createdLocal}`,
     `Futás: ${cgVisible(a.run_id)}, főkönyv-fej: ${cgVisible(a.head)}`,
-    `Főkönyv (RAG gyökér-hatóság): kísérlet ${cgVisible(a.attempts)}, terhelt ${cgVisible(a.charged_micro)}, foglalt ${cgVisible(a.reserved_micro)}`,
-    `Főkönyv sha256: ${cgVisible(a.ledger_sha256)}`,
+    `A kérő állítása, a kapu NEM ellenőrizte (RAG gyökér-hatóság főkönyve): kísérlet ${cgVisible(a.attempts)}, terhelt ${cgVisible(a.charged_micro)}, foglalt ${cgVisible(a.reserved_micro)}`,
+    `A kérő szerinti főkönyv sha256: ${cgVisible(a.ledger_sha256)}`,
   ]
   if (!view) {
     lines.push('FIGYELEM: a foglalás nem található a kapu saját sorai között. Ne hagyd jóvá, kérj új gombot.')
@@ -469,7 +469,7 @@ function reservationVoidLines(p: ReservationVoidPayload, view: ReservationVoidVi
       )
     }
   }
-  lines.push('Csak ezt az egy foglalást szabadítja fel (ok: owner_void); a főkönyv szerint nem ment ki belőle semmi.')
+  lines.push('Csak ezt az egy foglalást szabadítja fel (ok: owner_void). A kérés szerint nem ment ki belőle semmi: jóváhagyás előtt nézd meg a főkönyvet.')
   return lines
 }
 

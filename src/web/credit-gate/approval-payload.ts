@@ -74,6 +74,9 @@ export function claimsCreditGatePrefix(c: unknown): boolean {
  */
 export const CREDIT_GATE_REQUESTER_RE = /^[a-z0-9][a-z0-9_-]{0,49}$/
 
+/** A reservation's caller as the gate stores it: the same alphabet as gate.ts CALLER_RE. */
+export const RESERVATION_CALLER_RE = /^[A-Za-z0-9_.-]{1,64}$/
+
 // Bounds. The grant limits are gate.ts's (validateCalibration): a reading the
 // gate would refuse to use is not offered for approval either.
 export const MAX_PAYLOAD_CHARS = 8192
@@ -361,7 +364,7 @@ function checkReservationVoid(o: Record<string, unknown>): void {
   const r = exactKeys(o['reservation'], ['kind', 'caller', 'amount_micro', 'created_at_ms'], 'reservation')
   if (r['kind'] !== 'batch') throw new Bad('reservation.kind')
   const caller = r['caller']
-  if (typeof caller !== 'string' || !CREDIT_GATE_REQUESTER_RE.test(caller)) throw new Bad('reservation.caller')
+  if (typeof caller !== 'string' || !RESERVATION_CALLER_RE.test(caller)) throw new Bad('reservation.caller')
   const amount = r['amount_micro']
   if (typeof amount !== 'string' || !AMOUNT_MICRO_RE.test(amount)) throw new Bad('reservation.amount_micro')
   const amountN = Number(amount)
