@@ -32,7 +32,18 @@ export function isValidSource(source: unknown): boolean {
 
 export const SOURCE_HELP = 'mail:<messageId> | site:<url> | owner | crm:<ref> | order:<id> | doc:<ref>'
 
+// The whole contacts DDL runs in one BEGIN IMMEDIATE transaction. As a bare
+// exec() two startups on the same file interleave, and the one that loses the
+// race on the FTS5 vtable dies with `SQLITE_SCHEMA: vtable constructor failed:
+// contacts_fts` (card 64fcfcfd). CREATE VIRTUAL TABLE is skipped when
+// contacts_fts already exists; the display_name backfill still runs on every
+// start-up (idempotent through its WHERE NOT EXISTS, and the self-heal).
 export function ensureContactsSchema(d: Database.Database): void {
+  d.transaction(() => ensureContactsSchemaStep(d)).immediate()
+}
+
+function ensureContactsSchemaStep(d: Database.Database): void {
+  const hasFts = d.prepare("SELECT 1 FROM sqlite_master WHERE name = 'contacts_fts'").get() !== undefined
   d.exec(`
     CREATE TABLE IF NOT EXISTS contacts (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -66,11 +77,16 @@ export function ensureContactsSchema(d: Database.Database): void {
     BEFORE DELETE ON contact_values
     BEGIN SELECT RAISE(ABORT, 'contact_values is append-only: DELETE not allowed'); END;
 
-    -- Display name, name and organisation only. Email, phone and address are never indexed.
-    CREATE VIRTUAL TABLE IF NOT EXISTS contacts_fts USING fts5(
-      value, contact_id UNINDEXED, value_id UNINDEXED
-    );
-
+  `)
+  // Display name, name and organisation only. Email, phone and address are never indexed.
+  if (!hasFts) {
+    d.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS contacts_fts USING fts5(
+        value, contact_id UNINDEXED, value_id UNINDEXED
+      )
+    `)
+  }
+  d.exec(`
     CREATE TRIGGER IF NOT EXISTS contact_values_fts_ins
     AFTER INSERT ON contact_values
     WHEN NEW.status = 'active' AND NEW.field IN ('name','org')
@@ -86,10 +102,13 @@ export function ensureContactsSchema(d: Database.Database): void {
       INSERT INTO contacts_fts(value, contact_id, value_id) VALUES (NEW.display_name, NEW.id, NULL);
     END;
 
+  `)
+  d.exec(`
     INSERT INTO contacts_fts(value, contact_id, value_id)
       SELECT c.display_name, c.id, NULL FROM contacts c
       WHERE NOT EXISTS (SELECT 1 FROM contacts_fts f WHERE f.contact_id = c.id AND f.value_id IS NULL);
-
+  `)
+  d.exec(`
     CREATE TRIGGER IF NOT EXISTS contact_values_fts_retract
     AFTER INSERT ON contact_values
     WHEN NEW.status = 'retracted'
