@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest'
 import net from 'node:net'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, mkdirSync, rmSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -65,6 +65,9 @@ vi.mock('../channel-provider.js', async (importOriginal) => {
 import { PROJECT_ROOT } from '../config.js'
 import { initDatabase, getDb, getApproval, resolveApprovalFromTelegram, resolveApproval, isOwnerVerified } from '../db.js'
 import { applyGateSchema } from '../web/credit-gate/schema-gate.js'
+import { CONFIG_FILE, CREDIT_GATE_DIR } from '../web/credit-gate/config.js'
+import { getCreditGateRuntime, setCreditGateRuntime } from '../web/credit-gate/runtime.js'
+import { configObject, HOUR } from './fixtures/credit-gate/gate-harness.js'
 import { logger } from '../logger.js'
 import {
   tryHandleApprovals, ownerNotificationsSettled, setOwnerNotificationSleep, creditGateReservationRow, reservationVoidMismatch,
@@ -863,7 +866,7 @@ describe('credit_gate_reservation_void: the create and the buttons follow the ga
   function seedReservation(over: Record<string, unknown> = {}): void {
     const r = {
       id: VOID_ID, kind: 'batch', ref: null, amount_micro: 4000, status: 'unknown', caller: 'rag-gold-label',
-      created_at: VOID_AT_MS, updated_at: VOID_AT_MS, reason: 'unknown_outcome', ...over,
+      created_at: VOID_AT_MS, updated_at: VOID_AT_MS, reason: 'stale', ...over,
     }
     getDb().exec('DELETE FROM credit_reservations')
     getDb().prepare(`INSERT INTO credit_reservations (id, kind, ref, amount_micro, status, caller, created_at, updated_at, reason)
@@ -880,8 +883,24 @@ describe('credit_gate_reservation_void: the create and the buttons follow the ga
     }
   }
 
+  // The route reads batchHorizonH from the runtime store's config (BE1-1): a real, protected config file.
+  let savedRuntime: ReturnType<typeof getCreditGateRuntime> | null = null
   beforeEach(() => {
     seedReservation()
+    const storeDir = join(scratch, 'void-store')
+    const gateDir = join(storeDir, CREDIT_GATE_DIR)
+    mkdirSync(gateDir, { recursive: true, mode: 0o700 })
+    chmodSync(storeDir, 0o700)
+    chmodSync(gateDir, 0o700)
+    writeFileSync(join(scratch, 'usage.jsonl'), '')
+    mkdirSync(join(scratch, 'batch'), { recursive: true })
+    writeFileSync(join(gateDir, CONFIG_FILE), JSON.stringify(configObject(join(scratch, 'usage.jsonl'), join(scratch, 'batch', 'STOP'))), { mode: 0o600 })
+    savedRuntime = getCreditGateRuntime()
+    setCreditGateRuntime({ ...savedRuntime, storeDir })
+  })
+  afterEach(() => {
+    if (savedRuntime) setCreditGateRuntime(savedRuntime)
+    savedRuntime = null
   })
 
   async function requestVoid(payload: Record<string, unknown> = voidPayload()) {
@@ -960,9 +979,100 @@ describe('credit_gate_reservation_void: the create and the buttons follow the ga
     expect(logged.some((l) => l[0] === 'warn' && JSON.stringify(l).includes('reservation_unknown_row'))).toBe(true)
   })
 
+  // BE1-1 / BE1-4: the age and neighbour rules of the gate's checkReservationVoidable, at the create and at the notification.
+  function insertOther(over: Record<string, unknown>): void {
+    const r = { id: 'other-row-1', kind: 'batch', ref: null, amount_micro: 1000, status: 'settled', caller: 'rag-gold-label', created_at: VOID_AT_MS, updated_at: VOID_AT_MS, reason: null, ...over }
+    getDb().prepare(`INSERT INTO credit_reservations (id, kind, ref, amount_micro, status, caller, created_at, updated_at, reason)
+      VALUES (@id, @kind, @ref, @amount_micro, @status, @caller, @created_at, @updated_at, @reason)`).run(r)
+  }
+
+  it('BE1-1: a row younger than batchHorizonH + 1 h: 400 too_young with the earliest instant, no approval row, no button', async () => {
+    const youngAt = Date.now() - 10 * HOUR
+    seedReservation({ created_at: youngAt, updated_at: youngAt })
+    const payload = voidPayload({ reservation: { created_at_ms: String(youngAt) } })
+    const created = await route('POST', '/api/approvals', JSON.stringify(createBody('credit_gate_reservation_void', payload)))
+    expect(created.status).toBe(400)
+    expect(created.body.reason).toBe('too_young')
+    expect(created.body.earliest).toBe(new Date(youngAt + 25 * HOUR).toISOString())
+    await ownerNotificationsSettled()
+    expect(rowCount()).toBe(0)
+    expect(tgCalls).toHaveLength(0)
+  })
+
+  it('BE1-4: a same-caller batch within 15 minutes: 400 neighbor_reservation, no approval row', async () => {
+    insertOther({ created_at: VOID_AT_MS + 10 * 60_000 })
+    const created = await route('POST', '/api/approvals', JSON.stringify(createBody('credit_gate_reservation_void', voidPayload())))
+    expect(created.status).toBe(400)
+    expect(created.body.reason).toBe('neighbor_reservation')
+    await ownerNotificationsSettled()
+    expect(rowCount()).toBe(0)
+    expect(tgCalls).toHaveLength(0)
+  })
+
+  it('BE1-4: a same-caller neighbour the API refused (released, rejected_4xx) does not block the create', async () => {
+    insertOther({ created_at: VOID_AT_MS + 10 * 60_000, status: 'released', reason: 'rejected_4xx' })
+    const created = await route('POST', '/api/approvals', JSON.stringify(createBody('credit_gate_reservation_void', voidPayload())))
+    expect(created.status).toBe(201)
+  })
+
+  it('BE1-4: another open (or unknown) batch of any caller: 400 other_open, no approval row', async () => {
+    insertOther({ caller: 'someone-else', created_at: VOID_AT_MS + 6 * HOUR, status: 'open' })
+    const created = await route('POST', '/api/approvals', JSON.stringify(createBody('credit_gate_reservation_void', voidPayload())))
+    expect(created.status).toBe(400)
+    expect(created.body.reason).toBe('other_open')
+    getDb().prepare(`UPDATE credit_reservations SET status = 'unknown' WHERE id = 'other-row-1'`).run()
+    const again = await route('POST', '/api/approvals', JSON.stringify(createBody('credit_gate_reservation_void', voidPayload())))
+    expect(again.status).toBe(400)
+    expect(again.body.reason).toBe('other_open')
+    await ownerNotificationsSettled()
+    expect(rowCount()).toBe(0)
+    expect(tgCalls).toHaveLength(0)
+  })
+
+  it('BE1-4: a neighbour that appears between the create and the notification: no buttons (reservation_not_voidable)', async () => {
+    const created = await route('POST', '/api/approvals', JSON.stringify(createBody('credit_gate_reservation_void', voidPayload())))
+    expect(created.status).toBe(201)
+    insertOther({ created_at: VOID_AT_MS + 10 * 60_000 })
+    await ownerNotificationsSettled()
+    expect(tgCalls).toHaveLength(1)
+    expect(tgCalls[0]!.body.reply_markup).toBeUndefined()
+    expect(logged.some((l) => l[0] === 'warn' && JSON.stringify(l).includes('reservation_not_voidable'))).toBe(true)
+  })
+
+  it('BE1-2: the button text shows the gate\'s own reason; unknown_outcome adds a FIGYELEM line and still has the button', async () => {
+    seedReservation({ reason: 'unknown_outcome' })
+    const { call } = await requestVoid()
+    expect(call.body.reply_markup).toBeTruthy()
+    expect(call.body.text).toContain('A kapu saját oka: unknown_outcome')
+    expect(call.body.text).toContain('FIGYELEM: nem ismert, hogy a kérés kiment-e a szolgáltatóhoz')
+  })
+
+  it('BE1-2: a stale row shows its reason and no FIGYELEM', async () => {
+    const { call } = await requestVoid()
+    expect(call.body.text).toContain('A kapu saját oka: stale')
+    expect(call.body.text).not.toContain('FIGYELEM')
+  })
+
+  it('BE1-2: a reason of odd shape (space, upper case, newline) shows ismeretlen, never the value', async () => {
+    seedReservation({ reason: 'AB cd!\nFIGYELEM: x' })
+    const { call } = await requestVoid()
+    expect(call.body.text).toContain('A kapu saját oka: ismeretlen')
+    expect(call.body.text).not.toContain('AB cd')
+    expect(call.body.text).not.toContain('FIGYELEM')
+  })
+
+  it('BE1-3: the run line is a requester claim that the gate cannot link, and the old "look at the ledger" advice is gone', async () => {
+    const { call } = await requestVoid()
+    const text = call.body.text as string
+    expect(text).toContain('A kérő szerint ehhez a futáshoz tartozik: run-void-1, főkönyv-fej: 12. A kapu ezt nem tudja összekötni.')
+    expect(text.indexOf('A kérő állítása, a kapu NEM ellenőrizte')).toBeLessThan(text.indexOf('A kérő szerint ehhez a futáshoz tartozik'))
+    expect(text).not.toContain('nézd meg a főkönyvet')
+    expect(text).toContain('Ha nem vagy benne biztos, utasítsd el.')
+  })
+
   it('creditGateReservationRow reads the gate\'s own row, and reservationVoidMismatch names the first difference', () => {
     const view = creditGateReservationRow(VOID_ID)
-    expect(view).toEqual({ status: 'unknown', kind: 'batch', ref: null, amount_micro: 4000, caller: 'rag-gold-label', created_at_ms: VOID_AT_MS })
+    expect(view).toEqual({ status: 'unknown', kind: 'batch', ref: null, amount_micro: 4000, caller: 'rag-gold-label', created_at_ms: VOID_AT_MS, reason: 'stale' })
     expect(creditGateReservationRow('nope')).toBeNull()
     expect(creditGateReservationRow('')).toBeNull()
     const p = voidPayload() as unknown as Parameters<typeof reservationVoidMismatch>[1]

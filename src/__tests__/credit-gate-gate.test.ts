@@ -767,6 +767,8 @@ describe('voidReservation: the owner closes an unbound unknown batch, and nothin
     const r = h.gate.reserve(batch('claude-sonnet-5-5', 1000))
     if (!('ok' in r) || !r.ok) throw new Error('reserve')
     expect(h.gate.release(r.reservation_id, 'unknown_outcome')).toMatchObject({ ok: true, status: 'unknown' })
+    // BE1-1: a void waits batchHorizonH (24) + VOID_AGE_MARGIN_H (1) hours; the row is old enough from here on.
+    h.now += 25 * HOUR
     return { id: r.reservation_id, expect: seen(r.reservation_id) }
   }
   function seen(id: string): Expect {
@@ -869,6 +871,65 @@ describe('voidReservation: the owner closes an unbound unknown batch, and nothin
     h.db.prepare('UPDATE credit_reservations SET amount_micro = amount_micro + 7 WHERE id = ?').run(id)
     expect(h.gate.voidReservation(id, want, {})).toEqual({ ok: false, reason: 'amount_mismatch' })
     expect(rowOf(id).status).toBe('unknown')
+  })
+
+  // BE1-1 / BE1-4: age and neighbours. A second batch row, made by hand.
+  let extra = 0
+  function otherBatch(over: { caller?: string; created_at: number; status: string; reason?: string | null }): void {
+    h.db.prepare(
+      `INSERT INTO credit_reservations (id, kind, ref, amount_micro, status, caller, created_at, updated_at, reason)
+       VALUES (?, 'batch', NULL, 1000, ?, ?, ?, ?, ?)`,
+    ).run(`other-${String(++extra)}`, over.status, over.caller ?? 'rag-gold-label', over.created_at, over.created_at, over.reason ?? null)
+  }
+
+  it('BE1-1: younger than batchHorizonH + 1 h is refused (too_young, with the earliest instant); 25 h + 1 ms is voided', () => {
+    const { id, expect: want } = unknownBatch()
+    const earliest = new Date(want.created_at_ms + 25 * HOUR).toISOString()
+    h.now = want.created_at_ms + 24 * HOUR + 59 * 60_000
+    expect(h.gate.voidReservation(id, want, {})).toEqual({ ok: false, reason: 'too_young', detail: earliest })
+    expect(rowOf(id).status).toBe('unknown')
+    expect(h.events('reservation_voided')).toHaveLength(0)
+    h.now = want.created_at_ms + 25 * HOUR + 1
+    expect(h.gate.voidReservation(id, want, {})).toEqual({ ok: true })
+    expect(rowOf(id)).toMatchObject({ status: 'released', reason: 'owner_void' })
+  })
+
+  it('BE1-4: a batch of the same caller within 15 minutes blocks the void (neighbor_reservation), at +10 min and at -15 min, not at +16 min', () => {
+    const { id, expect: want } = unknownBatch()
+    otherBatch({ created_at: want.created_at_ms + 10 * 60_000, status: 'settled' })
+    expect(h.gate.voidReservation(id, want, {})).toEqual({ ok: false, reason: 'neighbor_reservation' })
+    expect(rowOf(id).status).toBe('unknown')
+    h.db.prepare(`DELETE FROM credit_reservations WHERE id LIKE 'other-%'`).run()
+    otherBatch({ created_at: want.created_at_ms - 15 * 60_000, status: 'released', reason: 'owner_void' })
+    expect(h.gate.voidReservation(id, want, {})).toEqual({ ok: false, reason: 'neighbor_reservation' })
+    h.db.prepare(`DELETE FROM credit_reservations WHERE id LIKE 'other-%'`).run()
+    otherBatch({ created_at: want.created_at_ms + 15 * 60_000 + 1, status: 'settled' })
+    expect(h.gate.voidReservation(id, want, {})).toEqual({ ok: true })
+  })
+
+  it('BE1-4: a same-caller neighbour the API provably refused (released, rejected_4xx) does not block', () => {
+    const { id, expect: want } = unknownBatch()
+    otherBatch({ created_at: want.created_at_ms + 10 * 60_000, status: 'released', reason: 'rejected_4xx' })
+    expect(h.gate.voidReservation(id, want, {})).toEqual({ ok: true })
+  })
+
+  it('BE1-4: a neighbour of ANOTHER caller that is released for another reason does not block', () => {
+    const { id, expect: want } = unknownBatch()
+    otherBatch({ caller: 'someone-else', created_at: want.created_at_ms + 10 * 60_000, status: 'released', reason: 'owner_void' })
+    expect(h.gate.voidReservation(id, want, {})).toEqual({ ok: true })
+  })
+
+  it('BE1-4: another open or unknown batch, of any caller and any age, blocks the void (other_open)', () => {
+    const { id, expect: want } = unknownBatch()
+    otherBatch({ caller: 'someone-else', created_at: want.created_at_ms + 2 * HOUR, status: 'open' })
+    expect(h.gate.voidReservation(id, want, {})).toEqual({ ok: false, reason: 'other_open' })
+    h.db.prepare(`DELETE FROM credit_reservations WHERE id LIKE 'other-%'`).run()
+    otherBatch({ caller: 'someone-else', created_at: want.created_at_ms - 3 * HOUR, status: 'unknown' })
+    expect(h.gate.voidReservation(id, want, {})).toEqual({ ok: false, reason: 'other_open' })
+    otherBatch({ created_at: want.created_at_ms + 3 * HOUR, status: 'unknown' })
+    expect(h.gate.voidReservation(id, want, {})).toEqual({ ok: false, reason: 'other_open' })
+    expect(rowOf(id).status).toBe('unknown')
+    expect(h.events('reservation_voided')).toHaveLength(0)
   })
 })
 

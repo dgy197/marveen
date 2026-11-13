@@ -1467,9 +1467,81 @@ describe('credit_gate_reservation_void: the owner-approved void is applied once,
     const r = h.gate.reserve({ kind: 'batch', model: 'claude-sonnet-5-5', input_tokens_total: 1000, max_output_tokens_total: 0, request_count: 1, caller: 'rag-gold-label' })
     if (!('ok' in r) || !r.ok) throw new Error('reserve')
     expect(h.gate.release(r.reservation_id, 'unknown_outcome')).toMatchObject({ ok: true, status: 'unknown' })
+    // BE1-1: a void waits batchHorizonH (24) + 1 h after the reservation; make the row 25 h old (the clock stays put).
+    getDb().prepare('UPDATE credit_reservations SET created_at = created_at - ? WHERE id = ?').run(25 * HOUR, r.reservation_id)
     const row = rowOf(r.reservation_id) as unknown as Seen
     return { id: r.reservation_id, seen: { amount_micro: row.amount_micro, caller: row.caller, created_at: row.created_at } }
   }
+
+  // BE1-1 / BE1-4: a second batch row, made by hand.
+  function otherBatch(created_at: number, status: string, caller = 'rag-gold-label', reason: string | null = null): void {
+    getDb().prepare(
+      `INSERT INTO credit_reservations (id, kind, ref, amount_micro, status, caller, created_at, updated_at, reason)
+       VALUES (?, 'batch', NULL, 1000, ?, ?, ?, ?, ?)`,
+    ).run(randomUUID(), status, caller, created_at, created_at, reason)
+  }
+
+  // The rules are the gate's (checkReservationVoidable); the tick applies them at consume time too.
+  const voidRules: Array<{ name: string; reason: string; arrange: (seen: Seen) => void }> = [
+    { name: 'a batch of the same caller appears 10 minutes later', reason: 'neighbor_reservation',
+      arrange: (s) => otherBatch(s.created_at + 10 * 60_000, 'settled') },
+    { name: 'another caller\'s batch is open', reason: 'other_open',
+      arrange: (s) => otherBatch(s.created_at + 6 * HOUR, 'open', 'someone-else') },
+    { name: 'another caller\'s batch is unknown', reason: 'other_open',
+      arrange: (s) => otherBatch(s.created_at - 6 * HOUR, 'unknown', 'someone-else') },
+  ]
+  for (const c of voidRules) {
+    it(`BE1-1/BE1-4 at consume time: ${c.name} after the owner pressed: approval consumed, refused (${c.reason}), row stays unknown`, () => {
+      h.cleanup()
+      h = new H()
+      const { id, seen } = unknownBatch()
+      const ap = ownerApproved('credit_gate_reservation_void', voidPayload(id, seen))
+      c.arrange(seen)
+      const before = rowOf(id)
+      h.now += 5_000
+      expect(h.proc.process(h.now)).toMatchObject({ cleared: 0, refused: 1, changed: true })
+      expect(rowOf(id)).toEqual(before)
+      expect(rowOf(id).status).toBe('unknown')
+      expect(getApproval(ap)!.consumed_at).not.toBeNull()
+      const ev = h.events('reservation_void_refused')
+      expect(ev).toHaveLength(1)
+      expect(ev[0]).toMatchObject({ reason: c.reason })
+      expect(h.events('reservation_void')).toHaveLength(0)
+      expect(h.events('reservation_voided')).toHaveLength(0)
+    })
+  }
+
+  it('BE1-1 at consume time: a row younger than batchHorizonH + 1 h is refused (too_young, earliest instant audited), approval consumed, row stays unknown', () => {
+    h.cleanup()
+    h = new H()
+    const { id } = unknownBatch()
+    // The owner was shown a 10 h old row (the route would have refused to ask; the tick must not rely on that).
+    const youngAt = T0 - 10 * HOUR
+    getDb().prepare('UPDATE credit_reservations SET created_at = ? WHERE id = ?').run(youngAt, id)
+    const row = rowOf(id) as unknown as Seen
+    const ap = ownerApproved('credit_gate_reservation_void', voidPayload(id, { amount_micro: row.amount_micro, caller: row.caller, created_at: row.created_at }))
+    const before = rowOf(id)
+    h.now += 5_000
+    expect(h.proc.process(h.now)).toMatchObject({ cleared: 0, refused: 1, changed: true })
+    expect(rowOf(id)).toEqual(before)
+    expect(getApproval(ap)!.consumed_at).not.toBeNull()
+    const ev = h.events('reservation_void_refused')
+    expect(ev).toHaveLength(1)
+    expect(ev[0]).toMatchObject({ reason: 'too_young' })
+    expect(JSON.parse(ev[0]!.detail_json as string)).toMatchObject({ reservation_id: id, refusal_detail: new Date(youngAt + 25 * HOUR).toISOString() })
+    expect(h.events('reservation_voided')).toHaveLength(0)
+  })
+
+  it('BE1-4: a same-caller neighbour that the API refused (released, rejected_4xx) does not block the tick', () => {
+    h.cleanup()
+    h = new H()
+    const { id, seen } = unknownBatch()
+    otherBatch(seen.created_at + 10 * 60_000, 'released', 'rag-gold-label', 'rejected_4xx')
+    ownerApproved('credit_gate_reservation_void', voidPayload(id, seen))
+    h.now += 5_000
+    expect(h.proc.process(h.now)).toMatchObject({ cleared: 1, refused: 0 })
+    expect(rowOf(id)).toMatchObject({ status: 'released', reason: 'owner_void' })
+  })
 
   it('applies the void in a HOLD, with no calibration in the tick; the approval is consumed, audited, the HOLD stays', () => {
     const { id, seen } = unknownBatch()

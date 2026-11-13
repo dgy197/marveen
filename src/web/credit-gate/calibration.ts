@@ -590,7 +590,7 @@ export interface CalibrationGatePort {
     expect: { readonly amount_micro: number; readonly caller: string; readonly created_at_ms: number },
     detail: Record<string, unknown>,
     nowMs?: number,
-  ): { ok: true } | { ok: false; reason: string }
+  ): { ok: true } | { ok: false; reason: string; detail?: string }
   resetGuardCursor(nowMs?: number): void
   closeCanary(afterCalibrationId: number, nowMs?: number, syncStop?: boolean): CanaryCloseResult
   syncStopFile(nowMs?: number): void
@@ -1434,7 +1434,7 @@ export class CalibrationProcessor {
           nowMs,
         )
         if (!res.ok) {
-          this.gate.audit('reservation_void_refused', { reason: res.reason, detail }, nowMs)
+          this.gate.audit('reservation_void_refused', { reason: res.reason, detail: res.detail === undefined ? detail : { ...detail, refusal_detail: res.detail } }, nowMs)
           return 'refused'
         }
         this.gate.audit('reservation_void', { reason: 'owner_void', detail }, nowMs)

@@ -391,6 +391,64 @@ interface ReservationRow {
   reason: string | null
 }
 
+/**
+ * Card 77853600 (BE1-1): a batch that went out may still be running for the batch
+ * API's maximum lifetime (batchHorizonH); the owner's void waits that long plus
+ * this margin after the reservation was created.
+ */
+export const VOID_AGE_MARGIN_H = 1
+/** Card 77853600 (BE1-4): another batch of the same caller this close in time may be the one that went out. */
+export const VOID_NEIGHBOR_WINDOW_MS = 15 * 60 * 1000
+
+export type ReservationVoidCheck = { readonly ok: true } | { readonly ok: false; readonly reason: string; readonly detail?: string }
+
+/**
+ * Card 77853600: may the owner void this reservation now? The ONE place of the
+ * rules, used by the approval route (no button for a row that fails) and by
+ * voidReservation (the tick, at consume time). Row: kind 'batch', no ref, status
+ * 'unknown'; with `expect` also the amount, caller and creation time the owner
+ * saw; at least batchHorizonH + VOID_AGE_MARGIN_H hours old (too_young, detail =
+ * the earliest allowed instant); no other batch of the same caller within
+ * VOID_NEIGHBOR_WINDOW_MS except one the API provably refused (released,
+ * rejected_4xx) (neighbor_reservation); no other batch open or unknown at all
+ * (other_open).
+ */
+export function checkReservationVoidable(
+  db: Database.Database,
+  id: string,
+  nowMs: number,
+  cfg: { readonly batchHorizonH: number },
+  expect?: { readonly amount_micro: number; readonly caller: string; readonly created_at_ms: number },
+): ReservationVoidCheck {
+  const r = typeof id === 'string' && RESERVATION_ID_RE.test(id)
+    ? (db.prepare('SELECT * FROM credit_reservations WHERE id = ?').get(id) as ReservationRow | undefined)
+    : undefined
+  if (!r) return { ok: false, reason: 'not_found' }
+  if (r.kind !== 'batch') return { ok: false, reason: 'not_batch' }
+  if (r.ref !== null) return { ok: false, reason: 'bound' }
+  if (r.status !== 'unknown') return { ok: false, reason: `status_${r.status}` }
+  if (expect) {
+    if (r.amount_micro !== expect.amount_micro) return { ok: false, reason: 'amount_mismatch' }
+    if (r.caller !== expect.caller) return { ok: false, reason: 'caller_mismatch' }
+    if (r.created_at !== expect.created_at_ms) return { ok: false, reason: 'created_at_mismatch' }
+  }
+  const earliestMs = r.created_at + (cfg.batchHorizonH + VOID_AGE_MARGIN_H) * HOUR_MS
+  if (!Number.isFinite(earliestMs) || nowMs < earliestMs) {
+    return { ok: false, reason: 'too_young', detail: Number.isFinite(earliestMs) ? new Date(earliestMs).toISOString() : undefined }
+  }
+  const neighbor = db.prepare(
+    `SELECT id FROM credit_reservations
+      WHERE kind = 'batch' AND id != ? AND caller IS ? AND ABS(created_at - ?) <= ?
+        AND NOT (status = 'released' AND reason = 'rejected_4xx') LIMIT 1`,
+  ).get(r.id, r.caller, r.created_at, VOID_NEIGHBOR_WINDOW_MS)
+  if (neighbor) return { ok: false, reason: 'neighbor_reservation' }
+  const other = db.prepare(
+    `SELECT id FROM credit_reservations WHERE kind = 'batch' AND id != ? AND status IN ('open', 'unknown') LIMIT 1`,
+  ).get(r.id)
+  if (other) return { ok: false, reason: 'other_open' }
+  return { ok: true }
+}
+
 /** K-01 (N7B1): the open canary window with its reservation. */
 interface CanaryWindow {
   readonly reservationId: string
@@ -1836,7 +1894,8 @@ export class CreditGate {
   /**
    * Card 77853600: the owner voids ONE 'unknown' unbound batch reservation. It
    * applies only to exactly the row the owner saw: kind 'batch', no ref, status
-   * 'unknown', and the amount, caller and creation time of the approved payload.
+   * 'unknown', and the amount, caller and creation time of the approved payload,
+   * and only if checkReservationVoidable (age, neighbours) still holds now.
    * The reservation is released (reason 'owner_void'); the gate's state is NOT
    * touched (a HOLD stays until the next calibration). The caller (the
    * calibration processor) runs it inside its own transaction, where the
@@ -1847,16 +1906,13 @@ export class CreditGate {
     expect: { readonly amount_micro: number; readonly caller: string; readonly created_at_ms: number },
     detail: Record<string, unknown>,
     nowMs: number = this.nowFn(),
-  ): { ok: true } | { ok: false; reason: string } {
-    return this.txImmediate((): { ok: true } | { ok: false; reason: string } => {
-      const r = this.reservation(id)
-      if (!r) return { ok: false, reason: 'not_found' }
-      if (r.kind !== 'batch') return { ok: false, reason: 'not_batch' }
-      if (r.ref !== null) return { ok: false, reason: 'bound' }
-      if (r.status !== 'unknown') return { ok: false, reason: `status_${r.status}` }
-      if (r.amount_micro !== expect.amount_micro) return { ok: false, reason: 'amount_mismatch' }
-      if (r.caller !== expect.caller) return { ok: false, reason: 'caller_mismatch' }
-      if (r.created_at !== expect.created_at_ms) return { ok: false, reason: 'created_at_mismatch' }
+  ): { ok: true } | { ok: false; reason: string; detail?: string } {
+    return this.txImmediate((): { ok: true } | { ok: false; reason: string; detail?: string } => {
+      const { config } = this.loadConfig()
+      if (!config) return { ok: false, reason: 'config_unavailable' }
+      const check = checkReservationVoidable(this.db, id, nowMs, config, expect)
+      if (!check.ok) return check
+      const r = this.reservation(id) as ReservationRow
       const n = this.db.prepare(`UPDATE credit_reservations SET status = 'released', reason = 'owner_void', updated_at = ?
         WHERE id = ? AND status = 'unknown' AND ref IS NULL`).run(nowMs, r.id).changes
       if (n !== 1) return { ok: false, reason: 'not_applied' }

@@ -279,6 +279,8 @@ export interface ReservationVoidView {
   amount_micro: number | string
   caller: string
   created_at_ms: number | string
+  // The gate's own reason on the row (stale, unknown_outcome, ...); null/absent = none stored.
+  reason?: string | null
 }
 
 // The grant-model config as the enforce button's text shows it. `match` only when
@@ -436,6 +438,8 @@ function microToUsd6(micro: string): string {
 // Card 77853600: the owner voids one 'unknown' batch reservation. The text shows
 // the payload's claims IN FULL (id, hashes) and, next to them, what the gate's own
 // row says now; any difference (or a missing row) is a loud warning.
+const GATE_ROW_REASON_RE = /^[a-z0-9_]{1,40}$/
+
 function reservationVoidLines(p: ReservationVoidPayload, view: ReservationVoidView | null | undefined): string[] {
   const r = p.reservation
   const a = p.authority
@@ -446,14 +450,20 @@ function reservationVoidLines(p: ReservationVoidPayload, view: ReservationVoidVi
     `Összeg: ${microToUsd6(r.amount_micro)} USD`,
     `Hívó: ${cgVisible(r.caller)}, fajta: ${cgVisible(r.kind)}`,
     `Létrehozva (Budapest): ${createdLocal}`,
-    `Futás: ${cgVisible(a.run_id)}, főkönyv-fej: ${cgVisible(a.head)}`,
     `A kérő állítása, a kapu NEM ellenőrizte (RAG gyökér-hatóság főkönyve): kísérlet ${cgVisible(a.attempts)}, terhelt ${cgVisible(a.charged_micro)}, foglalt ${cgVisible(a.reserved_micro)}`,
+    `A kérő szerint ehhez a futáshoz tartozik: ${cgVisible(a.run_id)}, főkönyv-fej: ${cgVisible(a.head)}. A kapu ezt nem tudja összekötni.`,
     `A kérő szerinti főkönyv sha256: ${cgVisible(a.ledger_sha256)}`,
   ]
   if (!view) {
     lines.push('FIGYELEM: a foglalás nem található a kapu saját sorai között. Ne hagyd jóvá, kérj új gombot.')
   } else {
     lines.push(`A kapu sora: státusz ${cgVisible(view.status)}, ref ${view.ref === null ? 'nincs' : cgVisible(view.ref)}`)
+    // The gate's own reason, shown only if it has the shape of one; anything else is "ismeretlen".
+    const gateReason = typeof view.reason === 'string' && GATE_ROW_REASON_RE.test(view.reason) ? view.reason : null
+    lines.push(`A kapu saját oka: ${gateReason === null ? 'ismeretlen' : cgVisible(gateReason)}`)
+    if (gateReason === 'unknown_outcome') {
+      lines.push('FIGYELEM: nem ismert, hogy a kérés kiment-e a szolgáltatóhoz. Csak akkor hagyd jóvá, ha biztos vagy benne, hogy batch nem indult el.')
+    }
     const diffs: string[] = []
     if (view.status !== 'unknown') diffs.push('státusz')
     if (view.ref !== null) diffs.push('ref')
@@ -469,7 +479,10 @@ function reservationVoidLines(p: ReservationVoidPayload, view: ReservationVoidVi
       )
     }
   }
-  lines.push('Csak ezt az egy foglalást szabadítja fel (ok: owner_void). A kérés szerint nem ment ki belőle semmi: jóváhagyás előtt nézd meg a főkönyvet.')
+  lines.push(
+    'Csak ezt az egy foglalást szabadítja fel (ok: owner_void). Azt, hogy nem ment ki belőle semmi, a kérő állítja, a kapu nem ellenőrizte. ' +
+      'Ha nem vagy benne biztos, utasítsd el.',
+  )
   return lines
 }
 

@@ -449,7 +449,7 @@ describe('the owner\'s text of a credit-gate approval (plain text, bound fields 
   describe('reservation void', () => {
     const p = reservationVoid() as unknown as CreditGatePayload
     const vmeta = { ...meta, category: 'credit_gate_reservation_void' }
-    const goodView = { status: 'unknown', kind: 'batch', ref: null, amount_micro: 32819712, caller: 'gold', created_at_ms: 1794507240716 }
+    const goodView = { status: 'unknown', kind: 'batch', ref: null, amount_micro: 32819712, caller: 'gold', created_at_ms: 1794507240716, reason: 'stale' }
 
     it('shows the full id, the 6-decimal amount, the run, the head, the zeros and the FULL ledger hash; no warning when the gate row matches', () => {
       const text = buildCreditGateApprovalText(p, { ...vmeta, reservationVoid: goodView })
@@ -457,12 +457,17 @@ describe('the owner\'s text of a credit-gate approval (plain text, bound fields 
       expect(text).toContain(`Foglalás azonosító: ${VOID_ID}`)
       expect(text).toContain('Összeg: 32.819712 USD')
       expect(text).toContain('Hívó: gold, fajta: batch')
-      expect(text).toContain('Futás: s2-fe4179f4-20261112, főkönyv-fej: 10')
+      expect(text).toContain('A kérő szerint ehhez a futáshoz tartozik: s2-fe4179f4-20261112, főkönyv-fej: 10. A kapu ezt nem tudja összekötni.')
+      expect(text).not.toContain('\nFutás: ')
       expect(text).toContain('kísérlet 0, terhelt 0, foglalt 0')
       expect(text).toContain(`A kérő szerinti főkönyv sha256: ${VOID_LEDGER}`)
       expect(text).toContain('A kérő állítása, a kapu NEM ellenőrizte')
-      expect(text).toContain('jóváhagyás előtt nézd meg a főkönyvet')
+      // BE1-3: the run line sits after the claim header, among the requester's claims.
+      expect(text.indexOf('A kérő állítása, a kapu NEM ellenőrizte')).toBeLessThan(text.indexOf('A kérő szerint ehhez a futáshoz tartozik'))
+      expect(text).not.toContain('nézd meg a főkönyvet')
+      expect(text).toContain('Azt, hogy nem ment ki belőle semmi, a kérő állítja, a kapu nem ellenőrizte. Ha nem vagy benne biztos, utasítsd el.')
       expect(text).not.toContain('a főkönyv szerint nem ment ki')
+      expect(text).toContain('A kapu saját oka: stale')
       expect(text).toContain('\nLétrehozva (Budapest): 2026. 11. 12. 19:14:00\n')
       expect(text).toContain('A kapu sora: státusz unknown, ref nincs')
       expect(text).not.toContain('FIGYELEM')
@@ -474,6 +479,22 @@ describe('the owner\'s text of a credit-gate approval (plain text, bound fields 
       expect(one).toContain('Összeg: 0.000001 USD')
       const big = buildCreditGateApprovalText(reservationVoid({}, { amount_micro: '10000000000' }) as unknown as CreditGatePayload, vmeta)
       expect(big).toContain('Összeg: 10000.000000 USD')
+    })
+
+    it('BE1-2: unknown_outcome adds a FIGYELEM line (the button stays); stale does not; a reason of odd shape or no reason reads ismeretlen', () => {
+      const unk = buildCreditGateApprovalText(p, { ...vmeta, reservationVoid: { ...goodView, reason: 'unknown_outcome' } })
+      expect(unk).toContain('A kapu saját oka: unknown_outcome')
+      expect(unk).toContain('FIGYELEM: nem ismert, hogy a kérés kiment-e a szolgáltatóhoz.')
+      expect(unk).toContain('biztos vagy benne, hogy batch nem indult el')
+      expect(buildCreditGateApprovalText(p, { ...vmeta, reservationVoid: goodView })).not.toContain('FIGYELEM')
+      for (const reason of ['Stale', 'a b', 'x'.repeat(41), 'ok\nFIGYELEM: x', '', null, undefined]) {
+        const text = buildCreditGateApprovalText(p, { ...vmeta, reservationVoid: { ...goodView, reason } })
+        expect(text, String(reason)).toContain('A kapu saját oka: ismeretlen')
+        expect(text, String(reason)).not.toContain('FIGYELEM')
+      }
+      // The longest allowed value is shown.
+      expect(buildCreditGateApprovalText(p, { ...vmeta, reservationVoid: { ...goodView, reason: 'a'.repeat(40) } })).toContain(`A kapu saját oka: ${'a'.repeat(40)}`)
+      expect(unk.length + 300).toBeLessThanOrEqual(4096 - TEST_RUN_PREFIX.length)
     })
 
     it('warns when the gate row is missing', () => {

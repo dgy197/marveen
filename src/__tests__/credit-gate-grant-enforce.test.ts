@@ -1105,6 +1105,8 @@ describe('credit_gate_reservation_void under grant_model', () => {
     const r = h.gate.reserve({ kind: 'batch', model: 'claude-sonnet-5-5', input_tokens_total: 1000, max_output_tokens_total: 0, request_count: 1, caller: 'rag-gold-label' })
     if (!('ok' in r) || !r.ok) throw new Error('reserve')
     expect(h.gate.release(r.reservation_id, 'unknown_outcome')).toMatchObject({ ok: true, status: 'unknown' })
+    // BE1-1: a void waits batchHorizonH (24) + 1 h after the reservation; make the row 25 h old (the clock stays put).
+    getDb().prepare('UPDATE credit_reservations SET created_at = created_at - ? WHERE id = ?').run(25 * 3_600_000, r.reservation_id)
     const row = getDb().prepare('SELECT amount_micro, caller, created_at FROM credit_reservations WHERE id = ?').get(r.reservation_id) as
       { amount_micro: number; caller: string; created_at: number }
     return { id: r.reservation_id, row }
