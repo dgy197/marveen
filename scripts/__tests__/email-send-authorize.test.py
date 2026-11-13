@@ -1347,6 +1347,39 @@ a_esc = anchor_for(r1_fwd(attachments=[dict(PDF, name="inv<U+202E>fdp.exe<U+2028
 check("B1 the anchor hashes the RAW name (unchanged by the display fix; differs from the escaped text's anchor)",
       a_raw and a_raw == decide(make_store(), r1_fwd(attachments=[dict(PDF, name=spoof)]))["anchor"] and a_raw != a_esc, (a_raw, a_esc))
 
+# B2 (FWDATT1113B2): the forwarded subject, the head line, the addresses and a plain send's attachment
+# names are display-escaped too; the anchor still hashes the raw values.
+NEL, ESC = chr(0x85), chr(0x1B)
+subj = "Ajanlat" + RLO + "gpj.exe" + LS + "Csatolmany: nincs"
+rq = r1_fwd(attachments=[PDF])
+rq["forward"] = dict(rq["forward"], subject=subj)
+summ = decide(make_store(), rq).get("summary") or ""
+check("B2 forward subject: <U+202E> / <U+2028> shown, no raw char, one line",
+      "Ajanlat<U+202E>gpj.exe<U+2028>Csatolmany: nincs" in summ and RLO not in summ and LS not in summ and "\n" not in summ,
+      ascii(summ[:200]))
+rq_anchor = anchor_for(rq)
+check("B2 forward subject: the anchor is the one computed from the raw subject",
+      rq_anchor and rq_anchor == decide(make_store(), rq)["anchor"], rq_anchor)
+rq = fwd("Szia" + RLO + "elol" + LS + "masik\nsor", to=R1_TO, attachments=[PDF])
+summ = decide(make_store(), rq).get("summary") or ""
+check("B2 forward head: <U+202E> escaped, newline and U+2028 do not break the line",
+      "Szia<U+202E>elol<U+2028>masik sor" in summ and RLO not in summ and LS not in summ and "\n" not in summ, ascii(summ[:300]))
+res = decide(make_store(), req(kind="forward", to=("x" + RLO + "@fireeng.hu",), cc=["c" + LS + "@fireeng.hu"], text=R1_TEXT,
+                               attachments=[PDF]))
+summ = res.get("summary") or ""
+check("B2 to / cc addresses are shown escaped", "x<U+202E>@fireeng.hu" in summ and "c<U+2028>@fireeng.hu" in summ
+      and RLO not in summ and LS not in summ and "\n" not in summ, ascii(summ[:200]))
+# plain send: attachment names
+bad_name = "a\nb\rc" + ESC + "d" + NEL + "e.pdf"
+rq = req(to=(R1_TO,), text=R1_TEXT, attachments=[{"name": bad_name, "sha256": "ab" * 32, "size": 5}])
+res = decide(make_store(), rq)
+summ = _G.summarize(H.build_env(rq)[0])
+check("B2 plain-send attachment name: control characters become spaces, one line, no raw control char",
+      "a b c d e.pdf" in summ and "\n" not in summ and "\r" not in summ and ESC not in summ and NEL not in summ, ascii(summ))
+check("B2 plain-send attachment name: the anchor hashes the raw name",
+      anchor_for(rq) == res["anchor"] and anchor_for(rq) != anchor_for(dict(rq, attachments=[{"name": "a b c d e.pdf", "sha256": "ab" * 32, "size": 5}])),
+      res.get("anchor"))
+
 # R1-3: the consume-mode strip of the hook's peek flag (a mutant that survived)
 st = standing_store()
 penv = {"to": [ADDR], "cc": [], "bcc": [], "text": FW_TEXT, "unreadable_reason": None,

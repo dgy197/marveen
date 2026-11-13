@@ -2040,9 +2040,14 @@ def _forward_attachments_text(env: dict) -> str:
 
 
 def summarize(env: dict) -> str:
-    to = ", ".join(env["to"]) or "(nincs)"
-    cc = ", ".join(env["cc"]) or "-"
-    head = env["text"].replace("\n", " ")[:120]
+    def shown_text(value) -> str:
+        # B2: display only (the anchor hashes the raw values): control characters become spaces,
+        # format / line / paragraph separators are made visible
+        return _escape_invisible(_CONTROL_RUN.sub(" ", str(value)))
+
+    to = shown_text(", ".join(env["to"])) or "(nincs)"
+    cc = shown_text(", ".join(env["cc"])) or "-"
+    head = shown_text(env["text"])[:120]
     if env.get("forward"):
         # spec C6 + spec-delta KC4: the forwarded letter, then the comment's
         # facts and its first 120 characters -- never the whole comment, which
@@ -2051,7 +2056,7 @@ def summarize(env: dict) -> str:
         fwd = env["forward"]
         src, sha, chars, lines = _comment_facts(env)
         shown = "fajl " + str(env.get("comment_file") or "?") if src == "file" else "inline"
-        return (f"Cimzett: {to} | CC: {cc} | Tovabbitott level: {fwd['subject']} | "
+        return (f"Cimzett: {to} | CC: {cc} | Tovabbitott level: {shown_text(fwd['subject'])} | "
                 f"id: {fwd['message_id'][:16]}... | Komment: {shown} | sha256: {sha[:16]} | "
                 f"{chars} karakter, {lines} sor | Szoveg eleje: {head} | "
                 f"Csatolmany: {_forward_attachments_text(env)}")
@@ -2059,7 +2064,7 @@ def summarize(env: dict) -> str:
     if env.get("html_sha256"):
         extra += f" | HTML sha256: {env['html_sha256'][:16]}"
     if env.get("attachments"):
-        extra += " | Csatolmany: " + ", ".join(f"{_escape_invisible(str(a['name']))} ({a['sha256'][:16]})" for a in env["attachments"])
+        extra += " | Csatolmany: " + ", ".join(f"{shown_text(a['name'])} ({a['sha256'][:16]})" for a in env["attachments"])
     if env.get("account"):
         extra += f" | Fiok: {env['account']}"
     if env.get("body_format"):
