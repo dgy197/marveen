@@ -130,6 +130,22 @@ describe('envelope builders', () => {
     expect(file).toMatchObject({ comment_source: 'file', comment_sha256: 'f'.repeat(64), comment_file: 'c.txt' })
   })
 
+  it('FWDATT1113: a refused forward prints the summary (control characters out); a refusal without one prints none', () => {
+    const bell = String.fromCharCode(7)
+    const verdict = { decision: 'refuse' as const, reason: 'none', approval_id: null, anchor: 'b'.repeat(64), standing: null, detail: null, note: null, level: 2 }
+    const t = refusalText({
+      allowed: false,
+      reason: 'none',
+      detail: null,
+      verdict: { ...verdict, summary: `Cimzett: x | Csatolmany: a.pdf (1 B, inline), b${bell}.pdf (2 B)\nmasodik sor` },
+    })
+    expect(t).toContain('Csatolmany: a.pdf (1 B, inline), b .pdf (2 B) masodik sor')
+    expect(t).not.toContain(bell)
+    expect(t.split('\n').filter((l) => l.includes('Csatolmany'))).toHaveLength(1)
+    expect(t).toContain('b'.repeat(64))
+    expect(refusalText({ allowed: false, reason: 'none', detail: null, verdict })).not.toContain('Csatolmany')
+  })
+
   it('the refusal text starts with the machine line; the consumed note says a new approval is needed', () => {
     const t = refusalText({ allowed: false, reason: 'none', detail: 'd\nx', verdict: { decision: 'refuse', reason: 'none', approval_id: null, anchor: 'a'.repeat(64), standing: null, detail: null, note: null, level: 2 } })
     expect(t.split('\n')[0]).toBe('graph-mail: REFUSED none')

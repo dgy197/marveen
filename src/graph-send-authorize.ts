@@ -73,6 +73,8 @@ export interface HelperVerdict {
   detail: string | null
   note: string | null
   level: number | null
+  /** FWDATT1113: only on a refused forward: the gate's readable summary (names every attachment). */
+  summary?: string
 }
 
 export type Authorization =
@@ -204,6 +206,7 @@ function parseVerdict(stdout: string): HelperVerdict | null {
     detail: strOrNull(o.detail),
     note: strOrNull(o.note),
     level: typeof o.level === 'number' ? o.level : null,
+    ...(typeof o.summary === 'string' ? { summary: o.summary } : {}),
   }
 }
 
@@ -282,6 +285,11 @@ export function refusalText(auth: Extract<Authorization, { allowed: false }>): s
   if (auth.detail) lines.push(`  detail: ${oneLine(auth.detail)}`)
   const v = auth.verdict
   if (v?.note) lines.push(`  note: ${oneLine(v.note)}`)
+  if (v?.summary) {
+    // FWDATT1113: a forward's refusal names the attachments the approval would let go (the text comes
+    // from the python summarize(), so the hook and the CLI agree). Control characters out, length capped.
+    lines.push(`  letter (what the approval for this anchor lets go): ${oneLine(v.summary, 2000)}`)
+  }
   if (v?.anchor) {
     lines.push(
       `  anchor (content_hash of the email_send approval this letter needs): ${v.anchor}`,

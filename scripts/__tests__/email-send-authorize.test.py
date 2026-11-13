@@ -1273,6 +1273,75 @@ check("FWDATT1107 gate: only a literal True peek flag admits the hook's list-les
 check("FWDATT1107 gate: the peek flag does not hide a non-empty list",
       _G.standing_template_check(dict(_gfw, attachments=[PDF], attachments_forward_peek=True), ADDR, _gfp)[0] is None)
 
+# ============================================================================
+print("FWDATT1113: an unknown attachment list has its own anchor; the refusal names the attachments")
+R1_TO = "nagy@fireeng.hu"
+R1_TEXT = "Szia! Kérlek, nézd meg."
+
+
+def r1_fwd(**kw):
+    return fwd(R1_TEXT, to=R1_TO, **kw)
+
+
+# R1-2: an unknown list has its own anchor
+st = standing_store()
+unk = decide(st, r1_fwd(attachments=None))
+emp = decide(st, r1_fwd(attachments=[]))
+lst = decide(st, r1_fwd(attachments=[PDF]))
+check("R1-2 unknown / [] / [pdf] give three different anchors",
+      len({unk["anchor"], emp["anchor"], lst["anchor"]}) == 3 and all(x["anchor"] for x in (unk, emp, lst)), (unk, emp, lst))
+check("R1-2 the [] anchor is still the list-less anchor (old approvals stay valid)",
+      emp["anchor"] == anchor_for(r1_fwd(attachments=None)), emp)
+check("R1-2 the unknown-list summary says 'Csatolmany: ismeretlen', the [] summary 'Csatolmany: nincs'",
+      "Csatolmany: ismeretlen" in (unk.get("summary") or "") and "Csatolmany: nincs" in (emp.get("summary") or ""),
+      (unk.get("summary"), emp.get("summary")))
+st = make_store()
+approve(st, emp["anchor"])
+res = decide(st, r1_fwd(attachments=None))
+check("R1-2 an approval for the [] anchor is REFUSED for an unknown-list forward",
+      res["decision"] == "refuse" and res["reason"] == "none" and rows(st)[0][0] is None, res)
+res = decide(st, r1_fwd(attachments=[]))
+check("R1-2 ... while the same approval still releases the declared-empty forward", res["decision"] == "allow", res)
+st = make_store()
+approve(st, unk["anchor"])
+res = decide(st, r1_fwd(attachments=[]))
+check("R1-2 an approval for the unknown anchor does not release a declared-empty or a listed forward",
+      res["decision"] == "refuse" and decide(st, r1_fwd(attachments=[PDF]))["decision"] == "refuse", res)
+res = decide(st, r1_fwd(attachments=None))
+check("R1-2 ... and releases exactly the unknown-list forward", res["decision"] == "allow" and res["reason"] == "approval", res)
+res = decide(make_store(), dict(r1_fwd(attachments=None), mode="peek"))
+check("R1-2 a PEEK without a list keeps the list-less anchor (the marker is consume-only)",
+      res["anchor"] == anchor_for(r1_fwd(attachments=None)), res)
+res = decide(make_store(), req(to=(R1_TO,), text=R1_TEXT))
+check("R1-2 a SEND's anchor is untouched by the marker", res["anchor"] == anchor_for(req(to=(R1_TO,), text=R1_TEXT)), res)
+
+# the summary of a refused forward: cap and control characters
+many = [dict(PDF, name=f"f{i}.pdf") for i in range(12)]
+summ = decide(make_store(), r1_fwd(attachments=many)).get("summary") or ""
+check("FWDATT1113 the summary shows the first 10 names and 'es meg 2'", "f9.pdf" in summ and "f10.pdf" not in summ
+      and summ.endswith("es meg 2"), summ[-120:])
+summ = decide(make_store(), r1_fwd(attachments=[PDF, IMG])).get("summary") or ""
+check("FWDATT1113 the summary names both attachments (name, size, inline flag)",
+      "ajanlat.pdf (1234 B)" in summ and "logo.png (99 B, inline)" in summ, summ)
+summ = decide(make_store(), r1_fwd(attachments=[dict(PDF, name="a\nb\x07c.pdf")])).get("summary") or ""
+check("FWDATT1113 control characters are out of the attachment names (and the summary stays one line)",
+      "a b c.pdf" in summ and "\n" not in summ and "\x07" not in summ, repr(summ[-80:]))
+res = decide(make_store(), req(to=(R1_TO,), text=R1_TEXT))
+check("FWDATT1113 only a refused FORWARD carries a summary", "summary" not in res, res)
+
+# R1-3: the consume-mode strip of the hook's peek flag (a mutant that survived)
+st = standing_store()
+penv = {"to": [ADDR], "cc": [], "bcc": [], "text": FW_TEXT, "unreadable_reason": None,
+        "forward": {"message_id": "AAMkAGFmZXN0MDEyMzQ1Njc4OQ==", "subject": "S"}, "attachments_forward_peek": True}
+res_c = _G.authorize(dict(penv), "consume", paths=paths_of(st), consumer="graph-mail", ref="r1-3", run_qa=True,
+                     unreadable_level=1, bare_recipients=True)
+check("R1-3 authorize(peek flag, no list, CONSUME) on a standing address with the max-0 template -> mismatch, no trace",
+      res_c["decision"] == "refuse" and res_c["reason"] == MISMATCH and res_c["standing"] is None and slog(st) == [], res_c)
+res_p = _G.authorize(dict(penv), "peek", paths=paths_of(st), consumer="graph-mail", ref="r1-3p", run_qa=True,
+                     unreadable_level=1, bare_recipients=True)
+check("R1-3 control: the same env in PEEK mode is the hook's standing allow", res_p["decision"] == "allow"
+      and res_p["reason"] == "standing", res_p)
+
 print(f"\n{passed} passed, {len(failed)} failed")
 if failed:
     print("FAILED: " + "; ".join(failed))

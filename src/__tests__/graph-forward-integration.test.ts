@@ -583,6 +583,7 @@ describe('FWDATT1107: a forward to a standing address and the original attachmen
     expect(kinds(cli)).toEqual(['token', 'message', 'attachments'])
     expect(cli.stderr).toContain('standing_template_mismatch')
     expect(cli.stderr).toContain('anchor (content_hash of the email_send approval')
+    expect(cli.stderr).toContain(`Csatolmany: ${(value as Array<{ name: string }>)[0].name}`) // FWDATT1113: named
     expect(standingLog(w)).toBe('')
   })
 
@@ -600,8 +601,39 @@ describe('FWDATT1107: a forward to a standing address and the original attachmen
     expect(kinds(cli)).toEqual(['token', 'message', 'attachments'])
     expect(cli.stderr).toContain("the original's attachments could not be read")
     expect(cli.stderr).toContain('standing_template_mismatch')
+    expect(cli.stderr).toContain('Csatolmany: ismeretlen') // FWDATT1113
     expect(standingLog(w)).toBe('')
   })
+
+  it(
+    'FWDATT1113 R1-2: an unknown list (the read failed) has its own anchor; the approval for "no attachments" does not release it',
+    async () => {
+      const w = newWorld({ standing: [TO], live: [TO] })
+      const cmd = inlineCmd({ to: TO2 }) // TO2 is on no list: the letter approval path
+      const empty = await runCliAsync(w, cliArgv(cmd), withAtt({ status: 200, body: { value: [] } }))
+      expect(empty.status).toBe(2)
+      expect(empty.stderr).toContain('Csatolmany: nincs')
+      const anchorE = anchorOf(empty.stderr)
+
+      const unknown = await runCliAsync(w, cliArgv(cmd), withAtt({ status: 500, body: { error: { code: 'Boom' } } }))
+      expect(unknown.status).toBe(2)
+      expect(unknown.stderr).toContain('Csatolmany: ismeretlen')
+      const anchorU = anchorOf(unknown.stderr)
+      expect(anchorU).not.toBe(anchorE)
+
+      approveLetter(w, anchorE)
+      const stillRefused = await runCliAsync(w, cliArgv(cmd), withAtt({ status: 500, body: { error: { code: 'Boom' } } }))
+      expect(stillRefused.status).toBe(2)
+      expect(kinds(stillRefused)).not.toContain('forward')
+      expect(letterRows(w).map((r) => r.consumed_at)).toEqual([null])
+
+      // the same approval still releases the forward whose original really has no attachments
+      const ok = await runCliAsync(w, cliArgv(cmd), withAtt({ status: 200, body: { value: [] } }))
+      expect(ok.status, ok.stderr).toBe(0)
+      expect(letterRows(w).map((r) => r.consumed_at !== null)).toEqual([true])
+    },
+    T,
+  )
 })
 
 // ---------------------------------------------------------------------------

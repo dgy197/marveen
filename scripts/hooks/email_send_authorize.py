@@ -23,7 +23,8 @@ Contract (one JSON object on stdin, one JSON line on stdout):
   stdout: {"decision": "allow"|"refuse", "reason": str, "approval_id": str|null,
            "anchor": str|null, "standing": str|null, "detail": str|null,
            "note": str|null, "owner_gap": str|null, "level": int|null,
-           "mode": str}
+           "mode": str, "summary": str?   (only on a REFUSED forward: the gate's readable summary,
+           incl. "Csatolmany: <names>|nincs|ismeretlen"; FWDATT1113)}
   exit  : 0 = allow, 2 = refuse (any refusal, bad input and internal errors
           included). Anything else (1, signal, no JSON) is a refusal for the caller.
   reasons: allow -> approval | standing | level3;
@@ -197,7 +198,16 @@ def run(req, paths=None):
         res = gate.authorize(env, mode, paths=paths or derived_paths(), consumer="graph-mail",
                              ref=ref, run_qa=True, unreadable_level=1, window=window,
                              bare_recipients=True)
-        return _out(res)
+        extra = {}
+        if req.get("kind") == "forward" and res.get("decision") == "refuse":
+            # FWDATT1113: the refusal of a forward carries the gate's own readable summary, which names
+            # every attachment of the original (or says nincs / ismeretlen), so the owner sees what the
+            # approval for the printed anchor lets go. One text, from summarize(): hook and CLI agree.
+            try:
+                extra["summary"] = gate.summarize(env)
+            except Exception:  # noqa: BLE001 -- the summary is a courtesy, the refusal stands without it
+                pass
+        return _out(res, **extra)
     except Exception as exc:  # noqa: BLE001 -- "cannot decide" is a refusal
         return {"decision": "refuse", "reason": "internal_error", "detail": repr(exc)}
 
