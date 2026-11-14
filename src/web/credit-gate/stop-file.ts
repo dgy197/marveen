@@ -288,7 +288,8 @@ export function placeStop(fs: StopFs, path: string, nonce: string, nowMs: number
   try {
     fs.unlink(tmp)
   } catch {
-    // A leftover tmp name is harmless: the nonce makes it unique.
+    // A leftover tmp name is harmless: the nonce makes it unique, and the batch
+    // clients' STOP.* scan (anthropic-batch stop_check.py) skips this exact shape.
   }
   // Record what is under the name NOW; if it is not our inode, someone was
   // faster between the link and here, and the gate owns nothing.

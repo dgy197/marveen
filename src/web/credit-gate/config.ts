@@ -14,7 +14,7 @@
 // closed with the reason.
 
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs'
-import { dirname, isAbsolute, normalize } from 'node:path'
+import { basename, dirname, isAbsolute, normalize } from 'node:path'
 import { findDuplicateJsonKeys } from '../json-dup-keys.js'
 import { HEADLESS_SOURCE, type LedgerSource } from './ledger.js'
 import { USAGE_JSONL_V1 } from './ledger-usage-jsonl.js'
@@ -166,6 +166,12 @@ export interface CreditGateConfig {
   readonly calibrationSource: CalibrationSource
   /** Optional `grantModel` block; required when calibrationSource is `grant_model`. */
   readonly grantModel: GrantModelConfig | null
+  /**
+   * Optional `callerAliases` (card 42e7c9b8): reservation caller -> client
+   * caller, the suffix of `<stopFile>.<client caller>`. Missing means an empty
+   * map, today's behaviour. A Map, so a `__proto__` key is plain data.
+   */
+  readonly callerAliases: ReadonlyMap<string, string>
 }
 
 export type ConfigRejectReason =
@@ -287,6 +293,44 @@ const SOURCE_ID_RE = /^[a-z0-9][a-z0-9_.-]{0,63}$/
 const AGENT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
 const MODEL_ID_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/
 const VAULT_KEY_RE = /^[A-Z][A-Z0-9_]{0,63}$/
+
+/** A reservation caller as the gate stores it (same as approval-payload RESERVATION_CALLER_RE). */
+const RESERVATION_CALLER_KEY_RE = /^[A-Za-z0-9_.-]{1,64}$/
+/** A client caller: the STOP file suffix, so no dot, slash, underscore or capital. */
+export const CLIENT_CALLER_RE = /^[a-z0-9][a-z0-9-]{0,47}$/
+const MAX_CALLER_ALIASES = 32
+
+/** A client caller usable in a file name: the regex, and never the gate's own temp/release prefix. */
+function validClientCaller(v: unknown): v is string {
+  return typeof v === 'string' && CLIENT_CALLER_RE.test(v) && !v.startsWith('credit-gate')
+}
+
+/**
+ * The per-caller STOP path `<stopFile>.<clientCaller>`. Revalidates the caller
+ * (it may come from a stored row) and checks the result stays a sibling of the
+ * global STOP file; throws otherwise.
+ */
+export function callerStopPath(stopFile: string, clientCaller: string): string {
+  if (!validClientCaller(clientCaller)) throw new Error('callerStopPath: invalid client caller')
+  const path = `${stopFile}.${clientCaller}`
+  if (dirname(path) !== dirname(stopFile) || basename(path) !== `${basename(stopFile)}.${clientCaller}`) {
+    throw new Error('callerStopPath: the path leaves the STOP folder')
+  }
+  return path
+}
+
+function readCallerAliases(v: unknown): ReadonlyMap<string, string> {
+  if (!isPlainObject(v)) fail('callerAliases: must be an object')
+  const entries = Object.entries(v)
+  if (entries.length > MAX_CALLER_ALIASES) fail(`callerAliases: at most ${MAX_CALLER_ALIASES} entries`)
+  const out = new Map<string, string>()
+  for (const [k, val] of entries) {
+    if (!RESERVATION_CALLER_KEY_RE.test(k)) fail('callerAliases: a key is not a reservation caller')
+    if (!validClientCaller(val)) fail('callerAliases: a value is not a valid client caller')
+    out.set(k, val)
+  }
+  return out
+}
 
 const TOP_KEYS = [
   'schema', 'ledgerSources', 'stopFile', 'thresholds', 'expiryMarginH', 'batchHorizonH', 'refreshS', 'maxLedgerAgeS',
@@ -432,7 +476,7 @@ export function parseCreditGateConfig(text: string): ConfigLoadResult {
   if (!isPlainObject(doc)) return { ok: false, reason: 'invalid', detail: 'top level: must be an object' }
   if (doc.schema !== CONFIG_SCHEMA) return { ok: false, reason: 'schema', detail: `schema: expected ${CONFIG_SCHEMA}` }
   try {
-    checkKeys(doc, 'top level', TOP_KEYS, ['headless', 'canaryCloseMaxH', 'calibrationSource', 'grantModel'])
+    checkKeys(doc, 'top level', TOP_KEYS, ['headless', 'canaryCloseMaxH', 'calibrationSource', 'grantModel', 'callerAliases'])
     const calibrationSource = doc.calibrationSource ?? 'console'
     if (calibrationSource !== 'console' && calibrationSource !== 'grant_model') fail('calibrationSource: must be console or grant_model')
     // A grantModel block next to `console` is allowed (the rollback is one key), but it must be well-formed.
@@ -469,6 +513,7 @@ export function parseCreditGateConfig(text: string): ConfigLoadResult {
       headless: Object.hasOwn(doc, 'headless') ? readHeadless(doc.headless) : null,
       calibrationSource,
       grantModel,
+      callerAliases: Object.hasOwn(doc, 'callerAliases') ? readCallerAliases(doc.callerAliases) : new Map<string, string>(),
     })
     return { ok: true, config }
   } catch (err) {
