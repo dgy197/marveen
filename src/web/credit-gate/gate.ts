@@ -1224,7 +1224,8 @@ export class CreditGate {
     let lowFb = newerCal ? null : row.lowcal_fallback_at
     const fe: EventFields = { rEst, l: sum?.l_micro ?? null, ageS, open: open.total, calId }
     if (cfg && rEst !== null) {
-      if (rEst <= cfg.thresholds.tLowcal && lowReq === null) {
+      // Card d6f768f0: only while a grant is still alive; with every grant expired it is a period end, not low credit.
+      if (rEst <= cfg.thresholds.tLowcal && lowReq === null && money !== null && money.nextExpiryMs !== null) {
         lowReq = nowMs
         this.event(nowMs, 'lowcal_request', { ...fe, reason: 'lowcal' })
       }
