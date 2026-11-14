@@ -61,7 +61,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { closeSync, constants as fsConstants, fstatSync, openSync, readSync } from 'node:fs'
 import type Database from 'better-sqlite3'
 import { logger } from '../../logger.js'
-import { MAX_CANARY_CLOSE_H, parseUtcInstant, type ConfigLoadResult, type CreditGateConfig, type ModeReading } from './config.js'
+import { callerStopPath, MAX_CANARY_CLOSE_H, parseUtcInstant, type ConfigLoadResult, type CreditGateConfig, type ModeReading } from './config.js'
 import {
   applyCause,
   applySignal,
@@ -72,7 +72,18 @@ import {
   type GateState,
   type StateSnapshot,
 } from './gate-state.js'
-import { classifyReservation, endCallerHolds, getCallerHold, recordCallerHold } from './caller-holds.js'
+import {
+  classifyReservation,
+  deleteHoldIfNoStop,
+  endCallerHolds,
+  getCallerHold,
+  listCallerHolds,
+  recordCallerHold,
+  setCallerPlaceFailed,
+  setCallerReleaseFailed,
+  setCallerStopOwner,
+  type CallerHold,
+} from './caller-holds.js'
 import { CreditLedger, type HeadlessRun, type LedgerOptions, type LedgerSum, type RefreshResult } from './ledger.js'
 import { scanUsageFile, type FileCursor } from './ledger-usage-jsonl.js'
 import { applyFactorCeil, asMicro, ceilDiv, MAX_USD_AMOUNT_MICRO, MICRO_PER_USD, microFromBigInt } from './money.js'
@@ -1143,6 +1154,12 @@ export class CreditGate {
           if (g2.stopPath) this.syncStop(g2.stopPath, nowMs)
         }
       }
+      // Card 42e7c9b8: the per-caller STOP files follow the hold rows, after the
+      // global STOP. It runs even without a STOP path (the holds then fail
+      // closed). A true answer means the global state went to HOLD (a
+      // caller STOP that cannot be put down, or a release race): its STOP goes
+      // down in this tick.
+      if (this.enforcing && this.syncCallerStops(g.stopPath, nowMs)) this.syncStopNow(nowMs)
     } catch (err) {
       // Anything unexpected: HOLD with the reason, never a silent skip. If
       // even that write fails, the error goes up to the caller's log.
@@ -1241,6 +1258,10 @@ export class CreditGate {
     const stopUnchecked = this.enforcing && g.stop?.kind === 'error' ? g.stop.why : null
     const placeFailStarts = !placeFailing && stopUnchecked !== null
     if (placeFailing || placeFailStarts) holdConditions.push('stop_place_failed')
+    // Card 42e7c9b8 (AC-24): a per-caller STOP that could not be put down or
+    // checked escalates to a global HOLD (the global STOP is then down), for
+    // as long as the failure stands.
+    if (this.callerPlaceFailing()) holdConditions.push('caller_stop_place_failed')
     for (const id of g.refresh?.broken ?? []) holdConditions.push(`ledger_broken:${id}`)
     // K-01 (N7B1): a settled canary's after-reading is overdue. HOLD, the
     // STOP down, until the reading is recorded (the close) and a newer
@@ -1507,6 +1528,201 @@ export class CreditGate {
     this.stopPlaceFailed(nowMs, 'not_down', insp.kind === 'error' ? insp.why : 'absent', insp.kind === 'error')
   }
 
+  // ---------------------------------------------------------------- per-caller STOP (card 42e7c9b8)
+
+  private callerPlaceFailing(): boolean {
+    return this.db.prepare('SELECT 1 FROM credit_caller_holds WHERE stop_place_failed_at IS NOT NULL LIMIT 1').get() !== undefined
+  }
+
+  /**
+   * Make the `STOP.<caller>` files match the hold rows (enforce mode only):
+   * an active hold has the gate's own STOP down, an ending one has it taken
+   * away and the row deleted. The path comes from the row's client caller
+   * (never from a reservation caller or the alias table, AC-27) and from the
+   * global STOP path (`stopPath`), so a vanished alias key does not orphan a
+   * file. A STOP that is not exactly the gate's (owner record, inode, size,
+   * mtime, content) is never touched (AC-23). Returns true when the global
+   * state went to HOLD (the caller must then bring the global STOP down).
+   */
+  private syncCallerStops(stopPath: string | null, nowMs: number): boolean {
+    let escalated = false
+    for (const hold of listCallerHolds(this.db)) {
+      let esc: boolean
+      try {
+        esc = this.syncCallerStop(stopPath, hold, nowMs)
+      } catch (err) {
+        // Anything unexpected is a failure to put down or take away: closed.
+        const code = (err as NodeJS.ErrnoException)?.code ?? 'error'
+        esc = hold.ended_at === null ? this.callerPlaceFailed(hold, nowMs, 'error', code) : this.callerReleaseFailed(hold, nowMs, code)
+      }
+      if (esc) escalated = true
+    }
+    return escalated
+  }
+
+  private syncCallerStop(stopPath: string | null, hold: CallerHold, nowMs: number): boolean {
+    const caller = hold.client_caller
+    const active = hold.ended_at === null
+    const rec = parseStopOwner(hold.stop_owner_json)
+    if (!active && rec === null) {
+      // Nothing of the gate's is down under this name (an unreadable record
+      // counts as none, as in inspectStop): the hold is over.
+      this.txImmediate(() => {
+        setCallerStopOwner(this.db, caller, null)
+        deleteHoldIfNoStop(this.db, caller)
+      })
+      return false
+    }
+    let path: string | null = null
+    if (stopPath !== null) {
+      try {
+        path = callerStopPath(stopPath, caller)
+      } catch {
+        path = null
+      }
+    }
+    if (path === null) {
+      const why = stopPath === null ? 'no_stop_path' : 'invalid_path'
+      return active ? this.callerPlaceFailed(hold, nowMs, why, null) : this.callerReleaseFailed(hold, nowMs, why)
+    }
+
+    if (active) {
+      const insp = inspectStop(this.stopFs, path, rec)
+      if (insp.kind === 'gate') {
+        // The gate's own STOP is down: any earlier failure is over.
+        if (hold.stop_place_failed_at !== null || hold.stop_release_failed_at !== null) {
+          this.txImmediate(() => {
+            setCallerPlaceFailed(this.db, caller, null)
+            setCallerReleaseFailed(this.db, caller, null)
+          })
+        }
+        return false
+      }
+      if (insp.kind === 'human') {
+        // Someone else's STOP stands under the name: it stops the caller
+        // (AC-23, AC-30) and stays as it is; the stale record of ours goes.
+        if (rec !== null || hold.stop_place_failed_at !== null) {
+          this.txImmediate(() => {
+            if (rec !== null) setCallerStopOwner(this.db, caller, null)
+            setCallerPlaceFailed(this.db, caller, null)
+          })
+        }
+        return false
+      }
+      if (insp.kind === 'error') return this.callerPlaceFailed(hold, nowMs, 'not_down', insp.why)
+      const placed = placeStop(this.stopFs, path, this.newNonce(), nowMs)
+      if (placed.placed) {
+        this.txImmediate(() => {
+          setCallerStopOwner(this.db, caller, JSON.stringify(placed.rec))
+          setCallerPlaceFailed(this.db, caller, null)
+          setCallerReleaseFailed(this.db, caller, null)
+          this.event(nowMs, 'stop_placed', { detail: { client_caller: caller, nonce: placed.rec.nonce } })
+        })
+        return false
+      }
+      if (placed.why === 'exists') {
+        // Another STOP got there first: not the gate's, and it stops the caller.
+        this.txImmediate(() => {
+          setCallerStopOwner(this.db, caller, null)
+          setCallerPlaceFailed(this.db, caller, null)
+          this.event(nowMs, 'stop_exists', { reason: placed.why, detail: { client_caller: caller } })
+        })
+        return false
+      }
+      return this.callerPlaceFailed(hold, nowMs, placed.why, placed.detail ?? null)
+    }
+
+    // Ending, with an own STOP on record: take it away (rename, re-check, unlink).
+    const rel = releaseStop(this.stopFs, path, rec as StopOwnerRecord)
+    if (rel.released) {
+      this.txImmediate(() => {
+        setCallerStopOwner(this.db, caller, null)
+        setCallerReleaseFailed(this.db, caller, null)
+        deleteHoldIfNoStop(this.db, caller)
+        this.event(nowMs, 'stop_released', { detail: { client_caller: caller, how: rel.how } })
+      })
+      return false
+    }
+    if (rel.why === 'not_owner') {
+      // Not the gate's file any more: it stays (AC-23) and the hold is over.
+      this.txImmediate(() => {
+        setCallerStopOwner(this.db, caller, null)
+        setCallerReleaseFailed(this.db, caller, null)
+        deleteHoldIfNoStop(this.db, caller)
+        this.event(nowMs, 'stop_exists', { reason: 'not_owner', detail: { client_caller: caller, found: rel.inspection.kind } })
+      })
+      return false
+    }
+    if (rel.why === 'raced') {
+      // As the global STOP (AC-25): the swapped-in file is back, the gate gives up the record, and the whole gate HOLDs.
+      this.txImmediate(() => {
+        setCallerStopOwner(this.db, caller, null)
+        setCallerReleaseFailed(this.db, caller, null)
+        deleteHoldIfNoStop(this.db, caller)
+        this.event(nowMs, 'stop_race', { reason: 'stop_race', detail: { client_caller: caller, restored: rel.restored, both_present: rel.bothPresent } })
+      })
+      this.applyCauseTx({ kind: 'hold', reason: 'stop_race' }, nowMs)
+      return true
+    }
+    return this.callerReleaseFailed(hold, nowMs, rel.detail)
+  }
+
+  /**
+   * AC-24: the caller's STOP could not be put down or checked. The failure
+   * stays on the row (HOLD condition `caller_stop_place_failed`), the global
+   * state goes to HOLD right here, and the caller is told to bring the global
+   * STOP down. One event and one log line per episode.
+   */
+  private callerPlaceFailed(hold: CallerHold, nowMs: number, why: string, detail: string | null): boolean {
+    const started = hold.stop_place_failed_at === null
+    this.txImmediate(() => {
+      setCallerPlaceFailed(this.db, hold.client_caller, nowMs)
+      if (started) this.event(nowMs, 'stop_place_failed', { reason: why, detail: { client_caller: hold.client_caller, why, detail } })
+    })
+    // Later ticks of the same episode write nothing on a gate that already holds (as stopPlaceFailed).
+    const state = this.peekState()?.state
+    if (started || state === undefined || STATE_SEVERITY[state] < STATE_SEVERITY.HOLD) {
+      this.applyCauseTx({ kind: 'hold', reason: 'caller_stop_place_failed' }, nowMs)
+    }
+    if (started) logger.error({ client_caller: hold.client_caller, why, detail }, 'credit gate: could not put a per-caller STOP down; global HOLD until it is down and a newer calibration')
+    return true
+  }
+
+  /**
+   * The caller's own STOP could not be taken away: `stop_release_failed_at`
+   * marks the episode, the row stays, and the caller stays refused (reserve
+   * rejects on any hold row); retried every tick. Nothing global changes.
+   */
+  private callerReleaseFailed(hold: CallerHold, nowMs: number, detail: string): boolean {
+    const started = hold.stop_release_failed_at === null
+    this.txImmediate(() => {
+      setCallerReleaseFailed(this.db, hold.client_caller, nowMs)
+      if (started) this.event(nowMs, 'fault', { reason: 'caller_stop_release_failed', detail: { client_caller: hold.client_caller, detail } })
+    })
+    if (started) logger.error({ client_caller: hold.client_caller, detail }, 'credit gate: could not take a per-caller STOP away; the caller stays refused until it can')
+    return false
+  }
+
+  private syncCallerStopsNow(nowMs: number): void {
+    if (!this.enforcing) return
+    const { config } = this.loadConfig()
+    const stopPath = config?.stopFile ?? this.peekState()?.last_stop_file ?? null
+    if (this.syncCallerStops(stopPath, nowMs)) this.syncStopNow(nowMs)
+  }
+
+  /**
+   * AC-30: does a `STOP.<client caller>` stand (the gate's own or anyone's)?
+   * The gate holds no hold row of the caller when it asks, so a file here is
+   * foreign. Anything that cannot be checked counts as standing.
+   */
+  private callerStopStands(stopFile: string, clientCaller: string): boolean {
+    try {
+      return inspectStop(this.stopFs, callerStopPath(stopFile, clientCaller), null).kind !== 'absent'
+    } catch {
+      return true
+    }
+  }
+
   /** One closing cause in its own transaction (never opens). */
   private applyCauseTx(cause: Cause, nowMs: number, detail: Record<string, unknown> | null = null): StateSnapshot {
     const calId = this.latchBaseFor(this.peekState(), nowMs)
@@ -1644,11 +1860,12 @@ export class CreditGate {
         if (row.state !== 'OPEN') return reject('gate_closed', row.reason)
         // Card 42e7c9b8: a batch caller with a live per-caller hold (active or
         // ending) is refused; the rest of the callers go on as today.
-        // (An own-STOP episode and a human STOP.<caller> file: node N5.)
         const clientCaller = classifyReservation(req, config?.callerAliases ?? NO_ALIASES)
         if (clientCaller !== null) {
           const hold = getCallerHold(this.db, clientCaller)
           if (hold !== null) return reject('caller_stopped', clientCaller)
+          // AC-30: a STOP.<caller> file of anyone's refuses this caller, and only this one.
+          if (config !== null && this.callerStopStands(config.stopFile, clientCaller)) return reject('caller_stopped', clientCaller)
         }
         // K-01 (N7B1): nothing else (and no second canary) from a canary's
         // admission until its after-reading is recorded.
@@ -1894,6 +2111,7 @@ export class CreditGate {
   release(id: string, reason: 'rejected_4xx' | 'unknown_outcome', nowMs: number = this.nowFn()): OpResult {
     const calId = this.latchBaseFor(this.peekState(), nowMs)
     let held = false
+    let callerHeld = false
     const out = this.opTx(() => {
       const r = this.reservation(id)
       if (!r) return { ok: false, code: 404, reason: 'not_found' }
@@ -1915,6 +2133,7 @@ export class CreditGate {
       if (client !== null) {
         // Card 42e7c9b8: a per-caller hold instead of the global HOLD.
         recordCallerHold(this.db, client, 'reservation_unknown', r.id, calId, nowMs)
+        callerHeld = true
         return { ok: true, status: 'unknown', changed: true }
       }
       const row = this.readState(nowMs)
@@ -1923,6 +2142,8 @@ export class CreditGate {
       return { ok: true, status: 'unknown', changed: true }
     })
     if (held) this.syncStopNow(nowMs)
+    // The hold's STOP.<caller> goes down now, not at the next tick (card 42e7c9b8).
+    if (callerHeld) this.syncCallerStopsNow(nowMs)
     return out
   }
 
