@@ -467,6 +467,34 @@ describe('B-06: the low-calibration timer', () => {
     h.gate.tick()
     expect(h.gate.status().thresholds?.t_close_eff_usd).toBe('40.00')
   })
+
+  // Card d6f768f0: a calibration whose grants have all expired is the end of a
+  // period, not low credit. The latch cause is the threshold (R_est 0 <= T_close,
+  // and a latch cause precedes the no_live_grant / expired closing reasons).
+  it.each(['100.00', '0.00'])('d6f768f0 T1: every grant expired (remaining %s): no lowcal_request, no fallback, closed on the threshold', (remaining) => {
+    harness({ cal: calibration(1, [grant('2026-09-16', '2026-10-16T07:00:00Z', '200.00', remaining)]) })
+    expect(h.gate.tick()).toMatchObject({ state: 'CLOSED', reason: 'threshold', r_est_micro: 0 })
+    expect(h.events('lowcal_request')).toHaveLength(0)
+    expect(h.state().lowcal_requested_at).toBeNull()
+    h.now += 30_000
+    h.gate.tick()
+    expect(h.events('lowcal_request')).toHaveLength(0)
+    expect(h.events('lowcal_fallback')).toHaveLength(0)
+    expect(h.state().lowcal_requested_at).toBeNull()
+  })
+
+  // T3: the mid-period case with a live grant is the first B-06 test above
+  // (one lowcal_request at R_est 60, still one on the next tick). Added here:
+  // a grant that is spent (remaining 0) but not yet expired is real low credit.
+  it('d6f768f0 T3: an exhausted but alive grant (remaining 0, expiry in the future) still raises exactly one lowcal_request', () => {
+    harness({ cal: calibration(1, [grant('2026-10-14', '2026-11-17', '200.00', '0.00')]) })
+    expect(h.gate.tick()).toMatchObject({ state: 'CLOSED', reason: 'threshold', r_est_micro: 0 })
+    expect(h.events('lowcal_request')).toHaveLength(1)
+    expect(h.state().lowcal_requested_at).toBe(T0)
+    h.now += 30_000
+    h.gate.tick()
+    expect(h.events('lowcal_request')).toHaveLength(1)
+  })
 })
 
 describe('signals: only ever toward closing (A-05, D-03, blueprint 14)', () => {

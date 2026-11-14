@@ -893,6 +893,25 @@ describe('A3: the tick writes exactly one new row when the period changes, with 
     expect(h.state().state).toBe('OPEN')
   })
 
+  // Card d6f768f0 T2: the boundary replay. At the period boundary the old grant is expired and the
+  // new period row is written only by process(): the tick before it must not call that low credit.
+  it('d6f768f0 T2: the boundary tick, process, tick sequence raises no lowcal_request, and the gate is OPEN after it', () => {
+    h.enforce()
+    expect(h.state().state).toBe('OPEN')
+    h.now = BOUNDARY_AFTER
+    h.gate.tick(h.now)
+    expect(h.events('lowcal_request')).toHaveLength(0)
+    expect(h.stateRow().lowcal_requested_at).toBeNull()
+    h.proc.process(h.now)
+    expect(h.periods()).toHaveLength(2)
+    h.gate.tick(h.now)
+    expect(h.events('lowcal_request')).toHaveLength(0)
+    h.cycle()
+    expect(h.events('lowcal_request')).toHaveLength(0)
+    expect(h.stateRow().lowcal_requested_at).toBeNull()
+    expect(h.state().state).toBe('OPEN')
+  })
+
   // R1d (review B4): a button-only signal that never reached the gate's own latch reason still needs a new button.
   it.each(['auth_401', 'disarm'] as const)('R1d B4(a): a %s signal on a gate already latched by the threshold is audit-only (B14), yet the boundary writes no row and sets the flag', (reason) => {
     h.enforce()
