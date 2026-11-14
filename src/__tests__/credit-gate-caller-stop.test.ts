@@ -459,9 +459,13 @@ describe('N5: fail-closed branches (AC-24, AC-25, AC-27)', () => {
     const { fs } = faultyFs()
     harness({ cal: simpleCal(1, '100.00'), config: { callerAliases: ALIASES }, stopFs: fs })
     writeFileSync(join(h.gateDir, 'config.json'), '{ not json')
-    recordCallerHold(h.db, 'rag-gold-label', 'reservation_unknown', 'res-1', 1, h.now)
+    // batch_overrun, latched at the current calibration: a hold that stays
+    // active in this tick. (A reservation_unknown hold on a reservation id the
+    // table does not hold as unknown ends at once, and the scenario would not run.)
+    recordCallerHold(h.db, 'rag-gold-label', 'batch_overrun', 'res-1', 1, h.now)
     h.gate.tick()
-    expect(['HOLD', 'INCIDENT']).toContain(stateOf(h).state)
-    expect(getCallerHold(h.db, 'rag-gold-label')?.stop_place_failed_at).not.toBeNull()
+    expect(stateOf(h)).toEqual({ state: 'HOLD', reason: 'caller_stop_place_failed' })
+    expect(getCallerHold(h.db, 'rag-gold-label')).toMatchObject({ ended_at: null, stop_place_failed_at: expect.any(Number) })
+    expect(JSON.parse(h.events('stop_place_failed')[0]!.detail_json as string)).toMatchObject({ client_caller: 'rag-gold-label', why: 'no_stop_path' })
   })
 })
