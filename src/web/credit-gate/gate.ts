@@ -72,6 +72,7 @@ import {
   type GateState,
   type StateSnapshot,
 } from './gate-state.js'
+import { classifyReservation, endCallerHolds, getCallerHold, recordCallerHold } from './caller-holds.js'
 import { CreditLedger, type HeadlessRun, type LedgerOptions, type LedgerSum, type RefreshResult } from './ledger.js'
 import { scanUsageFile, type FileCursor } from './ledger-usage-jsonl.js'
 import { applyFactorCeil, asMicro, ceilDiv, MAX_USD_AMOUNT_MICRO, MICRO_PER_USD, microFromBigInt } from './money.js'
@@ -373,6 +374,9 @@ function openIncidentCauses(row: StateRow): IncidentCause[] {
   }
   return row.incident_event_id === null ? [] : [{ event_id: row.incident_event_id, reason: row.reason }]
 }
+
+/** No alias table (invalid or absent config): every reservation stays on the global path. */
+const NO_ALIASES: ReadonlyMap<string, string> = new Map()
 
 interface ReservationRow {
   id: string
@@ -1064,7 +1068,13 @@ export class CreditGate {
   }
 
   /** Batch reservations: overruns (HOLD, once), settlement, stale ones (unknown, HOLD). */
-  private upkeep(ledger: CreditLedger | null, nowMs: number, holdEvents: string[]): void {
+  private upkeep(
+    ledger: CreditLedger | null,
+    nowMs: number,
+    holdEvents: string[],
+    aliases: ReadonlyMap<string, string>,
+    latchBase: number,
+  ): void {
     if (ledger !== null) {
       const bound = this.db.prepare(`SELECT * FROM credit_reservations
         WHERE kind = 'batch' AND ref IS NOT NULL AND status IN ('open', 'unknown')`).all() as ReservationRow[]
@@ -1072,19 +1082,25 @@ export class CreditGate {
         const got = ledger.ingestedForBatch(r.ref as string)
         if (got.l_micro > r.amount_micro && r.overrun_at === null) {
           this.db.prepare('UPDATE credit_reservations SET overrun_at = ?, updated_at = ? WHERE id = ?').run(nowMs, nowMs, r.id)
-          this.event(nowMs, 'batch_overrun', { reason: 'batch_overrun', detail: { reservation_id: r.id, amount_micro: r.amount_micro, ingested_micro: got.l_micro } })
-          holdEvents.push('batch_overrun')
+          // Card 42e7c9b8: an aliased batch caller's overrun is a per-caller
+          // hold, not a global HOLD; everything else keeps the global path.
+          const client = classifyReservation(r, aliases)
+          this.event(nowMs, 'batch_overrun', { reason: 'batch_overrun', detail: { reservation_id: r.id, amount_micro: r.amount_micro, ingested_micro: got.l_micro, ...(client !== null ? { client_caller: client } : {}) } })
+          if (client !== null) recordCallerHold(this.db, client, 'batch_overrun', r.id, latchBase, nowMs)
+          else holdEvents.push('batch_overrun')
         }
         this.trySettleBatch(r, ledger, nowMs)
       }
     }
-    const stale = this.db.prepare(`SELECT id, kind FROM credit_reservations WHERE status = 'open' AND (
+    const stale = this.db.prepare(`SELECT id, kind, caller FROM credit_reservations WHERE status = 'open' AND (
         (kind = 'batch' AND ref IS NULL AND created_at <= ?) OR (kind IN ('headless', 'canary') AND created_at <= ?))`)
-      .all(nowMs - UNBOUND_BATCH_MAX_MS, nowMs - OPEN_HEADLESS_MAX_MS) as Array<{ id: string; kind: string }>
+      .all(nowMs - UNBOUND_BATCH_MAX_MS, nowMs - OPEN_HEADLESS_MAX_MS) as Array<{ id: string; kind: string; caller: string | null }>
     for (const r of stale) {
       this.db.prepare(`UPDATE credit_reservations SET status = 'unknown', reason = 'stale', updated_at = ? WHERE id = ?`).run(nowMs, r.id)
-      this.event(nowMs, 'reservation_unknown', { reason: 'stale', detail: { reservation_id: r.id, kind: r.kind } })
-      holdEvents.push('reservation_unknown')
+      const client = classifyReservation(r, aliases)
+      this.event(nowMs, 'reservation_unknown', { reason: 'stale', detail: { reservation_id: r.id, kind: r.kind, ...(client !== null ? { client_caller: client } : {}) } })
+      if (client !== null) recordCallerHold(this.db, client, 'reservation_unknown', r.id, latchBase, nowMs)
+      else holdEvents.push('reservation_unknown')
     }
   }
 
@@ -1162,12 +1178,17 @@ export class CreditGate {
       }
     }
     const ledger = g.ledgerFailed ? null : g.ledger
-    ledgerSafe('upkeep', () => this.upkeep(ledger, nowMs, holdEvents), undefined)
-
     const calId = g.cal?.cal.id ?? null
     // The latch base: the largest calibration id ever seen, kept through an
     // outage of the source (BE-3).
     const maxCal = Math.max(row.max_calibration_id ?? 0, row.calibration_id ?? 0, row.latch_cal_id ?? 0, calId ?? 0)
+    // Card 42e7c9b8: aliases come from a valid config only; without one every
+    // reservation stays on the global path (fail-closed).
+    const aliases = cfg?.callerAliases ?? NO_ALIASES
+    ledgerSafe('upkeep', () => this.upkeep(ledger, nowMs, holdEvents, aliases, maxCal), undefined)
+    // Per-caller holds whose cause is gone go to "ending" (the STOP.<caller>
+    // file itself is taken away by the STOP sync, node N5).
+    ledgerSafe('callerHolds', () => endCallerHolds(this.db, calId, nowMs), [])
     const sum: LedgerSum | null = ledger && g.cal
       ? ledgerSafe('ledgerSum', () => ledger.ledgerSum((g.cal as ValidCalibration).cal.captured_at_lb_ms), null)
       : null
@@ -1621,6 +1642,14 @@ export class CreditGate {
 
         if (this.deps.mode.unknown) return reject('gate_closed', 'mode_unknown')
         if (row.state !== 'OPEN') return reject('gate_closed', row.reason)
+        // Card 42e7c9b8: a batch caller with a live per-caller hold (active or
+        // ending) is refused; the rest of the callers go on as today.
+        // (An own-STOP episode and a human STOP.<caller> file: node N5.)
+        const clientCaller = classifyReservation(req, config?.callerAliases ?? NO_ALIASES)
+        if (clientCaller !== null) {
+          const hold = getCallerHold(this.db, clientCaller)
+          if (hold !== null) return reject('caller_stopped', clientCaller)
+        }
         // K-01 (N7B1): nothing else (and no second canary) from a canary's
         // admission until its after-reading is recorded.
         const block = this.canaryBlock()
@@ -1881,7 +1910,13 @@ export class CreditGate {
       if (r.status === 'unknown') return { ok: true, status: 'unknown', changed: false }
       if (r.status !== 'open') return { ok: false, code: 409, reason: `status_${r.status}` }
       this.db.prepare(`UPDATE credit_reservations SET status = 'unknown', reason = ?, updated_at = ? WHERE id = ?`).run(reason, nowMs, r.id)
-      this.event(nowMs, 'reservation_unknown', { reason, detail: { reservation_id: r.id, kind: r.kind } })
+      const client = classifyReservation(r, this.loadConfig().config?.callerAliases ?? NO_ALIASES)
+      this.event(nowMs, 'reservation_unknown', { reason, detail: { reservation_id: r.id, kind: r.kind, ...(client !== null ? { client_caller: client } : {}) } })
+      if (client !== null) {
+        // Card 42e7c9b8: a per-caller hold instead of the global HOLD.
+        recordCallerHold(this.db, client, 'reservation_unknown', r.id, calId, nowMs)
+        return { ok: true, status: 'unknown', changed: true }
+      }
       const row = this.readState(nowMs)
       this.writeState(row, applyCause(snapshotOf(row), { kind: 'hold', reason: 'reservation_unknown' }, calId), nowMs, {}, { calId })
       held = true
