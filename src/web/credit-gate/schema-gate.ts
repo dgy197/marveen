@@ -120,6 +120,18 @@ export function applyGateSchema(db: Database.Database): void {
       daily_logged INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS idx_credit_gate_events_at ON credit_gate_events(at);
+
+    CREATE TABLE IF NOT EXISTS credit_caller_holds (
+      client_caller TEXT PRIMARY KEY,
+      reasons_json TEXT NOT NULL,
+      reservation_ids_json TEXT NOT NULL,
+      since INTEGER NOT NULL,
+      latch_cal_id INTEGER NOT NULL,
+      ended_at INTEGER,
+      stop_owner_json TEXT,
+      stop_place_failed_at INTEGER,
+      stop_release_failed_at INTEGER
+    );
   `)
   // Columns added after the first version of these tables (review round 1):
   // additive, like db.ts -- an existing table gets them, a new one has them.
