@@ -283,6 +283,13 @@ never touches a human's.
   the gate.
 - Switching to `off` leaves the STOP in hand. The status shows its owner:
   `gate`, `human`, `none` or `unknown`.
+- Per-caller STOPs (`STOP.<client-caller>`, card 42e7c9b8) sit next to
+  `stopFile` and follow its CURRENT directory. If `stopFile` is moved to another
+  directory while a caller hold is active, the old `<old dir>/STOP.<caller>` is
+  no longer the gate's: it stays down (fail-closed, that client stays stopped)
+  and must be removed by hand. Leftover gate work files
+  (`<stop>[.<caller>].credit-gate-tmp.<nonce>`, `...credit-gate-release.<nonce>`)
+  are not STOPs: the batch clients' scan skips exactly that shape.
 
 ## Notifications: classes and quotas
 
