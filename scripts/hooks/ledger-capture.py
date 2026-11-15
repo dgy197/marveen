@@ -72,27 +72,57 @@ def _trace(reason, **fields):
         pass  # a trace must never block the prompt either
 
 
-# CHANNELFORGE1115 (card 42d49c40): an envelope inside an untrusted / trusted-peer /
+# CHANNELFORGE1115 round 2 (BE-B1/BE-B3) below. Card 42d49c40: an envelope inside an untrusted / trusted-peer /
 # scheduled-task frame is peer-authored text, never a real inbound; skip it (fail-closed
 # when the frame is unclosed). Envelopes outside any frame (relay, batch) still count.
-FRAME_OPEN_RX = re.compile(r'<\s*(untrusted|trusted-peer|scheduled-task)\b[^>]*>', re.IGNORECASE)
+# Round 2 (BE-B1, BE-B3): a frame opens only on a real wrapper open (`source="` is always
+# present, like src/web/message-seen-sweep.ts), so the bare `<untrusted>` word in the batch
+# header is no frame. WS mirrors ECMAScript \s ON PURPOSE (Python's \s also matches
+# \x1c-\x1f and \x85, JS's does not), so every close tag honoured here is one the JS
+# scrubber (SECURITY_TAG_RX) also rewrote.
+_U = r'\u'
+WS = (r'[\t\n\x0b\x0c\r \xa0' + _U + '1680' + _U + '2000-' + _U + '200a'
+      + _U + '2028' + _U + '2029' + _U + '202f' + _U + '205f' + _U + '3000' + _U + 'feff]')
+FRAME_OPEN_RX = re.compile(
+    r'<' + WS + r'*(untrusted|trusted-peer|scheduled-task)' + WS + r'+source="[^>]*>',
+    re.IGNORECASE,
+)
 
 
-def _frame_spans(prompt):
-    spans = []
+def _scan(prompt):
+    """Yield (is_framed, channel_match) left to right.
+
+    An envelope that starts before the next frame open is outside any frame, and
+    scanning continues at its END, so frame-like text inside its body never opens a
+    frame. Otherwise every envelope starting before the frame's close end is framed;
+    an open with no close frames everything to the end of the prompt."""
     pos = 0
-    while True:
+    n = len(prompt)
+    while pos <= n:
+        m = CHANNEL_RX.search(prompt, pos)
         o = FRAME_OPEN_RX.search(prompt, pos)
+        if m and (not o or m.start() < o.start()):
+            yield False, m
+            pos = m.end()
+            continue
         if not o:
-            break
-        close_rx = re.compile(r'<\s*/\s*' + re.escape(o.group(1)) + r'\s*>', re.IGNORECASE)
+            return
+        close_rx = re.compile(
+            r'<' + WS + r'*/' + WS + r'*' + re.escape(o.group(1)) + WS + r'*>',
+            re.IGNORECASE,
+        )
         c = close_rx.search(prompt, o.end())
+        end = c.end() if c else n
+        p = o.end()
+        while True:
+            f = CHANNEL_RX.search(prompt, p)
+            if not f or f.start() >= end:
+                break
+            yield True, f
+            p = f.end()
         if not c:
-            spans.append((o.start(), len(prompt)))
-            break
-        spans.append((o.start(), c.end()))
-        pos = c.end()
-    return spans
+            return
+        pos = end
 
 
 def _attr(attrs, name):
@@ -109,10 +139,9 @@ def main():
     agent_id = ledger_lib.agent_id_from_payload(payload)
     prompt = payload.get("prompt") or ""
     matched = stored = skipped = failed = framed = 0
-    spans = _frame_spans(prompt)
-    for m in CHANNEL_RX.finditer(prompt):
+    for is_framed, m in _scan(prompt):
         matched += 1
-        if any(a <= m.start() < b for a, b in spans):
+        if is_framed:
             framed += 1
             continue
         source, attrs, text = m.group(1), m.group(2), m.group(3)
