@@ -60,13 +60,15 @@ import {
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, relative, sep } from 'node:path'
-import { MAIN_AGENT_ID, STORE_DIR } from '../config.js'
+import { MAIN_AGENT_ID, PROJECT_ROOT, STORE_DIR } from '../config.js'
 import { logger } from '../logger.js'
 import { getEffectiveSettingValue } from '../settings-store.js'
 import { agentDir } from './agent-config.js'
 import { atomicWriteFileSync } from './atomic-write.js'
 
-export type SkillTarget = { scope: 'global' } | { scope: 'agent'; agent: string }
+// 'project' is the project root's own .claude/skills (loaded by every agent working under the project root);
+// 'global' is ~/.claude/skills; 'agent' is one agent's own root.
+export type SkillTarget = { scope: 'global' } | { scope: 'project' } | { scope: 'agent'; agent: string }
 export type PendingSource = 'generate' | 'import' | 'propose'
 
 export interface PendingMeta {
@@ -161,6 +163,7 @@ export function normalizeTarget(target: SkillTarget): SkillTarget {
 }
 
 export function targetRoot(target: SkillTarget): string {
+  if (target.scope === 'project') return join(PROJECT_ROOT, '.claude', 'skills')
   if (target.scope === 'global' || target.agent === MAIN_AGENT_ID) return globalSkillsRoot()
   return join(agentDir(target.agent), '.claude', 'skills')
 }
@@ -179,7 +182,7 @@ function entryDir(id: string): string {
 
 function sameTarget(a: SkillTarget, b: SkillTarget): boolean {
   if (a.scope !== b.scope) return false
-  return a.scope === 'global' || (b.scope === 'agent' && a.agent === b.agent)
+  return a.scope !== 'agent' || (b.scope === 'agent' && a.agent === b.agent)
 }
 
 function readMeta(id: string): PendingMeta | null {
@@ -289,7 +292,33 @@ export function parseProposedFiles(raw: unknown, skillMdBytes: number): { ok: tr
   return { ok: true, files }
 }
 
-// A complete SKILL.md proposed by an agent for the GLOBAL root. Never written into a skill root here.
+// Which root a proposal of `name` goes to (card a7fe0b5a). An explicit `requested` ('global' | 'project') is used as
+// given. Without one, the root where the name is LIVE decides, so a replacement of a project skill keeps that skill's
+// other files (scripts/, assets/, references/): live only in the project -> project; only in global -> global; in
+// neither -> global (a new skill, as before); in BOTH -> ambiguous, nothing is queued.
+export type ProposeTargetResult =
+  | { ok: true; target: SkillTarget }
+  | { ok: false; status: number; error: string; code?: 'ambiguous_target' }
+
+function liveAt(root: string, name: string): boolean {
+  try { lstatSync(join(root, name)); return true } catch { return false }
+}
+
+export function resolveProposeTarget(name: string, requested?: unknown): ProposeTargetResult {
+  if (requested !== undefined && requested !== null) {
+    if (requested === 'global') return { ok: true, target: { scope: 'global' } }
+    if (requested === 'project') return { ok: true, target: { scope: 'project' } }
+    return { ok: false, status: 400, error: 'target must be "global" or "project"' }
+  }
+  const inGlobal = liveAt(targetRoot({ scope: 'global' }), name)
+  const inProject = liveAt(targetRoot({ scope: 'project' }), name)
+  if (inGlobal && inProject) {
+    return { ok: false, status: 409, code: 'ambiguous_target', error: 'This skill is live in both the global and the project root; send "target": "global" or "project"' }
+  }
+  return { ok: true, target: inProject ? { scope: 'project' } : { scope: 'global' } }
+}
+
+// A complete SKILL.md proposed by an agent for the root `opts.target` names (global when absent). Never written into a skill root here.
 // `mayReplacePending` (SKILLAPPROVALOFF1101 follow-up, Samu 65825, Dani 65845): when a proposal of this name is
 // already waiting and the caller lets this one supersede it, the new one is queued beside it and its id comes back as
 // `waiting`; the caller archives it (archiveSuperseded) only after the new one went live. Without it, or when it says
@@ -297,9 +326,9 @@ export function parseProposedFiles(raw: unknown, skillMdBytes: number): { ok: tr
 export function queueProposedSkill(
   name: string,
   skillMd: string,
-  opts: { proposedBy?: string; reason?: string; files?: ProposedFiles; mayReplacePending?: (waiting: PendingMeta) => boolean } = {},
+  opts: { target?: SkillTarget; proposedBy?: string; reason?: string; files?: ProposedFiles; mayReplacePending?: (waiting: PendingMeta) => boolean } = {},
 ): ProposeResult {
-  const target: SkillTarget = { scope: 'global' }
+  const target: SkillTarget = normalizeTarget(opts.target ?? { scope: 'global' })
   const files = opts.files ?? []
   // The same gate as the route, here too: this function is the one that writes.
   for (const f of files) {
