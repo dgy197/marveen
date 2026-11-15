@@ -304,16 +304,27 @@ function liveAt(root: string, name: string): boolean {
   try { lstatSync(join(root, name)); return true } catch { return false }
 }
 
+// A proposal of `name` already waiting for this root (CHK-BE-1): it counts like a live skill for the target choice,
+// so a target-less fix of a name waiting for the project does not open a parallel global proposal.
+function waitingFor(target: SkillTarget, name: string): boolean {
+  for (const id of listIds()) {
+    const m = readMeta(id)
+    if (m && m.name === name && sameTarget(m.target, target)) return true
+  }
+  return false
+}
+
 export function resolveProposeTarget(name: string, requested?: unknown): ProposeTargetResult {
-  if (requested !== undefined && requested !== null) {
+  // Only a missing field means "pick it for me"; null is a bad value like any other (CHK-R-1).
+  if (requested !== undefined) {
     if (requested === 'global') return { ok: true, target: { scope: 'global' } }
     if (requested === 'project') return { ok: true, target: { scope: 'project' } }
     return { ok: false, status: 400, error: 'target must be "global" or "project"' }
   }
-  const inGlobal = liveAt(targetRoot({ scope: 'global' }), name)
-  const inProject = liveAt(targetRoot({ scope: 'project' }), name)
+  const inGlobal = liveAt(targetRoot({ scope: 'global' }), name) || waitingFor({ scope: 'global' }, name)
+  const inProject = liveAt(targetRoot({ scope: 'project' }), name) || waitingFor({ scope: 'project' }, name)
   if (inGlobal && inProject) {
-    return { ok: false, status: 409, code: 'ambiguous_target', error: 'This skill is live in both the global and the project root; send "target": "global" or "project"' }
+    return { ok: false, status: 409, code: 'ambiguous_target', error: 'This skill is live or waiting in both the global and the project root; send "target": "global" or "project"' }
   }
   return { ok: true, target: inProject ? { scope: 'project' } : { scope: 'global' } }
 }
