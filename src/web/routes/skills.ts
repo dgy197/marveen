@@ -10,7 +10,7 @@ import { AGENTS_BASE_DIR, listAgentNames, readFileOr, agentDir } from '../agent-
 import { MAIN_AGENT_ID, PROJECT_ROOT } from '../../config.js'
 import { generateSkillMd } from '../agent-scaffold.js'
 import {
-  appendSkillAudit, approvePending, archiveSuperseded, getPending, importArchiveToPending, listPending, liveOrPending, nameConflict, quarantineOn, queueGeneratedSkill, queueProposedSkill, parseProposedFiles, MAX_PROPOSED_SKILL_BYTES, rejectPending, targetRoot,
+  appendSkillAudit, approvePending, archiveSuperseded, getPending, importArchiveToPending, listPending, liveOrPending, nameConflict, quarantineOn, queueGeneratedSkill, queueProposedSkill, parseProposedFiles, resolveProposeTarget, MAX_PROPOSED_SKILL_BYTES, rejectPending, targetRoot,
   type SkillTarget,
 } from '../skill-quarantine.js'
 import { parseMultipart } from '../multipart.js'
@@ -420,12 +420,12 @@ export async function tryHandleSkills(ctx: RouteContext): Promise<boolean> {
     return true
   }
 
-  // D4: an agent proposes a complete SKILL.md for the GLOBAL root. It is queued like a generated
+  // D4: an agent proposes a complete SKILL.md for the global or the project root (see resolveProposeTarget). It is queued like a generated
   // skill and waits for the owner's approval; an already-live name is a replacement, whose
   // approval backs the old version up (skill-quarantine.ts). Proposing needs only the dashboard
   // token every agent holds; approving stays owner-only (see the pending routes above).
   if (path === '/api/skills/propose' && method === 'POST') {
-    let body: { name?: unknown; skill_md?: unknown; reason?: unknown; files?: unknown }
+    let body: { name?: unknown; skill_md?: unknown; reason?: unknown; files?: unknown; target?: unknown }
     // Strict UTF-8 (SKILLSPLIT1101, Dani 65108): Buffer.toString() would turn an invalid byte into U+FFFD silently,
     // so the approver would read, and the skill would carry, something other than what was sent.
     let bodyText: string
@@ -435,7 +435,11 @@ export async function tryHandleSkills(ctx: RouteContext): Promise<boolean> {
     const rawName = typeof body?.name === 'string' ? body.name : ''
     const name = sanitizeSkillName(rawName)
     if (!name || name !== rawName) { json(res, { error: 'Invalid skill name (use lowercase letters, digits and hyphens)' }, 400); return true }
-    const root = targetRoot({ scope: 'global' })
+    // Card a7fe0b5a: the root where the name is live (project or global) is the target; an explicit "target" wins.
+    const tr = resolveProposeTarget(name, body?.target)
+    if (!tr.ok) { json(res, { error: tr.error, ...(tr.code ? { code: tr.code } : {}) }, tr.status); return true }
+    const target = tr.target
+    const root = targetRoot(target)
     if (!join(root, name).startsWith(root + sep)) { json(res, { error: 'Invalid skill name' }, 400); return true }
     const skillMd = body?.skill_md
     if (typeof skillMd !== 'string' || !skillMd.trim()) { json(res, { error: 'skill_md (the full SKILL.md text) is required' }, 400); return true }
@@ -451,9 +455,9 @@ export async function tryHandleSkills(ctx: RouteContext): Promise<boolean> {
     // goes live on the OFF path first; only then is the waiting one archived. If the new one is held, it is dropped
     // and the waiting one stays. ON keeps today's 409.
     const off = !quarantineOn()
-    const r = queueProposedSkill(name, skillMd, { proposedBy, reason, files: parsed.files, ...(off ? { mayReplacePending: () => true } : {}) })
+    const r = queueProposedSkill(name, skillMd, { target, proposedBy, reason, files: parsed.files, ...(off ? { mayReplacePending: () => true } : {}) })
     if (!r.ok) { json(res, { error: r.error }, r.status); return true }
-    logger.info({ name, id: r.meta.id, replaces: !!r.meta.replaces, files: r.meta.proposedFiles?.length ?? 0, proposedBy, supersedes: r.waiting }, 'Global skill proposed and queued for approval')
+    logger.info({ name, target: target.scope, id: r.meta.id, replaces: !!r.meta.replaces, files: r.meta.proposedFiles?.length ?? 0, proposedBy, supersedes: r.waiting }, `${target.scope === 'project' ? 'Project' : 'Global'} skill proposed and queued for approval`)
     const lp = await liveOrPending(r.meta.id, serializeSkillsDir)
     const { hash: _h, ...answer } = lp
     let superseded: string | undefined
@@ -468,7 +472,7 @@ export async function tryHandleSkills(ctx: RouteContext): Promise<boolean> {
       if (old) {
         superseded = r.waiting
         appendSkillAudit({
-          at: new Date().toISOString(), event: 'superseded_unquarantined', id: r.waiting, name, source: 'propose', target: { scope: 'global' },
+          at: new Date().toISOString(), event: 'superseded_unquarantined', id: r.waiting, name, source: 'propose', target: r.meta.target,
           proposedBy: old.proposedBy, hash: old.hash, replaces: false, findings: {}, findingsTruncated: false,
           supersededBy: { id: r.meta.id, hash: lp.hash ?? null, proposedBy: proposedBy ?? null },
         })
@@ -476,7 +480,7 @@ export async function tryHandleSkills(ctx: RouteContext): Promise<boolean> {
         logger.error({ name, waiting: r.waiting }, 'skill: the superseded proposal could not be archived; it is still listed as waiting')
       }
     }
-    json(res, { ok: true, name, ...answer, id: r.meta.id, replaces: !!r.meta.replaces, files: r.meta.proposedFiles ?? [], ...(superseded ? { superseded } : {}) })
+    json(res, { ok: true, name, ...answer, id: r.meta.id, target: { scope: r.meta.target.scope, path: join(root, name) }, replaces: !!r.meta.replaces, files: r.meta.proposedFiles ?? [], ...(superseded ? { superseded } : {}) })
     return true
   }
 

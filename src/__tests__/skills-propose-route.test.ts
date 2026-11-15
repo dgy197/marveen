@@ -121,3 +121,118 @@ describe('POST /api/skills/propose', () => {
     } finally { writeFileSync(envFile, on) }
   })
 })
+
+// Card a7fe0b5a: a proposal goes to the root where the name is live (project or global), so a project skill's other
+// files (scripts/, assets/, references/) are kept; an explicit "target" wins; live in both is ambiguous.
+describe('POST /api/skills/propose: target root (project or global)', () => {
+  const PROJECT = join(tmpRoot, '.claude', 'skills')
+  const liveSkill = (root: string, name: string, files: Record<string, string> = {}) => {
+    mkdirSync(join(root, name), { recursive: true })
+    writeFileSync(join(root, name, 'SKILL.md'), 'old')
+    for (const [rel, text] of Object.entries(files)) {
+      mkdirSync(join(root, name, rel.split('/').slice(0, -1).join('/')), { recursive: true })
+      writeFileSync(join(root, name, rel), text)
+    }
+  }
+  beforeEach(() => { rmSync(PROJECT, { recursive: true, force: true }) })
+
+  it('T1: live only in the project -> project target; approval writes into the project root and keeps scripts/ and assets/, no global copy', async () => {
+    liveSkill(PROJECT, 'proj-skill', { 'scripts/x.sh': '#!/bin/sh\necho x\n', 'assets/y': 'asset-bytes' })
+    const r = await propose({ name: 'proj-skill', skill_md: MD })
+    expect(r.status).toBe(200)
+    expect(r.body).toMatchObject({ ok: true, pending: true, replaces: true, target: { scope: 'project', path: join(PROJECT, 'proj-skill') } })
+    const p = q.getPending(r.body.id)!
+    expect(p.target).toEqual({ scope: 'project' })
+    const a = q.approvePending(r.body.id, p.hash)
+    expect(a.ok).toBe(true)
+    expect(readFileSync(join(PROJECT, 'proj-skill', 'SKILL.md'), 'utf8')).toBe(MD)
+    expect(readFileSync(join(PROJECT, 'proj-skill', 'scripts', 'x.sh'), 'utf8')).toBe('#!/bin/sh\necho x\n')
+    expect(readFileSync(join(PROJECT, 'proj-skill', 'assets', 'y'), 'utf8')).toBe('asset-bytes')
+    expect(existsSync(join(GLOBAL, 'proj-skill'))).toBe(false)
+    expect(q.listPending()).toHaveLength(0)
+  })
+
+  it('T2: live only in global -> global target, as before', async () => {
+    liveSkill(GLOBAL, 'glob-skill', { 'scripts/g.sh': 'g' })
+    const r = await propose({ name: 'glob-skill', skill_md: MD })
+    expect(r.status).toBe(200)
+    expect(r.body).toMatchObject({ replaces: true, target: { scope: 'global', path: join(GLOBAL, 'glob-skill') } })
+    expect(q.getPending(r.body.id)!.target).toEqual({ scope: 'global' })
+    expect(existsSync(join(PROJECT, 'glob-skill'))).toBe(false)
+  })
+
+  it('T3: live in neither -> a new global skill, and the answer names the global target', async () => {
+    const r = await propose({ name: 'brand-new', skill_md: MD })
+    expect(r.status).toBe(200)
+    expect(r.body).toMatchObject({ replaces: false, target: { scope: 'global', path: join(GLOBAL, 'brand-new') } })
+  })
+
+  it('T4: live in BOTH -> 409 ambiguous_target, nothing is queued', async () => {
+    liveSkill(GLOBAL, 'both-skill')
+    liveSkill(PROJECT, 'both-skill')
+    const r = await propose({ name: 'both-skill', skill_md: MD })
+    expect(r.status).toBe(409)
+    expect(r.body.code).toBe('ambiguous_target')
+    expect(q.listPending()).toHaveLength(0)
+  })
+
+  it('T5: an explicit target is honoured, also when the name is live in both', async () => {
+    liveSkill(GLOBAL, 'both-skill')
+    liveSkill(PROJECT, 'both-skill', { 'scripts/p.sh': 'p' })
+    const rp = await propose({ name: 'both-skill', skill_md: MD, target: 'project' })
+    expect(rp.status).toBe(200)
+    expect(rp.body).toMatchObject({ replaces: true, target: { scope: 'project', path: join(PROJECT, 'both-skill') } })
+    const rg = await propose({ name: 'both-skill', skill_md: MD, target: 'global' })
+    expect(rg.status).toBe(200)
+    expect(rg.body).toMatchObject({ replaces: true, target: { scope: 'global', path: join(GLOBAL, 'both-skill') } })
+  })
+
+  it('T6: an explicit target where the name is not live is a new skill there', async () => {
+    liveSkill(GLOBAL, 'glob-only')
+    const r = await propose({ name: 'glob-only', skill_md: MD, target: 'project' })
+    expect(r.status).toBe(200)
+    expect(r.body).toMatchObject({ replaces: false, target: { scope: 'project', path: join(PROJECT, 'glob-only') } })
+    expect(q.getPending(r.body.id)!.target).toEqual({ scope: 'project' })
+  })
+
+  it('T7: a bad target is 400 and nothing is queued', async () => {
+    for (const target of ['local', 'agent', 'GLOBAL', '', 5, {}, ['project'], true]) {
+      const r = await propose({ name: 'good-skill', skill_md: MD, target })
+      expect(r.status, JSON.stringify(target)).toBe(400)
+    }
+    expect(q.listPending()).toHaveLength(0)
+  })
+
+  it('T8: a pending project proposal and a pending global one of the same name do not collide; the same target twice does', async () => {
+    expect((await propose({ name: 'twin-skill', skill_md: MD, target: 'project' })).status).toBe(200)
+    expect((await propose({ name: 'twin-skill', skill_md: MD, target: 'global' })).status).toBe(200)
+    expect((await propose({ name: 'twin-skill', skill_md: MD, target: 'project' })).status).toBe(409)
+    expect((await propose({ name: 'twin-skill', skill_md: MD, target: 'global' })).status).toBe(409)
+    expect(q.listPending()).toHaveLength(2)
+  })
+
+  it('T9: target null is a bad target (400), not "absent"', async () => {
+    const r = await propose({ name: 'good-skill', skill_md: MD, target: null })
+    expect(r.status).toBe(400)
+    expect(q.listPending()).toHaveLength(0)
+  })
+
+  it('T10: a name only WAITING for the project resolves to the project, so a target-less fix does not open a parallel global proposal', async () => {
+    expect((await propose({ name: 'wait-proj', skill_md: MD, target: 'project' })).status).toBe(200)
+    const r = await propose({ name: 'wait-proj', skill_md: MD })
+    expect(r.status).toBe(409)
+    expect(r.body.code).not.toBe('ambiguous_target')
+    const left = q.listPending()
+    expect(left).toHaveLength(1)
+    expect(left[0].target).toEqual({ scope: 'project' })
+  })
+
+  it('T11: live in the project and WAITING for global -> 409 ambiguous_target, nothing new is queued', async () => {
+    expect((await propose({ name: 'split-skill', skill_md: MD })).status).toBe(200) // new, global
+    liveSkill(PROJECT, 'split-skill')
+    const r = await propose({ name: 'split-skill', skill_md: MD })
+    expect(r.status).toBe(409)
+    expect(r.body.code).toBe('ambiguous_target')
+    expect(q.listPending()).toHaveLength(1)
+  })
+})
