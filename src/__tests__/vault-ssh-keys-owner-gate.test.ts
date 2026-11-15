@@ -38,10 +38,13 @@ const FEDERATION_PEER: Auth = { kind: 'federation', peer: 'peer-a' }
 
 let cookie = ''
 const cookieHeader = () => `${SESSION_COOKIE_NAME}=${cookie}`
+// true = the owner's valid session cookie; 'bogus' = a cookie that names no session (R1-E1).
+type CookieMode = boolean | 'bogus'
 
-async function call(method: string, path: string, auth: Auth, body?: unknown, withCookie = false) {
+async function call(method: string, path: string, auth: Auth, body?: unknown, withCookie: CookieMode = false) {
   const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]) as unknown as http.IncomingMessage
-  req.headers = withCookie ? { cookie: cookieHeader() } : {}
+  req.headers = withCookie === 'bogus' ? { cookie: `${SESSION_COOKIE_NAME}=not-a-session-value` }
+    : withCookie ? { cookie: cookieHeader() } : {}
   const out = { status: 0, body: '' }
   const res = {
     writeHead(s: number) { out.status = s; return res },
@@ -70,11 +73,11 @@ function freshPrivateKey(): string {
   }
 }
 
-const generate = (auth: Auth, withCookie = false, label = 'gen-key') =>
+const generate = (auth: Auth, withCookie: CookieMode = false, label = 'gen-key') =>
   call('POST', '/api/vault/ssh-keys', auth, { label, username: 'deploy' }, withCookie)
-const importKey = (auth: Auth, withCookie = false, label = 'imp-key') =>
+const importKey = (auth: Auth, withCookie: CookieMode = false, label = 'imp-key') =>
   call('POST', '/api/vault/ssh-keys/import', auth, { label, username: 'deploy', privateKey: freshPrivateKey() }, withCookie)
-const del = (auth: Auth, id: string, withCookie = false) =>
+const del = (auth: Auth, id: string, withCookie: CookieMode = false) =>
   call('DELETE', `/api/vault/ssh-keys/${id}`, auth, undefined, withCookie)
 
 // Seeds one generated and one imported key through the owner session principal (which passes in any state).
@@ -102,8 +105,10 @@ beforeAll(() => {
 })
 
 // A refused caller: each entry is a principal that must get 403 owner_session_required on all three mutation routes.
-const REFUSED: Array<{ name: string; auth: Auth; withCookie: boolean }> = [
+const REFUSED: Array<{ name: string; auth: Auth; withCookie: CookieMode }> = [
   { name: 'shared token, no cookie', auth: TOKEN, withCookie: false },
+  { name: 'shared token beside a cookie that names no session', auth: TOKEN, withCookie: 'bogus' },
+  { name: 'full device key beside a cookie that names no session', auth: DEVICE_FULL, withCookie: 'bogus' },
   { name: 'sub-agent token', auth: SUB_AGENT_TOKEN, withCookie: false },
   { name: 'sub-agent token beside a valid owner cookie', auth: SUB_AGENT_TOKEN, withCookie: true },
   { name: 'operator key', auth: OPERATOR_KEY, withCookie: false },
