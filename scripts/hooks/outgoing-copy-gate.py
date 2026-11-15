@@ -1931,20 +1931,23 @@ def _reads_program_from_stdin(h) -> bool:
 # a -c string, so the HIGH-2 rule must judge its stdin (literal -> scanned, opaque -> deny). Reading stdin ALONE stays DATA:
 # the fleet's `... | python3 -c 'import json,sys; print(json.load(sys.stdin)["a"])'` must keep passing. Only a code string
 # with BOTH a stdin read AND a dynamic-execution primitive counts. Mirrored in email-send-gate.mjs (same two lists).
+# Round 2 (B1/B2/N1/N2): stdin is read BY NAME (`from sys import stdin`, `import sys as s`, `__import__("sys").stdin`); bare
+# __import__( and getattr( are not exec primitives (json.load(__import__("sys").stdin) stays data); option clusters count.
+_Q = "[\"']"   # one quote class for both twins (a raw string would add the backslash)
 _PY_STDIN_READ = re.compile(
-    r"sys\s*\.\s*(?:__)?stdin(?:__)?\b|\binput\s*\(|\braw_input\s*\(|\bopen\s*\(\s*0\b|/dev/stdin|/dev/fd/0\b"
+    r"\bstdin\b|\binput\s*\(|\braw_input\s*\(|\bopen\s*\(\s*0\b|/dev/stdin|/dev/fd/0\b"
     r"|\bos\s*\.\s*(?:read|fdopen)\s*\(\s*0\b|\bio\s*\.\s*open\s*\(\s*0\b|\bfileinput\b"
 )
 _PY_DYN_EXEC = re.compile(
-    r"\bexec\s*\(|\beval\s*\(|\bcompile\s*\(|\brunpy\b|\b__import__\s*\(|\bimportlib\b|\bos\s*\.\s*system\s*\("
-    r"|\bos\s*\.\s*popen\s*\(|\bos\s*\.\s*(?:exec|spawn)\w*|\bsubprocess\b|\bpty\b"
-    r"|\bcode\s*\.\s*interact\b|\bInteractiveInterpreter\b|\bInteractiveConsole\b|\bgetattr\s*\(|\b__builtins__\b|\bbuiltins\b"
+    r"\bexec\s*\(|\beval\s*\(|\bcompile\s*\(|\brunpy\b|\bimportlib\b"
+    r"|\.\s*(?:system|popen|exec\w*|spawn\w*)\s*\(|\bsubprocess\b|\bpty\b"
+    r"|\bcode\s*\.\s*interact\b|\bInteractiveInterpreter\b|\bInteractiveConsole\b|\b__builtins__\b|\bbuiltins\b"
 )
 _JS_STDIN_READ = re.compile(
-    r"process\s*\.\s*stdin\b|readFileSync\s*\(\s*(?:0\b|['\"]/dev/stdin['\"]|process\s*\.\s*stdin\s*\.\s*fd\b)|/dev/fd/0\b"
+    r"process\s*\.\s*stdin\b|readFileSync\s*\(\s*(?:0\b|" + _Q + r"/dev/stdin" + _Q + r"|process\s*\.\s*stdin\s*\.\s*fd\b)|/dev/fd/0\b"
 )
 _JS_DYN_EXEC = re.compile(
-    r"\beval\s*\(|\bnew\s+Function\b|\bFunction\s*\(|\bvm\s*\.|require\s*\(\s*['\"](?:node:)?vm['\"]|\bchild_process\b"
+    r"\beval\s*\(|\bnew\s+Function\b|\bFunction\s*\(|\bvm\s*\.|require\s*\(\s*" + _Q + r"(?:node:)?vm" + _Q + r"|\bchild_process\b"
     r"|\bexecSync\b|\bspawnSync\b|\bspawn\s*\(|\bexec\s*\(|\bimport\s*\("
 )
 
@@ -1973,8 +1976,24 @@ def _interp_code_strings(rest, is_node):
             v = _after_redirs(rest, i + 1)
             if v < len(rest):
                 out.append(str(rest[v]))
-        elif not is_node and len(t) > 2 and t.startswith("-c") and not isinstance(t, _QuotedTok):
-            out.append(str(t[2:]))
+        elif isinstance(t, _QuotedTok):
+            continue
+        elif is_node:
+            if re.match(r"^-[pe]{2,}$", t):   # -pe / -ep: the next word is the code
+                v = _after_redirs(rest, i + 1)
+                if v < len(rest):
+                    out.append(str(rest[v]))
+        else:
+            # a cluster of no-arg flags then `c`: the code is what follows it (empty -> next word); W / X / m take an argument and end the cluster
+            m = re.match(r"^-([A-Za-z]*?)c([\s\S]*)$", t)
+            if not m or re.search(r"[WXm]", m.group(1)):
+                continue
+            if m.group(2):
+                out.append(str(m.group(2)))
+            else:
+                v = _after_redirs(rest, i + 1)
+                if v < len(rest):
+                    out.append(str(rest[v]))
     return out
 
 

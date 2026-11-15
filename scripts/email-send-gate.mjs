@@ -2025,8 +2025,10 @@ function readsProgramFromStdin(h) {
 // the fleet's `... | python3 -c 'import json,sys; print(json.load(sys.stdin)["a"])'` must keep passing. Only a code string
 // with BOTH a stdin read AND a dynamic-execution primitive counts. Mirrors _reads_program_from_stdin's addition in
 // outgoing-copy-gate.py (same two lists).
-const PY_STDIN_READ = /sys\s*\.\s*(?:__)?stdin(?:__)?\b|\binput\s*\(|\braw_input\s*\(|\bopen\s*\(\s*0\b|\/dev\/stdin|\/dev\/fd\/0\b|\bos\s*\.\s*(?:read|fdopen)\s*\(\s*0\b|\bio\s*\.\s*open\s*\(\s*0\b|\bfileinput\b/
-const PY_DYN_EXEC = /\bexec\s*\(|\beval\s*\(|\bcompile\s*\(|\brunpy\b|\b__import__\s*\(|\bimportlib\b|\bos\s*\.\s*system\s*\(|\bos\s*\.\s*popen\s*\(|\bos\s*\.\s*(?:exec|spawn)\w*|\bsubprocess\b|\bpty\b|\bcode\s*\.\s*interact\b|\bInteractiveInterpreter\b|\bInteractiveConsole\b|\bgetattr\s*\(|\b__builtins__\b|\bbuiltins\b/
+// Round 2 (B1/B2/N1/N2): stdin is read BY NAME (`from sys import stdin`, `import sys as s`, `__import__("sys").stdin`); bare
+// __import__( and getattr( are not exec primitives (json.load(__import__("sys").stdin) stays data); option clusters count.
+const PY_STDIN_READ = /\bstdin\b|\binput\s*\(|\braw_input\s*\(|\bopen\s*\(\s*0\b|\/dev\/stdin|\/dev\/fd\/0\b|\bos\s*\.\s*(?:read|fdopen)\s*\(\s*0\b|\bio\s*\.\s*open\s*\(\s*0\b|\bfileinput\b/
+const PY_DYN_EXEC = /\bexec\s*\(|\beval\s*\(|\bcompile\s*\(|\brunpy\b|\bimportlib\b|\.\s*(?:system|popen|exec\w*|spawn\w*)\s*\(|\bsubprocess\b|\bpty\b|\bcode\s*\.\s*interact\b|\bInteractiveInterpreter\b|\bInteractiveConsole\b|\b__builtins__\b|\bbuiltins\b/
 const JS_STDIN_READ = /process\s*\.\s*stdin\b|readFileSync\s*\(\s*(?:0\b|['"]\/dev\/stdin['"]|process\s*\.\s*stdin\s*\.\s*fd\b)|\/dev\/fd\/0\b/
 const JS_DYN_EXEC = /\beval\s*\(|\bnew\s+Function\b|\bFunction\s*\(|\bvm\s*\.|require\s*\(\s*['"](?:node:)?vm['"]|\bchild_process\b|\bexecSync\b|\bspawnSync\b|\bspawn\s*\(|\bexec\s*\(|\bimport\s*\(/
 const codeStringExecsStdin = (code, readRe, execRe) => readRe.test(code) && execRe.test(code)
@@ -2044,12 +2046,23 @@ function codeStringExecsStdinHead(h) {
 function interpCodeStrings(rest, isNode) {
   const out = []
   const flags = isNode ? ['-e', '--eval', '-p', '--print'] : ['-c']
+  const nextWord = (i) => {
+    const v = afterRedirs(rest, i + 1)
+    if (v < rest.length && rest[v] !== undefined) out.push(String(rest[v]))
+  }
   for (let i = 0; i < rest.length; i++) {
     const t = rest[i]
-    if (flags.includes(t)) {
-      const v = afterRedirs(rest, i + 1)
-      if (v < rest.length && rest[v] !== undefined) out.push(String(rest[v]))
-    } else if (!isNode && t.length > 2 && t.startsWith('-c') && plainTok(rest, i)) out.push(t.slice(2))
+    if (flags.includes(t)) nextWord(i)
+    else if (!plainTok(rest, i)) continue
+    else if (isNode) {
+      if (/^-[pe]{2,}$/.test(t)) nextWord(i) // -pe / -ep: the next word is the code
+    } else {
+      // a cluster of no-arg flags then `c`: the code is what follows it (empty -> next word); W / X / m take an argument and end the cluster
+      const m = /^-([A-Za-z]*?)c([\s\S]*)$/.exec(t)
+      if (!m || /[WXm]/.test(m[1])) continue
+      if (m[2]) out.push(m[2])
+      else nextWord(i)
+    }
   }
   return out
 }
