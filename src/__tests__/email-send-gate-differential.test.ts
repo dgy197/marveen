@@ -85,7 +85,13 @@ function jsonCorpora(scratch: string): Record<string, Case[]> {
   const fill = (s: string) => s.replace(/\{ROOT\}/g, scratch)
   const out: Record<string, Case[]> = {}
   const si = readJson('send-invocation-cases.json')
-  out['send-invocation-cases.json cases[].cmd'] = si.cases.map((c: { cmd: string }) => ({ src: 'send-invocation', text: c.cmd }))
+  // SENDGATESTDINEXEC1116 (card 508227e5): those cases pin an INTENDED decision change (an interpreter whose -c/-e code
+  // executes stdin now reads its program from stdin), so they cannot equal the d884e317 parser. Their verdicts are pinned
+  // per twin by send-invocation-conformance.test.ts; every other case, and the generated and literal corpora, still compare.
+  const intended = (c: { name?: string }) => (c.name ?? '').includes('SENDGATESTDINEXEC1116')
+  out['send-invocation-cases.json cases[].cmd'] = si.cases
+    .filter((c: { name?: string }) => !intended(c))
+    .map((c: { cmd: string }) => ({ src: 'send-invocation', text: c.cmd }))
   const gf = readJson('graph-forward-cases.json')
   for (const k of ['gate_commands', 'copy_gate', 'comment_file_gate_commands', 'comment_file_copy_gate']) {
     out[`graph-forward-cases.json ${k}[].cmd`] = gf[k].map((c: { cmd: string }) => ({ src: `graph-forward.${k}`, text: fill(c.cmd) }))
