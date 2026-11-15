@@ -53,9 +53,9 @@ beforeAll(() => {
 })
 afterAll(() => { rmSync(tmp, { recursive: true, force: true }) })
 
-function run(command: string, input = '{}') {
+function run(command: string, input = '{}', extraEnv: NodeJS.ProcessEnv = {}) {
   const t0 = Date.now()
-  const r = spawnSync('/bin/sh', ['-c', command], { input, env, cwd: join(tmp, 'cwd'), encoding: 'utf-8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 })
+  const r = spawnSync('/bin/sh', ['-c', command], { input, env: { ...env, ...extraEnv }, cwd: join(tmp, 'cwd'), encoding: 'utf-8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 })
   return { rc: r.status, stdout: r.stdout, stderr: r.stderr, ms: Date.now() - t0 }
 }
 
@@ -173,13 +173,28 @@ describe.skipIf(!HAVE_PERL)('perl fallback: stand-in gates', () => {
   })
 })
 
+// A slow case: [label, command text, extra env for the gate process (or none)].
+type Slow = [string, string, (() => NodeJS.ProcessEnv)?]
 type Gen = { name: string; build: (rel: string) => string }
-const GATES: { gen: Gen; rel: string; skip: boolean; slow: [string, string][] }[] = [
+
+// Card 1af04dde (deploy check 11178): the JS gate is linear now (200 KB of "(" in about 0.2 s, its ceiling test is
+// src/__tests__/email-send-gate-ceiling.test.ts), so no input text makes it slow any more, and a test that relied on one
+// would lose its point at the next speed-up. The REAL gate is made slow here by the test itself: a preload loaded through
+// the node options of the gate process busy-waits 20 s before the gate's own code runs, whatever the input is. Same
+// wrapper, same gate file, same innocent input that the gate otherwise allows at once (the 'innocent command' case above):
+// only the watchdog can turn this run into a deny.
+function busyGateEnv(): NodeJS.ProcessEnv {
+  const pre = join(tmp, 'busy-wait-20s.cjs')
+  writeFileSync(pre, 'const end = Date.now() + 20000\nwhile (Date.now() < end) { /* synchronous: no timer, no event loop */ }\n')
+  return { NODE_OPTIONS: `--require ${pre}` }
+}
+
+const GATES: { gen: Gen; rel: string; skip: boolean; slow: Slow[] }[] = [
   {
     gen: { name: 'sub-agent JS gate wrapper (hookCommand)', build: (p) => hookCommand(p, [], HOOK_TIMEOUT) },
     rel: 'email-send-gate.mjs',
     skip: !HAVE_PERL,
-    slow: [['unbalanced "(" (arithClose)', 'echo ' + '('.repeat(BIG)]],
+    slow: [['a gate kept busy for 20 s by a test preload (not by the parser)', 'echo hello', busyGateEnv]],
   },
   {
     gen: { name: 'main/py gate wrapper (pythonHookCommand)', build: (p) => pythonHookCommand(p, [], HOOK_TIMEOUT) },
@@ -210,9 +225,9 @@ for (const { gen, rel, skip, slow } of GATES) {
       expect(r.ms).toBeLessThan(HOOK_TIMEOUT * 1000)
     })
 
-    for (const [label, text] of slow) {
+    for (const [label, text, extraEnv] of slow) {
       it(`slow input (${label}): denied with rc 2 at the deadline, before the hook timeout`, () => {
-        const r = run(cmd(), hookJson(text))
+        const r = run(cmd(), hookJson(text), extraEnv ? extraEnv() : {})
         expect(r.rc).toBe(2)
         expect(r.stderr).toContain(GATE_FAIL_CLOSED_TAG)
         expect(r.stderr).toContain('rc=142')
