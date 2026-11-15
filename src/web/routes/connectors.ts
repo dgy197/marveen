@@ -858,6 +858,11 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
     const body = await readBody(req)
     const { id, label, value } = JSON.parse(body.toString()) as { id: string, label: string, value: string }
     if (!id?.trim() || !value) { json(res, { error: 'id and value required' }, 400); return true }
+    // SSHKEYBYPASS1115 (card 5e541ae8): the pool writes ssh-key-* in-process; no HTTP caller may plant or overwrite one.
+    if (isSshPrivateKeyId(id)) {
+      json(res, { error: 'SSH private keys are managed by the SSH key pool' }, 403)
+      return true
+    }
     if (label !== undefined && label !== null && typeof label !== 'string') { json(res, { error: 'label must be a string' }, 400); return true }
     // An unchanged stored label passes whatever its length (value rotation re-sends it); a new
     // secret or a changed label is capped. listSecrets() never decrypts anything.
@@ -976,6 +981,11 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
 
   if (vaultMatch && !isVaultSubroute && method === 'DELETE') {
     const id = decodeURIComponent(vaultMatch[1])
+    // SSHKEYBYPASS1115 (card 5e541ae8): pool keys are deleted only via DELETE /api/vault/ssh-keys/:id (owner-gated).
+    if (isSshPrivateKeyId(id)) {
+      json(res, { error: 'SSH private keys are managed by the SSH key pool' }, 403)
+      return true
+    }
     if (!deleteSecret(id)) { json(res, { error: 'Not found' }, 404); return true }
     removeBindingsForSecret(id)
     json(res, { ok: true })
@@ -1132,6 +1142,14 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
         createBinding: boolean
         targets: Array<{ mcpFilePath: string, serverName: string }>
       }>
+    }
+    // SSHKEYBYPASS1115 (card 5e541ae8): refuse the whole request before any write if one entry targets a pool key id.
+    for (const imp of importRequests) {
+      if (typeof imp?.vaultId !== 'string') { json(res, { error: 'vaultId must be a string' }, 400); return true }
+      if (isSshPrivateKeyId(imp.vaultId)) {
+        json(res, { error: 'SSH private keys are managed by the SSH key pool' }, 403)
+        return true
+      }
     }
     let imported = 0
     let bound = 0

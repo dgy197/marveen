@@ -18,6 +18,7 @@ import {
 } from '../../db.js'
 import { generateSshKeyPair } from './vault-ssh-keys.js'
 import { setSecret } from '../vault.js'
+import { mayActAsOwner, OWNER_SESSION_REQUIRED } from './auth.js'
 import type { RouteContext } from './types.js'
 
 function toApiShape(server: VaultSshServer, key?: VaultSshKey | null) {
@@ -126,6 +127,8 @@ export async function tryHandleVaultSsh(ctx: RouteContext): Promise<boolean> {
       if (data.desc !== undefined)           patch.description = typeof data.desc === 'string' ? (data.desc.trim() || null) : null
       // Key assignment: sshKeyId (assign existing pool key) or null (unassign)
       if (data.sshKeyId !== undefined) {
+        // SSHKEYBYPASS1115 (card 5e541ae8): (un)assigning a pool key is an owner action, checked before the key lookup (no oracle).
+        if (!mayActAsOwner(ctx.auth, req)) { json(res, OWNER_SESSION_REQUIRED, 403); return true }
         if (data.sshKeyId !== null && !getVaultSshKey(data.sshKeyId)) {
           json(res, { error: `SSH key "${data.sshKeyId}" not found` }, 404)
           return true
@@ -161,6 +164,8 @@ export async function tryHandleVaultSsh(ctx: RouteContext): Promise<boolean> {
   // Legacy convenience: generates a new pool key and immediately assigns it.
   const genKeyMatch = path.match(/^\/api\/vault\/ssh-servers\/([^/]+)\/generate-key$/)
   if (genKeyMatch && method === 'POST') {
+    // SSHKEYBYPASS1115 (card 5e541ae8): minting a pool key is an owner action, refused before any lookup or body read.
+    if (!mayActAsOwner(ctx.auth, req)) { json(res, OWNER_SESSION_REQUIRED, 403); return true }
     const id = decodeURIComponent(genKeyMatch[1])
     const server = getVaultSshServer(id)
     if (!server) { json(res, { error: `Server "${id}" not found` }, 404); return true }
