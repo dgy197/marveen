@@ -1917,10 +1917,65 @@ def _reads_program_from_stdin(h) -> bool:
             return _file_stdin_in(rest)
         return _stdin_operand_word(words[0])
     if _PYTHON.match(prog):
+        if _code_string_execs_stdin_head(h):
+            return True   # SENDGATESTDINEXEC1116
         return not any(re.match(r"^-[cm]", t) for t in rest) and _python_script_operand(rest)[0] is None
     if prog.lower() == "node":
+        if _code_string_execs_stdin_head(h):
+            return True   # SENDGATESTDINEXEC1116
         return not any(t in ("-e", "--eval", "-p", "--print") for t in rest) and _python_script_operand(rest)[0] is None
     return False
+
+
+# SENDGATESTDINEXEC1116 (card 508227e5): `python3 -c 'exec(sys.stdin.read())'` takes its PROGRAM from stdin although it has
+# a -c string, so the HIGH-2 rule must judge its stdin (literal -> scanned, opaque -> deny). Reading stdin ALONE stays DATA:
+# the fleet's `... | python3 -c 'import json,sys; print(json.load(sys.stdin)["a"])'` must keep passing. Only a code string
+# with BOTH a stdin read AND a dynamic-execution primitive counts. Mirrored in email-send-gate.mjs (same two lists).
+_PY_STDIN_READ = re.compile(
+    r"sys\s*\.\s*(?:__)?stdin(?:__)?\b|\binput\s*\(|\braw_input\s*\(|\bopen\s*\(\s*0\b|/dev/stdin|/dev/fd/0\b"
+    r"|\bos\s*\.\s*(?:read|fdopen)\s*\(\s*0\b|\bio\s*\.\s*open\s*\(\s*0\b|\bfileinput\b"
+)
+_PY_DYN_EXEC = re.compile(
+    r"\bexec\s*\(|\beval\s*\(|\bcompile\s*\(|\brunpy\b|\b__import__\s*\(|\bimportlib\b|\bos\s*\.\s*system\s*\("
+    r"|\bos\s*\.\s*popen\s*\(|\bos\s*\.\s*(?:exec|spawn)\w*|\bsubprocess\b|\bpty\b"
+    r"|\bcode\s*\.\s*interact\b|\bInteractiveInterpreter\b|\bInteractiveConsole\b|\bgetattr\s*\(|\b__builtins__\b|\bbuiltins\b"
+)
+_JS_STDIN_READ = re.compile(
+    r"process\s*\.\s*stdin\b|readFileSync\s*\(\s*(?:0\b|['\"]/dev/stdin['\"]|process\s*\.\s*stdin\s*\.\s*fd\b)|/dev/fd/0\b"
+)
+_JS_DYN_EXEC = re.compile(
+    r"\beval\s*\(|\bnew\s+Function\b|\bFunction\s*\(|\bvm\s*\.|require\s*\(\s*['\"](?:node:)?vm['\"]|\bchild_process\b"
+    r"|\bexecSync\b|\bspawnSync\b|\bspawn\s*\(|\bexec\s*\(|\bimport\s*\("
+)
+
+
+def _code_string_execs_stdin(code, read_re, exec_re) -> bool:
+    return bool(read_re.search(code) and exec_re.search(code))
+
+
+def _code_string_execs_stdin_head(h) -> bool:
+    """h is a python / node head whose code string reads stdin AND executes dynamically (the SENDGATESTDINEXEC1116 case)."""
+    prog, rest = _basename(h[0]), h[1:]
+    if _PYTHON.match(prog):
+        return any(_code_string_execs_stdin(c, _PY_STDIN_READ, _PY_DYN_EXEC) for c in _interp_code_strings(rest, False))
+    if prog.lower() == "node":
+        return any(_code_string_execs_stdin(c, _JS_STDIN_READ, _JS_DYN_EXEC) for c in _interp_code_strings(rest, True))
+    return False
+
+
+def _interp_code_strings(rest, is_node):
+    """The code strings of an interpreter head, found as is_send_invocation finds them (-c / -e / --eval, the value
+    being the word after the redirections that follow), plus python's glued -cCODE and node's -p / --print."""
+    out = []
+    flags = ("-e", "--eval", "-p", "--print") if is_node else ("-c",)
+    for i, t in enumerate(rest):
+        if t in flags:
+            v = _after_redirs(rest, i + 1)
+            if v < len(rest):
+                out.append(str(rest[v]))
+        elif not is_node and len(t) > 2 and t.startswith("-c") and not isinstance(t, _QuotedTok):
+            out.append(str(t[2:]))
+    return out
 
 
 def _shell_opts_scan(words):
@@ -2043,7 +2098,7 @@ def _stdin_is_opaque(h, prev, structural: bool, names=None) -> bool:
     if _file_stdin_in(rest):
         # `bash < FILE`, `bash <(...)`, `bash < <(...)`: content unknown. An interpreter keeps its pinned decision
         # (SUBAGENTMAILGATE1016 controls: `python3 - < scripts/report.py`, `python3 <(echo ...)` stay allowed)
-        return shellish
+        return shellish or _code_string_execs_stdin_head(h)   # SENDGATESTDINEXEC1116: `python3 -c 'exec(input())' < FILE`
     if prev is not None:
         return structural or not _literal_producer(prev, names)
     words = [rest[i] for i in _word_index(rest)]

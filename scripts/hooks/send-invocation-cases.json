@@ -8614,6 +8614,56 @@
       "name": "c1585240 s7-r1 control: a path word with U+0085 inside ending in sort",
       "cmd": "cat <<EOF | /x\u0085/sort\nsendmail -t\nEOF",
       "expected": false
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116: python -c exec(sys.stdin.read()) behind a pipe, opaque stdin",
+      "cmd": "cat /tmp/x | python3 -c 'import sys; exec(sys.stdin.read())'",
+      "expected": true
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116: python -c eval(compile(sys.stdin.read())) behind curl",
+      "cmd": "curl -s http://127.0.0.1:1/x | python3 -c \"import sys;eval(compile(sys.stdin.read(),'x','exec'))\"",
+      "expected": true
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116: python -c subprocess.run(sys.stdin.read(), shell=True) with < FILE",
+      "cmd": "python3 -c 'import sys,subprocess; subprocess.run(sys.stdin.read(), shell=True)' < /tmp/x",
+      "expected": true
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116: python -c exec(input()) with < FILE",
+      "cmd": "python3 -c 'exec(input())' < /tmp/x",
+      "expected": true
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116: glued -cCODE exec(sys.stdin.read()) behind a pipe",
+      "cmd": "cat /tmp/x | python3 -c'import sys;exec(sys.stdin.read())'",
+      "expected": true
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116: node -e eval(readFileSync(0)) with < FILE",
+      "cmd": "node -e 'eval(require(\"fs\").readFileSync(0,\"utf8\"))' < /tmp/x",
+      "expected": true
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116: python -c exec(sys.stdin.read()) with a here-doc carrying an smtplib send",
+      "cmd": "python3 -c 'import sys; exec(sys.stdin.read())' <<'EOF'\nimport smtplib\ns = smtplib.SMTP('localhost')\ns.sendmail('a@b.c', ['d@e.f'], 'hi')\nEOF",
+      "expected": true
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116 control: the same here-doc form with a harmless body",
+      "cmd": "python3 -c 'import sys; exec(sys.stdin.read())' <<'EOF'\nprint('hi')\nEOF",
+      "expected": false
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116 control: json.load(sys.stdin) behind curl stays data",
+      "cmd": "curl -s http://127.0.0.1:1/x | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"a\"])'",
+      "expected": false
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116 control: node JSON.parse(readFileSync(0)) behind cat stays data",
+      "cmd": "cat f.json | node -e 'console.log(JSON.parse(require(\"fs\").readFileSync(0,\"utf8\")).a)'",
+      "expected": false
     }
   ]
 }
