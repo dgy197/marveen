@@ -14,6 +14,7 @@ import {
   type VaultSshKey,
 } from '../../db.js'
 import { setSecret, getSecret, deleteSecret } from '../vault.js'
+import { mayActAsOwner, OWNER_SESSION_REQUIRED } from './auth.js'
 import type { RouteContext } from './types.js'
 
 const execFileAsync = promisify(execFile)
@@ -86,6 +87,13 @@ export async function tryHandleVaultSshKeys(ctx: RouteContext): Promise<boolean>
 
   // POST /api/vault/ssh-keys
   if (path === '/api/vault/ssh-keys' && method === 'POST') {
+    // SSHKEYOWNER1115 (card fa6c7ea2): the fleet shares one bearer token, so mutating the SSH key
+    // pool and its vault secret takes the owner's session. Checked before the body is read.
+    // The list and the public key carry no private material and stay open.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      json(res, OWNER_SESSION_REQUIRED, 403)
+      return true
+    }
     try {
       const body = await readBody(req)
       const data = JSON.parse(body.toString())
@@ -117,6 +125,11 @@ export async function tryHandleVaultSshKeys(ctx: RouteContext): Promise<boolean>
 
   // POST /api/vault/ssh-keys/import
   if (path === '/api/vault/ssh-keys/import' && method === 'POST') {
+    // SSHKEYOWNER1115 (card fa6c7ea2): owner session first; a refused caller's private key is never read.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      json(res, OWNER_SESSION_REQUIRED, 403)
+      return true
+    }
     try {
       const body = await readBody(req)
       const data = JSON.parse(body.toString())
@@ -192,6 +205,11 @@ export async function tryHandleVaultSshKeys(ctx: RouteContext): Promise<boolean>
   // DELETE /api/vault/ssh-keys/:id
   const delMatch = path.match(/^\/api\/vault\/ssh-keys\/([^/]+)$/)
   if (delMatch && method === 'DELETE') {
+    // SSHKEYOWNER1115 (card fa6c7ea2): owner session before the lookup, so a refused caller gets no 404/403 existence oracle.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      json(res, OWNER_SESSION_REQUIRED, 403)
+      return true
+    }
     const id = decodeURIComponent(delMatch[1])
     const key = getVaultSshKey(id)
     if (!key) { json(res, { error: `Key "${id}" not found` }, 404); return true }
