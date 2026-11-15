@@ -210,4 +210,29 @@ describe('POST /api/skills/propose: target root (project or global)', () => {
     expect((await propose({ name: 'twin-skill', skill_md: MD, target: 'global' })).status).toBe(409)
     expect(q.listPending()).toHaveLength(2)
   })
+
+  it('T9: target null is a bad target (400), not "absent"', async () => {
+    const r = await propose({ name: 'good-skill', skill_md: MD, target: null })
+    expect(r.status).toBe(400)
+    expect(q.listPending()).toHaveLength(0)
+  })
+
+  it('T10: a name only WAITING for the project resolves to the project, so a target-less fix does not open a parallel global proposal', async () => {
+    expect((await propose({ name: 'wait-proj', skill_md: MD, target: 'project' })).status).toBe(200)
+    const r = await propose({ name: 'wait-proj', skill_md: MD })
+    expect(r.status).toBe(409)
+    expect(r.body.code).not.toBe('ambiguous_target')
+    const left = q.listPending()
+    expect(left).toHaveLength(1)
+    expect(left[0].target).toEqual({ scope: 'project' })
+  })
+
+  it('T11: live in the project and WAITING for global -> 409 ambiguous_target, nothing new is queued', async () => {
+    expect((await propose({ name: 'split-skill', skill_md: MD })).status).toBe(200) // new, global
+    liveSkill(PROJECT, 'split-skill')
+    const r = await propose({ name: 'split-skill', skill_md: MD })
+    expect(r.status).toBe(409)
+    expect(r.body.code).toBe('ambiguous_target')
+    expect(q.listPending()).toHaveLength(1)
+  })
 })
