@@ -489,35 +489,56 @@ const CASE_WORD = /\bcase\b/g
 const SUBST_UNSURE = /\bcase\b|(?:^|[\s;&|()<>`])#/
 const NEST_DEPTH = 8
 
-// j = index of the second `(` of `((` / `$((`. The index k of the `)` that matches it when the next
-// character is `)` too (arithmetic), else -1. Quoted text and escaped characters are skipped.
-function arithClose(cmd, j) {
+// Card 1af04dde: the index of the `)` that matches the `(` at j, quoted text and escaped characters skipped, else -1
+// (unterminated quote or no match). memo (open index -> result) is shared by the calls on ONE cmd string: a scan that
+// reaches an unquoted `(` at p goes on exactly as a fresh scan from p would, one level deeper, so it jumps over the
+// nested group with the stored result (a -1 there is a -1 for every enclosing scan too). A deep nest then costs one
+// pass, not one pass per `((` (50 KB of `(` took 16 s). Iterative: no recursion on a deep nest.
+function parenMatch(cmd, j, memo) {
+  const hit = memo.get(j)
+  if (hit !== undefined) return hit
   const n = cmd.length
-  let depth = 0
-  while (j < n) {
-    const c = cmd[j]
-    if (c === '\\') { j += 2; continue }
+  const open = [j]
+  const fail = () => { for (const o of open) memo.set(o, -1); return -1 }
+  let p = j + 1
+  while (p < n) {
+    const c = cmd[p]
+    if (c === '\\') { p += 2; continue }
     if (c === "'") {
-      const k = cmd.indexOf("'", j + 1)
-      if (k < 0) return -1
-      j = k + 1
+      const k = cmd.indexOf("'", p + 1)
+      if (k < 0) return fail()
+      p = k + 1
       continue
     }
     if (c === '"') {
-      let k = j + 1
+      let k = p + 1
       while (k < n && cmd[k] !== '"') k += cmd[k] === '\\' ? 2 : 1
-      if (k >= n) return -1
-      j = k + 1
+      if (k >= n) return fail()
+      p = k + 1
       continue
     }
-    if (c === '(') depth++
-    else if (c === ')') {
-      depth--
-      if (depth === 0) return j + 1 < n && cmd[j + 1] === ')' ? j : -1
+    if (c === '(') {
+      const r = memo.get(p)
+      if (r === undefined) { open.push(p); p++; continue }
+      if (r === -1) return fail()
+      p = r + 1
+      continue
     }
-    j++
+    if (c === ')') {
+      memo.set(open.pop(), p)
+      if (!open.length) return p
+    }
+    p++
   }
-  return -1
+  return fail()
+}
+
+// j = index of the second `(` of `((` / `$((`. The index k of the `)` that matches it when the next
+// character is `)` too (arithmetic), else -1. Quoted text and escaped characters are skipped.
+// memo: see parenMatch; a caller that scans one cmd passes one Map to all its calls.
+function arithClose(cmd, j, memo = new Map()) {
+  const k = parenMatch(cmd, j, memo)
+  return k !== -1 && k + 1 < cmd.length && cmd[k + 1] === ')' ? k : -1
 }
 
 // Index past the double quote that closes the double-quoted text starting at j, or null.
@@ -692,6 +713,7 @@ export function maskSubshellMarkers(cmd, comments = true) {
   let bt = false // inside an unquoted backtick pair
   let arTo = -1 // index of the last `)` of the arithmetic text being read: a `<` / `>` up to there is no redirection
   const cases = []
+  const am = new Map() // card 1af04dde: arithClose memo for this cmd
   for (let i = 0; i < cmd.length; i++) {
     const ch = cmd[i]
     if (q) {
@@ -717,7 +739,7 @@ export function maskSubshellMarkers(cmd, comments = true) {
     if (ch === '`') { out.push(bt ? '; ' + CONT + ' ' : ';'); bt = !bt; continue }
     if (ch === '$' && cmd[i + 1] === '(') {
       if (cmd.startsWith('$((', i)) {
-        const k = arithClose(cmd, i + 2)
+        const k = arithClose(cmd, i + 2, am)
         if (k !== -1) { out.push(';( ' + CONT + ' '); arith.set(k, false); arith.set(k + 1, true); arTo = Math.max(arTo, k + 1); i += 2; continue }
       }
       stack.push(['S', i]); out.push(';'); i++; continue
@@ -734,7 +756,7 @@ export function maskSubshellMarkers(cmd, comments = true) {
     }
     if (ch === '(') {
       if (cmd.startsWith('((', i)) {
-        const k = arithClose(cmd, i + 1)
+        const k = arithClose(cmd, i + 1, am)
         if (k !== -1) { out.push('(( ' + CONT + ' '); arith.set(k, false); arith.set(k + 1, true); arTo = Math.max(arTo, k + 1); i++; continue }
       }
       stack.push([i > 0 && (cmd[i - 1] === '<' || cmd[i - 1] === '>') ? 'S' : 'P', i]); out.push('('); continue
@@ -759,13 +781,66 @@ export function maskSubshellMarkers(cmd, comments = true) {
   return out.join('')
 }
 
-const HEREDOC_STICKY = new RegExp(HEREDOC_RE.source, 'y')
+// Card 1af04dde: the closing lines of cmd, built once per scan: word -> the sorted line starts whose line is that word
+// followed by a whitespace character or the end (`dash`: after the leading tabs), with the index just past the word.
+// A closing marker `\2(?=\s|$)` is a run of word characters, so it can only be the WHOLE word run at a line start.
+const WORD_CH = /\w/
+const SPACE_CH = /\s/
+function closingLines(cmd) {
+  const plain = new Map()
+  const dash = new Map()
+  const n = cmd.length
+  const add = (map, w, at, end) => { const l = map.get(w); if (l) l.push([at, end]); else map.set(w, [[at, end]]) }
+  for (let p = cmd.indexOf('\n') + 1; p > 0; p = cmd.indexOf('\n', p) + 1) {
+    let t = p
+    while (t < n && cmd[t] === '\t') t++
+    for (const [map, a] of t === p ? [[plain, p], [dash, p]] : [[dash, t]]) {
+      let e = a
+      while (e < n && WORD_CH.test(cmd[e])) e++
+      if (e > a && (e === n || SPACE_CH.test(cmd[e]))) add(map, cmd.slice(a, e), p, e)
+    }
+  }
+  return { plain, dash }
+}
 
-// The heredoc match whose `<<` is at index i (the `<<-` form closes at a tab-indented marker line).
-function heredocAt(cmd, i) {
-  const re = cmd.startsWith('<<-', i) ? HEREDOC_DASH_RE : HEREDOC_STICKY
-  re.lastIndex = i
-  return re.exec(cmd)
+// The heredoc match whose `<<` is at index i (the `<<-` form closes at a tab-indented marker line): the same result,
+// groups and index as HEREDOC_RE / HEREDOC_DASH_RE run sticky at i (the grammar this follows), or null. Card 1af04dde:
+// the regex rescanned the rest of cmd for every unterminated opener (200 KB of `<<EOF` lines took 10.5 s); this reads
+// the opener, then looks the marker up in closingLines. The regex order is kept: the longest marker first (the word
+// may give back characters, `<<EOFX` closes at `EOF` when no `EOFX` line follows), and for one marker the first line
+// start after the opener's newline. ctx: {} shared by the calls on ONE cmd string (holds the closing-line index).
+function heredocAt(cmd, i, ctx = {}) {
+  const n = cmd.length
+  const dashed = cmd.startsWith('<<-', i)
+  let j = i + (dashed ? 3 : 2)
+  while (j < n && SPACE_CH.test(cmd[j])) j++
+  const qc = cmd[j]
+  if (qc === "'" || qc === '"') {
+    let e = j + 1
+    while (e < n && WORD_CH.test(cmd[e])) e++
+    if (e === j + 1 || cmd[e] !== qc) return null
+    j++
+  } else if (qc === '\\') j++
+  let we = j
+  while (we < n && WORD_CH.test(cmd[we])) we++
+  if (we === j) return null
+  const nl = cmd.indexOf('\n', we)
+  if (nl === -1) return null
+  if (!ctx.lines) ctx.lines = closingLines(cmd)
+  const map = dashed ? ctx.lines.dash : ctx.lines.plain
+  for (let w = we; w > j; w--) {
+    const list = map.get(cmd.slice(j, w))
+    if (!list) continue
+    let lo = 0
+    let hi = list.length
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid][0] <= nl) lo = mid + 1; else hi = mid }
+    if (lo === list.length) continue
+    const m = [cmd.slice(i, list[lo][1]), cmd.slice(i, nl), cmd.slice(j, w)]
+    m.index = i
+    m.input = cmd
+    return m
+  }
+  return null
 }
 
 // CCDA9C57-R1 (replay): [end, inner] when the `$((` at i is an arithmetic expansion without a double quote inside,
@@ -778,20 +853,32 @@ function arithExpansion(cmd, i) {
 
 // CCDA9C57-R1 (B3): j = index just after the `[` of a legacy arithmetic `$[`. The index of the `]` that closes
 // it (nested brackets counted, a backslash escapes), else -1. Mirrors _bracket_close.
-function bracketClose(cmd, j) {
+// Card 1af04dde: memo (the index before a scan start -> result) is shared by the calls on ONE cmd string, as in
+// parenMatch: a scan that reaches a `[` at p goes on as the scan from p + 1 would, one level deeper, so it jumps over
+// the nested part with the stored result (a -1 there is a -1 for the enclosing scan too). 200 KB of `$[(` took 18 s.
+function bracketClose(cmd, j, memo = new Map()) {
+  const hit = memo.get(j - 1)
+  if (hit !== undefined) return hit
   const n = cmd.length
-  let depth = 1
+  const open = [j - 1]
+  const fail = () => { for (const o of open) memo.set(o, -1); return -1 }
   while (j < n) {
     const c = cmd[j]
     if (c === '\\') { j += 2; continue }
-    if (c === '[') depth++
-    else if (c === ']') {
-      depth--
-      if (depth === 0) return j
+    if (c === '[') {
+      const r = memo.get(j)
+      if (r === undefined) { open.push(j); j++; continue }
+      if (r === -1) return fail()
+      j = r + 1
+      continue
+    }
+    if (c === ']') {
+      memo.set(open.pop(), j)
+      if (!open.length) return j
     }
     j++
   }
-  return -1
+  return fail()
 }
 
 // The heredocs of cmd, in order: HEREDOC_RE matches whose `<<` is NOT inside quotes. A quoted
@@ -806,6 +893,9 @@ function heredocMatches(cmd) {
   if (heredocCache.cmd === cmd) return heredocCache.out
   const found = new Map()
   const n = cmd.length
+  const am = new Map() // card 1af04dde: arithClose memo for this cmd (both readings)
+  const hctx = {} // card 1af04dde: heredocAt index for this cmd
+  const bm = new Map() // card 1af04dde: bracketClose memo for this cmd
   for (const comments of [true, false]) {
     let i = 0
     let q = null
@@ -830,15 +920,15 @@ function heredocMatches(cmd) {
       }
       // CCDA9C57-R1 (B3): `<<` inside an arithmetic expression is a shift, not a heredoc opener
       if (ch === '$' && cmd.startsWith('$((', i)) {
-        const k = arithClose(cmd, i + 2)
+        const k = arithClose(cmd, i + 2, am)
         if (k !== -1) { i = k + 2; continue }
       }
       if (ch === '$' && cmd.startsWith('$[', i)) {
-        const k = bracketClose(cmd, i + 2)
+        const k = bracketClose(cmd, i + 2, bm)
         if (k !== -1) { i = k + 1; continue }
       }
       if (ch === '(' && cmd.startsWith('((', i)) {
-        const k = arithClose(cmd, i + 1)
+        const k = arithClose(cmd, i + 1, am)
         if (k !== -1) { i = k + 2; continue }
       }
       if (ch === '<' && cmd.startsWith('<<<', i)) {
@@ -849,7 +939,7 @@ function heredocMatches(cmd) {
         continue
       }
       if (ch === '<' && cmd.startsWith('<<', i)) {
-        const m = heredocAt(cmd, i)
+        const m = heredocAt(cmd, i, hctx)
         if (m) {
           if (!found.has(m.index)) found.set(m.index, m)
           i = m.index + m[0].length
@@ -881,11 +971,29 @@ function stripHeredocBodies(cmd) {
 
 // Quote-aware tokenizer -> [[token, ...], ...] per segment. Throws on an
 // unbalanced quote (the caller falls back to the legacy content patterns).
+// Card 1af04dde: FD_PREFIX as a state machine, one character at a time, so segmentsTokens never runs the regex on a long
+// growing word (200 KB of `<<<` took 6.9 s: every test flattened the word). 0 empty, FD_DIGITS `[0-9]+`, 2 `{`,
+// 3 `{name`, FD_BRACED `{name}`, 5 no prefix (final). tok is an fd prefix exactly when the state is FD_DIGITS or FD_BRACED.
+const FD_DIGITS = 1
+const FD_BRACED = 4
+const FD_NAME_HEAD = /[A-Za-z_]/
+const FD_NAME_CH = /[A-Za-z0-9_]/
+const FD_DIGIT = /[0-9]/
+function fdStep(st, c) {
+  if (st === 0) return FD_DIGIT.test(c) ? FD_DIGITS : c === '{' ? 2 : 5
+  if (st === FD_DIGITS) return FD_DIGIT.test(c) ? FD_DIGITS : 5
+  if (st === 2) return FD_NAME_HEAD.test(c) ? 3 : 5
+  if (st === 3) return FD_NAME_CH.test(c) ? 3 : c === '}' ? FD_BRACED : 5
+  return 5
+}
+
 export function segmentsTokens(cmd, comments = true) {
   const s = maskSubshellMarkers(stripHeredocBodies(cmd), comments)
   const segments = []
   let cur = []
   let tok = ''
+  let fd = 0 // card 1af04dde: where tok stands in FD_PREFIX, kept per character (see fdStep): no regex on the growing word
+  const put = (c) => { tok += c; fd = fdStep(fd, c) }
   let hasTok = false
   let q = null
   let cont = false
@@ -908,6 +1016,7 @@ export function segmentsTokens(cmd, comments = true) {
         cur.push(t)
       }
       tok = ''
+      fd = 0
       hasTok = false
     }
     opened = false
@@ -941,13 +1050,13 @@ export function segmentsTokens(cmd, comments = true) {
     const ch = s[i]
     if (q) {
       // inside double quotes bash drops a backslash only before $ ` " \ and a newline; before anything else it stays (`\>` is a backslash and `>`)
-      if (ch === '\\' && q === '"' && i + 1 < s.length) { if ('$`"\\\n'.includes(s[i + 1])) tok += s[++i]; else tok += ch; continue }
+      if (ch === '\\' && q === '"' && i + 1 < s.length) { if ('$`"\\\n'.includes(s[i + 1])) put(s[++i]); else put(ch); continue }
       if (ch === q) { q = null; continue }
-      tok += q === "'" && ch === '$' ? INERT : ch
+      put(q === "'" && ch === '$' ? INERT : ch)
       continue
     }
     if (ch === "'" || ch === '"') { q = ch; hasTok = true; continue }
-    if (ch === '\\' && i + 1 < s.length) { tok += s[++i]; hasTok = true; continue }
+    if (ch === '\\' && i + 1 < s.length) { put(s[++i]); hasTok = true; continue }
     if (ch === ' ' || ch === '\t') { pushTok(); continue }
     if (ch === '\\') throw new Error('no escaped character') // L-1: a trailing backslash is unparseable, as shlex says (the caller falls back)
     if ('|&;()'.includes(ch)) {
@@ -963,8 +1072,8 @@ export function segmentsTokens(cmd, comments = true) {
       if (ch === '|' && s[i - 1] !== '|' && s[i + 1] !== '|') { piped = true; grpPipe = afterClose }
       lastClose = ch === ')'
       continue }
-    if ((ch === '<' || ch === '>') && (tok === '' || FD_PREFIX.test(tok))) opened = true
-    tok += ch
+    if ((ch === '<' || ch === '>') && (tok === '' || fd === FD_DIGITS || fd === FD_BRACED)) opened = true
+    put(ch)
     hasTok = true
   }
   if (q) throw new Error('unbalanced quote')
@@ -1468,21 +1577,23 @@ function pythonScriptOperand(rest) {
 const FLAT_BREAK = ' \t\n\r;&|(){}<>'
 export function flattenSubstitutions(cmd) {
   let out = ''
+  let last = '' // card 1af04dde: the last character of out, kept by put() (out[out.length - 1] flattened the rope: 200 KB took 1.8 s)
+  const put = (s) => { if (s) { out += s; last = s[s.length - 1] } }
   let q = null
   for (let i = 0; i < cmd.length; i++) {
     const ch = cmd[i]
     if (q) {
-      if (ch === '\\' && q === '"' && i + 1 < cmd.length) { out += ch + cmd[++i]; continue }
+      if (ch === '\\' && q === '"' && i + 1 < cmd.length) { put(ch + cmd[++i]); continue }
       if (q === '"' && (ch === '`' || (ch === '$' && cmd.startsWith('$(', i)))) {
         const span = dqSubstSpan(cmd, i) // CCDA9C57 (N4b, N): quotes nested in a double-quoted substitution
-        if (span !== null) { out += span[1]; i = span[0] - 1; continue }
+        if (span !== null) { put(span[1]); i = span[0] - 1; continue }
       }
       if (ch === q) q = null
-      out += ch
+      put(ch)
       continue
     }
-    if (ch === "'" || ch === '"') { q = ch; out += ch; continue }
-    if (ch === '\\' && i + 1 < cmd.length) { out += ch + cmd[++i]; continue }
+    if (ch === "'" || ch === '"') { q = ch; put(ch); continue }
+    if (ch === '\\' && i + 1 < cmd.length) { put(ch + cmd[++i]); continue }
     const opens = (ch === '$' || ch === '<' || ch === '>') && cmd[i + 1] === '('
     if (opens || ch === '`') {
       let depth = 1
@@ -1498,18 +1609,18 @@ export function flattenSubstitutions(cmd) {
       }
       // CCDA9C57 (N4b, root cause F): the placeholder is padded with a space only on a side that already
       // had a word break; glued to a word (`NAME=pre-$(x)`, `a$(x)b`) it stays one word.
-      const gluedBefore = out.length > 0 && !FLAT_BREAK.includes(out[out.length - 1])
+      const gluedBefore = last !== '' && !FLAT_BREAK.includes(last)
       const gluedAfter = j < cmd.length && !FLAT_BREAK.includes(cmd[j])
       // CCDA9C57-R1 (A4): the exact lookups `$(which fleet)` / `$(command -v fleet)` (and the backtick forms) get
       // their own placeholder, so the one carve-out of R2 can tell them from any other substituted word
       const inner = cmd.slice(i + (opens ? 2 : 1), j - 1)
       const fleet = ch !== '<' && ch !== '>' && FLEET_LOOKUPS.has(inner) && !gluedBefore && !gluedAfter &&
         cmd[j - 1] === (opens ? ')' : '`')
-      out += (gluedBefore ? '' : ' ') + (fleet ? SUBST_FLEET : '$__SUBST__') + (gluedAfter ? '' : ' ')
+      put((gluedBefore ? '' : ' ') + (fleet ? SUBST_FLEET : '$__SUBST__') + (gluedAfter ? '' : ' '))
       i = j - 1
       continue
     }
-    out += ch
+    put(ch)
   }
   return out
 }
@@ -2500,6 +2611,7 @@ function quotedSubsScan(cmd, comments) {
   const stack = []
   const jumps = new Map()
   const failed = new Set()
+  const hctx = {} // card 1af04dde: heredocAt index for this cmd
   const n = cmd.length
   let i = 0
   let nparen = 0
@@ -2568,7 +2680,7 @@ function quotedSubsScan(cmd, comments) {
         const mk = HEREDOC_OPEN.exec(cmd)
         const key = mk ? cmd.slice(i, i + mk[0].length + 1) : null // opener text + the char after it (a quote pair is checked there)
         if (mk && !failed.has(key)) {
-          const m = heredocAt(cmd, i)
+          const m = heredocAt(cmd, i, hctx)
           if (m) jumps.set(m.index + m[1].length, m.index + m[0].length)
           else failed.add(key)
         }
