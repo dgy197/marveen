@@ -800,7 +800,10 @@ function closingLines(cmd) {
       if (e > a && (e === n || SPACE_CH.test(cmd[e]))) add(map, cmd.slice(a, e), p, e)
     }
   }
-  return { plain, dash }
+  // R1-E1: the distinct word lengths, longest first, so heredocAt tries only lengths that can close (their sum is at most
+  // the length of cmd, so there are at most about sqrt(2n) of them); trying every prefix of a 200 KB word was quadratic
+  const lengths = (map) => [...new Set([...map.keys()].map((w) => w.length))].sort((a, b) => b - a)
+  return { plain, dash, plainLengths: lengths(plain), dashLengths: lengths(dash) }
 }
 
 // The heredoc match whose `<<` is at index i (the `<<-` form closes at a tab-indented marker line): the same result,
@@ -828,7 +831,9 @@ function heredocAt(cmd, i, ctx = {}) {
   if (nl === -1) return null
   if (!ctx.lines) ctx.lines = closingLines(cmd)
   const map = dashed ? ctx.lines.dash : ctx.lines.plain
-  for (let w = we; w > j; w--) {
+  for (const len of dashed ? ctx.lines.dashLengths : ctx.lines.plainLengths) {
+    if (len > we - j) continue
+    const w = j + len
     const list = map.get(cmd.slice(j, w))
     if (!list) continue
     let lo = 0

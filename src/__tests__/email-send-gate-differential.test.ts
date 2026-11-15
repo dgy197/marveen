@@ -164,6 +164,8 @@ const TOKENS = [
   'scripts/graph-mail.ts forward --id X ', '--subject ', '--body ', '--to ', 'a@fireeng.hu', 'scripts/support-mail/send.py ',
   '$F message post --to neo --content-stdin ', 'http://localhost:3420/api/messages ', 'smtplib', 'sendMail', 'x.py', 'rm -rf x',
   'git commit -m ', 'cat <<', '<<<', 'if x; then ', 'fi', 'for i in 1; do ', 'done', 'function f { ', 'f() { ', 'é', '—',
+  // R1-E2: the legacy `$[` brackets and the heredoc marker forms (a marker that gives back characters, `\`, a newline opener)
+  '$[', '[', ']', '<<EOFX\n', 'EOFX\n', 'EO\n', '<<\\EOF\n', '<<\n', '<<-\tEOF\n', '\tEOF\n',
 ]
 function generate(count: number, seed: number): Case[] {
   const rnd = mulberry32(seed)
