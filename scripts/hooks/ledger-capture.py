@@ -72,6 +72,29 @@ def _trace(reason, **fields):
         pass  # a trace must never block the prompt either
 
 
+# CHANNELFORGE1115 (card 42d49c40): an envelope inside an untrusted / trusted-peer /
+# scheduled-task frame is peer-authored text, never a real inbound; skip it (fail-closed
+# when the frame is unclosed). Envelopes outside any frame (relay, batch) still count.
+FRAME_OPEN_RX = re.compile(r'<\s*(untrusted|trusted-peer|scheduled-task)\b[^>]*>', re.IGNORECASE)
+
+
+def _frame_spans(prompt):
+    spans = []
+    pos = 0
+    while True:
+        o = FRAME_OPEN_RX.search(prompt, pos)
+        if not o:
+            break
+        close_rx = re.compile(r'<\s*/\s*' + re.escape(o.group(1)) + r'\s*>', re.IGNORECASE)
+        c = close_rx.search(prompt, o.end())
+        if not c:
+            spans.append((o.start(), len(prompt)))
+            break
+        spans.append((o.start(), c.end()))
+        pos = c.end()
+    return spans
+
+
 def _attr(attrs, name):
     m = re.search(name + r'="([^"]*)"', attrs)
     return m.group(1) if m else None
@@ -85,9 +108,13 @@ def main():
         sys.exit(0)
     agent_id = ledger_lib.agent_id_from_payload(payload)
     prompt = payload.get("prompt") or ""
-    matched = stored = skipped = failed = 0
+    matched = stored = skipped = failed = framed = 0
+    spans = _frame_spans(prompt)
     for m in CHANNEL_RX.finditer(prompt):
         matched += 1
+        if any(a <= m.start() < b for a, b in spans):
+            framed += 1
+            continue
         source, attrs, text = m.group(1), m.group(2), m.group(3)
         chat_id = _attr(attrs, "chat_id")
         message_id = _attr(attrs, "message_id")
@@ -123,7 +150,7 @@ def main():
         # from "one did and nothing came of it" -- the same distinction the
         # counts below make within a matched wrapper.
         _trace("no-row", agent=agent_id, matched=matched, skipped=skipped,
-               failed=failed, prompt_len=len(prompt),
+               failed=failed, framed=framed, prompt_len=len(prompt),
                has_tag=int("<channel" in prompt))
     sys.exit(0)
 
