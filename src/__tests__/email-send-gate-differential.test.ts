@@ -69,6 +69,7 @@ function diffs(oldG: any, newG: any, cases: Case[], cwd: string): string[] {
     const a = decisions(oldG, c, cwd)
     const b = decisions(newG, c, cwd)
     for (const k of Object.keys(a)) {
+      if (k === 'segmentsTokens' && PARSE_ONLY.has(c.text)) continue // "[parse-change]": every decision still compares
       if (a[k] !== b[k]) bad.push(`${c.src} :: ${k} :: ${JSON.stringify(c.text.slice(0, 160))}\n  old ${a[k].slice(0, 200)}\n  new ${b[k].slice(0, 200)}`)
     }
   }
@@ -83,7 +84,11 @@ const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
 
 // The send-invocation cases left out of the comparison as intended decision changes (filled by jsonCorpora).
 const INTENDED_CHANGES: Case[] = []
-const INTENDED_CHANGE_COUNT = 25 // card 508227e5: the stdin-exec denies (13); card 36478d30: +6 zsh clobber `>! target head` denies, +6 "[parse-change]" bare `>!` cases (same verdict, segmentsTokens adds the bash reading); a new tagged case must bump this
+const INTENDED_CHANGE_COUNT = 19 // card 508227e5: the stdin-exec denies (13); card 36478d30: +6 zsh clobber `>! target head` denies; a new "[decision-change]" case must bump this
+// "[parse-change]" (card 36478d30 r2): same verdict, but segmentsTokens also returns the bash reading of a bare `>!`.
+// These stay in the comparison for every decision function; only their segmentsTokens key is skipped (see diffs).
+const PARSE_ONLY = new Set<string>()
+const PARSE_ONLY_COUNT = 6
 
 function jsonCorpora(scratch: string): Record<string, Case[]> {
   const fill = (s: string) => s.replace(/\{ROOT\}/g, scratch)
@@ -93,8 +98,9 @@ function jsonCorpora(scratch: string): Record<string, Case[]> {
   // whose -c/-e code executes stdin now reads its program from stdin), so they cannot equal the d884e317 parser. Their
   // verdicts are pinned per twin by send-invocation-conformance.test.ts; every other case (the card's unchanged allow and
   // here-doc cases too), and the generated and literal corpora, still compare. The count is pinned below.
-  // "[parse-change]" (card 36478d30 r2): the verdict is the old one, but segmentsTokens now also returns the bash reading.
-  const changed = (c: { name?: string }) => /\[(?:decision|parse)-change\]/.test(c.name ?? '')
+  const changed = (c: { name?: string }) => (c.name ?? '').includes('[decision-change]')
+  PARSE_ONLY.clear()
+  for (const c of si.cases as Array<{ name?: string; cmd: string }>) if ((c.name ?? '').includes('[parse-change]')) PARSE_ONLY.add(c.cmd)
   INTENDED_CHANGES.splice(0, INTENDED_CHANGES.length,
     ...si.cases.filter(changed).map((c: { cmd: string }) => ({ src: 'send-invocation', text: c.cmd })))
   out['send-invocation-cases.json cases[].cmd'] = si.cases
@@ -251,6 +257,14 @@ describe('email-send-gate: the new parser decides exactly like the old one (d884
   it('the cases left out as intended decision changes: exactly the pinned count, and each one really differs', () => {
     expect(INTENDED_CHANGES.length).toBe(INTENDED_CHANGE_COUNT)
     for (const c of INTENDED_CHANGES) expect(diffs(oldG, newG, [c], scratch).length).toBeGreaterThan(0)
+  })
+
+  it('the "[parse-change]" cases: exactly the pinned count, and each one really differs in segmentsTokens', () => {
+    expect(PARSE_ONLY.size).toBe(PARSE_ONLY_COUNT)
+    for (const text of PARSE_ONLY) {
+      const c: Case = { src: 'send-invocation', text }
+      expect(decisions(newG, c, scratch).segmentsTokens).not.toBe(decisions(oldG, c, scratch).segmentsTokens)
+    }
   })
 
   it('shared JSON corpora under scripts/hooks: every decision equal', () => {
