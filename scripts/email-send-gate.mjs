@@ -33,8 +33,8 @@
 
 import { closeSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { dirname, isAbsolute, join, posix, resolve } from 'node:path'
-import { homedir } from 'node:os'
+import { dirname, isAbsolute, join, normalize, posix, resolve } from 'node:path'
+import { homedir, userInfo } from 'node:os'
 
 // HOOKDEPLOAD1008: the ledger module is a DYNAMIC import. As a static import, a
 // broken recipient-ledger.mjs (a syntax error, a conflicted merge, a missing
@@ -2367,6 +2367,152 @@ function shellCommandStrings(rest) {
   return [...out]
 }
 
+// CURLRCDEFAULT1116 (card c1a86f44): curl reads a DEFAULT config file when its first option is not -q / --disable
+// ($CURL_HOME/.curlrc, $XDG_CONFIG_HOME/curlrc, $HOME/.curlrc, else the passwd home; man curl, -K). Its options
+// (url, request, data, upload-file, mail-rcpt ...) apply on top of the command line, so `curl -s http://127.0.0.1:9/`
+// can still send. The rc is read here and its options are classified like command-line options (prepended, so the
+// command line wins). The governing variables are collected from the command TEXT (every CURL_HOME= /
+// XDG_CONFIG_HOME= / HOME= anywhere in the line, any nesting) next to the hook's own environment, and every
+// candidate file is read (a superset of what curl reads: never weaker). A variable assigned from something
+// unresolvable ($X, $(...), a glob), a relative one under an unknowable `cd`, an rc that cannot be read or is too
+// large, one with a `config` / -K line, or a line this reader does not understand: a send (fail-closed).
+// Mirrors _curlrc_tokens in hooks/outgoing-copy-gate.py.
+const CURLRC_VARS = ['CURL_HOME', 'XDG_CONFIG_HOME', 'HOME']
+const CURLRC_ASSIGN = /(?<![A-Za-z0-9_])(CURL_HOME|XDG_CONFIG_HOME|HOME)=("[^"]*"|'[^']*'|[^\s;&|()<>]*)/g
+const CURLRC_CD = /(?:^|[;&|(\n])[ \t]*cd(?:[ \t]+(?:-[PLe@][ \t]+)*(?:--[ \t]+)?("[^"]*"|'[^']*'|[^\s;&|)]+))?(?=[\s;&|)]|$)/g
+const CURLRC_UNRESOLVED = /[$`*?[{\\"']/
+const CURLRC_LINE = /^(-{0,2}[A-Za-z0-9][A-Za-z0-9-]*)(?:[ \t]*[=:][ \t]*|[ \t]+|$)(.*)$/
+const CURLRC_READ_LIMIT = 64 * 1024
+let curlrcCtx = null // { assigned: {var: [values]}, cds: [words] } of the line under judgement; a nested line inherits it
+
+function curlrcUnquote(raw) {
+  return raw.length >= 2 && raw[0] === raw[raw.length - 1] && (raw[0] === '"' || raw[0] === "'") ? raw.slice(1, -1) : raw
+}
+
+function curlrcCollect(cmd, prev) {
+  const assigned = {}
+  for (const k of CURLRC_VARS) assigned[k] = prev ? [...prev.assigned[k]] : []
+  const cds = prev ? [...prev.cds] : []
+  for (const m of cmd.matchAll(CURLRC_ASSIGN)) assigned[m[1]].push(curlrcUnquote(m[2]))
+  for (const m of cmd.matchAll(CURLRC_CD)) cds.push(m[1] === undefined ? null : curlrcUnquote(m[1]))
+  return { assigned, cds }
+}
+
+// { bases, bad }: where a relative directory may point -- cwd, and every literal `cd` target (cumulative)
+function curlrcBases(cwd, cds) {
+  let cur = cwd
+  const bases = cwd ? [cwd] : []
+  let bad = false
+  for (const d of cds) {
+    const tilde = d !== null && (d === '~' || d.startsWith('~/'))
+    if (!d || d === '-' || (d.startsWith('~') && !tilde) || CURLRC_UNRESOLVED.test(d)) { bad = true; cur = null; continue }
+    let next
+    if (tilde) next = join(homedir(), d.slice(1))
+    else if (isAbsolute(d)) next = d
+    else if (cur !== null) next = join(cur, d)
+    else { bad = true; cur = null; continue }
+    bases.push(next)
+    if (cwd && !tilde && !isAbsolute(d)) bases.push(join(cwd, d))
+    cur = next
+  }
+  return { bases: [...new Set(bases.map((b) => normalize(b)))], bad }
+}
+
+// The rc files curl may read (a superset), or null when a governing variable cannot be resolved.
+function curlrcPaths(ctx) {
+  let cwd = null
+  try { cwd = process.cwd() } catch { /* cwd gone */ }
+  const { bases, bad } = curlrcBases(cwd, ctx.cds)
+  const paths = []
+  for (const v of CURLRC_VARS) {
+    const dirs = []
+    for (const x of ctx.assigned[v].filter((y) => y)) {
+      if (CURLRC_UNRESOLVED.test(x) || (x.startsWith('~') && !(x === '~' || x.startsWith('~/')))) return null
+      dirs.push(x.startsWith('~') ? join(homedir(), x.slice(1)) : x)
+    }
+    if (process.env[v]) dirs.push(process.env[v])
+    if (v === 'HOME' && !dirs.length) {
+      try { dirs.push(userInfo().homedir) } catch { /* no passwd entry */ }
+    }
+    for (const d of new Set(dirs)) {
+      let roots
+      if (isAbsolute(d)) roots = [d]
+      else if (bad || !bases.length) return null
+      else roots = bases.map((b) => join(b, d))
+      for (const r of roots) {
+        if (v === 'CURL_HOME') paths.push(join(r, '.curlrc'))
+        else if (v === 'XDG_CONFIG_HOME') paths.push(join(r, 'curlrc'))
+        else paths.push(join(r, '.curlrc'), join(r, '.config', 'curlrc'))
+      }
+    }
+  }
+  return [...new Set(paths)]
+}
+
+// The rc text as command-line style tokens (`url = X` -> --url X), or null when it cannot be read as options.
+function curlrcParse(text) {
+  const out = []
+  for (const line of text.split(/\r\n|\r|\n/)) {
+    const s = line.replace(/^[ \t]+|[ \t]+$/g, '')
+    if (!s || s[0] === '#') continue
+    const m = CURLRC_LINE.exec(s)
+    if (!m) return null
+    let name = m[1]
+    let val = m[2].replace(/^[ \t]+|[ \t]+$/g, '')
+    if (val[0] === '"') {
+      let buf = ''
+      let i = 1
+      while (i < val.length && val[i] !== '"') {
+        if (val[i] === '\\' && i + 1 < val.length) {
+          buf += { t: '\t', n: '\n', r: '\r', v: '\v' }[val[i + 1]] ?? val[i + 1]
+          i += 2
+        } else {
+          buf += val[i]
+          i++
+        }
+      }
+      val = buf
+    } else {
+      val = /^[^ \t]*/.exec(val)[0]
+    }
+    if (!name.startsWith('-')) name = (name.length === 1 ? '-' : '--') + name
+    if (name === '-K' || name === '--config') return null // an rc that includes another config file: not followed here
+    out.push(name)
+    if (val) out.push(val)
+  }
+  return out
+}
+
+// The options of curl's default rc file(s) as tokens ([] when none exists), or null (unresolved: a send).
+function curlrcTokens() {
+  const ctx = curlrcCtx ?? { assigned: { CURL_HOME: [], XDG_CONFIG_HOME: [], HOME: [] }, cds: [] }
+  const paths = curlrcPaths(ctx)
+  if (paths === null) return null
+  const out = []
+  for (const p of paths) {
+    let fd = null
+    let raw
+    try {
+      fd = openSync(p, 'r')
+      const buf = Buffer.alloc(CURLRC_READ_LIMIT + 1)
+      const n = readSync(fd, buf, 0, CURLRC_READ_LIMIT + 1, 0)
+      raw = buf.subarray(0, n)
+    } catch (e) {
+      if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR' || e.code === 'EISDIR')) continue
+      return null
+    } finally {
+      if (fd !== null) {
+        try { closeSync(fd) } catch { /* already closed */ }
+      }
+    }
+    if (raw.length > CURLRC_READ_LIMIT) return null
+    const toks = curlrcParse(raw.toString('utf-8'))
+    if (toks === null) return null
+    out.push(...toks)
+  }
+  return out
+}
+
 function headIsSend(toks, depth, names = null) {
   if (toks === null) return true // the depth bound was hit on a wrapper: audit it
   if (!toks.length) return false
@@ -2374,8 +2520,15 @@ function headIsSend(toks, depth, names = null) {
   const rest = sliceTok(toks, 1) // sliceTok: the quoted-operator flag goes with the words (GLUEDREDIR1108)
   if (SENDER_PROG.test(prog)) return true
   if (MAIL_PROG.test(prog) && mailProgSends(rest)) return true
+  // CURLRCDEFAULT1116 (card c1a86f44): curl's default rc file applies unless -q / --disable is the first option
+  let crest = rest
+  if (prog.toLowerCase() === 'curl' && !(rest.length && (rest[0] === '-q' || rest[0] === '--disable'))) {
+    const rc = curlrcTokens()
+    if (rc === null) return true
+    crest = [...rc, ...rest]
+  }
   // MAILGATEAPIB1027: curl speaks SMTP too (an smtp:// or smtps:// URL, --mail-rcpt, --mail-from)
-  if (CURLISH.test(prog) && rest.some((t) => CURL_SMTP.test(t))) return true
+  if (CURLISH.test(prog) && crest.some((t) => CURL_SMTP.test(t))) return true
   // (card 11f53410: option clusters with c, `--`, option values; at the string-depth bound a
   // command string is out of sight, so it counts as a send, like the head-depth bound)
   if (WRAPPER_SHELL.test(prog)) {
@@ -2426,8 +2579,8 @@ function headIsSend(toks, depth, names = null) {
   }
   // RESENDGETTWIN1010: only an actual send (POST/PUT/..., or a body) fires; a
   // read-only GET/HEAD passes; an undecidable method stays fail-closed.
-  if (CURLISH.test(prog) && rest.some((t) => RESEND_TARGET.test(t))) {
-    return curlResendVerdict(prog, rest) !== 'read'
+  if (CURLISH.test(prog) && crest.some((t) => RESEND_TARGET.test(t))) {
+    return curlResendVerdict(prog, crest) !== 'read'
   }
   return false
 }
@@ -2817,6 +2970,17 @@ function quotedSubstitutions(cmd) {
 }
 
 export function isSendInvocation(cmd, depth = 0, inheritedNames = null) {
+  // CURLRCDEFAULT1116 (card c1a86f44): the variables / cds of the whole line (and of the lines around a nested string)
+  const prevCurlrc = curlrcCtx
+  curlrcCtx = curlrcCollect(cmd, prevCurlrc)
+  try {
+    return isSendInvocationLine(cmd, depth, inheritedNames)
+  } finally {
+    curlrcCtx = prevCurlrc
+  }
+}
+
+function isSendInvocationLine(cmd, depth = 0, inheritedNames = null) {
   // FLEETTOFLAG1025 v4: the fleet-agent exception is decided on the WHOLE line; a wrapper body (depth > 0) can only tighten it.
   // A module-level flag is enough: the hook is one process per tool call, and the evaluation is single-threaded.
   lineExemptOk = (depth === 0 || lineExemptOk) && lineClean(cmd)

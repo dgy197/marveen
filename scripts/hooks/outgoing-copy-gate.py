@@ -2568,6 +2568,165 @@ def _shell_command_strings(rest):
     return list(out)
 
 
+# CURLRCDEFAULT1116 (card c1a86f44): curl reads a DEFAULT config file when its first option is not -q / --disable
+# ($CURL_HOME/.curlrc, $XDG_CONFIG_HOME/curlrc, $HOME/.curlrc, else the passwd home; man curl, -K). Its options
+# (url, request, data, upload-file, mail-rcpt ...) apply on top of the command line, so `curl -s http://127.0.0.1:9/`
+# can still send. The rc is read here and its options are classified like command-line options (prepended, so the
+# command line wins). The governing variables are collected from the command TEXT (every CURL_HOME= /
+# XDG_CONFIG_HOME= / HOME= anywhere in the line, any nesting) next to the hook's own environment, and every
+# candidate file is read (a superset of what curl reads: never weaker). A variable assigned from something
+# unresolvable ($X, $(...), a glob), a relative one under an unknowable `cd`, an rc that cannot be read or is too
+# large, one with a `config` / -K line, or a line this reader does not understand: a send (fail-closed).
+# Mirrored in email-send-gate.mjs (curlrcTokens).
+_CURLRC_VARS = ("CURL_HOME", "XDG_CONFIG_HOME", "HOME")
+_CURLRC_ASSIGN = re.compile(r"(?<![A-Za-z0-9_])(CURL_HOME|XDG_CONFIG_HOME|HOME)=(\"[^\"]*\"|'[^']*'|[^\s;&|()<>]*)")
+_CURLRC_CD = re.compile(
+    r"(?:^|[;&|(\n])[ \t]*cd(?:[ \t]+(?:-[PLe@][ \t]+)*(?:--[ \t]+)?(\"[^\"]*\"|'[^']*'|[^\s;&|)]+))?(?=[\s;&|)]|$)")
+_CURLRC_UNRESOLVED = re.compile(r"[$`*?\[{\\\"']")
+_CURLRC_LINE = re.compile(r"^(-{0,2}[A-Za-z0-9][A-Za-z0-9-]*)(?:[ \t]*[=:][ \t]*|[ \t]+|$)(.*)$")
+_CURLRC_READ_LIMIT = 64 * 1024
+_curlrc_ctx = [None]   # (assigned values per variable, cd words) of the line under judgement; a nested line inherits it
+
+
+def _curlrc_unquote(raw: str) -> str:
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
+        return raw[1:-1]
+    return raw
+
+
+def _curlrc_collect(cmd: str, prev):
+    assigned = {k: list(prev[0][k]) if prev else [] for k in _CURLRC_VARS}
+    cds = list(prev[1]) if prev else []
+    for m in _CURLRC_ASSIGN.finditer(cmd):
+        assigned[m.group(1)].append(_curlrc_unquote(m.group(2)))
+    for m in _CURLRC_CD.finditer(cmd):
+        cds.append(None if m.group(1) is None else _curlrc_unquote(m.group(1)))
+    return assigned, cds
+
+
+def _curlrc_bases(cwd, cds):
+    """(bases, undecidable): where a relative directory may point -- cwd, and every literal `cd` target (cumulative)."""
+    cur = cwd
+    bases = [cwd] if cwd else []
+    bad = False
+    for d in cds:
+        tilde = d is not None and (d == "~" or d.startswith("~/"))
+        if not d or d == "-" or (d.startswith("~") and not tilde) or _CURLRC_UNRESOLVED.search(d):
+            bad, cur = True, None
+            continue
+        if tilde:
+            new = os.path.expanduser(d)
+        elif os.path.isabs(d):
+            new = d
+        elif cur is not None:
+            new = os.path.join(cur, d)
+        else:
+            bad, cur = True, None
+            continue
+        bases.append(new)
+        if cwd and not tilde and not os.path.isabs(d):
+            bases.append(os.path.join(cwd, d))
+        cur = new
+    return [os.path.normpath(b) for b in dict.fromkeys(bases)], bad
+
+
+def _curlrc_paths(ctx):
+    """The rc files curl may read (a superset), or None when a governing variable cannot be resolved."""
+    assigned, cds = ctx
+    try:
+        cwd = os.getcwd()
+    except OSError:
+        cwd = None
+    bases, bad_cd = _curlrc_bases(cwd, cds)
+    paths = []
+    for var in _CURLRC_VARS:
+        dirs = []
+        for v in [x for x in assigned[var] if x]:
+            if _CURLRC_UNRESOLVED.search(v) or (v.startswith("~") and not (v == "~" or v.startswith("~/"))):
+                return None
+            dirs.append(os.path.expanduser(v) if v.startswith("~") else v)
+        if os.environ.get(var):
+            dirs.append(os.environ[var])
+        if var == "HOME" and not dirs:
+            try:
+                import pwd
+                dirs.append(pwd.getpwuid(os.getuid()).pw_dir)
+            except (ImportError, KeyError, OSError):
+                pass
+        for d in dict.fromkeys(dirs):
+            if os.path.isabs(d):
+                roots = [d]
+            elif bad_cd or not bases:
+                return None
+            else:
+                roots = [os.path.join(b, d) for b in bases]
+            for r in roots:
+                if var == "CURL_HOME":
+                    paths.append(os.path.join(r, ".curlrc"))
+                elif var == "XDG_CONFIG_HOME":
+                    paths.append(os.path.join(r, "curlrc"))
+                else:
+                    paths += [os.path.join(r, ".curlrc"), os.path.join(r, ".config", "curlrc")]
+    return list(dict.fromkeys(paths))
+
+
+def _curlrc_parse(text: str):
+    """The rc text as command-line style tokens (`url = X` -> --url X), or None when it cannot be read as options."""
+    out = []
+    for line in re.split(r"\r\n|\r|\n", text):
+        s = line.strip(" \t")
+        if not s or s[0] == "#":
+            continue
+        m = _CURLRC_LINE.match(s)
+        if not m:
+            return None
+        name, val = m.group(1), m.group(2).strip(" \t")
+        if val[:1] == '"':
+            buf, i = [], 1
+            while i < len(val) and val[i] != '"':
+                if val[i] == "\\" and i + 1 < len(val):
+                    buf.append({"t": "\t", "n": "\n", "r": "\r", "v": "\v"}.get(val[i + 1], val[i + 1]))
+                    i += 2
+                else:
+                    buf.append(val[i])
+                    i += 1
+            val = "".join(buf)
+        else:
+            val = re.match(r"[^ \t]*", val).group(0)
+        if not name.startswith("-"):
+            name = ("-" if len(name) == 1 else "--") + name
+        if name in ("-K", "--config"):
+            return None   # an rc that includes another config file: not followed here
+        out.append(name)
+        if val:
+            out.append(val)
+    return out
+
+
+def _curlrc_tokens():
+    """The options of curl's default rc file(s) as tokens ([] when none exists), or None (unresolved: a send)."""
+    ctx = _curlrc_ctx[0] or ({k: [] for k in _CURLRC_VARS}, [])
+    paths = _curlrc_paths(ctx)
+    if paths is None:
+        return None
+    out = []
+    for p in paths:
+        try:
+            with open(p, "rb") as fh:
+                raw = fh.read(_CURLRC_READ_LIMIT + 1)
+        except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+            continue
+        except OSError:
+            return None
+        if len(raw) > _CURLRC_READ_LIMIT:
+            return None
+        toks = _curlrc_parse(raw.decode("utf-8", errors="replace"))
+        if toks is None:
+            return None
+        out += toks
+    return out
+
+
 def _head_is_send(toks, depth: int, names=None) -> bool:
     if toks is None:  # the depth bound was hit on a wrapper: audit it
         return True
@@ -2579,8 +2738,15 @@ def _head_is_send(toks, depth: int, names=None) -> bool:
         return True
     if _MAIL_PROG.match(prog) and _mail_prog_sends(rest):
         return True
+    # CURLRCDEFAULT1116 (card c1a86f44): curl's default rc file applies unless -q / --disable is the first option
+    crest = rest
+    if prog.lower() == "curl" and not (rest and rest[0] in ("-q", "--disable")):
+        rc = _curlrc_tokens()
+        if rc is None:
+            return True
+        crest = rc + rest
     # MAILGATEAPIB1027: curl speaks SMTP too (an smtp:// or smtps:// URL, --mail-rcpt, --mail-from)
-    if _CURLISH.match(prog) and any(_CURL_SMTP.match(t) for t in rest):
+    if _CURLISH.match(prog) and any(_CURL_SMTP.match(t) for t in crest):
         return True
     # burkolo hejj: a -c string-argumentum maga is parancs -- rekurzio
     # (card 11f53410: option clusters with c, `--`, option values; at the string-depth bound
@@ -2640,8 +2806,8 @@ def _head_is_send(toks, depth: int, names=None) -> bool:
     # RESENDGATE826: csak a TENYLEGES kuldes (POST/PUT/... vagy torzs) akad
     # fenn; a read-only GET/HEAD lekerdezes atmegy; a nem-donthato metodus
     # tovabbra is fail-closed.
-    if _CURLISH.match(prog) and any(_RESEND_TARGET.match(t) for t in rest):
-        return _curl_resend_verdict(prog, rest) != "read"
+    if _CURLISH.match(prog) and any(_RESEND_TARGET.match(t) for t in crest):
+        return _curl_resend_verdict(prog, crest) != "read"
     return False
 
 
@@ -3110,6 +3276,16 @@ def _quoted_substitutions(cmd: str) -> list:
 
 
 def is_send_invocation(cmd: str, _depth: int = 0, _names=None) -> bool:
+    # CURLRCDEFAULT1116 (card c1a86f44): the variables / cds of the whole line (and of the lines around a nested string)
+    prev = _curlrc_ctx[0]
+    _curlrc_ctx[0] = _curlrc_collect(cmd, prev)
+    try:
+        return _is_send_invocation_line(cmd, _depth, _names)
+    finally:
+        _curlrc_ctx[0] = prev
+
+
+def _is_send_invocation_line(cmd: str, _depth: int = 0, _names=None) -> bool:
     # FLEETTOFLAG1025 v4: the fleet-agent exception is decided on the WHOLE line; a wrapper body (depth > 0) can only tighten it.
     # A module-level flag is enough: the hook is one process per tool call, and the evaluation is single-threaded.
     _LINE_EXEMPT_OK[0] = (_depth == 0 or _LINE_EXEMPT_OK[0]) and _line_clean(cmd)
