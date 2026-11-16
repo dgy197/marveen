@@ -8751,17 +8751,17 @@
       "expected": true
     },
     {
-      "name": "36478d30 ZSHCLOBBER1116 r2 (BE-B1): bare `>! sendmail -t < /tmp/m` (bash: target `!`, head sendmail)",
+      "name": "36478d30 ZSHCLOBBER1116 r2 (BE-B1): bare `>! sendmail -t < /tmp/m` (bash: target `!`, head sendmail) [parse-change]",
       "cmd": ">! sendmail -t < /tmp/m",
       "expected": true
     },
     {
-      "name": "36478d30 ZSHCLOBBER1116 r2 (BE-B1): bare `>>! sendmail -t < /tmp/m`",
+      "name": "36478d30 ZSHCLOBBER1116 r2 (BE-B1): bare `>>! sendmail -t < /tmp/m` [parse-change]",
       "cmd": ">>! sendmail -t < /tmp/m",
       "expected": true
     },
     {
-      "name": "36478d30 ZSHCLOBBER1116 r2 (BE-B1): bare `2>! sendmail -t < /tmp/m`",
+      "name": "36478d30 ZSHCLOBBER1116 r2 (BE-B1): bare `2>! sendmail -t < /tmp/m` [parse-change]",
       "cmd": "2>! sendmail -t < /tmp/m",
       "expected": true
     },
@@ -8771,17 +8771,17 @@
       "expected": true
     },
     {
-      "name": "36478d30 ZSHCLOBBER1116: control: `echo ok >! /tmp/o` sends nothing",
+      "name": "36478d30 ZSHCLOBBER1116: control: `echo ok >! /tmp/o` sends nothing [parse-change]",
       "cmd": "echo ok >! /tmp/o",
       "expected": false
     },
     {
-      "name": "36478d30 ZSHCLOBBER1116: control: `echo ok >>! /tmp/o` sends nothing",
+      "name": "36478d30 ZSHCLOBBER1116: control: `echo ok >>! /tmp/o` sends nothing [parse-change]",
       "cmd": "echo ok >>! /tmp/o",
       "expected": false
     },
     {
-      "name": "36478d30 ZSHCLOBBER1116: control: `printf x 2>! /tmp/e` sends nothing",
+      "name": "36478d30 ZSHCLOBBER1116: control: `printf x 2>! /tmp/e` sends nothing [parse-change]",
       "cmd": "printf x 2>! /tmp/e",
       "expected": false
     }

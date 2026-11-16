@@ -83,7 +83,7 @@ const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
 
 // The send-invocation cases left out of the comparison as intended decision changes (filled by jsonCorpora).
 const INTENDED_CHANGES: Case[] = []
-const INTENDED_CHANGE_COUNT = 19 // card 508227e5: the stdin-exec denies (13); card 36478d30: +6 zsh clobber `>! target head` denies; a new "[decision-change]" case must bump this
+const INTENDED_CHANGE_COUNT = 25 // card 508227e5: the stdin-exec denies (13); card 36478d30: +6 zsh clobber `>! target head` denies, +6 "[parse-change]" bare `>!` cases (same verdict, segmentsTokens adds the bash reading); a new tagged case must bump this
 
 function jsonCorpora(scratch: string): Record<string, Case[]> {
   const fill = (s: string) => s.replace(/\{ROOT\}/g, scratch)
@@ -93,7 +93,8 @@ function jsonCorpora(scratch: string): Record<string, Case[]> {
   // whose -c/-e code executes stdin now reads its program from stdin), so they cannot equal the d884e317 parser. Their
   // verdicts are pinned per twin by send-invocation-conformance.test.ts; every other case (the card's unchanged allow and
   // here-doc cases too), and the generated and literal corpora, still compare. The count is pinned below.
-  const changed = (c: { name?: string }) => (c.name ?? '').includes('[decision-change]')
+  // "[parse-change]" (card 36478d30 r2): the verdict is the old one, but segmentsTokens now also returns the bash reading.
+  const changed = (c: { name?: string }) => /\[(?:decision|parse)-change\]/.test(c.name ?? '')
   INTENDED_CHANGES.splice(0, INTENDED_CHANGES.length,
     ...si.cases.filter(changed).map((c: { cmd: string }) => ({ src: 'send-invocation', text: c.cmd })))
   out['send-invocation-cases.json cases[].cmd'] = si.cases
