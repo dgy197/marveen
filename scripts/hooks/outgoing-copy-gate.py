@@ -546,10 +546,26 @@ _CURL_MAIL_ODD = re.compile(r"/\.{1,2}(?![^/])|//|[{}\[\]]")
 _CURL_GLOB_HEAD = re.compile(r"^(?:[^/]*:/{1,3})?[^/?#]*")
 _CURL_GLOB_NOT_URL = re.compile("[ \t\r\n\f\v\"'=]")
 _CURL_GLOB_SKIP = re.compile(r"\\[\s\S]|\$\{[^{}]*\}|\[(?=[0-9A-Fa-f.]*:)[0-9A-Fa-f:.]+(?:%25[^\]]+)?\]")
+# BE2-B1: curl flags that take no value; a -g token right after any other option may be that option's value, so it does not count.
+_CURL_NOVALUE_FLAGS = frozenset(
+    "-s -S -k -L -v -i -f -g -I -G -# -0 -1 -2 -3 -4 -6 -N -q -n -j -l -R -Z "
+    "--silent --show-error --insecure --location --verbose --include --fail --globoff --no-globoff "
+    "--head --get --no-buffer --compressed".split()
+)
+
+
+def _curl_glob_switch_counts(crest, i):
+    # A switch token counts only when the token before it cannot be an option that takes it as its VALUE.
+    if i == 0:
+        return True
+    prev = crest[i - 1]
+    if not prev.startswith("-") or prev in _CURL_NOVALUE_FLAGS or (prev.startswith("--") and "=" in prev):
+        return True
+    return bool(re.fullmatch(r"-[A-Za-z0-9#]+", prev)) and all("-" + c in _CURL_NOVALUE_FLAGS for c in prev[1:])
 
 
 def _curl_glob_undecidable(crest):
-    flags = [t for t in crest if t in ("-g", "--globoff", "--no-globoff")]
+    flags = [t for i, t in enumerate(crest) if t in ("-g", "--globoff", "--no-globoff") and _curl_glob_switch_counts(crest, i)]
     if flags and flags[-1] != "--no-globoff":
         return False
     for t in crest:
