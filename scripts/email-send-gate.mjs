@@ -325,10 +325,11 @@ const webMailSends = (text) => graphSends(text) || mailApiSends(text)
 // segments, `//`, curl glob chars, Graph $batch, Gmail /batch/, --request-target); --expand-url with a `{{` value counts
 // on any token (the host comes from a variable). STATED LIMITS, no code: Outlook REST (outlook.office.com/api), Graph
 // calendar forwards, SendGrid singlesend schedule, a url built from a variable, an IP literal, a proxy,
-// X-HTTP-Method-Override, and (C) --connect-to / --resolve / a Host: header that steers a harmless-looking url to a mail
-// host; over TLS curl checks the certificate against the URL host, so those forms likely need -k (NOT measured).
+// X-HTTP-Method-Override, --dns-servers / --doh-url, /etc/hosts, an IP-literal url without a rerouting flag.
+// MAILAPICURL-EV C (card bea25259): --connect-to / --resolve / a Host: header (a REROUTE sign) is closed, fail-closed: a token
+// holding a mail-API host, or any token whose path has a send shape, is a hit (curlRerouteTarget); the verdict decides.
 // Mirrored in hooks/outgoing-copy-gate.py (_CURL_MAIL_HOSTS); hooks/curlrc-default-cases.json binds the twins.
-const CURL_MAIL_HOSTS = [
+const CURL_MAIL_SPEC = [
   [String.raw`graph\.microsoft\.(?:com|us)|dod-graph\.microsoft\.us|microsoftgraph\.chinacloudapi\.cn`,
     String.raw`\/(?:microsoft\.graph\.)?sendMail` + ACTION_END
     + String.raw`|\/messages(?:\/[^\n]{1,200}?|\('[^'\n]{1,200}?'\))\/(?:microsoft\.graph\.)?(?:send|reply|replyAll|forward)` + ACTION_END
@@ -337,7 +338,8 @@ const CURL_MAIL_HOSTS = [
   [String.raw`sendgrid\.com`, String.raw`\/v3\/mail\/send` + ACTION_END],
   [String.raw`mailgun\.net`, String.raw`\/v3\/[^\n]{1,200}?\/messages(?:\.mime)?` + ACTION_END],
   [String.raw`api\.postmarkapp\.com`, String.raw`^\/email` + ACTION_END],
-].map(([h, s]) => [
+]
+const CURL_MAIL_HOSTS = CURL_MAIL_SPEC.map(([h, s]) => [
   new RegExp(String.raw`^(?:https?:\/\/)?(?:[^/@?# \t\r\n\f\v]*@)?(?:[^/@?#: \t\r\n\f\v]*\.)?(?:${h})\.?(?::[0-9]*)?(?![^/?#])`, 'i'),
   new RegExp(s, 'i'),
 ])
@@ -382,6 +384,18 @@ function curlMailApiTarget(crest) {
     }
   }
   return hit && crest.some((t) => curlUnexpand(t).slice(0, 11).toLowerCase() === '--request-t')
+}
+const CURL_ANY_HOST = new RegExp(String.raw`(?<![A-Za-z0-9-])(?:${CURL_MAIL_SPEC.map(([h]) => h).join('|')}|api\.resend\.com)\.?(?![A-Za-z0-9-])`, 'i')
+const CURL_SEND_PATH = new RegExp(CURL_MAIL_SPEC.map(([, s]) => s).join('|') + String.raw`|^\/emails(?:\/batch)?` + ACTION_END, 'i')
+const CURL_REROUTE = /^(?:--(?:connect-to|resolve)(?:=|$)|(?:-H|--header=)?\s*host\s*:)/i
+function curlRerouteTarget(crest) {
+  const toks = crest.map((t) => curlUnexpand(t))
+  if (!toks.some((t) => CURL_REROUTE.test(t))) return false
+  return toks.some((t) => { // C-a: a token holds a mail-API host; C-b: any token's path (raw or once decoded) has a send shape
+    const path = t.slice(CURL_GLOB_HEAD.exec(t)[0].length).split(/[?#]/, 1)[0]
+    const dec = path.replace(/%([0-9a-f]{2})/gi, (_, x) => String.fromCharCode(parseInt(x, 16)))
+    return CURL_ANY_HOST.test(t) || [path, dec].some((p) => CURL_SEND_PATH.test(p))
+  })
 }
 // MAILGATEHEREDOCFP1027: a send marker that only sits in DATA is no send. The interpreter's code is read with its
 // prose blanked: a string literal whose text holds whitespace and every comment become spaces (length and line
@@ -2365,6 +2379,30 @@ function headIsSendInheriting(h, depth, names, inherit) {
   try { return headIsSend(h, depth, names) } finally { stdinInherited = saved }
 }
 
+// MAILAPICURL-EV XA (card bea25259): a curl behind `xargs` gets the stdin words appended. A literal stdin (echo / printf /
+// here-string) is judged with them appended; an opaque one (`cat f |`, `< f`, `xargs -a f`, none) is a send unless the
+// method is a read. Twin: _xargs_curl_sends.
+function xargsCurlSends(h, toks, prev, depth, names) {
+  const base = toks.map((t, i) => (plainTok(toks, i) ? basename(t) : ''))
+  const ix = base.includes('xargs') ? base.indexOf('xargs') : toks.length
+  const ic = base.findIndex((b, i) => i > ix && CURLISH.test(b))
+  if (ic < 0) return false
+  const here = herestringOperands(toks)
+  const words = [...here]
+  for (const ph of prev === null ? [] : commandHeads(prev)) {
+    if (!ph) continue
+    const pr = sliceTok(ph, 1)
+    words.push(...herestringOperands(pr))
+    if (basename(ph[0]) === 'echo' || basename(ph[0]) === 'printf') words.push(...wordIndex(pr).map((i) => pr[i]).filter((a) => !/^-[neE]+$/.test(a)))
+  }
+  const opaque = (prev !== null && !literalProducer(prev, names)) || here.some((w) => paramUncertain(w, names)) || !words.length
+    || toks.slice(ix + 1, ic).some((o) => /^(?:-[^-]*a|--arg-file)/.test(o)) || fileStdinIn(toks)
+  if (opaque) return curlResendVerdict(basename(h[0]), sliceTok(h, 1)) !== 'read'
+  const hw = sliceTok(h, 0)
+  hw.push(...words.join(' ').split(/\s+/).filter(Boolean))
+  return headIsSend(hw, depth, names)
+}
+
 function segmentIsSend(toksIn, depth, names = null, prev = null, structural = false) {
   const cont = toksIn.cont === true // CCDA9C57 (N4b, S): a continuation is no command start: R1/R2 skip it
   if (toksIn.some((t) => t.includes('\0'))) return true // the NUL marker kept by nulSegments: eval / source / . read the text themselves
@@ -2376,6 +2414,7 @@ function segmentIsSend(toksIn, depth, names = null, prev = null, structural = fa
   const comment = toksIn.length > 0 && plainTok(toksIn, 0) && toksIn[0].startsWith('#')
   for (const h of commandHeads(foldSubstValues(toksIn))) {
     if (headIsSendInheriting(h, depth, names, hasStdin)) return true
+    if (h && h.length && CURLISH.test(basename(h[0])) && xargsCurlSends(h, toksIn, prev, depth, names)) return true
     if (h && h.length && !comment && readsProgramFromStdin(h) && stdinIsOpaque(h, prev, structural, names)) return true // HIGH-2
     if (stdin && h && h.length && stdinSends(h, prev, depth, names)) return true
     if (h && h.length && !cont && (runtimeWordSends(h, depth, names, prev, structural) || opaqueVarHead(h, names, prev, structural))) return true
@@ -2791,7 +2830,7 @@ function headIsSend(toks, depth, names = null) {
   // read-only GET/HEAD passes; an undecidable method stays fail-closed.
   // MAILAPICURL1116: the real mail-API hosts join the Resend target; the same verdict decides
   // MAILAPICURL-EV B1 (card bea25259): an undecidable glob authority is a hit too (B3 has no js twin: the tokenizer unescapes)
-  if (CURLISH.test(prog) && (crest.some((t) => RESEND_TARGET.test(t)) || curlMailApiTarget(crest) || curlGlobUndecidable(crest))) {
+  if (CURLISH.test(prog) && (crest.some((t) => RESEND_TARGET.test(t)) || curlMailApiTarget(crest) || curlGlobUndecidable(crest) || curlRerouteTarget(crest))) {
     return curlResendVerdict(prog, crest) !== 'read'
   }
   return false
