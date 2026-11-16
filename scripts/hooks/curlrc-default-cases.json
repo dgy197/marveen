@@ -5,7 +5,8 @@
   "benign": "silent\nmax-time = 5\n",
   "comment_only": "# nothing here\n\n",
   "include": "silent\nconfig = \"/nonexistent-dir/other.invalid.rc\"\n",
-  "garbled": "silent\n@@ not an option\n"
+  "garbled": "silent\n@@ not an option\n",
+  "progress": "-#\nsilent\n"
  },
  "cases": [
   {"name": "CURL_HOME rc carries the send", "rc": "send", "command": "CURL_HOME={D} curl -s http://127.0.0.1:9/", "expected": true},
@@ -27,6 +28,10 @@
   {"name": "rc with only silent and max-time", "rc": "benign", "command": "CURL_HOME={D} curl -s http://127.0.0.1:9/", "expected": false},
   {"name": "rc with only a comment", "rc": "comment_only", "command": "CURL_HOME={D} curl -s http://127.0.0.1:9/", "expected": false},
   {"name": "plain curl, hook HOME is an empty directory", "rc": null, "command": "curl -s http://127.0.0.1:3420/api/health", "expected": false},
-  {"name": "benign rc and an explicit GET on the command line", "rc": "benign", "command": "CURL_HOME={D} curl -s -X GET http://127.0.0.1:3420/api/health", "expected": false}
+  {"name": "benign rc and an explicit GET on the command line", "rc": "benign", "command": "CURL_HOME={D} curl -s -X GET http://127.0.0.1:3420/api/health", "expected": false},
+  {"name": "r2 BE-B1: a FIFO at the CURL_HOME rc path does not hang and is a send", "rc": null, "rc_kind": "fifo", "command": "CURL_HOME={D} curl -s http://127.0.0.1:9/", "expected": true},
+  {"name": "r2 BE-B1: HOME rc is a symlink to a FIFO", "rc": null, "rc_kind": "symlink_fifo", "command": "HOME={D} curl -s http://127.0.0.1:9/", "expected": true},
+  {"name": "r2 BE-B1: CURL_HOME rc is a symlink to /dev/zero", "rc": null, "rc_kind": "symlink_devzero", "command": "CURL_HOME={D} curl -s http://127.0.0.1:9/", "expected": true},
+  {"name": "r2 BE-B4: a -# (progress bar) rc line is understood", "rc": "progress", "command": "CURL_HOME={D} curl -s http://127.0.0.1:9/", "expected": false}
  ]
 }

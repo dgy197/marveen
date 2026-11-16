@@ -48,6 +48,15 @@ try:
         if c.get("rc"):
             with open(os.path.join(d, c.get("rc_name", ".curlrc")), "w", encoding="utf-8") as fh:
                 fh.write(DATA["rcs"][c["rc"]])
+        # BE-B1 (r2): a non-regular rc path must not hang the hook and counts as a send.
+        kind, rcp = c.get("rc_kind"), os.path.join(d, c.get("rc_name", ".curlrc"))
+        if kind == "fifo":
+            os.mkfifo(rcp)
+        elif kind == "symlink_fifo":
+            os.mkfifo(os.path.join(d, "rc.pipe"))
+            os.symlink(os.path.join(d, "rc.pipe"), rcp)
+        elif kind == "symlink_devzero":
+            os.symlink("/dev/zero", rcp)
 
         def sub(s):
             return s.replace("{D}", d).replace("{E}", e)

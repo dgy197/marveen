@@ -1,5 +1,6 @@
 import { describe, it, expect, afterAll } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 // @ts-expect-error -- plain .mjs hook script, no types
@@ -11,7 +12,7 @@ import { isSendInvocation } from '../../scripts/email-send-gate.mjs'
 // (scripts/__tests__/curlrc-default.test.py). Text only: nothing in a case is executed, every host is a placeholder
 // of the reserved .invalid TLD, and the hook environment points at temp dirs only (HOME is an empty temp dir).
 
-type Case = { name: string; rc: string | null; rc_name?: string; env?: Record<string, string>; command: string; expected: boolean }
+type Case = { name: string; rc: string | null; rc_name?: string; rc_kind?: 'fifo' | 'symlink_fifo' | 'symlink_devzero'; env?: Record<string, string>; command: string; expected: boolean }
 const data = JSON.parse(
   readFileSync(join(__dirname, '..', '..', 'scripts', 'hooks', 'curlrc-default-cases.json'), 'utf-8'),
 ) as { rcs: Record<string, string>; cases: Case[] }
@@ -31,6 +32,11 @@ describe('curl default rc (CURLRCDEFAULT1116)', () => {
     mkdirSync(d)
     mkdirSync(e)
     if (c.rc) writeFileSync(join(d, c.rc_name ?? '.curlrc'), data.rcs[c.rc])
+    // BE-B1 (r2): a non-regular rc path must not hang the hook and counts as a send.
+    const rcp = join(d, c.rc_name ?? '.curlrc')
+    if (c.rc_kind === 'fifo') execFileSync('mkfifo', [rcp])
+    if (c.rc_kind === 'symlink_fifo') { execFileSync('mkfifo', [join(d, 'rc.pipe')]); symlinkSync(join(d, 'rc.pipe'), rcp) }
+    if (c.rc_kind === 'symlink_devzero') symlinkSync('/dev/zero', rcp)
     const sub = (s: string) => s.replaceAll('{D}', d).replaceAll('{E}', e)
     const savedEnv = { ...process.env }
     try {

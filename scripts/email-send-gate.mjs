@@ -31,7 +31,7 @@
 // writeAgentSettingsFromProfile() (agent-scaffold.ts), guarded by
 // name !== MAIN_AGENT_ID, and re-applied on every spawn (respawn-safe).
 
-import { closeSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from 'node:fs'
+import { closeSync, constants as fsConstants, fstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, isAbsolute, join, normalize, posix, resolve } from 'node:path'
 import { homedir, userInfo } from 'node:os'
@@ -2381,7 +2381,7 @@ const CURLRC_VARS = ['CURL_HOME', 'XDG_CONFIG_HOME', 'HOME']
 const CURLRC_ASSIGN = /(?<![A-Za-z0-9_])(CURL_HOME|XDG_CONFIG_HOME|HOME)=("[^"]*"|'[^']*'|[^\s;&|()<>]*)/g
 const CURLRC_CD = /(?:^|[;&|(\n])[ \t]*cd(?:[ \t]+(?:-[PLe@][ \t]+)*(?:--[ \t]+)?("[^"]*"|'[^']*'|[^\s;&|)]+))?(?=[\s;&|)]|$)/g
 const CURLRC_UNRESOLVED = /[$`*?[{\\"']/
-const CURLRC_LINE = /^(-{0,2}[A-Za-z0-9][A-Za-z0-9-]*)(?:[ \t]*[=:][ \t]*|[ \t]+|$)(.*)$/
+const CURLRC_LINE = /^(-{0,2}[A-Za-z0-9][A-Za-z0-9-]*|-#)(?:[ \t]*[=:][ \t]*|[ \t]+|$)(.*)$/ // -#: BE-B4
 const CURLRC_READ_LIMIT = 64 * 1024
 let curlrcCtx = null // { assigned: {var: [values]}, cds: [words] } of the line under judgement; a nested line inherits it
 
@@ -2493,9 +2493,21 @@ function curlrcTokens() {
     let fd = null
     let raw
     try {
-      fd = openSync(p, 'r')
+      // CURLRCDEFAULT1116 r2 (BE-B1): open non-blocking and read only a regular file. A FIFO (or a symlink to one,
+      // a device such as /dev/zero) would block and hang the hook: anything but a regular file is a send
+      // (fail-closed); a directory is skipped like a missing file.
+      fd = openSync(p, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK)
+      const st = fstatSync(fd)
+      if (st.isDirectory()) continue
+      if (!st.isFile()) return null
       const buf = Buffer.alloc(CURLRC_READ_LIMIT + 1)
-      const n = readSync(fd, buf, 0, CURLRC_READ_LIMIT + 1, 0)
+      let n = 0
+      for (;;) {
+        const got = readSync(fd, buf, n, CURLRC_READ_LIMIT + 1 - n, null)
+        if (got <= 0) break
+        n += got
+        if (n > CURLRC_READ_LIMIT) break
+      }
       raw = buf.subarray(0, n)
     } catch (e) {
       if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR' || e.code === 'EISDIR')) continue

@@ -36,6 +36,7 @@ import html
 import json
 import os
 import re
+import stat
 import sys
 import unicodedata
 
@@ -2583,7 +2584,7 @@ _CURLRC_ASSIGN = re.compile(r"(?<![A-Za-z0-9_])(CURL_HOME|XDG_CONFIG_HOME|HOME)=
 _CURLRC_CD = re.compile(
     r"(?:^|[;&|(\n])[ \t]*cd(?:[ \t]+(?:-[PLe@][ \t]+)*(?:--[ \t]+)?(\"[^\"]*\"|'[^']*'|[^\s;&|)]+))?(?=[\s;&|)]|$)")
 _CURLRC_UNRESOLVED = re.compile(r"[$`*?\[{\\\"']")
-_CURLRC_LINE = re.compile(r"^(-{0,2}[A-Za-z0-9][A-Za-z0-9-]*)(?:[ \t]*[=:][ \t]*|[ \t]+|$)(.*)$")
+_CURLRC_LINE = re.compile(r"^(-{0,2}[A-Za-z0-9][A-Za-z0-9-]*|-#)(?:[ \t]*[=:][ \t]*|[ \t]+|$)(.*)$")  # -#: BE-B4
 _CURLRC_READ_LIMIT = 64 * 1024
 _curlrc_ctx = [None]   # (assigned values per variable, cd words) of the line under judgement; a nested line inherits it
 
@@ -2711,13 +2712,33 @@ def _curlrc_tokens():
         return None
     out = []
     for p in paths:
+        # CURLRCDEFAULT1116 r2 (BE-B1): open non-blocking and read only a regular file. A FIFO (or a symlink to one,
+        # a device such as /dev/zero) would block a plain open()/read and hang the hook: anything but a regular
+        # file is a send (fail-closed); a directory is skipped like a missing file.
         try:
-            with open(p, "rb") as fh:
-                raw = fh.read(_CURLRC_READ_LIMIT + 1)
+            fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK)
         except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
             continue
         except OSError:
             return None
+        try:
+            st = os.fstat(fd)
+            if stat.S_ISDIR(st.st_mode):
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                return None
+            chunks, size = [], 0
+            while size <= _CURLRC_READ_LIMIT:
+                part = os.read(fd, _CURLRC_READ_LIMIT + 1 - size)
+                if not part:
+                    break
+                chunks.append(part)
+                size += len(part)
+            raw = b"".join(chunks)
+        except OSError:
+            return None
+        finally:
+            os.close(fd)
         if len(raw) > _CURLRC_READ_LIMIT:
             return None
         toks = _curlrc_parse(raw.decode("utf-8", errors="replace"))
