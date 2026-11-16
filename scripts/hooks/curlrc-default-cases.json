@@ -1,12 +1,13 @@
 {
- "_comment": "CURLRCDEFAULT1116 (card c1a86f44): shared cases of the default curl rc rule in both mail gates (scripts/hooks/outgoing-copy-gate.py :: _curlrc_tokens, scripts/email-send-gate.mjs :: curlrcTokens). A test writes each case's `rc` text into a fresh temp dir D (file name `rc_name`, default .curlrc), makes an empty temp dir E, replaces {D} / {E} in `command` and in the values of `env`, runs the hook with that environment (default HOME={E}; CURL_HOME and XDG_CONFIG_HOME unset) in a cwd of E, and requires isSendInvocation / is_send_invocation to answer `expected` in both twins. Only placeholder hosts of the reserved .invalid TLD appear here, and nothing is ever executed: the commands are classifier text. The send host is a placeholder smtp:// URL because that is how the gates recognise a curl send without a provider host name (CURL_SMTP: smtp(s):// and --mail-rcpt / --mail-from); an https .invalid URL is not a send target to either gate and is not a case here.",
+ "_comment": "CURLRCDEFAULT1116 (card c1a86f44): shared cases of the default curl rc rule in both mail gates (scripts/hooks/outgoing-copy-gate.py :: _curlrc_tokens, scripts/email-send-gate.mjs :: curlrcTokens). A test writes each case's `rc` text into a fresh temp dir D (file name `rc_name`, default .curlrc), makes an empty temp dir E, replaces {D} / {E} in `command` and in the values of `env`, runs the hook with that environment (default HOME={E}; CURL_HOME and XDG_CONFIG_HOME unset) in a cwd of E, and requires isSendInvocation / is_send_invocation to answer `expected` in both twins. Only placeholder hosts of the reserved .invalid TLD appear here, and nothing is ever executed: the commands are classifier text. CURLRCEXPLICIT1116 (card a284da49): the cases named CURLRCEXPLICIT1116 cover an explicit -K / --config file; they may also carry `extra_rcs` (more files written into D) and an `rc_kind` of big (a 72 KB file) or directory. The send host is a placeholder smtp:// URL because that is how the gates recognise a curl send without a provider host name (CURL_SMTP: smtp(s):// and --mail-rcpt / --mail-from); an https .invalid URL is not a send target to either gate and is not a case here.",
  "rcs": {
   "send": "silent\nurl = \"smtp://mail.example.invalid/send\"\nrequest = POST\nupload-file = /tmp/b\n",
   "benign": "silent\nmax-time = 5\n",
   "comment_only": "# nothing here\n\n",
   "include": "silent\nconfig = \"/nonexistent-dir/other.invalid.rc\"\n",
   "garbled": "silent\n@@ not an option\n",
-  "progress": "-#\nsilent\n"
+  "progress": "-#\nsilent\n",
+  "local_url": "silent\nurl = \"http://127.0.0.1:3420/api/health\"\n"
  },
  "cases": [
   {"name": "CURL_HOME rc carries the send", "rc": "send", "command": "CURL_HOME={D} curl -s http://127.0.0.1:9/", "expected": true},
@@ -32,6 +33,38 @@
   {"name": "r2 BE-B1: a FIFO at the CURL_HOME rc path does not hang and is a send", "rc": null, "rc_kind": "fifo", "command": "CURL_HOME={D} curl -s http://127.0.0.1:9/", "expected": true},
   {"name": "r2 BE-B1: HOME rc is a symlink to a FIFO", "rc": null, "rc_kind": "symlink_fifo", "command": "HOME={D} curl -s http://127.0.0.1:9/", "expected": true},
   {"name": "r2 BE-B1: CURL_HOME rc is a symlink to /dev/zero", "rc": null, "rc_kind": "symlink_devzero", "command": "CURL_HOME={D} curl -s http://127.0.0.1:9/", "expected": true},
-  {"name": "r2 BE-B4: a -# (progress bar) rc line is understood", "rc": "progress", "command": "CURL_HOME={D} curl -s http://127.0.0.1:9/", "expected": false}
+  {"name": "r2 BE-B4: a -# (progress bar) rc line is understood", "rc": "progress", "command": "CURL_HOME={D} curl -s http://127.0.0.1:9/", "expected": false},
+  {"name": "CURLRCEXPLICIT1116: -K absolute path carries the send", "rc": "send", "rc_name": "send.rc", "command": "curl -s -K {D}/send.rc http://127.0.0.1:9/", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: --config=PATH", "rc": "send", "rc_name": "send.rc", "command": "curl -s --config={D}/send.rc http://127.0.0.1:9/", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: --config PATH", "rc": "send", "rc_name": "send.rc", "command": "curl -s --config {D}/send.rc http://127.0.0.1:9/", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: an abbreviated, upper-case long option (--CONF=PATH)", "rc": "send", "rc_name": "send.rc", "command": "curl -s --CONF={D}/send.rc http://127.0.0.1:9/", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: -q first does not disable an explicit -K", "rc": "send", "rc_name": "send.rc", "command": "curl -q -K {D}/send.rc http://127.0.0.1:9/", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: --disable first does not disable an explicit -K", "rc": "send", "rc_name": "send.rc", "command": "curl --disable -K {D}/send.rc http://127.0.0.1:9/", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: -K and no URL on the command line", "rc": "send", "rc_name": "send.rc", "command": "curl -K {D}/send.rc", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: -sK cluster, K last", "rc": "send", "rc_name": "send.rc", "command": "curl -sK {D}/send.rc http://127.0.0.1:9/", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: -K glued to its path", "rc": "send", "rc_name": "send.rc", "command": "curl -s -K{D}/send.rc http://127.0.0.1:9/", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: -sK glued cluster", "rc": "send", "rc_name": "send.rc", "command": "curl -sK{D}/send.rc http://127.0.0.1:9/", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: a second -K carries the send", "rc": "send", "rc_name": "send.rc", "extra_rcs": [{"rc": "benign", "rc_name": "benign.rc"}], "command": "curl -s -K {D}/benign.rc -K {D}/send.rc http://127.0.0.1:9/", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: -K with no path (last token)", "rc": null, "command": "curl -s http://127.0.0.1:9/ -K", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: -K - (stdin)", "rc": null, "command": "curl -s -K - http://127.0.0.1:9/", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: -K \"$RC\" (unresolved variable)", "rc": null, "command": "curl -s -K \"$RC\" http://127.0.0.1:9/", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: -K \"$(mktemp)\" (unresolved substitution)", "rc": null, "command": "curl -s -K \"$(mktemp)\" http://127.0.0.1:9/", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: -K on a missing file (fail-closed by decision)", "rc": null, "command": "curl -s -K {E}/nothere.rc http://127.0.0.1:9/", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: -K on a FIFO does not hang and is a send", "rc": null, "rc_name": "send.rc", "rc_kind": "fifo", "command": "curl -s -K {D}/send.rc http://127.0.0.1:9/", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: -K on a symlink to /dev/zero", "rc": null, "rc_name": "send.rc", "rc_kind": "symlink_devzero", "command": "curl -s -K {D}/send.rc http://127.0.0.1:9/", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: -K on a 72 KB file", "rc": null, "rc_name": "send.rc", "rc_kind": "big", "command": "curl -s -K {D}/send.rc http://127.0.0.1:9/", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: -K on a directory", "rc": null, "rc_name": "send.rc", "rc_kind": "directory", "command": "curl -s -K {D}/send.rc http://127.0.0.1:9/", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: -K file with a config line of its own", "rc": "include", "rc_name": "send.rc", "command": "curl -s -K {D}/send.rc http://127.0.0.1:9/", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: -K garbled file", "rc": "garbled", "rc_name": "send.rc", "command": "curl -s -K {D}/send.rc http://127.0.0.1:9/", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: relative path after cd carries the send", "rc": "send", "rc_name": "send.rc", "command": "cd {D} && curl -s -K send.rc http://127.0.0.1:9/", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: relative path under an unresolvable cd", "rc": "send", "rc_name": "send.rc", "command": "cd \"$X\" && curl -s -K send.rc http://127.0.0.1:9/", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: ~/send.rc with the hook HOME", "rc": "send", "rc_name": "send.rc", "env": {"HOME": "{D}"}, "command": "curl -s -K ~/send.rc http://127.0.0.1:9/", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: ~/send.rc with a literal HOME= in the line", "rc": "send", "rc_name": "send.rc", "command": "HOME={D} curl -s -K ~/send.rc http://127.0.0.1:9/", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: ~user/send.rc is unresolved", "rc": null, "command": "curl -s -K ~someone/send.rc http://127.0.0.1:9/", "expected": true},
+  {"name": "CURLRCEXPLICIT1116: -K benign file to a loopback URL", "rc": "benign", "rc_name": "benign.rc", "command": "curl -s -K {D}/benign.rc http://127.0.0.1:3420/api/health", "expected": false},
+  {"name": "CURLRCEXPLICIT1116: --config= file whose only url is the loopback health URL", "rc": "local_url", "rc_name": "local.rc", "command": "curl -s --config={D}/local.rc", "expected": false},
+  {"name": "CURLRCEXPLICIT1116: -q -K benign file", "rc": "benign", "rc_name": "benign.rc", "command": "curl -q -K {D}/benign.rc http://127.0.0.1:3420/api/health", "expected": false},
+  {"name": "CURLRCEXPLICIT1116: relative -K benign file after cd", "rc": "benign", "rc_name": "benign.rc", "command": "cd {D} && curl -s -K benign.rc http://127.0.0.1:3420/api/health", "expected": false},
+  {"name": "CURLRCEXPLICIT1116: lowercase -k is not a config option", "rc": null, "command": "curl -sSk https://localhost:3420/api/health", "expected": false}
  ]
 }

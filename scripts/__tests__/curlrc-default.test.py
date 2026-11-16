@@ -57,6 +57,14 @@ try:
             os.symlink(os.path.join(d, "rc.pipe"), rcp)
         elif kind == "symlink_devzero":
             os.symlink("/dev/zero", rcp)
+        elif kind == "big":   # CURLRCEXPLICIT1116: over the 64 KiB read limit
+            with open(rcp, "w", encoding="utf-8") as fh:
+                fh.write("# pad\n" * (72 * 1024 // 6))
+        elif kind == "directory":
+            os.mkdir(rcp)
+        for extra in c.get("extra_rcs", []):
+            with open(os.path.join(d, extra["rc_name"]), "w", encoding="utf-8") as fh:
+                fh.write(DATA["rcs"][extra["rc"]])
 
         def sub(s):
             return s.replace("{D}", d).replace("{E}", e)

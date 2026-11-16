@@ -2483,6 +2483,42 @@ function curlrcParse(text) {
   return out
 }
 
+const CURLRC_MISSING = Symbol('curlrc-missing') // curlrcRead: no such file (for a default rc also a directory)
+
+// The tokens of one rc file, CURLRC_MISSING when it is absent, or null (unreadable / unparsable: a send).
+function curlrcRead(p, explicit = false) {
+  let fd = null
+  let raw
+  try {
+    // CURLRCDEFAULT1116 r2 (BE-B1): open non-blocking and read only a regular file. A FIFO (or a symlink to one,
+    // a device such as /dev/zero) would block and hang the hook: anything but a regular file is a send
+    // (fail-closed); a directory is skipped like a missing file (CURLRCEXPLICIT1116: unless the file was named
+    // with -K / --config, then it is a send).
+    fd = openSync(p, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK)
+    const st = fstatSync(fd)
+    if (st.isDirectory()) return explicit ? null : CURLRC_MISSING
+    if (!st.isFile()) return null
+    const buf = Buffer.alloc(CURLRC_READ_LIMIT + 1)
+    let n = 0
+    for (;;) {
+      const got = readSync(fd, buf, n, CURLRC_READ_LIMIT + 1 - n, null)
+      if (got <= 0) break
+      n += got
+      if (n > CURLRC_READ_LIMIT) break
+    }
+    raw = buf.subarray(0, n)
+  } catch (e) {
+    if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR' || e.code === 'EISDIR')) return CURLRC_MISSING
+    return null
+  } finally {
+    if (fd !== null) {
+      try { closeSync(fd) } catch { /* already closed */ }
+    }
+  }
+  if (raw.length > CURLRC_READ_LIMIT) return null
+  return curlrcParse(raw.toString('utf-8'))
+}
+
 // The options of curl's default rc file(s) as tokens ([] when none exists), or null (unresolved: a send).
 function curlrcTokens() {
   const ctx = curlrcCtx ?? { assigned: { CURL_HOME: [], XDG_CONFIG_HOME: [], HOME: [] }, cds: [] }
@@ -2490,37 +2526,96 @@ function curlrcTokens() {
   if (paths === null) return null
   const out = []
   for (const p of paths) {
-    let fd = null
-    let raw
-    try {
-      // CURLRCDEFAULT1116 r2 (BE-B1): open non-blocking and read only a regular file. A FIFO (or a symlink to one,
-      // a device such as /dev/zero) would block and hang the hook: anything but a regular file is a send
-      // (fail-closed); a directory is skipped like a missing file.
-      fd = openSync(p, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK)
-      const st = fstatSync(fd)
-      if (st.isDirectory()) continue
-      if (!st.isFile()) return null
-      const buf = Buffer.alloc(CURLRC_READ_LIMIT + 1)
-      let n = 0
-      for (;;) {
-        const got = readSync(fd, buf, n, CURLRC_READ_LIMIT + 1 - n, null)
-        if (got <= 0) break
-        n += got
-        if (n > CURLRC_READ_LIMIT) break
-      }
-      raw = buf.subarray(0, n)
-    } catch (e) {
-      if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR' || e.code === 'EISDIR')) continue
-      return null
-    } finally {
-      if (fd !== null) {
-        try { closeSync(fd) } catch { /* already closed */ }
-      }
-    }
-    if (raw.length > CURLRC_READ_LIMIT) return null
-    const toks = curlrcParse(raw.toString('utf-8'))
+    const toks = curlrcRead(p)
+    if (toks === CURLRC_MISSING) continue
     if (toks === null) return null
     out.push(...toks)
+  }
+  return out
+}
+
+// CURLRCEXPLICIT1116 (card a284da49): (is a config option, glued path or null) for one curl argv token: -K,
+// --config[=P] (also curl's unique long-option prefixes, any case), a short cluster holding K (a superset: a
+// false hit only costs a false send). Mirrors _curlcfg_option in hooks/outgoing-copy-gate.py.
+function curlcfgOption(t) {
+  if (t === '-K') return [true, null]
+  if (t.startsWith('--')) {
+    const body = t.slice(2)
+    const eq = body.indexOf('=')
+    const name = eq < 0 ? body : body.slice(0, eq)
+    if (name.length >= 4 && 'config'.startsWith(name.toLowerCase())) return [true, eq < 0 ? null : body.slice(eq + 1)]
+    return [false, null]
+  }
+  if (t.startsWith('-') && t.length > 1 && t.slice(1).includes('K')) return [true, t.slice(t.indexOf('K') + 1) || null]
+  return [false, null]
+}
+
+// The files an explicit -K path may name (a superset), or null when it cannot be pinned down (a send).
+function curlcfgCandidates(path, ctx) {
+  if (path === '-' || CURLRC_UNRESOLVED.test(path)) return null
+  let cwd = null
+  try { cwd = process.cwd() } catch { /* cwd gone */ }
+  const { bases, bad } = curlrcBases(cwd, ctx.cds)
+  let dirs
+  let tail
+  if (path === '~' || path.startsWith('~/')) {
+    dirs = []
+    for (const v of ctx.assigned.HOME) {
+      if (!v || CURLRC_UNRESOLVED.test(v) || (v.startsWith('~') && !(v === '~' || v.startsWith('~/')))) return null
+      dirs.push(v.startsWith('~') ? join(homedir(), v.slice(1)) : v)
+    }
+    if (process.env.HOME) dirs.push(process.env.HOME)
+    if (!dirs.length) {
+      try { dirs.push(userInfo().homedir) } catch { return null }
+    }
+    tail = path.slice(2)
+  } else if (path.startsWith('~')) {
+    return null // ~user (and ~+ / ~-): not resolved here
+  } else if (isAbsolute(path)) {
+    return [path]
+  } else {
+    dirs = ['']
+    tail = path
+  }
+  const out = []
+  for (const d of new Set(dirs)) {
+    let roots
+    if (d && isAbsolute(d)) roots = [d]
+    else if (bad || !bases.length) return null
+    else roots = bases.map((b) => join(b, d))
+    for (const r of roots) out.push(join(r, tail))
+  }
+  return [...new Set(out)]
+}
+
+// `rest` with every explicit config option (-K P, --config P, --config=P, -KP, a cluster such as -sK P) and its
+// path replaced IN PLACE by the file's tokens, or null (a send). Mirrors _curlcfg_expand.
+function curlcfgExpand(rest) {
+  const ctx = curlrcCtx ?? { assigned: { CURL_HOME: [], XDG_CONFIG_HOME: [], HOME: [] }, cds: [] }
+  const out = []
+  const n = rest.length
+  let i = 0
+  while (i < n) {
+    const t = rest[i]
+    let [isCfg, path] = curlcfgOption(String(t))
+    i++
+    if (!isCfg) { out.push(t); continue }
+    if (path === null) {
+      if (i >= n) return null // no path after the option
+      path = String(rest[i])
+      i++
+    }
+    const cands = curlcfgCandidates(path, ctx)
+    if (cands === null) return null
+    let found = false
+    for (const p of cands) {
+      const toks = curlrcRead(p, true)
+      if (toks === CURLRC_MISSING) continue
+      if (toks === null) return null
+      found = true
+      out.push(...toks)
+    }
+    if (!found) return null // curl fails on a missing -K file; treated as a send by decision
   }
   return out
 }
@@ -2534,10 +2629,17 @@ function headIsSend(toks, depth, names = null) {
   if (MAIL_PROG.test(prog) && mailProgSends(rest)) return true
   // CURLRCDEFAULT1116 (card c1a86f44): curl's default rc file applies unless -q / --disable is the first option
   let crest = rest
-  if (prog.toLowerCase() === 'curl' && !(rest.length && (rest[0] === '-q' || rest[0] === '--disable'))) {
-    const rc = curlrcTokens()
-    if (rc === null) return true
-    crest = [...rc, ...rest]
+  if (prog.toLowerCase() === 'curl') {
+    let rc = []
+    if (!(rest.length && (rest[0] === '-q' || rest[0] === '--disable'))) {
+      rc = curlrcTokens()
+      if (rc === null) return true
+    }
+    // CURLRCEXPLICIT1116 (card a284da49): an explicit -K / --config file is read the same way, in place; -q /
+    // --disable never turns it off
+    const ex = curlcfgExpand(rest)
+    if (ex === null) return true
+    crest = [...rc, ...ex]
   }
   // MAILGATEAPIB1027: curl speaks SMTP too (an smtp:// or smtps:// URL, --mail-rcpt, --mail-from)
   if (CURLISH.test(prog) && crest.some((t) => CURL_SMTP.test(t))) return true

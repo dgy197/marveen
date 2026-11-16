@@ -12,7 +12,7 @@ import { isSendInvocation } from '../../scripts/email-send-gate.mjs'
 // (scripts/__tests__/curlrc-default.test.py). Text only: nothing in a case is executed, every host is a placeholder
 // of the reserved .invalid TLD, and the hook environment points at temp dirs only (HOME is an empty temp dir).
 
-type Case = { name: string; rc: string | null; rc_name?: string; rc_kind?: 'fifo' | 'symlink_fifo' | 'symlink_devzero'; env?: Record<string, string>; command: string; expected: boolean }
+type Case = { name: string; rc: string | null; rc_name?: string; rc_kind?: 'fifo' | 'symlink_fifo' | 'symlink_devzero' | 'big' | 'directory'; extra_rcs?: { rc: string; rc_name: string }[]; env?: Record<string, string>; command: string; expected: boolean }
 const data = JSON.parse(
   readFileSync(join(__dirname, '..', '..', 'scripts', 'hooks', 'curlrc-default-cases.json'), 'utf-8'),
 ) as { rcs: Record<string, string>; cases: Case[] }
@@ -37,6 +37,9 @@ describe('curl default rc (CURLRCDEFAULT1116)', () => {
     if (c.rc_kind === 'fifo') execFileSync('mkfifo', [rcp])
     if (c.rc_kind === 'symlink_fifo') { execFileSync('mkfifo', [join(d, 'rc.pipe')]); symlinkSync(join(d, 'rc.pipe'), rcp) }
     if (c.rc_kind === 'symlink_devzero') symlinkSync('/dev/zero', rcp)
+    if (c.rc_kind === 'big') writeFileSync(rcp, '# pad\n'.repeat(Math.floor((72 * 1024) / 6))) // CURLRCEXPLICIT1116: over the 64 KiB read limit
+    if (c.rc_kind === 'directory') mkdirSync(rcp)
+    for (const extra of c.extra_rcs ?? []) writeFileSync(join(d, extra.rc_name), data.rcs[extra.rc])
     const sub = (s: string) => s.replaceAll('{D}', d).replaceAll('{E}', e)
     const savedEnv = { ...process.env }
     try {
