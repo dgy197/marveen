@@ -82,6 +82,12 @@
   {"name": "r2 BE-B3: -K /dev/stdin is a send", "rc": null, "command": "curl -s -K /dev/stdin http://127.0.0.1:3420/api/health", "expected": true},
   {"name": "r2 BE-B3: -K /dev/fd/0 is a send", "rc": null, "command": "curl -s -K /dev/fd/0 http://127.0.0.1:3420/api/health", "expected": true},
   {"name": "r2 BE-B3: -K /dev/fd/3 is a send", "rc": null, "command": "curl -s -K /dev/fd/3 http://127.0.0.1:3420/api/health", "expected": true},
-  {"name": "r2 BE-B3: -K on a symlink to /dev/fd/0 is a send", "rc": null, "rc_name": "a.rc", "rc_kind": "symlink_devfd0", "command": "curl -s -K {D}/a.rc http://127.0.0.1:3420/api/health", "expected": true}
+  {"name": "r2 BE-B3: -K on a symlink to /dev/fd/0 is a send", "rc": null, "rc_name": "a.rc", "rc_kind": "symlink_devfd0", "command": "curl -s -K {D}/a.rc http://127.0.0.1:3420/api/health", "expected": true},
+  {"name": "r3 BE-B3: -K /DEV/stdin (case-insensitive volume) is a send", "rc": null, "command": "curl -s -K /DEV/stdin http://127.0.0.1:3420/api/health", "expected": true},
+  {"name": "r3 BE-B3: -K /DEV/fd/0 is a send", "rc": null, "command": "curl -s -K /DEV/fd/0 http://127.0.0.1:3420/api/health", "expected": true},
+  {"name": "r3 BE-B3: -K /DEV/fd/3 is a send", "rc": null, "command": "curl -s -K /DEV/fd/3 http://127.0.0.1:3420/api/health", "expected": true},
+  {"name": "r3 BE-B3: -K /Dev/Stdin is a send", "rc": null, "command": "curl -s -K /Dev/Stdin http://127.0.0.1:3420/api/health", "expected": true},
+  {"name": "r3 BE-B3: --config=/DEV/stdin is a send", "rc": null, "command": "curl -s --config=/DEV/stdin http://127.0.0.1:3420/api/health", "expected": true},
+  {"name": "r3 BE-B3: a benign -K file with capitals in its name is read and allowed", "rc": "benign", "rc_name": "MyRC.conf", "command": "curl -s -K {D}/MyRC.conf http://127.0.0.1:3420/api/health", "expected": false}
  ]
 }

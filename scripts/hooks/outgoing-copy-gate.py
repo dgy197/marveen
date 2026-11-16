@@ -2708,7 +2708,8 @@ def _curlrc_parse(text: str):
 
 
 _CURLRC_MISSING = object()   # _curlrc_read: no such file (for a default rc also a directory)
-_CURLRC_FD_ALIAS = re.compile(r"^/(?:dev(?:/|$)|proc/[^/]+/fd(?:/|$))")
+# r3 (BE-B3): case-insensitive, because the macOS root volume is: /DEV/fd/3 opens the same fd as /dev/fd/3
+_CURLRC_FD_ALIAS = re.compile(r"^/(?:dev(?:/|$)|proc/[^/]+/fd(?:/|$))", re.I)
 
 
 def _curlrc_fd_alias(p) -> bool:

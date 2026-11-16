@@ -95,6 +95,7 @@ try:
     os.dup2(efd, 3)
     try:
         got = ocg.is_send_invocation("curl -s -K /dev/fd/3 http://127.0.0.1:3420/api/health")
+        got_upper = ocg.is_send_invocation("curl -s -K /DEV/fd/3 http://127.0.0.1:3420/api/health")   # r3
     finally:
         os.close(efd)
         if saved3 is None:
@@ -103,6 +104,7 @@ try:
             os.dup2(saved3, 3)
             os.close(saved3)
     check("r2 BE-B3: -K /dev/fd/3 with fd 3 an empty regular file is a send", got is True, f"got {got}")
+    check("r3 BE-B3: -K /DEV/fd/3 with fd 3 an empty regular file is a send", got_upper is True, f"got {got_upper}")
 finally:
     os.environ.clear()
     os.environ.update(saved_env)

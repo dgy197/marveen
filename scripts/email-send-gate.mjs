@@ -2487,7 +2487,8 @@ function curlrcParse(text) {
 }
 
 const CURLRC_MISSING = Symbol('curlrc-missing') // curlrcRead: no such file (for a default rc also a directory)
-const CURLRC_FD_ALIAS = /^\/(?:dev(?:\/|$)|proc\/[^/]+\/fd(?:\/|$))/
+// r3 (BE-B3): case-insensitive, because the macOS root volume is: /DEV/fd/3 opens the same fd as /dev/fd/3
+const CURLRC_FD_ALIAS = /^\/(?:dev(?:\/|$)|proc\/[^/]+\/fd(?:\/|$))/i
 
 // True when the path is (or resolves to) something under /dev/ or /proc/<n>/fd/ (CURLRCEXPLICIT1116 r2).
 // Mirrors _curlrc_fd_alias in hooks/outgoing-copy-gate.py.
