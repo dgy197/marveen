@@ -1,5 +1,5 @@
 {
- "_comment": "CURLRCDEFAULT1116 (card c1a86f44): shared cases of the default curl rc rule in both mail gates (scripts/hooks/outgoing-copy-gate.py :: _curlrc_tokens, scripts/email-send-gate.mjs :: curlrcTokens). A test writes each case's `rc` text into a fresh temp dir D (file name `rc_name`, default .curlrc), makes an empty temp dir E, replaces {D} / {E} in `command` and in the values of `env`, runs the hook with that environment (default HOME={E}; CURL_HOME and XDG_CONFIG_HOME unset) in a cwd of E, and requires isSendInvocation / is_send_invocation to answer `expected` in both twins. Placeholder hosts of the reserved .invalid TLD appear here, and (MAILAPICURL1116, card 6618665d) real mail-API host names too, as classifier text only: nothing is ever executed or called, there is no network. CURLRCEXPLICIT1116 (card a284da49): the cases named CURLRCEXPLICIT1116 cover an explicit -K / --config file; they may also carry `extra_rcs` (more files written into D) and an `rc_kind` of big (a 72 KB file) or directory. The send host is a placeholder smtp:// URL because that is how the gates recognise a curl send without a provider host name (CURL_SMTP: smtp(s):// and --mail-rcpt / --mail-from); an https .invalid URL is not a send target to either gate; the only such cases are the MAILAPICURL1116 graph.example.invalid ones, which pin exactly that. MAILAPICURL1116 (card 6618665d): the cases with that name prefix cover curl, wget and httpie calls aimed at the real mail-API send endpoints (Graph, Gmail, SendGrid, Mailgun, Postmark) on the command line and in the default and -K rc files; the cases named `MAILAPICURL1116 LIMIT C:` pin a STATED LIMIT (--connect-to, --resolve, a Host: header) as not a send.",
+ "_comment": "CURLRCDEFAULT1116 (card c1a86f44): shared cases of the default curl rc rule in both mail gates (scripts/hooks/outgoing-copy-gate.py :: _curlrc_tokens, scripts/email-send-gate.mjs :: curlrcTokens). A test writes each case's `rc` text into a fresh temp dir D (file name `rc_name`, default .curlrc), makes an empty temp dir E, replaces {D} / {E} in `command` and in the values of `env`, runs the hook with that environment (default HOME={E}; CURL_HOME and XDG_CONFIG_HOME unset) in a cwd of E, and requires isSendInvocation / is_send_invocation to answer `expected` in both twins. Placeholder hosts of the reserved .invalid TLD appear here, and (MAILAPICURL1116, card 6618665d) real mail-API host names too, as classifier text only: nothing is ever executed or called, there is no network. CURLRCEXPLICIT1116 (card a284da49): the cases named CURLRCEXPLICIT1116 cover an explicit -K / --config file; they may also carry `extra_rcs` (more files written into D) and an `rc_kind` of big (a 72 KB file) or directory. The send host is a placeholder smtp:// URL because that is how the gates recognise a curl send without a provider host name (CURL_SMTP: smtp(s):// and --mail-rcpt / --mail-from); an https .invalid URL is not a send target to either gate; the only such cases are the MAILAPICURL1116 graph.example.invalid ones, which pin exactly that. MAILAPICURL1116 (card 6618665d): the cases with that name prefix cover curl, wget and httpie calls aimed at the real mail-API send endpoints (Graph, Gmail, SendGrid, Mailgun, Postmark) on the command line and in the default and -K rc files; the cases named `MAILAPICURL1116 LIMIT C:` pin a STATED LIMIT (--connect-to, --resolve, a Host: header) as not a send. MAILAPICURL-EV (card bea25259): the cases with that name prefix cover the evasion classes closed after MAILAPICURL1116: B1 a curl URL glob in the authority, B2 the --expand- option prefix, B3 a dq-escaped dollar (the python tokenizer keeps the backslash), HT the httpie `https` alias; each class has send cases and no-send partners.",
  "rcs": {
   "send": "silent\nurl = \"smtp://mail.example.invalid/send\"\nrequest = POST\nupload-file = /tmp/b\n",
   "benign": "silent\nmax-time = 5\n",
@@ -16,7 +16,10 @@
   "graph_send": "silent\nurl = \"https://graph.microsoft.com/v1.0/me/sendMail\"\nrequest = POST\ndata = @/tmp/b\n",
   "graph_invalid_send": "silent\nurl = \"https://graph.example.invalid/v1.0/me/sendMail\"\nrequest = POST\ndata = @/tmp/b\n",
   "graph_read": "silent\nurl = \"https://graph.microsoft.com/v1.0/me/messages\"\n",
-  "graph_draft": "silent\nurl = \"https://graph.microsoft.com/v1.0/me/messages\"\nrequest = POST\ndata = @/tmp/b\n"
+  "graph_draft": "silent\nurl = \"https://graph.microsoft.com/v1.0/me/messages\"\nrequest = POST\ndata = @/tmp/b\n",
+  "ev_glob_url": "silent\nurl = \"https://{graph.microsoft.com,example.invalid}/v1.0/me/sendMail\"\ndata = x\n",
+  "ev_expand_url": "silent\nurl = \"https://graph.microsoft.com/v1.0/me/sendMail\"\nexpand-data = x\n",
+  "ev_expand_only": "silent\nexpand-data = x\n"
  },
  "cases": [
   {"name": "CURL_HOME rc carries the send", "rc": "send", "command": "CURL_HOME={D} curl -s http://127.0.0.1:9/", "expected": true},
@@ -175,6 +178,39 @@
   {"name": "MAILAPICURL1116 Mailgun read: events", "rc": null, "command": "curl -s https://api.mailgun.net/v3/mg.example.invalid/events", "expected": false},
   {"name": "MAILAPICURL1116 Mailgun read: GET messages (no body, no method)", "rc": null, "command": "curl -s https://api.mailgun.net/v3/mg.example.invalid/messages", "expected": false},
   {"name": "MAILAPICURL1116 Postmark: POST templates is no mail send", "rc": null, "command": "curl -s -X POST https://api.postmarkapp.com/templates -d @/tmp/b", "expected": false},
-  {"name": "MAILAPICURL1116 Postmark read: GET messages/outbound", "rc": null, "command": "curl -s https://api.postmarkapp.com/messages/outbound", "expected": false}
+  {"name": "MAILAPICURL1116 Postmark read: GET messages/outbound", "rc": null, "command": "curl -s https://api.postmarkapp.com/messages/outbound", "expected": false},
+  {"name": "MAILAPICURL-EV B1: a glob list in the authority holds the Graph host", "rc": null, "command": "curl -s -X POST \"https://{graph.microsoft.com,example.invalid}/v1.0/me/sendMail\" -d x", "expected": true},
+  {"name": "MAILAPICURL-EV B1: a glob range in the Graph host label", "rc": null, "command": "curl -s -X POST \"https://gr[a-a]ph.microsoft.com/v1.0/me/sendMail\" -d x", "expected": true},
+  {"name": "MAILAPICURL-EV B1: a glob list inside the SendGrid host", "rc": null, "command": "curl -s -X POST \"https://api.{sendgrid,x}.com/v3/mail/send\" -d x", "expected": true},
+  {"name": "MAILAPICURL-EV B1: a glob range inside the Resend host", "rc": null, "command": "curl -s -X POST \"https://api.res[e-e]nd.com/emails\" -d x", "expected": true},
+  {"name": "MAILAPICURL-EV B1: the whole url inside a glob list", "rc": null, "command": "curl -s -X POST \"{https://graph.microsoft.com/v1.0/me/sendMail,x}\" -d x", "expected": true},
+  {"name": "MAILAPICURL-EV B1: a glob url in an explicit -K rc", "rc": "ev_glob_url", "rc_name": "g.rc", "command": "curl -s -K {D}/g.rc", "expected": true},
+  {"name": "MAILAPICURL-EV B1: a glob url in the default HOME rc", "rc": "ev_glob_url", "command": "HOME={D} curl -s http://127.0.0.1:9/", "expected": true},
+  {"name": "MAILAPICURL-EV B1: --no-globoff after -g switches the glob rule back on", "rc": null, "command": "curl -s -g --no-globoff -X POST \"https://{a,b}.example.invalid/y\" -d x", "expected": true},
+  {"name": "MAILAPICURL-EV B1: -sg in a cluster is not recognised as globoff (fail-closed)", "rc": null, "command": "curl -sg -X POST \"https://{a,b}.example.invalid/y\" -d x", "expected": true},
+  {"name": "MAILAPICURL-EV B1: -g and a glob only in the path of a non-mail host", "rc": null, "command": "curl -s -g -X POST \"https://a.example.invalid/{a,b}\" -d x", "expected": false},
+  {"name": "MAILAPICURL-EV B1: -g and a glob in the authority of a non-mail host", "rc": null, "command": "curl -s -g -X POST \"https://{a,b}.example.invalid/y\" -d x", "expected": false},
+  {"name": "MAILAPICURL-EV B1: an IPv6 literal is no glob", "rc": null, "command": "curl -s -X POST http://[::1]:3420/api/x -d x", "expected": false},
+  {"name": "MAILAPICURL-EV B1: an escaped brace is no glob", "rc": null, "command": "curl -s -X POST 'https://\\{a\\}.example.invalid/y' -d x", "expected": false},
+  {"name": "MAILAPICURL-EV B1: a brace list in a dashboard body is no glob", "rc": null, "command": "curl -s -X POST http://localhost:3420/api/x -d '{a,b}'", "expected": false},
+  {"name": "MAILAPICURL-EV B1: a JSON body that holds a url is no glob", "rc": null, "command": "curl -s -X POST http://localhost:3420/api/kanban -d '{\"title\":\"see https://example.invalid/x\"}'", "expected": false},
+  {"name": "MAILAPICURL-EV B1: a shell variable in braces is no glob", "rc": null, "command": "curl -s -X POST \"http://localhost:${PORT}/api/x\" -d x", "expected": false},
+  {"name": "MAILAPICURL-EV B1: a glob authority on a GET stays a read", "rc": null, "command": "curl -s \"https://{graph.microsoft.com,example.invalid}/v1.0/me/messages\"", "expected": false},
+  {"name": "MAILAPICURL-EV B2: --expand-data on a Graph send url", "rc": null, "command": "curl -s --expand-data x https://graph.microsoft.com/v1.0/me/sendMail", "expected": true},
+  {"name": "MAILAPICURL-EV B2: --expand-request POST on a Graph send url", "rc": null, "command": "curl -s --expand-request POST https://graph.microsoft.com/v1.0/me/sendMail", "expected": true},
+  {"name": "MAILAPICURL-EV B2: --expand-json on a SendGrid send url", "rc": null, "command": "curl -s --expand-json {} https://api.sendgrid.com/v3/mail/send", "expected": true},
+  {"name": "MAILAPICURL-EV B2: --EXPAND-data in capitals on a Resend url", "rc": null, "command": "curl -s --EXPAND-data x https://api.resend.com/emails", "expected": true},
+  {"name": "MAILAPICURL-EV B2: --expand-request-target on a Graph host", "rc": null, "command": "curl -s --expand-request-target /v1.0/me/sendMail https://graph.microsoft.com/ -X POST -d x", "expected": true},
+  {"name": "MAILAPICURL-EV B2: --expand-url= holds a Graph send url", "rc": null, "command": "curl -s --expand-url=https://graph.microsoft.com/v1.0/me/sendMail -X POST -d x", "expected": true},
+  {"name": "MAILAPICURL-EV B2: expand-data in an explicit -K rc", "rc": "ev_expand_url", "rc_name": "g.rc", "command": "curl -s -K {D}/g.rc", "expected": true},
+  {"name": "MAILAPICURL-EV B2: expand-data in the default CURL_HOME rc", "rc": "ev_expand_only", "command": "CURL_HOME={D} curl -s https://api.resend.com/emails", "expected": true},
+  {"name": "MAILAPICURL-EV B2: an --expand-get never forces a GET", "rc": null, "command": "curl -s --expand-get -d x https://graph.microsoft.com/v1.0/me/sendMail", "expected": true},
+  {"name": "MAILAPICURL-EV B2: --expand-data on a dashboard call is no send target", "rc": null, "command": "curl -s --expand-data x http://localhost:3420/api/x", "expected": false},
+  {"name": "MAILAPICURL-EV B3: a dq-escaped dollar in the Graph $batch path (python tokenizer)", "rc": null, "command": "curl -s -X POST \"https://graph.microsoft.com/v1.0/\\$batch\" -d x", "expected": true},
+  {"name": "MAILAPICURL-EV B3: the dq-escaped $batch path on a GET stays a read", "rc": null, "command": "curl -s \"https://graph.microsoft.com/v1.0/\\$batch\"", "expected": false},
+  {"name": "MAILAPICURL-EV HT: httpie https alias, SendGrid send", "rc": null, "command": "https POST api.sendgrid.com/v3/mail/send a=b", "expected": true},
+  {"name": "MAILAPICURL-EV HT: httpie https alias, Resend send", "rc": null, "command": "https POST api.resend.com/emails a=b", "expected": true},
+  {"name": "MAILAPICURL-EV HT: httpie https alias, Graph sendMail", "rc": null, "command": "https POST graph.microsoft.com/v1.0/me/sendMail a=b", "expected": true},
+  {"name": "MAILAPICURL-EV HT: httpie https alias on a Graph draft path is no send", "rc": null, "command": "https graph.microsoft.com/v1.0/me/messages", "expected": false}
  ]
 }

@@ -165,7 +165,7 @@ const GRAPHMAIL_RUNNER = /^(node|nodejs|tsx|ts-node|deno|bun|bunx|npx|pnpx|npm|p
 // Shared by the `-c` rule, the heredoc-to-shell rules and the pipe rule (card 11f53410: ksh, mksh,
 // csh, tcsh and fish were not shells to the gate). Mirrors _WRAPPER_SHELL in outgoing-copy-gate.py.
 const WRAPPER_SHELL = /^(sh|bash|zsh|dash|ksh|mksh|csh|tcsh|fish)$/i
-const CURLISH = /^(curl|wget|http)$/i
+const CURLISH = /^(curl|wget|https?)$/i // `https` is httpie's alias too (card bea25259 HT)
 const RESEND_TARGET = /^(https?:\/\/)?([^/@\s]*\.)?api\.resend\.com(\/|$)/i
 // RESENDGETTWIN1010: port of the python twin's method verdict (RESENDGATE826,
 // outgoing-copy-gate.py :: _curl_resend_verdict). Until now this copy was
@@ -175,7 +175,7 @@ const RESEND_TARGET = /^(https?:\/\/)?([^/@\s]*\.)?api\.resend\.com(\/|$)/i
 // (variable, truncated flag, config file) stays a send. httpie (`http`) takes
 // its method positionally and its body as `key=value` items, none of which this
 // flag scan reads, so it is undecidable too and stays a send in both twins.
-const HTTPIE = /^http$/i
+const HTTPIE = /^https?$/i
 const CURL_BODY_OPTS = new Set([
   '-d', '--data', '--data-raw', '--data-binary', '--data-urlencode',
   '--data-ascii', '-F', '--form', '--form-string', '--json',
@@ -186,6 +186,9 @@ const CURL_BODY_OPTS = new Set([
 const SAFE_METHODS = new Set(['GET', 'HEAD'])
 const ALPHA = /^\p{L}+$/u // python str.isalpha()
 
+// MAILAPICURL-EV B2 (card bea25259): curl's `--expand-X` option reads like `--X` (prefix case-insensitive).
+const curlUnexpand = (t) => (t.slice(0, 9).toLowerCase() === '--expand-' ? '--' + t.slice(9) : t)
+
 // 'read' | 'send' | 'unknown' -- the caller treats unknown as a send.
 function curlResendVerdict(prog, rest) {
   if (HTTPIE.test(prog)) return 'unknown'
@@ -194,7 +197,8 @@ function curlResendVerdict(prog, rest) {
   let getForced = false
   const n = rest.length
   for (let i = 0; i < n; i++) {
-    const t = rest[i]
+    const raw = rest[i]
+    const t = curlUnexpand(raw)
     if (t === '-X' || t === '--request' || t === '--method') {
       if (i + 1 >= n || !ALPHA.test(rest[i + 1])) return 'unknown'
       method = rest[i + 1].toUpperCase()
@@ -207,7 +211,7 @@ function curlResendVerdict(prog, rest) {
       method = m.toUpperCase()
       continue
     }
-    if (t === '-G' || t === '--get') { getForced = true; continue }
+    if (raw === '-G' || raw === '--get') { getForced = true; continue } // the raw token: `--expand-get` never forces a GET
     if (t === '-K' || t === '--config') return 'unknown' // a config file can carry a hidden method or body
     if (CURL_BODY_OPTS.has(t) ||
         [...CURL_BODY_OPTS].some((o) => o.startsWith('--') && t.startsWith(o + '='))) {
@@ -338,11 +342,35 @@ const CURL_MAIL_HOSTS = [
   new RegExp(s, 'i'),
 ])
 const CURL_MAIL_ODD = /\/\.{1,2}(?![^/])|\/\/|[{}[\]]/
+// MAILAPICURL-EV B1 (card bea25259): a curl URL glob in the AUTHORITY part (`https://{G,x}/..`, `gr[a-a]ph..`) cannot be
+// decided statically, so such a token is a hit and the method verdict decides. The head is the scheme + authority (or the
+// front of a `{https://G/..,x}` token); a candidate holds `://`, or a `.` and none of space, quote, `=` (a body that
+// parses as JSON is no URL). IPv6 literals, `\{` / `\[` escapes and `${..}` are no glob; the last -g / --globoff /
+// --no-globoff decides (a cluster such as -sg is not recognised: fail-closed). Twin: _curl_glob_undecidable.
+const CURL_GLOB_HEAD = /^(?:[^/]*:\/{1,3})?[^/?#]*/
+const CURL_GLOB_NOT_URL = /[ \t\r\n\f\v"'=]/
+const CURL_GLOB_SKIP = /\\[\s\S]|\$\{[^{}]*\}|\[(?=[0-9A-Fa-f.]*:)[0-9A-Fa-f:.]+(?:%25[^\]]+)?\]/g
+function isJsonData(t) {
+  try { return typeof JSON.parse(t) === 'object' } catch { return false }
+}
+function curlGlobUndecidable(crest) {
+  const flags = crest.filter((t) => t === '-g' || t === '--globoff' || t === '--no-globoff')
+  if (flags.length && flags[flags.length - 1] !== '--no-globoff') return false
+  for (const t of crest) {
+    const head = CURL_GLOB_HEAD.exec(t)[0]
+    if (!head.includes('{') && !head.includes('[')) continue
+    if (!head.includes('://') && (!head.includes('.') || CURL_GLOB_NOT_URL.test(head))) continue
+    if ((t[0] === '{' || t[0] === '[') && isJsonData(t)) continue
+    if (/[{[]/.test(head.replace(CURL_GLOB_SKIP, ''))) return true
+  }
+  return false
+}
 function curlMailApiTarget(crest) {
   let hit = false
   for (let i = 0; i < crest.length; i++) {
-    const t = crest[i]
+    let t = crest[i]
     if (t.slice(0, 10).toLowerCase() === '--expand-u' && crest.slice(i, i + 2).join('').includes('{{')) return true
+    t = curlUnexpand(t) // B2: `--expand-url=..` and `--expand-request-target` read like the unprefixed option
     const u = t.slice(0, 6).toLowerCase() === '--url=' ? t.slice(6) : t
     for (const [anchor, shape] of CURL_MAIL_HOSTS) {
       const m = anchor.exec(u)
@@ -353,7 +381,7 @@ function curlMailApiTarget(crest) {
       if ([path, dec].some((p) => shape.test(p) || CURL_MAIL_ODD.test(p))) return true
     }
   }
-  return hit && crest.some((t) => t.slice(0, 11).toLowerCase() === '--request-t')
+  return hit && crest.some((t) => curlUnexpand(t).slice(0, 11).toLowerCase() === '--request-t')
 }
 // MAILGATEHEREDOCFP1027: a send marker that only sits in DATA is no send. The interpreter's code is read with its
 // prose blanked: a string literal whose text holds whitespace and every comment become spaces (length and line
@@ -2762,7 +2790,8 @@ function headIsSend(toks, depth, names = null) {
   // RESENDGETTWIN1010: only an actual send (POST/PUT/..., or a body) fires; a
   // read-only GET/HEAD passes; an undecidable method stays fail-closed.
   // MAILAPICURL1116: the real mail-API hosts join the Resend target; the same verdict decides
-  if (CURLISH.test(prog) && (crest.some((t) => RESEND_TARGET.test(t)) || curlMailApiTarget(crest))) {
+  // MAILAPICURL-EV B1 (card bea25259): an undecidable glob authority is a hit too (B3 has no js twin: the tokenizer unescapes)
+  if (CURLISH.test(prog) && (crest.some((t) => RESEND_TARGET.test(t)) || curlMailApiTarget(crest) || curlGlobUndecidable(crest))) {
     return curlResendVerdict(prog, crest) !== 'read'
   }
   return false
