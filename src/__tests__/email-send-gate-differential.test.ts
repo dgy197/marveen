@@ -89,6 +89,9 @@ const INTENDED_CHANGE_COUNT = 24 // card 508227e5: the stdin-exec denies (13); c
 // These stay in the comparison for every decision function; only their segmentsTokens key is skipped (see diffs).
 const PARSE_ONLY = new Set<string>()
 const PARSE_ONLY_COUNT = 6
+// MAILAPICURL1116 (card 6618665d): the generated inputs whose only change is the intended tightening (see the generated test)
+const MAIL_API_HOST = /graph\.microsoft\.(?:com|us)|microsoftgraph\.chinacloudapi\.cn|googleapis\.com|sendgrid\.com|mailgun\.net|postmarkapp\.com/i
+const GENERATED_INTENDED_COUNT = 34
 
 function jsonCorpora(scratch: string): Record<string, Case[]> {
   const fill = (s: string) => s.replace(/\{ROOT\}/g, scratch)
@@ -284,7 +287,23 @@ describe('email-send-gate: the new parser decides exactly like the old one (d884
 
   it(`${GENERATED} generated inputs (seed ${SEED}, <= 2 KB): every decision equal`, () => {
     expect(generated.length).toBe(GENERATED)
-    const bad = diffs(oldG, newG, generated, scratch)
+    // MAILAPICURL1116 (card 6618665d): a generated input that names a real mail-API host may now be refused (the curl
+    // target rule, or the parse-failure fallback on the raw text). Such an input is left out only when the change is a
+    // pure tightening: gateDecision allow -> deny and isSendInvocation false -> true, every other decision equal. The
+    // count is pinned, so a new difference of any kind still fails here.
+    const intended = generated.filter((c) => {
+      if (!MAIL_API_HOST.test(c.text)) return false
+      const a = decisions(oldG, c, scratch)
+      const b = decisions(newG, c, scratch)
+      const changedKeys = Object.keys(a).filter((k) => a[k] !== b[k])
+      if (changedKeys.length === 0) return false
+      return changedKeys.every((k) =>
+        (k === 'gateDecision' && JSON.parse(a[k]).deny === false && JSON.parse(b[k]).deny === true) ||
+        (k === 'isSendInvocation' && a[k] === 'false' && b[k] === 'true'))
+    })
+    expect(intended.length).toBe(GENERATED_INTENDED_COUNT)
+    const rest = generated.filter((c) => !intended.includes(c))
+    const bad = diffs(oldG, newG, rest, scratch)
     expect(bad.length, bad.slice(0, 3).join('\n')).toBe(0)
   }, 300000)
 
