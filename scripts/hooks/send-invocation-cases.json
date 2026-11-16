@@ -8616,32 +8616,32 @@
       "expected": false
     },
     {
-      "name": "508227e5 SENDGATESTDINEXEC1116: python -c exec(sys.stdin.read()) behind a pipe, opaque stdin",
+      "name": "508227e5 SENDGATESTDINEXEC1116: python -c exec(sys.stdin.read()) behind a pipe, opaque stdin [decision-change]",
       "cmd": "cat /tmp/x | python3 -c 'import sys; exec(sys.stdin.read())'",
       "expected": true
     },
     {
-      "name": "508227e5 SENDGATESTDINEXEC1116: python -c eval(compile(sys.stdin.read())) behind curl",
+      "name": "508227e5 SENDGATESTDINEXEC1116: python -c eval(compile(sys.stdin.read())) behind curl [decision-change]",
       "cmd": "curl -s http://127.0.0.1:1/x | python3 -c \"import sys;eval(compile(sys.stdin.read(),'x','exec'))\"",
       "expected": true
     },
     {
-      "name": "508227e5 SENDGATESTDINEXEC1116: python -c subprocess.run(sys.stdin.read(), shell=True) with < FILE",
+      "name": "508227e5 SENDGATESTDINEXEC1116: python -c subprocess.run(sys.stdin.read(), shell=True) with < FILE [decision-change]",
       "cmd": "python3 -c 'import sys,subprocess; subprocess.run(sys.stdin.read(), shell=True)' < /tmp/x",
       "expected": true
     },
     {
-      "name": "508227e5 SENDGATESTDINEXEC1116: python -c exec(input()) with < FILE",
+      "name": "508227e5 SENDGATESTDINEXEC1116: python -c exec(input()) with < FILE [decision-change]",
       "cmd": "python3 -c 'exec(input())' < /tmp/x",
       "expected": true
     },
     {
-      "name": "508227e5 SENDGATESTDINEXEC1116: glued -cCODE exec(sys.stdin.read()) behind a pipe",
+      "name": "508227e5 SENDGATESTDINEXEC1116: glued -cCODE exec(sys.stdin.read()) behind a pipe [decision-change]",
       "cmd": "cat /tmp/x | python3 -c'import sys;exec(sys.stdin.read())'",
       "expected": true
     },
     {
-      "name": "508227e5 SENDGATESTDINEXEC1116: node -e eval(readFileSync(0)) with < FILE",
+      "name": "508227e5 SENDGATESTDINEXEC1116: node -e eval(readFileSync(0)) with < FILE [decision-change]",
       "cmd": "node -e 'eval(require(\"fs\").readFileSync(0,\"utf8\"))' < /tmp/x",
       "expected": true
     },
@@ -8666,37 +8666,37 @@
       "expected": false
     },
     {
-      "name": "508227e5 SENDGATESTDINEXEC1116 r2: from sys import stdin read by name",
+      "name": "508227e5 SENDGATESTDINEXEC1116 r2: from sys import stdin read by name [decision-change]",
       "cmd": "cat /tmp/x | python3 -c \"from sys import stdin; exec(stdin.read())\"",
       "expected": true
     },
     {
-      "name": "508227e5 SENDGATESTDINEXEC1116 r2: import sys as s alias",
+      "name": "508227e5 SENDGATESTDINEXEC1116 r2: import sys as s alias [decision-change]",
       "cmd": "cat /tmp/x | python3 -c \"import sys as s; exec(s.stdin.read())\"",
       "expected": true
     },
     {
-      "name": "508227e5 SENDGATESTDINEXEC1116 r2: __import__ sys stdin under exec, -I",
+      "name": "508227e5 SENDGATESTDINEXEC1116 r2: __import__ sys stdin under exec, -I [decision-change]",
       "cmd": "cat /tmp/x | python3 -I -c 'exec(__import__(\"sys\").stdin.read())'",
       "expected": true
     },
     {
-      "name": "508227e5 SENDGATESTDINEXEC1116 r2: __import__ os .system with stdin",
+      "name": "508227e5 SENDGATESTDINEXEC1116 r2: __import__ os .system with stdin [decision-change]",
       "cmd": "cat /tmp/x | python3 -c 'import os,sys; __import__(\"os\").system(sys.stdin.read())'",
       "expected": true
     },
     {
-      "name": "508227e5 SENDGATESTDINEXEC1116 r2: option cluster -uc",
+      "name": "508227e5 SENDGATESTDINEXEC1116 r2: option cluster -uc [decision-change]",
       "cmd": "cat /tmp/x | python3 -uc 'import sys;exec(sys.stdin.read())'",
       "expected": true
     },
     {
-      "name": "508227e5 SENDGATESTDINEXEC1116 r2: option cluster -Ic",
+      "name": "508227e5 SENDGATESTDINEXEC1116 r2: option cluster -Ic [decision-change]",
       "cmd": "cat /tmp/x | python3 -Ic 'import sys;exec(sys.stdin.read())'",
       "expected": true
     },
     {
-      "name": "508227e5 SENDGATESTDINEXEC1116 r2: node -pe cluster",
+      "name": "508227e5 SENDGATESTDINEXEC1116 r2: node -pe cluster [decision-change]",
       "cmd": "cat /tmp/x | node -pe 'eval(require(\"fs\").readFileSync(0,\"utf8\"))'",
       "expected": true
     },
