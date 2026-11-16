@@ -9,8 +9,9 @@ import { isSendInvocation } from '../../scripts/email-send-gate.mjs'
 // CURLRCDEFAULT1116 (card c1a86f44): curl's default rc file ($CURL_HOME/.curlrc, $XDG_CONFIG_HOME/curlrc,
 // $HOME/.curlrc) applies unless -q / --disable is the first option, so the sub-agent gate classifies its options like
 // command-line options. The case list is shared with the main agent's python twin
-// (scripts/__tests__/curlrc-default.test.py). Text only: nothing in a case is executed, every host is a placeholder
-// of the reserved .invalid TLD, and the hook environment points at temp dirs only (HOME is an empty temp dir).
+// (scripts/__tests__/curlrc-default.test.py). Text only: nothing in a case is executed or called, every host is a
+// placeholder of the reserved .invalid TLD except in the MAILAPICURL1116 cases (card 6618665d), which carry real
+// mail-API host names as classifier text only, and the hook environment points at temp dirs only (HOME is an empty temp dir).
 
 type Case = { name: string; rc: string | null; rc_name?: string; rc_kind?: 'fifo' | 'symlink_fifo' | 'symlink_devzero' | 'big' | 'directory' | 'symlink_devfd0'; extra_rcs?: { rc: string; rc_name: string }[]; env?: Record<string, string>; command: string; expected: boolean }
 const data = JSON.parse(
