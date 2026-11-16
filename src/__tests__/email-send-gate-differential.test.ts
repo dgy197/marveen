@@ -83,7 +83,7 @@ const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
 
 // The send-invocation cases left out of the comparison as intended decision changes (filled by jsonCorpora).
 const INTENDED_CHANGES: Case[] = []
-const INTENDED_CHANGE_COUNT = 13 // card 508227e5: the stdin-exec denies; a new "[decision-change]" case must bump this
+const INTENDED_CHANGE_COUNT = 19 // card 508227e5: the stdin-exec denies (13); card 36478d30: +6 zsh clobber `>! target head` denies; a new "[decision-change]" case must bump this
 
 function jsonCorpora(scratch: string): Record<string, Case[]> {
   const fill = (s: string) => s.replace(/\{ROOT\}/g, scratch)

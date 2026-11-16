@@ -765,7 +765,10 @@ def _dq_subst_span(cmd: str, i: int):
 
 
 _FD_PREFIX = re.compile(r"[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\}")
-_REDIR_HEAD = re.compile(r"(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?(?:<<<|<<|<>|>>|>|<)(.*)\Z", re.S)
+# ZSHCLOBBER1116 (card 36478d30): zsh `>!` / `>>!` (also `&>!`, `N>!`) is the noclobber override, the same role as `>|` / `>>|`: the `!`
+# belongs to the operator, so a spaced target (`>! /tmp/o sendmail`) is a target and the word after it is the head word again.
+# A lone `!` (history / negation) is no operator. Mirrored in email-send-gate.mjs (REDIR_HEAD).
+_REDIR_HEAD = re.compile(r"(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?(?:<<<|<<|<>|>>!?|>!?|<)(.*)\Z", re.S)
 
 
 class _RawTok(str):
@@ -2820,7 +2823,7 @@ def _stdin_operand_word(w: str) -> bool:
     return _STDIN_OPERAND.fullmatch(os.path.normpath(w) if w.startswith("/") else w) is not None
 
 
-_REDIRECT_WORD = re.compile(r"(?:\d*|&)(?:<<?<?|>>?|>&|<&|<>|>\|)(.*)\Z", re.S)
+_REDIRECT_WORD = re.compile(r"(?:\d*|&)(?:<<?<?|>>?!?|>&|<&|<>|>\|)(.*)\Z", re.S)   # ZSHCLOBBER1116 (card 36478d30): `>!` / `>>!`
 
 
 def _shell_runs_script_file(rest: str) -> bool:

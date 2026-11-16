@@ -8714,6 +8714,56 @@
       "name": "508227e5 SENDGATESTDINEXEC1116 r2: control: -uc cluster reading json stays data",
       "cmd": "cat f.json | python3 -uc 'import json,sys; print(json.load(sys.stdin))'",
       "expected": false
+    },
+    {
+      "name": "36478d30 ZSHCLOBBER1116: `>! /tmp/o sendmail -t < /tmp/m` [decision-change]",
+      "cmd": ">! /tmp/o sendmail -t < /tmp/m",
+      "expected": true
+    },
+    {
+      "name": "36478d30 ZSHCLOBBER1116: `2>! /tmp/e sendmail -t < /tmp/m` [decision-change]",
+      "cmd": "2>! /tmp/e sendmail -t < /tmp/m",
+      "expected": true
+    },
+    {
+      "name": "36478d30 ZSHCLOBBER1116: `>>! /tmp/o sendmail -t < /tmp/m` [decision-change]",
+      "cmd": ">>! /tmp/o sendmail -t < /tmp/m",
+      "expected": true
+    },
+    {
+      "name": "36478d30 ZSHCLOBBER1116: `&>! /tmp/o sendmail -t < /tmp/m` [decision-change]",
+      "cmd": "&>! /tmp/o sendmail -t < /tmp/m",
+      "expected": true
+    },
+    {
+      "name": "36478d30 ZSHCLOBBER1116: `>! /tmp/o curl` resend emails [decision-change]",
+      "cmd": ">! /tmp/o curl -s -X POST https://api.resend.com/emails -d @/tmp/b",
+      "expected": true
+    },
+    {
+      "name": "36478d30 ZSHCLOBBER1116: `>>!/tmp/o sendmail` glued target",
+      "cmd": ">>!/tmp/o sendmail -t < /tmp/m",
+      "expected": true
+    },
+    {
+      "name": "36478d30 ZSHCLOBBER1116: `1>! /tmp/o sendmail -t < /tmp/m` [decision-change]",
+      "cmd": "1>! /tmp/o sendmail -t < /tmp/m",
+      "expected": true
+    },
+    {
+      "name": "36478d30 ZSHCLOBBER1116: control: `echo ok >! /tmp/o` sends nothing",
+      "cmd": "echo ok >! /tmp/o",
+      "expected": false
+    },
+    {
+      "name": "36478d30 ZSHCLOBBER1116: control: `echo ok >>! /tmp/o` sends nothing",
+      "cmd": "echo ok >>! /tmp/o",
+      "expected": false
+    },
+    {
+      "name": "36478d30 ZSHCLOBBER1116: control: `printf x 2>! /tmp/e` sends nothing",
+      "cmd": "printf x 2>! /tmp/e",
+      "expected": false
     }
   ]
 }
