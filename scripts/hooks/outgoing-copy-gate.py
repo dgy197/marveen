@@ -1114,7 +1114,32 @@ def _segments_tokens(cmd: str, comments: bool = True):
         segments.append(_mk_seg(cur, cont, piped, pgrp))
     if chain:
         segments.append(chain + cur)
+    segments = _bang_readings(segments)
     return _nul_segments(segments) if "\0" in masked else segments
+
+
+# ZSHCLOBBER1116 r2 (BE-B1): bare >! read both ways (zsh 2 words, bash 1 word)
+# zsh reads `>! word` as one clobber redirection (target `word`); bash reads `>` with the target `!`, so the next word is the
+# command. The segments keep the zsh reading; a segment with such a word also gets the bash reading, as its own segment.
+_BARE_CLOBBER = re.compile(r"(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?>>?!\Z")
+
+
+def _bang_readings(segments):
+    extra = []
+    for seg in segments:
+        if not any(_BARE_CLOBBER.match(t) and not isinstance(t, _QuotedTok) for t in seg):
+            continue
+        words = []
+        for t in seg:
+            if _BARE_CLOBBER.match(t) and not isinstance(t, _QuotedTok):
+                words += [t[:-1], "!"]
+            else:
+                words.append(t)
+        alt = seg.__class__(words)
+        if hasattr(seg, "grp"):
+            alt.grp = seg.grp
+        extra.append(alt)
+    return segments + extra
 
 
 _NUL_TEXT_CMDS = frozenset(("eval", "source", ".", "builtin", "trap", "emulate"))
@@ -2832,11 +2857,17 @@ def _shell_runs_script_file(rest: str) -> bool:
     (`/dev/stdin`, `/dev/fd/0`, `/proc/self/fd/0`) as operand is the heredoc itself: the program."""
     cut = re.search(r"[;&|)]", rest)
     words = (rest[:cut.start()] if cut else rest).split()
-    i = 0
+    return _shell_runs_script_words(words, 0)
+
+
+def _shell_runs_script_words(words, i: int) -> bool:
     while i < len(words):
         w = words[i]
         rd = _REDIRECT_WORD.match(w)
         if rd:
+            if not rd.group(1) and re.fullmatch(r"(?:\d*|&)>>?!", w):
+                # ZSHCLOBBER1116 r2 (BE-B1): bare >! read both ways (zsh 2 words, bash 1 word)
+                return _shell_runs_script_words(words, i + 2) or _shell_runs_script_words(words, i + 1)
             i += 1 if rd.group(1) else 2   # a bare operator takes the next word as its target
             continue
         if w in ("-", "-s"):

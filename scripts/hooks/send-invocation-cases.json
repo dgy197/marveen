@@ -8751,6 +8751,26 @@
       "expected": true
     },
     {
+      "name": "36478d30 ZSHCLOBBER1116 r2 (BE-B1): bare `>! sendmail -t < /tmp/m` (bash: target `!`, head sendmail)",
+      "cmd": ">! sendmail -t < /tmp/m",
+      "expected": true
+    },
+    {
+      "name": "36478d30 ZSHCLOBBER1116 r2 (BE-B1): bare `>>! sendmail -t < /tmp/m`",
+      "cmd": ">>! sendmail -t < /tmp/m",
+      "expected": true
+    },
+    {
+      "name": "36478d30 ZSHCLOBBER1116 r2 (BE-B1): bare `2>! sendmail -t < /tmp/m`",
+      "cmd": "2>! sendmail -t < /tmp/m",
+      "expected": true
+    },
+    {
+      "name": "36478d30 ZSHCLOBBER1116 r2 (BE-B1): bare `>!` inside bash -c",
+      "cmd": "bash -c '>! sendmail -t < /tmp/m'",
+      "expected": true
+    },
+    {
       "name": "36478d30 ZSHCLOBBER1116: control: `echo ok >! /tmp/o` sends nothing",
       "cmd": "echo ok >! /tmp/o",
       "expected": false
