@@ -8784,6 +8784,46 @@
       "name": "36478d30 ZSHCLOBBER1116: control: `printf x 2>! /tmp/e` sends nothing [parse-change]",
       "cmd": "printf x 2>! /tmp/e",
       "expected": false
+    },
+    {
+      "name": "9b8e0141 NFKCPYIDENT1116: python -c imports a math-bold smtplib (python reads it as smtplib) [decision-change]",
+      "cmd": "python3 -c 'import \ud835\udc2c\ud835\udc26\ud835\udc2d\ud835\udc29\ud835\udc25\ud835\udc22\ud835\udc1b'",
+      "expected": true
+    },
+    {
+      "name": "9b8e0141 NFKCPYIDENT1116: python -c imports a fullwidth smtplib [decision-change]",
+      "cmd": "python3 -c 'import \uff53\uff4d\uff54\uff50\uff4c\uff49\uff42'",
+      "expected": true
+    },
+    {
+      "name": "9b8e0141 NFKCPYIDENT1116: python -c imports a long-s smtplib [decision-change]",
+      "cmd": "python3 -c 'import \u017fmtplib'",
+      "expected": true
+    },
+    {
+      "name": "9b8e0141 NFKCPYIDENT1116: python -c from a math-bold smtplib import SMTP [decision-change]",
+      "cmd": "python3 -c 'from \ud835\udc2c\ud835\udc26\ud835\udc2d\ud835\udc29\ud835\udc25\ud835\udc22\ud835\udc1b import SMTP'",
+      "expected": true
+    },
+    {
+      "name": "9b8e0141 NFKCPYIDENT1116: python here-doc whose import line is a math-bold smtplib [decision-change]",
+      "cmd": "python3 - <<'EOF'\nimport \ud835\udc2c\ud835\udc26\ud835\udc2d\ud835\udc29\ud835\udc25\ud835\udc22\ud835\udc1b\nEOF",
+      "expected": true
+    },
+    {
+      "name": "9b8e0141 NFKCPYIDENT1116: control: python -c prints math-bold text",
+      "cmd": "python3 -c \"print('\ud835\udc21\ud835\udc1e\ud835\udc25\ud835\udc25\ud835\udc28')\"",
+      "expected": false
+    },
+    {
+      "name": "9b8e0141 NFKCPYIDENT1116: control: echo of a fullwidth word",
+      "cmd": "echo \uff48\uff45\uff4c\uff4c\uff4f",
+      "expected": false
+    },
+    {
+      "name": "9b8e0141 NFKCPYIDENT1116: control: python -c import json",
+      "cmd": "python3 -c 'import json; print(1)'",
+      "expected": false
     }
   ]
 }

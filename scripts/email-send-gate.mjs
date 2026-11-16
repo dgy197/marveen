@@ -411,7 +411,20 @@ export function maskProseLiterals(text, lang) {
 // The masking language of an interpreter: python, a JS runtime, else none.
 const langOf = (prog) => (PYTHON.test(basename(prog)) ? 'py' : NODEISH.test(basename(prog)) ? 'js' : null)
 const stringCodeSends = (masked, raw) => CODE_RUNS_STRING.test(masked) && (CODE_SEND.test(raw) || CODE_SEND_MODULE.test(raw))
+// NFKCPYIDENT1116 (card 9b8e0141): python NFKC-normalizes identifiers, so `import <math-bold smtplib>` imports smtplib.
+// Python code text is scanned raw AND NFKC-normalized (only when NFKC changes it); either hit is a send. Never applied
+// to the shell command text (fullwidth punctuation must not become syntax).
+const nfkcVariant = (text, lang) => {
+  if (lang !== 'py') return null
+  const n = text.normalize('NFKC')
+  return n !== text ? n : null
+}
 const codeStringSends = (code, lang = null) => {
+  if (codeStringSendsRaw(code, lang)) return true
+  const n = nfkcVariant(code, lang)
+  return n !== null && codeStringSendsRaw(n, lang)
+}
+const codeStringSendsRaw = (code, lang = null) => {
   const masked = maskProseLiterals(code, lang)
   return CODE_SEND.test(masked) || CODE_SEND_MODULE.test(masked) || webMailSends(masked) ||
     stringCodeSends(masked, code) || (CODE_EXECISH.test(masked) && CODE_SENDER_LIT.test(code))
@@ -2458,6 +2471,11 @@ export function buildWrapperDepthMsg() {
 const HEREDOC_SENDER_ARGV = /['"](?:[^'"\s]*\/)?(?:sendmail|msmtp|swaks|send\.py)(?=['"\s])/
 // MAILGATEHEREDOCFP1027 (upstream): a send marker that only sits in a prose literal or comment is masked
 const heredocBodySends = (body, lang = null) => {
+  if (heredocBodySendsRaw(body, lang)) return true // NFKCPYIDENT1116 (card 9b8e0141)
+  const n = nfkcVariant(body, lang)
+  return n !== null && heredocBodySendsRaw(n, lang)
+}
+const heredocBodySendsRaw = (body, lang = null) => {
   const masked = maskProseLiterals(body, lang)
   return CODE_SEND.test(masked) || CODE_SEND_MODULE.test(masked) || stringCodeSends(masked, body) ||
     (CODE_EXECISH.test(masked) && HEREDOC_SENDER_ARGV.test(body))
@@ -3050,14 +3068,20 @@ function fileExecSends(raw, masked) {
 }
 const textSends = (raw, masked, imports) =>
   imports.test(masked) || webMailSends(masked) || fileExecSends(raw, masked)
+// NFKCPYIDENT1116 (card 9b8e0141): a python file is judged raw and NFKC-normalized
+function fileTextSends(text, lang, imports) {
+  if (textSends(text, maskProseLiterals(text, lang), imports)) return true
+  const n = nfkcVariant(text, lang)
+  return n !== null && textSends(n, maskProseLiterals(n, lang), imports)
+}
 function fileSends(path, text, kind, readScript) {
   const imports = kind === 'py' ? PY_MAIL_IMPORT : NODE_MAIL_IMPORT
   const lang = kind === 'py' ? 'py' : 'js'
-  if (textSends(text, maskProseLiterals(text, lang), imports)) return true
+  if (fileTextSends(text, lang, imports)) return true
   // The helpers are found on the raw text: a helper named only in a docstring is read too, which errs toward a send.
   return localHelperPaths(path, text, kind).some((h) => {
     const t = readScript(h)
-    return t !== null && textSends(t, maskProseLiterals(t, lang), imports)
+    return t !== null && fileTextSends(t, lang, imports)
   })
 }
 
