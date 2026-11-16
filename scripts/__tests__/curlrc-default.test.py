@@ -62,8 +62,12 @@ try:
                 fh.write("# pad\n" * (72 * 1024 // 6))
         elif kind == "directory":
             os.mkdir(rcp)
+        elif kind == "symlink_devfd0":   # r2 BE-B3: a symlink to one of the gate's own fds
+            os.symlink("/dev/fd/0", rcp)
         for extra in c.get("extra_rcs", []):
-            with open(os.path.join(d, extra["rc_name"]), "w", encoding="utf-8") as fh:
+            xp = os.path.join(d, extra["rc_name"])
+            os.makedirs(os.path.dirname(xp), exist_ok=True)   # r2 BE-B1: names such as smtp:/mail.example.invalid
+            with open(xp, "w", encoding="utf-8") as fh:
                 fh.write(DATA["rcs"][extra["rc"]])
 
         def sub(s):
@@ -76,6 +80,29 @@ try:
             os.environ[k] = sub(v)
         got = ocg.is_send_invocation(sub(c["command"]))
         check(c["name"], got == c["expected"], f"got {got}")
+    # r2 BE-B3: with fd 3 an EMPTY regular file, `-K /dev/fd/3` would read the gate's own (empty) fd and pass; any
+    # path under /dev/ or /proc/<n>/fd/ is a send instead. Python only: node cannot open a file at a chosen fd.
+    os.environ.clear()
+    os.environ.update({k: v for k, v in saved_env.items() if k not in ("HOME", "CURL_HOME", "XDG_CONFIG_HOME")})
+    os.environ["HOME"] = root
+    empty = os.path.join(root, "empty.rc")
+    open(empty, "w").close()
+    try:
+        saved3 = os.dup(3)
+    except OSError:
+        saved3 = None
+    efd = os.open(empty, os.O_RDONLY)
+    os.dup2(efd, 3)
+    try:
+        got = ocg.is_send_invocation("curl -s -K /dev/fd/3 http://127.0.0.1:3420/api/health")
+    finally:
+        os.close(efd)
+        if saved3 is None:
+            os.close(3)
+        else:
+            os.dup2(saved3, 3)
+            os.close(saved3)
+    check("r2 BE-B3: -K /dev/fd/3 with fd 3 an empty regular file is a send", got is True, f"got {got}")
 finally:
     os.environ.clear()
     os.environ.update(saved_env)

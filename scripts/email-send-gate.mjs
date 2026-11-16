@@ -2476,7 +2476,10 @@ function curlrcParse(text) {
       val = /^[^ \t]*/.exec(val)[0]
     }
     if (!name.startsWith('-')) name = (name.length === 1 ? '-' : '--') + name
-    if (name === '-K' || name === '--config') return null // an rc that includes another config file: not followed here
+    // CURLRCEXPLICIT1116 r2 (BE-B2/B4): the same config-option predicate as on the command line (-K, a cluster
+    // holding K such as -sK, --config and its unique prefixes, any case: conf = x, CONFIG = x): an rc that
+    // includes another config file is not followed here, it is a send (fail-closed), for the default rc too
+    if (curlcfgOption(name)[0]) return null
     out.push(name)
     if (val) out.push(val)
   }
@@ -2484,9 +2487,26 @@ function curlrcParse(text) {
 }
 
 const CURLRC_MISSING = Symbol('curlrc-missing') // curlrcRead: no such file (for a default rc also a directory)
+const CURLRC_FD_ALIAS = /^\/(?:dev(?:\/|$)|proc\/[^/]+\/fd(?:\/|$))/
+
+// True when the path is (or resolves to) something under /dev/ or /proc/<n>/fd/ (CURLRCEXPLICIT1116 r2).
+// Mirrors _curlrc_fd_alias in hooks/outgoing-copy-gate.py.
+function curlrcFdAlias(p) {
+  const forms = [normalize(resolve(p))]
+  try {
+    forms.push(realpathSync(p))
+  } catch (e) {
+    if (!(e && (e.code === 'ENOENT' || e.code === 'ENOTDIR'))) return true
+  }
+  return forms.some((f) => CURLRC_FD_ALIAS.test(f))
+}
 
 // The tokens of one rc file, CURLRC_MISSING when it is absent, or null (unreadable / unparsable: a send).
 function curlrcRead(p, explicit = false) {
+  // CURLRCEXPLICIT1116 r2 (BE-B3): a path under /dev/ or /proc/<n>/fd/ (also through a symlink) names one of the
+  // gate's OWN file descriptors (/dev/stdin, /dev/fd/3), not the command's: a send, checked before and after the
+  // symlinks are resolved.
+  if (curlrcFdAlias(p)) return null
   let fd = null
   let raw
   try {
@@ -2590,6 +2610,8 @@ function curlcfgCandidates(path, ctx) {
 
 // `rest` with every explicit config option (-K P, --config P, --config=P, -KP, a cluster such as -sK P) and its
 // path replaced IN PLACE by the file's tokens, or null (a send). Mirrors _curlcfg_expand.
+// r2 (BE-B1): the superset match also hits a K inside an option VALUE (-H -K smtp://...), so the option and the
+// word taken as its path are KEPT and the file's tokens come right after them: more tokens can only tighten.
 function curlcfgExpand(rest) {
   const ctx = curlrcCtx ?? { assigned: { CURL_HOME: [], XDG_CONFIG_HOME: [], HOME: [] }, cds: [] }
   const out = []
@@ -2599,9 +2621,11 @@ function curlcfgExpand(rest) {
     const t = rest[i]
     let [isCfg, path] = curlcfgOption(String(t))
     i++
-    if (!isCfg) { out.push(t); continue }
+    out.push(t)
+    if (!isCfg) continue
     if (path === null) {
       if (i >= n) return null // no path after the option
+      out.push(rest[i])
       path = String(rest[i])
       i++
     }

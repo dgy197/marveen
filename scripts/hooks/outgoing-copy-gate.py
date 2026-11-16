@@ -2696,8 +2696,11 @@ def _curlrc_parse(text: str):
             val = re.match(r"[^ \t]*", val).group(0)
         if not name.startswith("-"):
             name = ("-" if len(name) == 1 else "--") + name
-        if name in ("-K", "--config"):
-            return None   # an rc that includes another config file: not followed here
+        # CURLRCEXPLICIT1116 r2 (BE-B2/B4): the same config-option predicate as on the command line (-K, a cluster
+        # holding K such as -sK, --config and its unique prefixes, any case: conf = x, CONFIG = x): an rc that
+        # includes another config file is not followed here, it is a send (fail-closed), for the default rc too
+        if _curlcfg_option(name)[0]:
+            return None
         out.append(name)
         if val:
             out.append(val)
@@ -2705,6 +2708,16 @@ def _curlrc_parse(text: str):
 
 
 _CURLRC_MISSING = object()   # _curlrc_read: no such file (for a default rc also a directory)
+_CURLRC_FD_ALIAS = re.compile(r"^/(?:dev(?:/|$)|proc/[^/]+/fd(?:/|$))")
+
+
+def _curlrc_fd_alias(p) -> bool:
+    """True when the path is (or resolves to) something under /dev/ or /proc/<n>/fd/ (CURLRCEXPLICIT1116 r2)."""
+    try:
+        forms = [os.path.normpath(os.path.abspath(p)), os.path.realpath(p)]
+    except (OSError, ValueError):
+        return True
+    return any(_CURLRC_FD_ALIAS.match(f) for f in forms)
 
 
 def _curlrc_read(p, explicit=False):
@@ -2713,6 +2726,11 @@ def _curlrc_read(p, explicit=False):
     # a device such as /dev/zero) would block a plain open()/read and hang the hook: anything but a regular
     # file is a send (fail-closed); a directory is skipped like a missing file (CURLRCEXPLICIT1116: unless the
     # file was named with -K / --config, then it is a send).
+    # CURLRCEXPLICIT1116 r2 (BE-B3): a path under /dev/ or /proc/<n>/fd/ (also through a symlink) names one of the
+    # gate's OWN file descriptors (/dev/stdin, /dev/fd/3), not the command's: a send, checked before and after
+    # the symlinks are resolved.
+    if _curlrc_fd_alias(p):
+        return None
     try:
         fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK)
     except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
@@ -2820,7 +2838,9 @@ def _curlcfg_expand(rest):
     """CURLRCEXPLICIT1116 (card a284da49): `rest` with every explicit config option (-K P, --config P, --config=P,
     -KP, a cluster such as -sK P) and its path replaced IN PLACE by the file's tokens, or None (a send). The files
     are read like the default rc (_curlrc_read); a path that cannot be pinned down, `-` (stdin), a missing or
-    non-regular or oversized or unparsable file, or one with a config line of its own is a send."""
+    non-regular or oversized or unparsable file, or one with a config line of its own is a send.
+    r2 (BE-B1): the superset match also hits a K inside an option VALUE (-H -K smtp://...), so the option and the
+    word taken as its path are KEPT and the file's tokens come right after them: more tokens can only tighten."""
     ctx = _curlrc_ctx[0] or ({k: [] for k in _CURLRC_VARS}, [])
     out = []
     i, n = 0, len(rest)
@@ -2828,13 +2848,14 @@ def _curlcfg_expand(rest):
         t = rest[i]
         is_cfg, path = _curlcfg_option(t)
         i += 1
+        out.append(t)
         if not is_cfg:
-            out.append(t)
             continue
         if path is None:
             if i >= n:
                 return None   # no path after the option
             path = rest[i]
+            out.append(path)
             i += 1
         cands = _curlcfg_candidates(path, ctx)
         if cands is None:
