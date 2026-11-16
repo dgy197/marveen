@@ -565,7 +565,9 @@ def _curl_glob_switch_counts(crest, i):
 
 
 def _curl_glob_undecidable(crest):
-    flags = [t for i, t in enumerate(crest) if t in ("-g", "--globoff", "--no-globoff") and _curl_glob_switch_counts(crest, i)]
+    # --no-globoff always counts (f51604b4 F1): dropping it would let an earlier -g win, a loosening, not fail closed.
+    flags = [t for i, t in enumerate(crest)
+             if t == "--no-globoff" or (t in ("-g", "--globoff") and _curl_glob_switch_counts(crest, i))]
     if flags and flags[-1] != "--no-globoff":
         return False
     for t in crest:

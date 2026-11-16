@@ -369,7 +369,8 @@ function curlGlobSwitchCounts(crest, i) {
   return /^-[A-Za-z0-9#]+$/.test(prev) && [...prev.slice(1)].every((c) => CURL_NOVALUE_FLAGS.has('-' + c))
 }
 function curlGlobUndecidable(crest) {
-  const flags = crest.filter((t, i) => (t === '-g' || t === '--globoff' || t === '--no-globoff') && curlGlobSwitchCounts(crest, i))
+  // --no-globoff always counts (f51604b4 F1): dropping it would let an earlier -g win, a loosening, not fail closed.
+  const flags = crest.filter((t, i) => t === '--no-globoff' || ((t === '-g' || t === '--globoff') && curlGlobSwitchCounts(crest, i)))
   if (flags.length && flags[flags.length - 1] !== '--no-globoff') return false
   for (const t of crest) {
     const head = CURL_GLOB_HEAD.exec(t)[0]
