@@ -355,8 +355,22 @@ const CURL_GLOB_SKIP = /\\[\s\S]|\$\{[^{}]*\}|\[(?=[0-9A-Fa-f.]*:)[0-9A-Fa-f:.]+
 function isJsonData(t) {
   try { return typeof JSON.parse(t) === 'object' } catch { return false }
 }
+// BE2-B1: curl flags that take no value; a -g token right after any other option may be that option's value, so it does not count.
+const CURL_NOVALUE_FLAGS = new Set(
+  ('-s -S -k -L -v -i -f -g -I -G -# -0 -1 -2 -3 -4 -6 -N -q -n -j -l -R -Z ' +
+    '--silent --show-error --insecure --location --verbose --include --fail --globoff --no-globoff ' +
+    '--head --get --no-buffer --compressed').split(' '),
+)
+function curlGlobSwitchCounts(crest, i) {
+  // A switch token counts only when the token before it cannot be an option that takes it as its VALUE.
+  if (i === 0) return true
+  const prev = crest[i - 1]
+  if (!prev.startsWith('-') || CURL_NOVALUE_FLAGS.has(prev) || (prev.startsWith('--') && prev.includes('='))) return true
+  return /^-[A-Za-z0-9#]+$/.test(prev) && [...prev.slice(1)].every((c) => CURL_NOVALUE_FLAGS.has('-' + c))
+}
 function curlGlobUndecidable(crest) {
-  const flags = crest.filter((t) => t === '-g' || t === '--globoff' || t === '--no-globoff')
+  // --no-globoff always counts (f51604b4 F1): dropping it would let an earlier -g win, a loosening, not fail closed.
+  const flags = crest.filter((t, i) => t === '--no-globoff' || ((t === '-g' || t === '--globoff') && curlGlobSwitchCounts(crest, i)))
   if (flags.length && flags[flags.length - 1] !== '--no-globoff') return false
   for (const t of crest) {
     const head = CURL_GLOB_HEAD.exec(t)[0]
