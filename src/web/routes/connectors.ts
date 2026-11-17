@@ -161,9 +161,17 @@ export function vaultAndBindEnvSecrets(
   mcpFilePath: string,
   envSecrets: Record<string, string>,
 ): void {
-  for (const [key, value] of Object.entries(envSecrets)) {
-    if (!value) continue
-    const vaultId = `${slugifyMcp(serverName)}-${key.toLowerCase()}`
+  // SSHKEYCONN1115 (card f37b1f81): "ssh-key-*" is the SSH key pool's private-key namespace; refuse before any write.
+  const entries = Object.entries(envSecrets)
+    .filter(([, value]) => value)
+    .map(([key, value]) => ({ key, value, vaultId: `${slugifyMcp(serverName)}-${key.toLowerCase()}` }))
+  if (entries.some((e) => isSshPrivateKeyId(e.vaultId))) {
+    throw new Error(
+      `A(z) "${serverName}" szervernev utkozik az SSH kulcs-pool nevterevel (ssh-key-*). ` +
+      `Nevezd at a szervert, es telepitsd ujra. Semmi nem lett a Vaultba irva.`,
+    )
+  }
+  for (const { key, value, vaultId } of entries) {
     setSecret(vaultId, `${key} (${serverName})`, value)
     addBinding({ vaultSecretId: vaultId, envVar: key, targets: [{ mcpFilePath, serverName }] })
     const result = syncSecret(vaultId)
