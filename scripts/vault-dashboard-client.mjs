@@ -78,7 +78,8 @@ export function vaultAclMode(root) {
 // O_NOFOLLOW (a symlink is refused) and judged on the open descriptor, so the check and the read see the same inode: a
 // regular file, owned by this uid, no group/other permission bit, one hard link, at most 256 bytes.
 const KEY_FILE_MAX_BYTES = 256
-const KEY_LINE_RE = /^X-Agent-Key: ([A-Za-z0-9_.~-]{1,128})\s*$/
+// Exactly one line (card 8bf2b58e B2): an optional CR LF at the end, nothing after it.
+const KEY_LINE_RE = /^X-Agent-Key: ([A-Za-z0-9_.~-]{1,128})[ \t]*\r?\n?$/
 
 export function agentSendKey(env = process.env) {
   const path = env.MARVEEN_AGENT_KEY_FILE
