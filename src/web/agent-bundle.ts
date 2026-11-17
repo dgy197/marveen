@@ -19,7 +19,7 @@ import { execFileSync } from 'node:child_process'
 import { agentDir } from './agent-config.js'
 import { applyKeptConfigKeys, readExistingConfigForKeep } from './package-config-keys.js'
 import { MAIN_AGENT_ID, RESERVED_AGENT_IDS } from '../config.js'
-import { sanitizeAgentName } from './sanitize.js'
+import { sanitizeAgentName, isServicePrincipalId, SERVICE_PREFIX_RESERVED_MESSAGE } from './sanitize.js'
 import { atomicWriteFileSync } from './atomic-write.js'
 
 // Portable per-agent export/import bundle.
@@ -605,6 +605,7 @@ export function importAgentBundle(
     // Same reservation as POST /api/agents: the main agent is not under agents/.
     if (name === MAIN_AGENT_ID) throw new Error(`Agent name "${name}" is reserved for the main agent`)
     if (RESERVED_AGENT_IDS.includes(name)) throw new Error(`Agent name "${name}" is reserved by the system`)
+    if (isServicePrincipalId(name)) throw new Error(SERVICE_PREFIX_RESERVED_MESSAGE)
 
     if (opts.admit && !opts.admit({ channelState: hasChannelState(stagedAgentDir), names: [name] })) throw new BundleImportRefused()
 
@@ -828,6 +829,7 @@ export function importAllAgentsBundle(
       if (!name) { skipped.push({ name: entry, reason: 'invalid name' }); continue }
       if (name === MAIN_AGENT_ID) { skipped.push({ name, reason: 'reserved for the main agent' }); continue }
       if (RESERVED_AGENT_IDS.includes(name)) { skipped.push({ name, reason: 'reserved by the system' }); continue }
+      if (isServicePrincipalId(name)) { skipped.push({ name, reason: SERVICE_PREFIX_RESERVED_MESSAGE }); continue }
 
       assertInsideExtractRoot(extractRoot, stagedAgentDir)
       sanitizeImportedConfig(stagedAgentDir)
