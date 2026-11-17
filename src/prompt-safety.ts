@@ -48,6 +48,15 @@ const SECURITY_TAG_RX = new RegExp(
 // still finds every occurrence in audit logs.
 const STRIPPED_SENTINEL = `[[SECURITY_TAG_REMOVED_${randomBytes(4).toString('hex')}]]`
 
+// CHANNELFORGE1115 (card 42d49c40): the ledger-capture hook trusts any <channel> envelope in
+// the prompt, so a <channel ...> tag forged inside a non-channel wrap must be neutralised too.
+// Deliberately NOT part of SECURITY_TAG_RX: wrapChannelInbound and scrubSecurityTags keep it.
+const CHANNEL_TAG_RX = /<\s*\/?\s*channel\b[^>]*>/gi
+
+function scrubWrapContent(text: string): string {
+  return text.replace(SECURITY_TAG_RX, STRIPPED_SENTINEL).replace(CHANNEL_TAG_RX, STRIPPED_SENTINEL)
+}
+
 /** Neutralize security-framing tags in free text that reaches an agent's
  *  context OUTSIDE a wrap (e.g. peer-supplied catalog text rendered into the
  *  routing directory). Same regex + sentinel as the wrappers -- never
@@ -114,7 +123,7 @@ export function wrapUntrusted(source: string, content: string | null | undefined
   if (content == null) return ''
   const text = String(content)
   if (text.length === 0) return ''
-  const scrubbed = text.replace(SECURITY_TAG_RX, STRIPPED_SENTINEL)
+  const scrubbed = scrubWrapContent(text)
   const safeSource = sanitizeAgentSource(source)
   return `<untrusted source="${safeSource}">\n${scrubbed}\n</untrusted>`
 }
@@ -141,7 +150,7 @@ export function wrapUntrustedFetch(
   if (content == null) return ''
   const text = String(content)
   if (text.length === 0) return ''
-  const scrubbed = text.replace(SECURITY_TAG_RX, STRIPPED_SENTINEL)
+  const scrubbed = scrubWrapContent(text)
   // Strip chars that could break out of an XML attribute; nonce is already hex.
   const safeUrl = url.replace(/[^a-zA-Z0-9.:/_?&=%-]/g, '').slice(0, 256)
   return `<untrusted source="web-fetch:${safeUrl}" fetch-nonce="${nonce}">\n${scrubbed}\n</untrusted>`
@@ -151,7 +160,7 @@ export function wrapTrustedPeer(source: string, content: string | null | undefin
   if (content == null) return ''
   const text = String(content)
   if (text.length === 0) return ''
-  const scrubbed = text.replace(SECURITY_TAG_RX, STRIPPED_SENTINEL)
+  const scrubbed = scrubWrapContent(text)
   const safeSource = sanitizeAgentSource(source)
   return `<trusted-peer source="${safeSource}">\n${scrubbed}\n</trusted-peer>`
 }
@@ -171,7 +180,7 @@ export function wrapScheduledTask(source: string, content: string | null | undef
   if (content == null) return ''
   const text = String(content)
   if (text.length === 0) return ''
-  const scrubbed = text.replace(SECURITY_TAG_RX, STRIPPED_SENTINEL)
+  const scrubbed = scrubWrapContent(text)
   const safeSource = sanitizeAgentSource(source)
   return `<scheduled-task source="${safeSource}">\n${scrubbed}\n</scheduled-task>`
 }
