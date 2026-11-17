@@ -177,13 +177,18 @@ export function getVaultReadSigCounters(): Record<string, number> {
 //
 // A sub-agent's own token (auth.tokenAgent) is held to the allowlist in EVERY mode: the mode decides how
 // far a self-asserted claim is trusted, and an authenticated agent principal has nothing to switch off.
-export function vaultReadRefused(id: string, auth: RouteContext['auth'], acl: VaultAcl, mode: VaultAclMode = vaultAclMode()): boolean {
+//
+// Card 8bf2b58e (S2a): `signedAgent` is the agent a VALID X-Agent-Key belongs to (vaultReadSignature, verdict 'signed'; a
+// service key names svc-<name>). A caller that is signed but sends no X-Agent-Id has no claim, and without this it would
+// pass as nameless; it is judged by its signed name instead. When both exist they are the same name (a different claim is
+// the 'mismatch' verdict, which carries no signedAgent). The tokenAgent branch above is unchanged.
+export function vaultReadRefused(id: string, auth: RouteContext['auth'], acl: VaultAcl, mode: VaultAclMode = vaultAclMode(), signedAgent?: string): boolean {
   if (auth?.kind === 'token' && auth.tokenAgent) {
     const listed = listedFor(acl, id)
     return !listed || !listed.includes(auth.tokenAgent)
   }
   if (mode !== 'enforce') return false
-  const claimed = claimedAgentOf(auth)
+  const claimed = claimedAgentOf(auth) ?? (signedAgent || null)
   if (!claimed) return false
   const listed = listedFor(acl, id)
   return !listed || !listed.includes(claimed)

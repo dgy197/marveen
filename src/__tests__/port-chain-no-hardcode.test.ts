@@ -51,12 +51,29 @@ describe('PORTCHAIN1: the port chain follows WEB_PORT on a NON-default port', ()
 
   it.each([
     'scripts/doctor.sh',
-    'scripts/pre-pr-review.sh',
     'scripts/start.sh',
     'scripts/migrate-main-agent-id.sh',
     'scripts/set-bot-menu.sh',
   ])('%s resolves WEB_PORT from .env, not 3420', (script) => {
     expect(resolvedPort(script, dir)).toBe(PORT)
+  })
+
+  // Card 8bf2b58e: pre-pr-review.sh no longer resolves a port itself. It reads the vault through
+  // scripts/vault-get.sh -> vault-resolve.mjs -> vault-dashboard-client.mjs, whose URL takes WEB_PORT from the
+  // environment, else the install's .env (installSetting). Measured: the chain links, and the port it computes.
+  it('scripts/pre-pr-review.sh reaches the vault through a chain that follows WEB_PORT from .env', async () => {
+    expect(readFileSync(join(ROOT, 'scripts/pre-pr-review.sh'), 'utf-8')).toContain('scripts/vault-get.sh')
+    expect(readFileSync(join(ROOT, 'scripts/vault-get.sh'), 'utf-8')).toContain('scripts/vault-resolve.mjs')
+    const client = readFileSync(join(ROOT, 'scripts/vault-dashboard-client.mjs'), 'utf-8')
+    expect(client).toMatch(/installSetting\(root, 'WEB_PORT', '3420'\)\}\/api\/vault\/resolve/)
+    const { installSetting } = await import(join(ROOT, 'scripts/vault-dashboard-client.mjs'))
+    const saved = process.env.WEB_PORT
+    delete process.env.WEB_PORT
+    try {
+      expect(installSetting(dir, 'WEB_PORT', '3420')).toBe(PORT)
+    } finally {
+      if (saved !== undefined) process.env.WEB_PORT = saved
+    }
   })
 
   // The resolution idiom alone is not enough: the CALL SITE must use the

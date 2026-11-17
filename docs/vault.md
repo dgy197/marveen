@@ -49,6 +49,15 @@ Az ügynökök programatikusan kiolvashatják a titkot (pl. egy press-CLI auth b
 - `PATCH /api/vault/:id` with `{ "label": "..." }` -- change only the description. The value is never decrypted or re-sent and nothing is synced. An empty label falls back to the id; at most 200 characters; 404 for an unknown id; 403 for `ssh-key-*` entries.
 - `DELETE /api/vault/:id` -- delete a secret and its bindings.
 
+### Signed reads
+
+Every value read (`GET /api/vault/:id`, `POST /api/vault/resolve`) records in its audit line how the caller identified itself (`sig`: `session`, `device`, `federation`, `agent_token`, `signed`, `mismatch`, `invalid`, `claimed_unsigned`, `bare`). A read is `signed` when it carries a valid `X-Agent-Key`; the line then also names the agent (`signed_agent`), never the key. `VAULT_SIGNED_READS` (`shadow` by default, `enforce` refuses every unsigned caller) is the switch; `VAULT_ACL_MODE=enforce` additionally holds a signed caller to `store/vault-acl.json`, by its signed name when it sends no `X-Agent-Id`.
+
+- Callers that are not agents (voice gate, invoice archive, scheduler) get a service identity: list a name in the owner-only setting `VAULT_SERVICE_KEYS` (comma list, `a-z0-9-`, at most 40 characters) and the dashboard creates `svc-<name>` and its key file `store/.agent-keys/svc-<name>` (0600) at start. A valid key is kept (no rotation); a name removed from the list has its key revoked and the file left. Allowlist it as `svc-<name>` in `store/vault-acl.json`. An agent must not be named `svc-<name>` for a listed service: the dashboard refuses to create that service key.
+- A scheduled task's preCheck receives `MARVEEN_AGENT_KEY_FILE` (the path, not the key) when its agent has a key file; the Python and Node clients (`scripts/lib/vault_client.py`, `scripts/vault-dashboard-client.mjs`) refuse a key file that is a symlink, not owned by the user, group/other-accessible or over 256 bytes, and then send the request unsigned.
+- Checking a key updates `agent_send_keys.last_used_at` (at most once a minute per key). That write is intended: it keeps the last signed use of each key visible.
+- `node scripts/vault-sig-report.mjs [log-file] [--since 7d]` reads `store/dashboard.log` and prints the `vault-read` lines grouped by sig, signed agent, principal, caller, claimed agent, channel and secret id, with counts and first/last time, and ends with `unsigned callers: N`. Switch to `enforce` only after a full measuring window with `N` = 0.
+
 ---
 
 ## 🔑 SSH Vault (szerver- és kulcskezelés)

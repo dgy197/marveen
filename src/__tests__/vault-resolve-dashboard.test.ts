@@ -4,8 +4,8 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
 import { execFile } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, rmSync, existsSync, chmodSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, rmSync, existsSync, chmodSync, symlinkSync, linkSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { parseEnvContent } from '../env-parse.js'
 
@@ -46,7 +46,7 @@ beforeAll(async () => {
   mkdirSync(join(ROOT, 'dist', 'web'), { recursive: true })
   mkdirSync(join(ROOT, 'store'), { recursive: true })
   mkdirSync(join(ROOT, 'home'), { recursive: true })
-  for (const f of ['vault-resolve.mjs', 'vault-headers-helper.mjs', 'vault-dashboard-client.mjs']) {
+  for (const f of ['vault-resolve.mjs', 'vault-headers-helper.mjs', 'vault-dashboard-client.mjs', 'vault-get.sh']) {
     copyFileSync(join(process.cwd(), 'scripts', f), join(ROOT, 'scripts', f))
   }
   writeFileSync(join(ROOT, 'package.json'), '{ "type": "module" }\n')
@@ -394,6 +394,55 @@ describe('signed reads (VAULT_SIGNED_READS)', () => {
     writeFileSync(keyFile, `X-Agent-Key: ${FAKE_KEY}\n`, { mode: 0o600 })
     expect(mod.agentSendKey({ MARVEEN_AGENT_KEY_FILE: keyFile })).toBe(FAKE_KEY)
   })
+  // Card 8bf2b58e (S2a): the same vetting as read_agent_key in scripts/lib/marveen_api.py. Fake key, temp files only.
+  it('G8 agentSendKey vets the file: a valid 0600 file is read; a symlink, group/other bits, an oversized or a hard-linked file are not', async () => {
+    const mod = await import(join(process.cwd(), 'scripts', 'vault-dashboard-client.mjs'))
+    const line = `X-Agent-Key: ${FAKE_KEY}\n`
+    const make = (name: string, content: string, mode: number): string => {
+      const p = join(ROOT, name)
+      rmSync(p, { force: true })
+      writeFileSync(p, content)
+      chmodSync(p, mode)
+      return p
+    }
+    const read = (p: string) => mod.agentSendKey({ MARVEEN_AGENT_KEY_FILE: p })
+
+    expect(read(make('g8-valid', line, 0o600))).toBe(FAKE_KEY)
+    expect(read(make('g8-valid-400', line, 0o400))).toBe(FAKE_KEY) // no group/other bit is what counts, read-only is fine
+
+    const real = make('g8-real', line, 0o600)
+    const link = join(ROOT, 'g8-symlink')
+    rmSync(link, { force: true })
+    symlinkSync(real, link)
+    expect(read(link)).toBeUndefined()
+    expect(read(real)).toBe(FAKE_KEY) // positive control: the link target alone is fine
+
+    for (const mode of [0o644, 0o640, 0o604, 0o660, 0o666, 0o700 | 0o010]) {
+      expect(read(make(`g8-mode-${mode.toString(8)}`, line, mode)), mode.toString(8)).toBeUndefined()
+    }
+
+    expect(read(make('g8-big', `X-Agent-Key: ${FAKE_KEY}`.padEnd(257, ' ') + '\n', 0o600))).toBeUndefined()
+    expect(read(make('g8-limit', `X-Agent-Key: ${FAKE_KEY}`.padEnd(255, ' ') + '\n', 0o600))).toBe(FAKE_KEY) // 256 bytes exactly: allowed
+
+    const linked = make('g8-linked', line, 0o600)
+    linkSync(linked, join(ROOT, 'g8-linked-twin'))
+    expect(read(linked)).toBeUndefined()
+
+    expect(read(make('g8-empty', '', 0o600))).toBeUndefined()
+    expect(read(make('g8-bad-line', `X-Agent-Key: ${FAKE_KEY}\nX-Evil: 1\n`, 0o600))).toBeUndefined()
+  })
+  it('G9 a refused key file means an unsigned request: no header, no error, nothing printed, and the key is never echoed', async () => {
+    answer = { values: { A: 'dash-A' }, missing: [], refused: [] }
+    writeFileSync(keyFile, `X-Agent-Key: ${FAKE_KEY}\n`)
+    chmodSync(keyFile, 0o644)
+    const r = await resolveRun('X=A\n', { MARVEEN_AGENT_KEY_FILE: keyFile })
+    expect(r.code).toBe(0)
+    expect(requests).toHaveLength(1)
+    expect(requests[0].headers['x-agent-key']).toBeUndefined()
+    expect(r.stderr).toBe('')
+    expect(r.stdout + r.stderr).not.toContain(FAKE_KEY)
+    chmodSync(keyFile, 0o600)
+  })
   it('G5 vault-resolve: reason unsigned exits 4 with its own message, and never falls back to the local vault', async () => {
     answer = { values: {}, missing: [], refused: [{ id: 'A', reason: 'unsigned' }] }
     for (const env of [{} as Record<string, string>, { VAULT_ACL_MODE: 'enforce' }]) {
@@ -437,5 +486,40 @@ describe('token and agent name', () => {
       if (saved.id !== undefined) process.env.MARVEEN_AGENT_ID = saved.id
       if (saved.name !== undefined) process.env.MARVEEN_AGENT_NAME = saved.name
     }
+  })
+})
+
+
+// Card 8bf2b58e (Brainy 11788): scripts/vault-get.sh (pre-pr-review.sh, supabase-q.sh) is FAIL-CLOSED: a dashboard
+// outage or a missing token file hands out no secret, even in audit mode where vault-resolve.mjs alone would fall
+// back to the local vault (S4 above).
+describe('vault-get.sh never reads the local vault', () => {
+  const getRun = (env: Record<string, string>): Promise<Res> => new Promise(resolve => {
+    execFile('/bin/bash', [join(ROOT, 'scripts', 'vault-get.sh'), 'A'], {
+      env: { PATH: `${dirname(process.execPath)}:${process.env.PATH || ''}`, HOME: join(ROOT, 'home'), MARVEEN_AGENT_ID: 'zz-agent', ...env },
+    }, (error, stdout, stderr) => {
+      const code = error && typeof (error as unknown as { code?: number }).code === 'number' ? (error as unknown as { code: number }).code : error ? 1 : 0
+      resolve({ code, stdout, stderr })
+    })
+  })
+  it('F1 audit mode, dashboard down: non-zero, nothing printed, no local read', async () => {
+    const r = await getRun({ VAULT_RESOLVE_URL: deadUrl })
+    expect(r.code).not.toBe(0)
+    expect(r.stdout).toBe('')
+    expect(r.stdout + r.stderr).not.toContain('local-')
+    expect(existsSync(IMPORT_LOG)).toBe(false)
+  })
+  it('F2 no token file: non-zero, nothing printed, no local read', async () => {
+    rmSync(TOKEN_FILE, { force: true })
+    const r = await getRun({ VAULT_RESOLVE_URL: serverUrl })
+    expect(r.code).not.toBe(0)
+    expect(r.stdout).toBe('')
+    expect(existsSync(IMPORT_LOG)).toBe(false)
+  })
+  it('F3 control: the dashboard up, the value comes from it', async () => {
+    answer = { values: { A: 'dash-A' }, missing: [], refused: [] }
+    const r = await getRun({ VAULT_RESOLVE_URL: serverUrl })
+    expect(r.code).toBe(0)
+    expect(r.stdout).toBe('dash-A\n')
   })
 })

@@ -37,6 +37,14 @@ setup() {
   cp "$REPO/scripts/supabase-q.sh" "$TMP/scripts/"
   printf '%s' "$DASH_TOKEN" > "$TMP/store/.dashboard-token"
   MARKER="$TMP/called"
+  # vault-get.sh stub (card 8bf2b58e S2a): the PAT is read through the signed scripts/vault-get.sh, not through
+  # curl any more. The stub logs its argv, answers the fake PAT (or "no secret", exit 3, on demand).
+  cat > "$TMP/scripts/vault-get.sh" <<'STUB'
+#!/bin/bash
+echo "VAULT-GET: $*" >> "$MARKER.vaultget"
+if [ -n "${VAULT_EMPTY:-}" ]; then exit 3; fi
+printf '%s\n' "$FAKE_PAT_FOR_STUB"
+STUB
   # curl stub. Every call appends its argv to $MARKER.argv and the config it got
   # on -K (a file path or "-" for stdin) to $MARKER.cfg. The vault call answers
   # the fake PAT (or empty, on demand). The API call stores the request body,
@@ -88,7 +96,8 @@ case "$(cat "$MARKER.argv")" in *"$DASH_TOKEN"*) fail "a dashboard-token sincs a
 
 echo "== 2. a token VISZONT eljut a curl-hoz, a -K configon at =="
 grep -qx "header = \"Authorization: Bearer $FAKE_PAT\"" "$MARKER.cfg" && pass "a PAT a -K configban erkezik" || fail "a PAT a -K configban erkezik" "nincs ott"
-grep -qx "header = \"Authorization: Bearer $DASH_TOKEN\"" "$MARKER.cfg" && pass "a dashboard-token a vault-hivas -K configjaban erkezik" || fail "dashboard-token a configban" "nincs ott"
+grep -qx "VAULT-GET: SUPABASE_NEW_TOKEN" "$MARKER.vaultget" && pass "a PAT az alairt vault-get.sh-n at keruel elo (SUPABASE_NEW_TOKEN)" || fail "vault-get.sh hivas" "$(cat "$MARKER.vaultget" 2>/dev/null)"
+grep -q "$DASH_TOKEN" "$MARKER.cfg" && fail "a dashboard-token nincs curl-configban (a vault-olvasas nem curl)" "ott van" || pass "a dashboard-token nincs curl-configban (a vault-olvasas nem curl)"
 
 echo "== 3. SUPAQLOGINROLE1010: csak a database/query, login-role soha, CLI soha =="
 check_eq "a lekerdezes a Management API database/query vegpontjara megy" \

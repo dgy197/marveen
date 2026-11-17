@@ -27,7 +27,7 @@ vi.mock('../web/vault.js', () => ({
 const savedEnvDir = process.env.CLAUDECLAW_ENV_DIR
 process.env.CLAUDECLAW_ENV_DIR = STORE
 const acl = await import('../web/vault-acl.js')
-const { vaultReadSignature, vaultReadSigAllowed, vaultSignedReadsMode, getVaultReadSigCounters, logVaultRead } = acl
+const { vaultReadSignature, vaultReadSigAllowed, vaultSignedReadsMode, getVaultReadSigCounters, logVaultRead, vaultReadRefused } = acl
 const { tryHandleConnectors } = await import('../web/routes/connectors.js')
 const { setOverride, clearOverride } = await import('../settings-store.js')
 const { initDatabase, getDb } = await import('../db.js')
@@ -306,5 +306,78 @@ describe('enforce mode', () => {
   })
   it('E7 a missing secret for a signed caller is still a 404', async () => {
     expect((await get('nope', CLAIM, { 'X-Agent-Key': KEY })).statusCode).toBe(404)
+  })
+})
+
+// Card 8bf2b58e (S2a): in VAULT_ACL_MODE=enforce a caller that is signed but sends no X-Agent-Id is judged by its SIGNED
+// name (an agent, or a svc-<name> service identity), not waved through as nameless.
+describe('the allowlist judges the signed name when there is no claim', () => {
+  const writeAcl = (acl: Record<string, string[]>) => writeFileSync(ACL_FILE, JSON.stringify(acl), 'utf-8')
+  let SVC_KEY = ''
+  beforeEach(() => {
+    process.env.VAULT_ACL_MODE = 'enforce'
+    SVC_KEY = mintAgentSendKey('svc-hangkapu')
+  })
+
+  it('L1 signed, no X-Agent-Id, the secret is allowlisted to ANOTHER agent: refused on both lanes (reason acl)', async () => {
+    writeAcl({ [ID]: ['other-agent'] })
+    const g = await get(ID, BARE, { 'X-Agent-Key': KEY })
+    expect(g.statusCode).toBe(403)
+    expect(JSON.parse(g.body).error).toContain('allowlist')
+    expect(g.body).not.toContain(SECRET_VALUE)
+    const r = JSON.parse((await resolve([ID], BARE, { 'X-Agent-Key': KEY })).body)
+    expect(r.values).toEqual({})
+    expect(r.refused).toEqual([{ id: ID, reason: 'acl' }])
+    expect(JSON.stringify(r)).not.toContain(SECRET_VALUE)
+  })
+  it('L2 signed, no X-Agent-Id, allowlisted to it: served on both lanes', async () => {
+    writeAcl({ [ID]: ['zz-agent'] })
+    const g = await get(ID, BARE, { 'X-Agent-Key': KEY })
+    expect(g.statusCode).toBe(200)
+    expect(JSON.parse(g.body)).toEqual({ id: ID, value: SECRET_VALUE })
+    expect(JSON.parse((await resolve([ID], BARE, { 'X-Agent-Key': KEY })).body).values).toEqual({ [ID]: SECRET_VALUE })
+  })
+  it('L3 signed, no allowlist entry or an empty list: refused (the same rule as a claimed agent)', async () => {
+    expect((await get(ID, BARE, { 'X-Agent-Key': KEY })).statusCode).toBe(403)
+    writeAcl({ [ID]: [] })
+    expect((await get(ID, BARE, { 'X-Agent-Key': KEY })).statusCode).toBe(403)
+  })
+  it('L4 a service identity: svc-hangkapu is served only when listed under that name', async () => {
+    writeAcl({ [ID]: ['zz-agent'] })
+    expect((await get(ID, BARE, { 'X-Agent-Key': SVC_KEY })).statusCode).toBe(403)
+    writeAcl({ [ID]: ['zz-agent', 'svc-hangkapu'] })
+    const res = await get(ID, BARE, { 'X-Agent-Key': SVC_KEY })
+    expect(res.statusCode).toBe(200)
+    const rows = readRows()
+    expect(rows[rows.length - 1]).toMatchObject({ sig: 'signed', signed_agent: 'svc-hangkapu', refused: false })
+  })
+  it('L5 a signed caller with a claim: the claim is the same name, so the verdict is unchanged', async () => {
+    writeAcl({ [ID]: ['other-agent'] })
+    expect((await get(ID, CLAIM, { 'X-Agent-Key': KEY })).statusCode).toBe(403)
+    writeAcl({ [ID]: ['zz-agent'] })
+    expect((await get(ID, CLAIM, { 'X-Agent-Key': KEY })).statusCode).toBe(200)
+  })
+  it('L6 audit mode (the default) is unchanged: a signed caller is served whatever the allowlist says', async () => {
+    delete process.env.VAULT_ACL_MODE
+    writeAcl({ [ID]: ['other-agent'] })
+    expect((await get(ID, BARE, { 'X-Agent-Key': KEY })).statusCode).toBe(200)
+    expect(JSON.parse((await resolve([ID], BARE, { 'X-Agent-Key': KEY })).body).refused).toEqual([])
+  })
+  it('L7 an unsigned bare caller is still not judged by the allowlist (that is VAULT_SIGNED_READS\' job)', async () => {
+    writeAcl({ [ID]: ['other-agent'] })
+    expect((await get(ID, BARE)).statusCode).toBe(200)
+    expect((await get(ID, BARE, { 'X-Agent-Key': FAKE_KEY })).statusCode).toBe(200) // invalid: no signed name to judge
+  })
+  it('L8 vaultReadRefused: signedAgent only counts in enforce, never overrides a claim, never touches the tokenAgent branch', () => {
+    const list = { [ID]: ['zz-agent'] }
+    expect(vaultReadRefused(ID, BARE, list, 'enforce', 'other-agent')).toBe(true)
+    expect(vaultReadRefused(ID, BARE, list, 'enforce', 'zz-agent')).toBe(false)
+    expect(vaultReadRefused(ID, BARE, list, 'enforce', undefined)).toBe(false)
+    expect(vaultReadRefused(ID, BARE, list, 'audit', 'other-agent')).toBe(false)
+    expect(vaultReadRefused(ID, CLAIM, list, 'enforce', 'other-agent')).toBe(false) // the claim zz-agent is listed
+    expect(vaultReadRefused(ID, CLAIM_OTHER, list, 'enforce', 'zz-agent')).toBe(true) // the claim other-agent is not
+    const tok: Auth = { kind: 'token', agent: 'zz-agent', tokenAgent: 'zz-agent' }
+    expect(vaultReadRefused(ID, tok, list, 'audit', 'other-agent')).toBe(false)
+    expect(vaultReadRefused(ID, tok, { [ID]: ['other-agent'] }, 'audit', 'zz-agent')).toBe(true)
   })
 })

@@ -7,7 +7,7 @@ nothing operator-specific is baked into the repo. The mailbox password lives
 ONLY in the vault and is fetched at runtime via the dashboard vault API; it is
 never written to disk or printed.
 """
-import json, os, urllib.request
+import importlib.util, json, os, urllib.request
 from pathlib import Path
 
 # Project root = scripts/support-mail/lib.py -> two levels up. Never hardcode it.
@@ -65,12 +65,14 @@ def password() -> str:
         raise RuntimeError(
             "support mailbox not configured: set SUPPORT_MAILBOX and SUPPORT_VAULT_KEY in .env"
         )
-    tok = (ROOT / "store" / ".dashboard-token").read_text().strip()
-    req = urllib.request.Request(
-        f"http://localhost:{WEB_PORT}/api/vault/{VAULT_KEY}",
-        headers={"Authorization": "Bearer " + tok},
-    )
-    pw = json.load(urllib.request.urlopen(req, timeout=10)).get("value", "")
+    # The signed read (card 8bf2b58e S2a): scripts/lib/vault_client.py sends the agent's send key next to
+    # the shared token; it reads the token from <MARVEEN_ROOT>/store and talks to 127.0.0.1:<WEB_PORT>.
+    os.environ["MARVEEN_ROOT"] = str(ROOT)
+    os.environ["WEB_PORT"] = WEB_PORT
+    spec = importlib.util.spec_from_file_location("vault_client", str(ROOT / "scripts" / "lib" / "vault_client.py"))
+    vault_client = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vault_client)
+    pw = vault_client.get_secret(VAULT_KEY)
     if not pw:
         raise RuntimeError("support mailbox password not found in vault")
     return pw

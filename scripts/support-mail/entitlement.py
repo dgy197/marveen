@@ -26,6 +26,7 @@ Config-driven, nothing operator-specific baked in: the two project refs come
 from the project .env (SUPPORT_ENTITLEMENT_AIAM_REF / _MIO_REF), and the
 Supabase Management PAT is pulled from the vault at runtime (never stored).
 """
+import importlib.util
 import os
 import re
 import sys
@@ -60,12 +61,14 @@ _EMAIL_RE = re.compile(r"^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$")
 
 
 def _pat() -> str:
-    tok = (ROOT / "store" / ".dashboard-token").read_text().strip()
-    req = urllib.request.Request(
-        f"http://localhost:{WEB_PORT}/api/vault/{PAT_VAULT_KEY}",
-        headers={"Authorization": "Bearer " + tok},
-    )
-    val = json.load(urllib.request.urlopen(req, timeout=10)).get("value", "")
+    # The signed read (card 8bf2b58e S2a): scripts/lib/vault_client.py sends the agent's send key next to
+    # the shared token; it reads the token from <MARVEEN_ROOT>/store and talks to 127.0.0.1:<WEB_PORT>.
+    os.environ["MARVEEN_ROOT"] = str(ROOT)
+    os.environ["WEB_PORT"] = WEB_PORT
+    spec = importlib.util.spec_from_file_location("vault_client", str(ROOT / "scripts" / "lib" / "vault_client.py"))
+    vault_client = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vault_client)
+    val = vault_client.get_secret(PAT_VAULT_KEY)
     if not val:
         raise RuntimeError(f"Management PAT not found in vault ({PAT_VAULT_KEY})")
     return val

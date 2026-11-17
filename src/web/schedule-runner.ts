@@ -9,7 +9,7 @@ import {
   type GapGuardDeps,
 } from './heartbeat-direct-digest.js'
 import { verifyHeartbeatKanban, HEARTBEAT_KANBAN_WINDOW_SEC } from './heartbeat-kanban-verify.js'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { isRepoShippedScript } from './precheck-trust.js'
@@ -101,6 +101,9 @@ import {
   resolveAgentProvider,
   clearFeedbackModalAndRecheck,
   saturationRefusesDispatch,
+  AGENT_KEYS_DIR,
+  AGENT_KEY_FILE_ENV,
+  agentKeyFilePath,
 } from './agent-process.js'
 import { isRestartInFlight } from './restart-lock.js'
 import { mainRespawnHold } from './main-respawn-hold.js'
@@ -1497,6 +1500,22 @@ export function preCheckCwd(task: Pick<ScheduledTask, 'agent'>): string {
   // shipped for years; silently switching the gate off is not.
   return existsSync(dir) ? dir : PROJECT_ROOT
 }
+// Card 8bf2b58e (S2a): a preCheck that reads the Vault signs its read with the key of the agent the task belongs to. The
+// child used to inherit only the dashboard's own environment, which holds no key. When the task's agent has a key file
+// (store/.agent-keys/<agent>, a regular file) the child gets the PATH in MARVEEN_AGENT_KEY_FILE, never the key itself.
+// Without a valid agent id or a file it returns undefined and the spawn is exactly what it always was (no env option).
+export function preCheckKeyEnv(task: Pick<ScheduledTask, 'agent'>, dir?: string): NodeJS.ProcessEnv | undefined {
+  // Everything, the default dir included, is read inside the try: a missing or mocked agent-process export must cost
+  // the key only, never the preCheck itself.
+  try {
+    if (typeof task.agent !== 'string' || task.agent === '') return undefined
+    const path = agentKeyFilePath(task.agent, dir ?? AGENT_KEYS_DIR) // throws on an id that is not a valid key-file name ('all' is valid but has no file)
+    if (!lstatSync(path).isFile()) return undefined
+    return { ...process.env, [AGENT_KEY_FILE_ENV]: path }
+  } catch {
+    return undefined
+  }
+}
 // spawnSync's default maxBuffer: a longer stdout fails the run the same way in both forms.
 const PRECHECK_MAX_STDOUT_BYTES = 1024 * 1024
 
@@ -1652,7 +1671,9 @@ export function runPreCheckAsync(
     try {
       // detached: the script leads its own process group, so the limit can end
       // everything it started (endPreCheckGroup), not just bash.
-      child = spawn('bash', inv.args, { stdio: ['ignore', 'pipe', 'pipe'], detached: true, cwd: preCheckCwd(task) })
+      let keyEnv: NodeJS.ProcessEnv | undefined
+      try { keyEnv = preCheckKeyEnv(task) } catch { keyEnv = undefined }
+      child = spawn('bash', inv.args, { stdio: ['ignore', 'pipe', 'pipe'], detached: true, cwd: preCheckCwd(task), ...(keyEnv ? { env: keyEnv } : {}) })
     } catch (err) {
       logger.warn({ err, task: task.name }, 'pre-check script threw, running LLM anyway')
       settle({ skip: false })

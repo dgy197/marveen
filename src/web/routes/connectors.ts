@@ -891,6 +891,8 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
     }
     const acl = readVaultAcl()
     // Card 646f3f37 (S1): the signature verdict is computed once per request; it is enforced only when VAULT_SIGNED_READS=enforce.
+    // Card 8bf2b58e (S2a): checking the key writes agent_send_keys.last_used_at (resolveAgentSendKey, debounced to 60 s). That
+    // UPDATE is intended: the last signed use of a key stays visible. It is not a side effect to remove.
     const sig = vaultReadSignature(ctx.req, ctx.auth)
     const unsigned = vaultSignedReadsMode() === 'enforce' && !vaultReadSigAllowed(sig.sig)
     const values: Record<string, string> = Object.create(null)
@@ -908,7 +910,7 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
         refused.push({ id, reason: 'unsigned' })
         continue
       }
-      if (vaultReadRefused(id, ctx.auth, acl)) {
+      if (vaultReadRefused(id, ctx.auth, acl, undefined, sig.signedAgent)) {
         logVaultRead(id, ctx.auth, listSecrets().some(s => s.id === id), ctx.req, acl, { channel: 'resolve', refused: true, sig })
         refused.push({ id, reason: 'acl' })
         continue
@@ -952,7 +954,7 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
       json(res, { error: 'signed identity required' }, 403)
       return true
     }
-    if (vaultReadRefused(id, ctx.auth, acl)) {
+    if (vaultReadRefused(id, ctx.auth, acl, undefined, sig.signedAgent)) {
       logVaultRead(id, ctx.auth, listSecrets().some(s => s.id === id), ctx.req, acl, { channel: 'value', refused: true, sig })
       json(res, { error: 'Not allowed for this agent by the vault allowlist (VAULT_ACL_MODE=enforce)' }, 403)
       return true

@@ -9,6 +9,7 @@ import type { RouteContext } from './types.js'
 import { mayActAsOwner, OWNER_SESSION_REQUIRED } from './auth.js'
 import { noticeTargetDrift } from '../../notify.js'
 import { announceSlackOwnerChange } from '../../notify.js'
+import { ensureServiceKeys } from '../service-keys.js'
 
 // A change the registry marks as loosening a security control (SettingDefinition.loosens) needs the
 // owner. The shared fleet token is held by every agent, so it cannot be told apart from the agent
@@ -111,6 +112,8 @@ export async function tryHandleSettings(ctx: RouteContext): Promise<boolean> {
       // 2026-09-26), off disables it (otherwise a leftover task keeps ticking,
       // PR #1602 review). See syncRotationHeartbeatTask.
       if (key === 'CLAUDE_ROTATION_ENABLED') syncRotationAfterChange()
+      // Card 8bf2b58e BE-1: a service name taken off the list loses its key NOW, not at the next restart (never throws).
+      if (key === 'VAULT_SERVICE_KEYS') ensureServiceKeys()
       json(res, { ok: true, key, value: validation.value, requiresRestart: def.requiresRestart })
     } catch (err) {
       logger.error({ err }, 'Failed to update setting')
@@ -168,6 +171,7 @@ export async function tryHandleSettings(ctx: RouteContext): Promise<boolean> {
         if (key === 'NOTIFY_SLACK_TARGET') void noticeTargetDrift(String(now.value), { fallbackOld: String(oldValue) })
         if (key === 'SLACK_OWNER_USER_ID') void announceSlackOwnerChange(String(oldValue), String(now.value))
         if (key === 'CLAUDE_ROTATION_ENABLED') syncRotationAfterChange()
+        if (key === 'VAULT_SERVICE_KEYS') ensureServiceKeys() // card 8bf2b58e BE-1, as on the write path
       }
       json(res, { ok: true, key, removed: result.removed, value: now.value, source: now.source, requiresRestart: def.requiresRestart })
     } catch (err) {

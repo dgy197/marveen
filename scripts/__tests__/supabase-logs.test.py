@@ -84,6 +84,9 @@ def main() -> None:
         (tmp / "scripts").mkdir()
         (tmp / "store").mkdir()
         shutil.copy(REPO / "scripts" / "supabase-logs.py", tmp / "scripts" / "supabase-logs.py")
+        # The vault read goes through scripts/lib/vault_client.py (card 8bf2b58e S2a).
+        (tmp / "scripts" / "lib").mkdir()
+        shutil.copy(REPO / "scripts" / "lib" / "vault_client.py", tmp / "scripts" / "lib" / "vault_client.py")
         (tmp / "store" / ".dashboard-token").write_text("dashboard-token-xyz")
 
         # 1. usage
