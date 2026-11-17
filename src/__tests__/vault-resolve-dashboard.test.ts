@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, rmSync, existsSync, chmodSync, symlinkSync, linkSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { parseEnvContent } from '../env-parse.js'
 
@@ -46,7 +46,7 @@ beforeAll(async () => {
   mkdirSync(join(ROOT, 'dist', 'web'), { recursive: true })
   mkdirSync(join(ROOT, 'store'), { recursive: true })
   mkdirSync(join(ROOT, 'home'), { recursive: true })
-  for (const f of ['vault-resolve.mjs', 'vault-headers-helper.mjs', 'vault-dashboard-client.mjs']) {
+  for (const f of ['vault-resolve.mjs', 'vault-headers-helper.mjs', 'vault-dashboard-client.mjs', 'vault-get.sh']) {
     copyFileSync(join(process.cwd(), 'scripts', f), join(ROOT, 'scripts', f))
   }
   writeFileSync(join(ROOT, 'package.json'), '{ "type": "module" }\n')
@@ -486,5 +486,40 @@ describe('token and agent name', () => {
       if (saved.id !== undefined) process.env.MARVEEN_AGENT_ID = saved.id
       if (saved.name !== undefined) process.env.MARVEEN_AGENT_NAME = saved.name
     }
+  })
+})
+
+
+// Card 8bf2b58e (Brainy 11788): scripts/vault-get.sh (pre-pr-review.sh, supabase-q.sh) is FAIL-CLOSED: a dashboard
+// outage or a missing token file hands out no secret, even in audit mode where vault-resolve.mjs alone would fall
+// back to the local vault (S4 above).
+describe('vault-get.sh never reads the local vault', () => {
+  const getRun = (env: Record<string, string>): Promise<Res> => new Promise(resolve => {
+    execFile('/bin/bash', [join(ROOT, 'scripts', 'vault-get.sh'), 'A'], {
+      env: { PATH: `${dirname(process.execPath)}:${process.env.PATH || ''}`, HOME: join(ROOT, 'home'), MARVEEN_AGENT_ID: 'zz-agent', ...env },
+    }, (error, stdout, stderr) => {
+      const code = error && typeof (error as unknown as { code?: number }).code === 'number' ? (error as unknown as { code: number }).code : error ? 1 : 0
+      resolve({ code, stdout, stderr })
+    })
+  })
+  it('F1 audit mode, dashboard down: non-zero, nothing printed, no local read', async () => {
+    const r = await getRun({ VAULT_RESOLVE_URL: deadUrl })
+    expect(r.code).not.toBe(0)
+    expect(r.stdout).toBe('')
+    expect(r.stdout + r.stderr).not.toContain('local-')
+    expect(existsSync(IMPORT_LOG)).toBe(false)
+  })
+  it('F2 no token file: non-zero, nothing printed, no local read', async () => {
+    rmSync(TOKEN_FILE, { force: true })
+    const r = await getRun({ VAULT_RESOLVE_URL: serverUrl })
+    expect(r.code).not.toBe(0)
+    expect(r.stdout).toBe('')
+    expect(existsSync(IMPORT_LOG)).toBe(false)
+  })
+  it('F3 control: the dashboard up, the value comes from it', async () => {
+    answer = { values: { A: 'dash-A' }, missing: [], refused: [] }
+    const r = await getRun({ VAULT_RESOLVE_URL: serverUrl })
+    expect(r.code).toBe(0)
+    expect(r.stdout).toBe('dash-A\n')
   })
 })

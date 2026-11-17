@@ -94,7 +94,8 @@ TOKEN_FILE="$ROOT/store/.dashboard-token"
 
 # The vault read is localhost-only and signed (scripts/vault-get.sh -> vault-resolve.mjs,
 # card 8bf2b58e); the fetched value never reaches stdout, and the dashboard token is never
-# in argv. Any failure (missing, refused, unreachable) leaves PAT empty: FAIL-CLOSED below.
+# in argv. Any failure (missing, refused, unreachable dashboard) leaves PAT empty: FAIL-CLOSED below.
+# vault-get.sh never falls back to reading the local vault, so a dashboard outage hands out no secret.
 PAT="$(bash "$ROOT/scripts/vault-get.sh" "$VAULT_KEY" 2>/dev/null || true)"
 
 if [ -z "$PAT" ]; then

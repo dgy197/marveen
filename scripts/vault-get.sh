@@ -43,7 +43,10 @@ if [ -z "$NODE_BIN" ]; then
   exit 6
 fi
 
-OUT="$(printf 'V=%s\n' "$ID" | "$NODE_BIN" "$ROOT/scripts/vault-resolve.mjs")"
+# FAIL-CLOSED (card 8bf2b58e, Brainy 11788): VAULT_ACL_MODE=enforce for the resolver process only, so an
+# unreachable dashboard or a missing token file is exit 5 / non-zero and never a local vault read. The
+# server ignores this variable; it only switches off vault-resolve.mjs's local fallback.
+OUT="$(printf 'V=%s\n' "$ID" | VAULT_ACL_MODE=enforce "$NODE_BIN" "$ROOT/scripts/vault-resolve.mjs")"
 RC=$?
 if [ "$RC" -ne 0 ]; then
   OUT=""
