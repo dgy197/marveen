@@ -31,6 +31,18 @@ export function sanitizeAgentName(raw: string): string {
 export const FIXED_RESERVED_AGENT_IDS: readonly string[] =
   ['system', 'heartbeat', 'telegram-coordinator', 'channel-coordinator']
 
+// Service send keys (service-keys.ts) mint the principal svc-<name> into the
+// same agent_send_keys table and key dir as agents, so a real agent id must
+// never start with the prefix: its launch would re-mint and own the service
+// identity. Lives here (a leaf module) so the agent id paths can use it
+// without importing service-keys.ts, which would cycle through agent-process.
+export const SERVICE_PRINCIPAL_PREFIX = 'svc-'
+export const SERVICE_PREFIX_RESERVED_MESSAGE = 'The svc- prefix is reserved for service keys'
+
+export function isServicePrincipalId(name: string): boolean {
+  return name.toLowerCase().startsWith(SERVICE_PRINCIPAL_PREFIX)
+}
+
 // Same rules as sanitizeAgentName -- used for skill names to prevent path traversal.
 export function sanitizeSkillName(raw: string): string {
   return sanitizeAgentName(raw)

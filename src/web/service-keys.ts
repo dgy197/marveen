@@ -20,8 +20,11 @@ import { getEffectiveSettingValue } from '../settings-store.js'
 import { listAllAgentNames } from './agent-config.js'
 import { AGENT_KEYS_DIR, agentKeyFilePath, agentSendKeysEnabled, provisionAgentSendKey } from './agent-process.js'
 import { resolveAgentSendKey, revokeAgentSendKey } from './agent-send-keys.js'
+import { SERVICE_PRINCIPAL_PREFIX } from './sanitize.js'
 
-export const SERVICE_PRINCIPAL_PREFIX = 'svc-'
+// The prefix lives in sanitize.ts so the agent id validators can refuse it
+// without an import cycle; re-exported to keep this module's public surface.
+export { SERVICE_PRINCIPAL_PREFIX }
 
 export function servicePrincipal(name: string): string {
   return `${SERVICE_PRINCIPAL_PREFIX}${name}`

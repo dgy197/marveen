@@ -164,7 +164,7 @@ import {
   resolveProfileTemplate,
   resolveProfilePlaceholders,
 } from '../profiles.js'
-import { sanitizeAgentName, safeJoin } from '../sanitize.js'
+import { sanitizeAgentName, safeJoin, isServicePrincipalId, SERVICE_PREFIX_RESERVED_MESSAGE } from '../sanitize.js'
 import { parseMultipart } from '../multipart.js'
 import { readBody, readBodyOrRefuse, json, jsonMaybeGzip, serveFile } from '../http-helpers.js'
 import { serializeSkillsDir } from '../skills-dir-queue.js'
@@ -1302,6 +1302,9 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const profileId = (rawProfile || 'default').trim() || 'default'
 
     if (!name) { json(res, { error: 'Name is required' }, 400); return true }
+    // The svc- prefix is the service send-key principal namespace (service-keys.ts); a real agent under it
+    // would re-mint and own a service identity at launch. Refused before anything is created.
+    if (isServicePrincipalId(name)) { json(res, { error: SERVICE_PREFIX_RESERVED_MESSAGE }, 400); return true }
     // SECSZIVEK1007: the model id is checked BEFORE anything is created;
     // writeAgentModel used to be the first check, after scaffoldAgentDir, and a
     // malformed id left a half-created agent dir behind.

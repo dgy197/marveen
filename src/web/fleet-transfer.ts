@@ -23,7 +23,7 @@ import { envEntryProblem } from '../env-entry.js'
 import { isAdminSwitchKey } from './admin-switch.js'
 import { AGENTS_BASE_DIR, listAgentNames, readJsonObjectForWrite } from './agent-config.js'
 import { applyKeptConfigKeys, readExistingConfigForKeep } from './package-config-keys.js'
-import { safeJoin, sanitizeAgentName } from './sanitize.js'
+import { safeJoin, sanitizeAgentName, isServicePrincipalId, SERVICE_PREFIX_RESERVED_MESSAGE } from './sanitize.js'
 import { importedLabelColor } from '../css-color.js'
 import { SCHEDULED_TASKS_DIR, type ScheduledTaskWritten } from './scheduled-tasks-io.js'
 import { registerScheduledTask } from './schedule-registry.js'
@@ -1007,6 +1007,9 @@ function validateNames(fleet: FleetJson): string[] {
     // POST /api/agents and the agent bundle import.
     if (RESERVED_AGENT_IDS.includes(String(agent.name ?? ''))) {
       errors.push(`Reserved agent.name: "${String(agent.name).slice(0, 60)}" is reserved by the system`)
+    }
+    if (isServicePrincipalId(String(agent.name ?? ''))) {
+      errors.push(`Reserved agent.name: "${String(agent.name).slice(0, 60)}": ${SERVICE_PREFIX_RESERVED_MESSAGE}`)
     }
     // B1: avatarExt defense-in-depth guard (primary enforcement in writeAgentFiles)
     if (agent.avatar && agent.avatarExt !== undefined &&
