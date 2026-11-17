@@ -81,11 +81,24 @@ function readJson(name: string): any { // eslint-disable-line @typescript-eslint
 }
 const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
 
+// The send-invocation cases left out of the comparison as intended decision changes (filled by jsonCorpora).
+const INTENDED_CHANGES: Case[] = []
+const INTENDED_CHANGE_COUNT = 13 // card 508227e5: the stdin-exec denies; a new "[decision-change]" case must bump this
+
 function jsonCorpora(scratch: string): Record<string, Case[]> {
   const fill = (s: string) => s.replace(/\{ROOT\}/g, scratch)
   const out: Record<string, Case[]> = {}
   const si = readJson('send-invocation-cases.json')
-  out['send-invocation-cases.json cases[].cmd'] = si.cases.map((c: { cmd: string }) => ({ src: 'send-invocation', text: c.cmd }))
+  // SENDGATESTDINEXEC1116 (card 508227e5): cases named "[decision-change]" pin an INTENDED decision change (an interpreter
+  // whose -c/-e code executes stdin now reads its program from stdin), so they cannot equal the d884e317 parser. Their
+  // verdicts are pinned per twin by send-invocation-conformance.test.ts; every other case (the card's unchanged allow and
+  // here-doc cases too), and the generated and literal corpora, still compare. The count is pinned below.
+  const changed = (c: { name?: string }) => (c.name ?? '').includes('[decision-change]')
+  INTENDED_CHANGES.splice(0, INTENDED_CHANGES.length,
+    ...si.cases.filter(changed).map((c: { cmd: string }) => ({ src: 'send-invocation', text: c.cmd })))
+  out['send-invocation-cases.json cases[].cmd'] = si.cases
+    .filter((c: { name?: string }) => !changed(c))
+    .map((c: { cmd: string }) => ({ src: 'send-invocation', text: c.cmd }))
   const gf = readJson('graph-forward-cases.json')
   for (const k of ['gate_commands', 'copy_gate', 'comment_file_gate_commands', 'comment_file_copy_gate']) {
     out[`graph-forward-cases.json ${k}[].cmd`] = gf[k].map((c: { cmd: string }) => ({ src: `graph-forward.${k}`, text: fill(c.cmd) }))
@@ -232,6 +245,11 @@ describe('email-send-gate: the new parser decides exactly like the old one (d884
     }
     expect(deny).toBeGreaterThan(100)
     expect(allow).toBeGreaterThan(100)
+  })
+
+  it('the cases left out as intended decision changes: exactly the pinned count, and each one really differs', () => {
+    expect(INTENDED_CHANGES.length).toBe(INTENDED_CHANGE_COUNT)
+    for (const c of INTENDED_CHANGES) expect(diffs(oldG, newG, [c], scratch).length).toBeGreaterThan(0)
   })
 
   it('shared JSON corpora under scripts/hooks: every decision equal', () => {

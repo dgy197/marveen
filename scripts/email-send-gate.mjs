@@ -2009,9 +2009,62 @@ function readsProgramFromStdin(h) {
     if (!words.length) return fileStdinIn(rest)
     return stdinOperandWord(words[0])
   }
-  if (PYTHON.test(prog)) return !rest.some((t) => /^-[cm]/.test(t)) && pythonScriptOperand(rest).script === null
-  if (prog.toLowerCase() === 'node') return !rest.some((t) => ['-e', '--eval', '-p', '--print'].includes(t)) && pythonScriptOperand(rest).script === null
+  if (PYTHON.test(prog)) {
+    if (codeStringExecsStdinHead(h)) return true // SENDGATESTDINEXEC1116
+    return !rest.some((t) => /^-[cm]/.test(t)) && pythonScriptOperand(rest).script === null
+  }
+  if (prog.toLowerCase() === 'node') {
+    if (codeStringExecsStdinHead(h)) return true // SENDGATESTDINEXEC1116
+    return !rest.some((t) => ['-e', '--eval', '-p', '--print'].includes(t)) && pythonScriptOperand(rest).script === null
+  }
   return false
+}
+
+// SENDGATESTDINEXEC1116 (card 508227e5): `python3 -c 'exec(sys.stdin.read())'` takes its PROGRAM from stdin although it has
+// a -c string, so the HIGH-2 rule must judge its stdin (literal -> scanned, opaque -> deny). Reading stdin ALONE stays DATA:
+// the fleet's `... | python3 -c 'import json,sys; print(json.load(sys.stdin)["a"])'` must keep passing. Only a code string
+// with BOTH a stdin read AND a dynamic-execution primitive counts. Mirrors _reads_program_from_stdin's addition in
+// outgoing-copy-gate.py (same two lists).
+// Round 2 (B1/B2/N1/N2): stdin is read BY NAME (`from sys import stdin`, `import sys as s`, `__import__("sys").stdin`); bare
+// __import__( and getattr( are not exec primitives (json.load(__import__("sys").stdin) stays data); option clusters count.
+const PY_STDIN_READ = /\bstdin\b|\binput\s*\(|\braw_input\s*\(|\bopen\s*\(\s*0\b|\/dev\/stdin|\/dev\/fd\/0\b|\bos\s*\.\s*(?:read|fdopen)\s*\(\s*0\b|\bio\s*\.\s*open\s*\(\s*0\b|\bfileinput\b/
+const PY_DYN_EXEC = /\bexec\s*\(|\beval\s*\(|\bcompile\s*\(|\brunpy\b|\bimportlib\b|\.\s*(?:system|popen|exec\w*|spawn\w*)\s*\(|\bsubprocess\b|\bpty\b|\bcode\s*\.\s*interact\b|\bInteractiveInterpreter\b|\bInteractiveConsole\b|\b__builtins__\b|\bbuiltins\b/
+const JS_STDIN_READ = /process\s*\.\s*stdin\b|readFileSync\s*\(\s*(?:0\b|['"]\/dev\/stdin['"]|process\s*\.\s*stdin\s*\.\s*fd\b)|\/dev\/fd\/0\b/
+const JS_DYN_EXEC = /\beval\s*\(|\bnew\s+Function\b|\bFunction\s*\(|\bvm\s*\.|require\s*\(\s*['"](?:node:)?vm['"]|\bchild_process\b|\bexecSync\b|\bspawnSync\b|\bspawn\s*\(|\bexec\s*\(|\bimport\s*\(/
+const codeStringExecsStdin = (code, readRe, execRe) => readRe.test(code) && execRe.test(code)
+// h is a python / node head whose code string reads stdin AND executes dynamically (the SENDGATESTDINEXEC1116 case)
+function codeStringExecsStdinHead(h) {
+  const prog = basename(h[0])
+  const rest = sliceTok(h, 1)
+  if (PYTHON.test(prog)) return interpCodeStrings(rest, false).some((c) => codeStringExecsStdin(c, PY_STDIN_READ, PY_DYN_EXEC))
+  if (prog.toLowerCase() === 'node') return interpCodeStrings(rest, true).some((c) => codeStringExecsStdin(c, JS_STDIN_READ, JS_DYN_EXEC))
+  return false
+}
+
+// The code strings of an interpreter head, found as isSendInvocation finds them (-c / -e / --eval, the value being the
+// word after the redirections that follow), plus python's glued -cCODE and node's -p / --print.
+function interpCodeStrings(rest, isNode) {
+  const out = []
+  const flags = isNode ? ['-e', '--eval', '-p', '--print'] : ['-c']
+  const nextWord = (i) => {
+    const v = afterRedirs(rest, i + 1)
+    if (v < rest.length && rest[v] !== undefined) out.push(String(rest[v]))
+  }
+  for (let i = 0; i < rest.length; i++) {
+    const t = rest[i]
+    if (flags.includes(t)) nextWord(i)
+    else if (!plainTok(rest, i)) continue
+    else if (isNode) {
+      if (/^-[pe]{2,}$/.test(t)) nextWord(i) // -pe / -ep: the next word is the code
+    } else {
+      // a cluster of no-arg flags then `c`: the code is what follows it (empty -> next word); W / X / m take an argument and end the cluster
+      const m = /^-([A-Za-z]*?)c([\s\S]*)$/.exec(t)
+      if (!m || /[WXm]/.test(m[1])) continue
+      if (m[2]) out.push(m[2])
+      else nextWord(i)
+    }
+  }
+  return out
 }
 
 // s5a-r2: the leading options of a shell (words = its non-redirection words). Returns { noStdin, op (first operand
@@ -2115,7 +2168,7 @@ function stdinIsOpaque(h, prev, structural, names = null) {
   if (fileStdinIn(rest)) {
     // `bash < FILE`, `bash <(...)`, `bash < <(...)`: content unknown. An interpreter keeps its pinned decision
     // (SUBAGENTMAILGATE1016 controls: `python3 - < scripts/report.py`, `python3 <(echo ...)` stay allowed)
-    return shellish
+    return shellish || codeStringExecsStdinHead(h) // SENDGATESTDINEXEC1116: `python3 -c 'exec(input())' < FILE`
   }
   if (prev !== null) return structural || !literalProducer(prev, names)
   const words = wordIndex(rest).map((i) => rest[i])

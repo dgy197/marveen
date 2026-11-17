@@ -1542,12 +1542,12 @@
     },
     {
       "name": "FLEETTOFLAG1025 v4 (Merlin 34827): a non-ASCII digit + > after --to -- not a known agent name: a send (fail-closed)",
-      "cmd": "$X --to ٣>/dev/null diszpecser --body B",
+      "cmd": "$X --to \u0663>/dev/null diszpecser --body B",
       "expected": true
     },
     {
       "name": "FLEETTOFLAG1025 v4 (Merlin 34827): an `@` anywhere in the line blocks the fleet-agent exception: a send",
-      "cmd": "$X --to ٣> a@example.com",
+      "cmd": "$X --to \u0663> a@example.com",
       "expected": true
     },
     {
@@ -1742,7 +1742,7 @@
     },
     {
       "name": "FLEETTOFLAG1025 v4.1 (Merlin 34962, RO#56 4. kor minor 1): a non-ASCII digit before > is no file descriptor in either twin (the operand is not send.py): no send",
-      "cmd": "$PY ٣>/dev/null scripts/support-mail/send.py --to diszpecser",
+      "cmd": "$PY \u0663>/dev/null scripts/support-mail/send.py --to diszpecser",
       "expected": false
     },
     {
@@ -8087,32 +8087,32 @@
     },
     {
       "name": "c1585240 s7: a here-doc piped into N2: sudo with a non-ASCII user name (JS \\w was ASCII)",
-      "cmd": "cat <<EOF | sudo -u josé bash\nsendmail -t\nEOF",
+      "cmd": "cat <<EOF | sudo -u jos\u00e9 bash\nsendmail -t\nEOF",
       "expected": true
     },
     {
       "name": "c1585240 s7: end-of-line pipe, consumer after the body: N2: sudo with a non-ASCII user name (JS \\w was ASCII)",
-      "cmd": "cat <<EOF |\nsendmail -t\nEOF\nsudo -u josé bash",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\nsudo -u jos\u00e9 bash",
       "expected": true
     },
     {
       "name": "c1585240 s7: a here-doc piped into N2: env -u with a non-ASCII name",
-      "cmd": "cat <<EOF | env -u é bash\nsendmail -t\nEOF",
+      "cmd": "cat <<EOF | env -u \u00e9 bash\nsendmail -t\nEOF",
       "expected": true
     },
     {
       "name": "c1585240 s7: end-of-line pipe, consumer after the body: N2: env -u with a non-ASCII name",
-      "cmd": "cat <<EOF |\nsendmail -t\nEOF\nenv -u é bash",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\nenv -u \u00e9 bash",
       "expected": true
     },
     {
       "name": "c1585240 s7: a here-doc piped into N2: a non-ASCII assignment-like prefix (fail-closed)",
-      "cmd": "cat <<EOF | é=1 bash\nsendmail -t\nEOF",
+      "cmd": "cat <<EOF | \u00e9=1 bash\nsendmail -t\nEOF",
       "expected": true
     },
     {
       "name": "c1585240 s7: end-of-line pipe, consumer after the body: N2: a non-ASCII assignment-like prefix (fail-closed)",
-      "cmd": "cat <<EOF |\nsendmail -t\nEOF\né=1 bash",
+      "cmd": "cat <<EOF |\nsendmail -t\nEOF\n\u00e9=1 bash",
       "expected": true
     },
     {
@@ -8307,12 +8307,12 @@
     },
     {
       "name": "c1585240 s7 control: a non-ASCII user with a harmless body",
-      "cmd": "cat <<EOF | sudo -u josé bash\necho hi\nEOF",
+      "cmd": "cat <<EOF | sudo -u jos\u00e9 bash\necho hi\nEOF",
       "expected": false
     },
     {
       "name": "c1585240 s7 control: env -u then sort",
-      "cmd": "cat <<EOF | env -u é sort\nsendmail -t\nEOF",
+      "cmd": "cat <<EOF | env -u \u00e9 sort\nsendmail -t\nEOF",
       "expected": false
     },
     {
@@ -8352,7 +8352,7 @@
     },
     {
       "name": "c1585240 s7 control: a word that only starts with bash, harmless body",
-      "cmd": "cat <<EOF | bashé\necho hi\nEOF",
+      "cmd": "cat <<EOF | bash\u00e9\necho hi\nEOF",
       "expected": false
     },
     {
@@ -8613,6 +8613,106 @@
     {
       "name": "c1585240 s7-r1 control: a path word with U+0085 inside ending in sort",
       "cmd": "cat <<EOF | /x\u0085/sort\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116: python -c exec(sys.stdin.read()) behind a pipe, opaque stdin [decision-change]",
+      "cmd": "cat /tmp/x | python3 -c 'import sys; exec(sys.stdin.read())'",
+      "expected": true
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116: python -c eval(compile(sys.stdin.read())) behind curl [decision-change]",
+      "cmd": "curl -s http://127.0.0.1:1/x | python3 -c \"import sys;eval(compile(sys.stdin.read(),'x','exec'))\"",
+      "expected": true
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116: python -c subprocess.run(sys.stdin.read(), shell=True) with < FILE [decision-change]",
+      "cmd": "python3 -c 'import sys,subprocess; subprocess.run(sys.stdin.read(), shell=True)' < /tmp/x",
+      "expected": true
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116: python -c exec(input()) with < FILE [decision-change]",
+      "cmd": "python3 -c 'exec(input())' < /tmp/x",
+      "expected": true
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116: glued -cCODE exec(sys.stdin.read()) behind a pipe [decision-change]",
+      "cmd": "cat /tmp/x | python3 -c'import sys;exec(sys.stdin.read())'",
+      "expected": true
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116: node -e eval(readFileSync(0)) with < FILE [decision-change]",
+      "cmd": "node -e 'eval(require(\"fs\").readFileSync(0,\"utf8\"))' < /tmp/x",
+      "expected": true
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116: python -c exec(sys.stdin.read()) with a here-doc carrying an smtplib send",
+      "cmd": "python3 -c 'import sys; exec(sys.stdin.read())' <<'EOF'\nimport smtplib\ns = smtplib.SMTP('localhost')\ns.sendmail('a@b.c', ['d@e.f'], 'hi')\nEOF",
+      "expected": true
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116 control: the same here-doc form with a harmless body",
+      "cmd": "python3 -c 'import sys; exec(sys.stdin.read())' <<'EOF'\nprint('hi')\nEOF",
+      "expected": false
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116 control: json.load(sys.stdin) behind curl stays data",
+      "cmd": "curl -s http://127.0.0.1:1/x | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"a\"])'",
+      "expected": false
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116 control: node JSON.parse(readFileSync(0)) behind cat stays data",
+      "cmd": "cat f.json | node -e 'console.log(JSON.parse(require(\"fs\").readFileSync(0,\"utf8\")).a)'",
+      "expected": false
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116 r2: from sys import stdin read by name [decision-change]",
+      "cmd": "cat /tmp/x | python3 -c \"from sys import stdin; exec(stdin.read())\"",
+      "expected": true
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116 r2: import sys as s alias [decision-change]",
+      "cmd": "cat /tmp/x | python3 -c \"import sys as s; exec(s.stdin.read())\"",
+      "expected": true
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116 r2: __import__ sys stdin under exec, -I [decision-change]",
+      "cmd": "cat /tmp/x | python3 -I -c 'exec(__import__(\"sys\").stdin.read())'",
+      "expected": true
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116 r2: __import__ os .system with stdin [decision-change]",
+      "cmd": "cat /tmp/x | python3 -c 'import os,sys; __import__(\"os\").system(sys.stdin.read())'",
+      "expected": true
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116 r2: option cluster -uc [decision-change]",
+      "cmd": "cat /tmp/x | python3 -uc 'import sys;exec(sys.stdin.read())'",
+      "expected": true
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116 r2: option cluster -Ic [decision-change]",
+      "cmd": "cat /tmp/x | python3 -Ic 'import sys;exec(sys.stdin.read())'",
+      "expected": true
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116 r2: node -pe cluster [decision-change]",
+      "cmd": "cat /tmp/x | node -pe 'eval(require(\"fs\").readFileSync(0,\"utf8\"))'",
+      "expected": true
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116 r2: control: json.load(__import__ sys stdin) stays data",
+      "cmd": "curl -s http://127.0.0.1:1/a | python3 -c 'print(__import__(\"json\").load(__import__(\"sys\").stdin)[\"x\"])'",
+      "expected": false
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116 r2: control: getattr on parsed data is not exec",
+      "cmd": "curl -s http://127.0.0.1:1/a | python3 -c 'import json,sys; d=json.load(sys.stdin); print(getattr(d,\"get\"))'",
+      "expected": false
+    },
+    {
+      "name": "508227e5 SENDGATESTDINEXEC1116 r2: control: -uc cluster reading json stays data",
+      "cmd": "cat f.json | python3 -uc 'import json,sys; print(json.load(sys.stdin))'",
       "expected": false
     }
   ]
