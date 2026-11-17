@@ -112,6 +112,22 @@ function validAgentNameList(v: string): string | null {
     : 'Ügynöknevek vesszővel elválasztva (pl. pm vagy pm,reviewer).'
 }
 
+// Card 8bf2b58e (S2a): VAULT_SERVICE_KEYS. '' is the empty list; otherwise a comma list in which EVERY entry is a name
+// ^[a-z0-9][a-z0-9-]{0,39}$ (duplicates are dropped). Any bad entry, an empty one included, makes the whole list
+// null: the key store treats that as "do nothing" rather than reading half a list (a half list would revoke keys).
+export const SERVICE_KEY_NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/
+export function parseServiceKeyNames(raw: string): string[] | null {
+  const t = raw.trim()
+  if (t === '') return []
+  const names: string[] = []
+  for (const part of t.split(',')) {
+    const n = part.trim()
+    if (!SERVICE_KEY_NAME_RE.test(n)) return null
+    if (!names.includes(n)) names.push(n)
+  }
+  return names
+}
+
 function validKeepAlive(v: string): string | null {
   const t = v.trim()
   if (t === '') return null
@@ -767,6 +783,23 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     secret: false,
     requiresRestart: false,
     loosens: (oldValue: string, newValue: string) => oldValue.trim() === 'enforce' && newValue.trim() !== 'enforce',
+  },
+  {
+    // Card 8bf2b58e (S2a): service identities for callers that are not agents (voice gate, invoice archive, scheduler).
+    // Each name N gets the principal svc-N, its own X-Agent-Key file under store/.agent-keys/ and a row in agent_send_keys
+    // (src/web/service-keys.ts, ensured at dashboard start). A new name is a new identity: that is a loosening, owner only.
+    key: 'VAULT_SERVICE_KEYS',
+    type: 'string',
+    default: '',
+    description: 'Szolgáltatás-identitások a nem-ügynök hívóknak (hangkapu, számlamentő, ütemező), vesszővel elválasztott nevek (pl. hangkapu,szamlamento; név: a-z, 0-9, kötőjel, legfeljebb 40 karakter). Mindegyik névhez a dashboard induláskor külön kulcsot hoz létre (principal: svc-<név>, kulcsfájl: store/.agent-keys/svc-<név>, 0600), amellyel a hívó aláírja a vault-olvasást. A kulcsot nem forgatja és nem írja ki. Egy név kivétele visszavonja a kulcsot (a fájl marad). Új név felvétele (új identitás, lazítás) csak a dashboard-belépéssel lehet.',
+    module: 'audit',
+    secret: false,
+    requiresRestart: false,
+    validate: (v: string) => (parseServiceKeyNames(v) === null ? 'Szolgáltatás-nevek vesszővel elválasztva (a-z, 0-9, kötőjel, legfeljebb 40 karakter, pl. hangkapu,szamlamento).' : null),
+    loosens: (oldValue: string, newValue: string) => {
+      const before = new Set(oldValue.split(',').map((n) => n.trim()).filter((n) => n !== ''))
+      return newValue.split(',').map((n) => n.trim()).filter((n) => n !== '').some((n) => !before.has(n))
+    },
   },
   {
     // SKILLAPPROVALOFF1101 (owner, Slack 2026-11-01 22:35): switchable, OFF by default. The scan, the hash binding and

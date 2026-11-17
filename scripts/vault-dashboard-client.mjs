@@ -2,7 +2,7 @@
 // the dashboard leaves a row in its vault log (who claimed which secret) and can be held to the
 // allowlist (VAULT_ACL_MODE=enforce). This is a trail and an access rule, not isolation: every agent runs
 // as the same OS user and can read the master-key file. The token is read here and never printed.
-import { existsSync, readFileSync } from 'node:fs'
+import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs'
 import { join } from 'node:path'
 
 // The .env grammar of src/env-parse.ts parseEnvContent, ported line for line (a test holds the two
@@ -74,19 +74,30 @@ export function vaultAclMode(root) {
 // one "X-Agent-Key: <key>" line (the format scripts/agent-msg-close.sh reads). It signs the request so the
 // dashboard can tell the agent from a bare shared-token caller. Unset, unreadable or malformed: undefined (the
 // request goes out unsigned, as before). Never throws, never prints the key or the file content.
+// Card 8bf2b58e (S2a): the same vetting as read_agent_key / load_key_file in scripts/lib/marveen_api.py. The file is opened
+// O_NOFOLLOW (a symlink is refused) and judged on the open descriptor, so the check and the read see the same inode: a
+// regular file, owned by this uid, no group/other permission bit, one hard link, at most 256 bytes.
 const KEY_FILE_MAX_BYTES = 256
 const KEY_LINE_RE = /^X-Agent-Key: ([A-Za-z0-9_.~-]{1,128})\s*$/
 
 export function agentSendKey(env = process.env) {
   const path = env.MARVEEN_AGENT_KEY_FILE
   if (typeof path !== 'string' || !path) return undefined
+  let fd
   try {
-    const raw = readFileSync(path)
-    if (raw.length === 0 || raw.length > KEY_FILE_MAX_BYTES) return undefined
-    const m = KEY_LINE_RE.exec(raw.toString('latin1'))
+    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK)
+    const st = fstatSync(fd)
+    if (!st.isFile() || st.nlink !== 1 || st.size === 0 || st.size > KEY_FILE_MAX_BYTES) return undefined
+    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) return undefined
+    if ((st.mode & 0o077) !== 0) return undefined
+    const buf = Buffer.alloc(st.size)
+    const n = readSync(fd, buf, 0, st.size, 0)
+    const m = KEY_LINE_RE.exec(buf.subarray(0, n).toString('latin1'))
     return m ? m[1] : undefined
   } catch {
     return undefined
+  } finally {
+    if (fd !== undefined) { try { closeSync(fd) } catch { /* already closed */ } }
   }
 }
 

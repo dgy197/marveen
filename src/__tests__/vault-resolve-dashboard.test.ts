@@ -4,7 +4,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
 import { execFile } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, rmSync, existsSync, chmodSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, rmSync, existsSync, chmodSync, symlinkSync, linkSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { parseEnvContent } from '../env-parse.js'
@@ -393,6 +393,55 @@ describe('signed reads (VAULT_SIGNED_READS)', () => {
     expect(mod.agentSendKey({ MARVEEN_AGENT_KEY_FILE: join(ROOT, 'no-such-key-file') })).toBeUndefined()
     writeFileSync(keyFile, `X-Agent-Key: ${FAKE_KEY}\n`, { mode: 0o600 })
     expect(mod.agentSendKey({ MARVEEN_AGENT_KEY_FILE: keyFile })).toBe(FAKE_KEY)
+  })
+  // Card 8bf2b58e (S2a): the same vetting as read_agent_key in scripts/lib/marveen_api.py. Fake key, temp files only.
+  it('G8 agentSendKey vets the file: a valid 0600 file is read; a symlink, group/other bits, an oversized or a hard-linked file are not', async () => {
+    const mod = await import(join(process.cwd(), 'scripts', 'vault-dashboard-client.mjs'))
+    const line = `X-Agent-Key: ${FAKE_KEY}\n`
+    const make = (name: string, content: string, mode: number): string => {
+      const p = join(ROOT, name)
+      rmSync(p, { force: true })
+      writeFileSync(p, content)
+      chmodSync(p, mode)
+      return p
+    }
+    const read = (p: string) => mod.agentSendKey({ MARVEEN_AGENT_KEY_FILE: p })
+
+    expect(read(make('g8-valid', line, 0o600))).toBe(FAKE_KEY)
+    expect(read(make('g8-valid-400', line, 0o400))).toBe(FAKE_KEY) // no group/other bit is what counts, read-only is fine
+
+    const real = make('g8-real', line, 0o600)
+    const link = join(ROOT, 'g8-symlink')
+    rmSync(link, { force: true })
+    symlinkSync(real, link)
+    expect(read(link)).toBeUndefined()
+    expect(read(real)).toBe(FAKE_KEY) // positive control: the link target alone is fine
+
+    for (const mode of [0o644, 0o640, 0o604, 0o660, 0o666, 0o700 | 0o010]) {
+      expect(read(make(`g8-mode-${mode.toString(8)}`, line, mode)), mode.toString(8)).toBeUndefined()
+    }
+
+    expect(read(make('g8-big', `X-Agent-Key: ${FAKE_KEY}`.padEnd(257, ' ') + '\n', 0o600))).toBeUndefined()
+    expect(read(make('g8-limit', `X-Agent-Key: ${FAKE_KEY}`.padEnd(255, ' ') + '\n', 0o600))).toBe(FAKE_KEY) // 256 bytes exactly: allowed
+
+    const linked = make('g8-linked', line, 0o600)
+    linkSync(linked, join(ROOT, 'g8-linked-twin'))
+    expect(read(linked)).toBeUndefined()
+
+    expect(read(make('g8-empty', '', 0o600))).toBeUndefined()
+    expect(read(make('g8-bad-line', `X-Agent-Key: ${FAKE_KEY}\nX-Evil: 1\n`, 0o600))).toBeUndefined()
+  })
+  it('G9 a refused key file means an unsigned request: no header, no error, nothing printed, and the key is never echoed', async () => {
+    answer = { values: { A: 'dash-A' }, missing: [], refused: [] }
+    writeFileSync(keyFile, `X-Agent-Key: ${FAKE_KEY}\n`)
+    chmodSync(keyFile, 0o644)
+    const r = await resolveRun('X=A\n', { MARVEEN_AGENT_KEY_FILE: keyFile })
+    expect(r.code).toBe(0)
+    expect(requests).toHaveLength(1)
+    expect(requests[0].headers['x-agent-key']).toBeUndefined()
+    expect(r.stderr).toBe('')
+    expect(r.stdout + r.stderr).not.toContain(FAKE_KEY)
+    chmodSync(keyFile, 0o600)
   })
   it('G5 vault-resolve: reason unsigned exits 4 with its own message, and never falls back to the local vault', async () => {
     answer = { values: {}, missing: [], refused: [{ id: 'A', reason: 'unsigned' }] }
