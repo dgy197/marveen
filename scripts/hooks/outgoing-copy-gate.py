@@ -37,6 +37,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 
 # --- what counts as an email send -------------------------------------------
 # KAPUHATOKOR822 (2026-08-22, NEGY hamis pozitiv egy delutanon, HAROM
@@ -382,7 +383,24 @@ def _mask_prose_literals(text: str, lang) -> str:
     return "".join(out)
 
 
+# NFKCPYIDENT1116 (card 9b8e0141): python NFKC-normalizes identifiers, so `import <math-bold smtplib>` imports smtplib.
+# Python code text is therefore scanned raw AND NFKC-normalized (only when NFKC changes it); either hit is a send.
+# Only python code text goes through this, never the shell command text (fullwidth punctuation must not become syntax).
+def _nfkc_variant(text: str, lang):
+    if lang != "py":
+        return None
+    n = unicodedata.normalize("NFKC", text)
+    return n if n != text else None
+
+
 def _code_string_sends(code: str, lang=None) -> bool:
+    if _code_string_sends_raw(code, lang):
+        return True
+    n = _nfkc_variant(code, lang)
+    return n is not None and _code_string_sends_raw(n, lang)
+
+
+def _code_string_sends_raw(code: str, lang=None) -> bool:
     masked = _mask_prose_literals(code, lang)
     if _CODE_SEND.search(masked) or _CODE_SEND_MODULE.search(masked) or _web_mail_sends(masked):
         return True
@@ -2685,6 +2703,13 @@ _HEREDOC_SENDER_ARGV = re.compile(r"""['"](?:[^'"\s]*/)?(?:sendmail|msmtp|swaks|
 
 
 def _heredoc_body_sends(body: str, lang=None) -> bool:
+    if _heredoc_body_sends_raw(body, lang):   # NFKCPYIDENT1116 (card 9b8e0141)
+        return True
+    n = _nfkc_variant(body, lang)
+    return n is not None and _heredoc_body_sends_raw(n, lang)
+
+
+def _heredoc_body_sends_raw(body: str, lang=None) -> bool:
     masked = _mask_prose_literals(body, lang)
     if _CODE_SEND.search(masked) or _CODE_SEND_MODULE.search(masked) or _string_code_sends(masked, body):
         return True
@@ -3405,15 +3430,23 @@ def _text_sends(raw: str, masked: str, imports) -> bool:
     return bool(imports.search(masked) or _web_mail_sends(masked) or _file_exec_sends(raw, masked))
 
 
+def _file_text_sends(text: str, lang, imports) -> bool:
+    """NFKCPYIDENT1116 (card 9b8e0141): a python file is judged raw and NFKC-normalized."""
+    if _text_sends(text, _mask_prose_literals(text, lang), imports):
+        return True
+    n = _nfkc_variant(text, lang)
+    return n is not None and _text_sends(n, _mask_prose_literals(n, lang), imports)
+
+
 def _file_sends(path, text, kind, read_script) -> bool:
     imports = _PY_MAIL_IMPORT if kind == "py" else _NODE_MAIL_IMPORT
     lang = "py" if kind == "py" else "js"
-    if _text_sends(text, _mask_prose_literals(text, lang), imports):
+    if _file_text_sends(text, lang, imports):
         return True
     # The helpers are found on the raw text: a helper named only in a docstring is read too, which errs toward a send.
     for h in _local_helper_paths(path, text, kind):
         t = read_script(h, _SCRIPT_READ_LIMIT)
-        if t is not None and _text_sends(t, _mask_prose_literals(t, lang), imports):
+        if t is not None and _file_text_sends(t, lang, imports):
             return True
     return False
 

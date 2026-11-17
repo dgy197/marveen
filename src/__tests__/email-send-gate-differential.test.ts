@@ -84,7 +84,7 @@ const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
 
 // The send-invocation cases left out of the comparison as intended decision changes (filled by jsonCorpora).
 const INTENDED_CHANGES: Case[] = []
-const INTENDED_CHANGE_COUNT = 19 // card 508227e5: the stdin-exec denies (13); card 36478d30: +6 zsh clobber `>! target head` denies; a new "[decision-change]" case must bump this
+const INTENDED_CHANGE_COUNT = 24 // card 508227e5: the stdin-exec denies (13); card 36478d30: +6 zsh clobber `>! target head` denies; card 9b8e0141: +5 NFKC python identifier denies; a new "[decision-change]" case must bump this
 // "[parse-change]" (card 36478d30 r2): same verdict, but segmentsTokens also returns the bash reading of a bare `>!`.
 // These stay in the comparison for every decision function; only their segmentsTokens key is skipped (see diffs).
 const PARSE_ONLY = new Set<string>()
