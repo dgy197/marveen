@@ -633,7 +633,10 @@ function caseBetween(cases, cmd, a, b) {
 }
 
 const FD_PREFIX = /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})$/
-const REDIR_HEAD = /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?(?:<<<|<<|<>|>>|>|<)([\s\S]*)$/
+// ZSHCLOBBER1116 (card 36478d30): zsh `>!` / `>>!` (also `&>!`, `N>!`) is the noclobber override, the same role as `>|` / `>>|`: the `!`
+// belongs to the operator, so a spaced target (`>! /tmp/o sendmail`) is a target and the word after it is the head word again.
+// A lone `!` (history / negation) is no operator. Mirrors _REDIR_HEAD.
+const REDIR_HEAD = /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?(?:<<<|<<|<>|>>!?|>!?|<)([\s\S]*)$/
 
 // GLUEDREDIR1108: how many words the redirection at toks[i] takes: 1 with its target glued on (`>/dev/null`, `2>x`),
 // 2 for a bare operator (`>`, then the target word), 0 when toks[i] is no redirection. The head-word finder steps
@@ -1083,7 +1086,32 @@ export function segmentsTokens(cmd, comments = true) {
   }
   if (q) throw new Error('unbalanced quote')
   pushSeg()
-  return s.includes('\0') ? nulSegments(segments) : segments
+  const all = bangReadings(segments)
+  return s.includes('\0') ? nulSegments(all) : all
+}
+
+// ZSHCLOBBER1116 r2 (BE-B1): bare >! read both ways (zsh 2 words, bash 1 word)
+// zsh reads `>! word` as one clobber redirection (target `word`); bash reads `>` with the target `!`, so the next word is the
+// command. The segments keep the zsh reading; a segment with such a word also gets the bash reading, as its own segment.
+const BARE_CLOBBER = /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?>>?!$/
+function bangReadings(segments) {
+  const extra = []
+  for (const seg of segments) {
+    const bare = (t, k) => BARE_CLOBBER.test(t) && !(seg.q && seg.q[k])
+    if (!seg.some(bare)) continue
+    const alt = []
+    seg.forEach((t, k) => {
+      const n = alt.length
+      if (bare(t, k)) { alt.push(t.slice(0, -1), '!'); return }
+      alt.push(t)
+      if (seg.q && seg.q[k]) { if (!alt.q) alt.q = []; alt.q[n] = true }
+      if (seg.r && seg.r[k] !== undefined) { if (!alt.r) alt.r = []; alt.r[n] = seg.r[k] }
+    })
+    if (seg.cont) alt.cont = true
+    if (seg.piped) { alt.piped = true; alt.grp = seg.grp }
+    extra.push(alt)
+  }
+  return segments.concat(extra)
 }
 
 const NUL_TEXT_CMDS = new Set(['eval', 'source', '.', 'builtin', 'trap', 'emulate'])
@@ -2547,7 +2575,7 @@ const SHELL_OPT_WITH_ARG = new Set(['-o', '+o', '-O', '+O', '--rcfile', '--init-
 // CCDA9C57-R1: a redirection (`2</dev/null`, `>log`, `2> log`) is no operand, and the stdin device (`/dev/stdin`,
 // `/dev/fd/0`, `/proc/self/fd/0`) as operand is the heredoc itself: the program. Mirrors _STDIN_OPERAND / _REDIRECT_WORD.
 const STDIN_OPERAND = /^(?:\/dev\/stdin|\/dev\/fd\/0+|\/proc\/(?:self|\d+|\$\$)\/fd\/0+)$/
-const REDIRECT_WORD = /^(?:\d*|&)(?:<<?<?|>>?|>&|<&|<>|>\|)([\s\S]*)$/
+const REDIRECT_WORD = /^(?:\d*|&)(?:<<?<?|>>?!?|>&|<&|<>|>\|)([\s\S]*)$/ // ZSHCLOBBER1116 (card 36478d30): `>!` / `>>!`
 
 // text without its first word and the separator characters before it.
 function afterFirstWord(text) {
@@ -2559,11 +2587,18 @@ function afterFirstWord(text) {
 function shellRunsScriptFile(rest) {
   const cut = /[;&|)]/.exec(rest)
   const words = (cut ? rest.slice(0, cut.index) : rest).split(/\s+/).filter(Boolean)
-  let i = 0
+  return shellRunsScriptWords(words, 0)
+}
+
+function shellRunsScriptWords(words, i) {
   while (i < words.length) {
     const w = words[i]
     const rd = REDIRECT_WORD.exec(w)
-    if (rd) { i += rd[1] ? 1 : 2; continue } // a bare operator takes the next word as its target
+    if (rd) {
+      // ZSHCLOBBER1116 r2 (BE-B1): bare >! read both ways (zsh 2 words, bash 1 word)
+      if (!rd[1] && /^(?:\d*|&)>>?!$/.test(w)) return shellRunsScriptWords(words, i + 2) || shellRunsScriptWords(words, i + 1)
+      i += rd[1] ? 1 : 2; continue // a bare operator takes the next word as its target
+    }
     if (w === '-' || w === '-s') return false
     if (w === '--') return i + 1 < words.length
     if (SHELL_OPT_WITH_ARG.has(w)) { i += 2; continue }
