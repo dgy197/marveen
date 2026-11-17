@@ -1,0 +1,37 @@
+{
+ "_comment": "CURLRCDEFAULT1116 (card c1a86f44): shared cases of the default curl rc rule in both mail gates (scripts/hooks/outgoing-copy-gate.py :: _curlrc_tokens, scripts/email-send-gate.mjs :: curlrcTokens). A test writes each case's `rc` text into a fresh temp dir D (file name `rc_name`, default .curlrc), makes an empty temp dir E, replaces {D} / {E} in `command` and in the values of `env`, runs the hook with that environment (default HOME={E}; CURL_HOME and XDG_CONFIG_HOME unset) in a cwd of E, and requires isSendInvocation / is_send_invocation to answer `expected` in both twins. Only placeholder hosts of the reserved .invalid TLD appear here, and nothing is ever executed: the commands are classifier text. The send host is a placeholder smtp:// URL because that is how the gates recognise a curl send without a provider host name (CURL_SMTP: smtp(s):// and --mail-rcpt / --mail-from); an https .invalid URL is not a send target to either gate and is not a case here.",
+ "rcs": {
+  "send": "silent\nurl = \"smtp://mail.example.invalid/send\"\nrequest = POST\nupload-file = /tmp/b\n",
+  "benign": "silent\nmax-time = 5\n",
+  "comment_only": "# nothing here\n\n",
+  "include": "silent\nconfig = \"/nonexistent-dir/other.invalid.rc\"\n",
+  "garbled": "silent\n@@ not an option\n",
+  "progress": "-#\nsilent\n"
+ },
+ "cases": [
+  {"name": "CURL_HOME rc carries the send", "rc": "send", "command": "CURL_HOME={D} curl -s http://127.0.0.1:9/", "expected": true},
+  {"name": "HOME rc carries the send", "rc": "send", "command": "HOME={D} curl -s http://127.0.0.1:9/", "expected": true},
+  {"name": "XDG_CONFIG_HOME/curlrc carries the send", "rc": "send", "rc_name": "curlrc", "command": "XDG_CONFIG_HOME={D} curl -s http://127.0.0.1:9/", "expected": true},
+  {"name": "export CURL_HOME then curl", "rc": "send", "command": "export CURL_HOME={D}; curl -s http://127.0.0.1:9/", "expected": true},
+  {"name": "cd then relative HOME=.", "rc": "send", "command": "cd {D} && HOME=. curl -s http://127.0.0.1:9/", "expected": true},
+  {"name": "env wrapper sets CURL_HOME", "rc": "send", "command": "env CURL_HOME={D} curl -s http://127.0.0.1:9/", "expected": true},
+  {"name": "curl inside sh -c, variable outside", "rc": "send", "command": "CURL_HOME={D} sh -c 'curl -s http://127.0.0.1:9/'", "expected": true},
+  {"name": "the hook environment HOME holds the rc", "rc": "send", "env": {"HOME": "{D}"}, "command": "curl -s http://127.0.0.1:3420/api/health", "expected": true},
+  {"name": "-q that is not the first option does not disable the rc", "rc": "send", "command": "CURL_HOME={D} curl -s -q http://127.0.0.1:9/", "expected": true},
+  {"name": "unresolvable CURL_HOME=$X (fail-closed)", "rc": null, "command": "CURL_HOME=$X curl -s http://127.0.0.1:9/", "expected": true},
+  {"name": "unresolvable HOME from a substitution (fail-closed)", "rc": null, "command": "HOME=$(mktemp -d) curl -s http://127.0.0.1:9/", "expected": true},
+  {"name": "rc that includes another config file (fail-closed)", "rc": "include", "command": "CURL_HOME={D} curl -s http://127.0.0.1:9/", "expected": true},
+  {"name": "rc line the reader does not understand (fail-closed)", "rc": "garbled", "command": "CURL_HOME={D} curl -s http://127.0.0.1:9/", "expected": true},
+  {"name": "-q first: the rc is not read", "rc": "send", "command": "CURL_HOME={D} curl -q -s http://127.0.0.1:9/", "expected": false},
+  {"name": "--disable first: the rc is not read", "rc": "send", "command": "CURL_HOME={D} curl --disable -s http://127.0.0.1:9/", "expected": false},
+  {"name": "CURL_HOME is an empty directory", "rc": null, "command": "CURL_HOME={E} curl -s http://127.0.0.1:9/", "expected": false},
+  {"name": "rc with only silent and max-time", "rc": "benign", "command": "CURL_HOME={D} curl -s http://127.0.0.1:9/", "expected": false},
+  {"name": "rc with only a comment", "rc": "comment_only", "command": "CURL_HOME={D} curl -s http://127.0.0.1:9/", "expected": false},
+  {"name": "plain curl, hook HOME is an empty directory", "rc": null, "command": "curl -s http://127.0.0.1:3420/api/health", "expected": false},
+  {"name": "benign rc and an explicit GET on the command line", "rc": "benign", "command": "CURL_HOME={D} curl -s -X GET http://127.0.0.1:3420/api/health", "expected": false},
+  {"name": "r2 BE-B1: a FIFO at the CURL_HOME rc path does not hang and is a send", "rc": null, "rc_kind": "fifo", "command": "CURL_HOME={D} curl -s http://127.0.0.1:9/", "expected": true},
+  {"name": "r2 BE-B1: HOME rc is a symlink to a FIFO", "rc": null, "rc_kind": "symlink_fifo", "command": "HOME={D} curl -s http://127.0.0.1:9/", "expected": true},
+  {"name": "r2 BE-B1: CURL_HOME rc is a symlink to /dev/zero", "rc": null, "rc_kind": "symlink_devzero", "command": "CURL_HOME={D} curl -s http://127.0.0.1:9/", "expected": true},
+  {"name": "r2 BE-B4: a -# (progress bar) rc line is understood", "rc": "progress", "command": "CURL_HOME={D} curl -s http://127.0.0.1:9/", "expected": false}
+ ]
+}
