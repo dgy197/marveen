@@ -167,7 +167,7 @@ _GRAPHMAIL_RUNNER = re.compile(r"^(node|nodejs|tsx|ts-node|deno|bun|bunx|npx|pnp
 # The shell set is shared by the `-c` rule, the heredoc-to-shell rules and the pipe rule below
 # (card 11f53410: ksh, mksh, csh, tcsh and fish were not shells to the gate).
 _WRAPPER_SHELL = re.compile(r"^(sh|bash|zsh|dash|ksh|mksh|csh|tcsh|fish)$", re.I)
-_CURLISH = re.compile(r"^(curl|wget|http)$", re.I)
+_CURLISH = re.compile(r"^(curl|wget|https?)$", re.I)   # `https` is httpie's alias too (card bea25259 HT)
 # Interpreter kod-string argumentum (python -c / node -e): az interpreternek
 # atadott kod MUVELET, nem tartalom -- a kod-szintu kuldes-hivasokra szurunk.
 #
@@ -434,7 +434,12 @@ _SAFE_METHODS = {"GET", "HEAD"}
 # a torzse `kulcs=ertek` / `kulcs:=json` elem -- egyiket sem ismeri az alabbi
 # curl/wget flag-olvaso, ezert a `http POST .../emails to=...` "read" lett, es a
 # kapu atengedte. A httpie-re a metodus itt nem dontheto: fail-closed.
-_HTTPIE = re.compile(r"^http$", re.I)
+_HTTPIE = re.compile(r"^https?$", re.I)
+
+
+def _curl_unexpand(t):
+    """MAILAPICURL-EV B2 (card bea25259): curl's `--expand-X` option reads like `--X` (prefix case-insensitive)."""
+    return "--" + t[9:] if t[:9].lower() == "--expand-" else t
 
 
 def _curl_resend_verdict(prog, rest):
@@ -446,7 +451,8 @@ def _curl_resend_verdict(prog, rest):
     get_forced = False
     i, n = 0, len(rest)
     while i < n:
-        t = rest[i]
+        raw = rest[i]
+        t = _curl_unexpand(raw)
         if t in ("-X", "--request", "--method"):
             if i + 1 >= n or not rest[i + 1].isalpha():
                 return "unknown"  # csonka vagy valtozo ($METHOD) -- nem dontheto
@@ -460,7 +466,7 @@ def _curl_resend_verdict(prog, rest):
             method = m.upper()
             i += 1
             continue
-        if t in ("-G", "--get"):
+        if raw in ("-G", "--get"):   # the raw token: an `--expand-get` never forces a GET (B2 only tightens)
             get_forced = True
             i += 1
             continue
@@ -513,11 +519,12 @@ def _curl_resend_verdict(prog, rest):
 # hit (dot segments, `//`, curl glob chars, Graph $batch, Gmail /batch/, --request-target); --expand-url with a `{{` value
 # counts on any token (the host comes from a variable). STATED LIMITS, no code: Outlook REST (outlook.office.com/api),
 # Graph calendar forwards, SendGrid singlesend schedule, a url built from a variable, an IP literal, a proxy,
-# X-HTTP-Method-Override, and (C) --connect-to / --resolve / a Host: header that steers a harmless-looking url to a mail
-# host; over TLS curl checks the certificate against the URL host, so those forms likely need -k (NOT measured).
+# X-HTTP-Method-Override, --dns-servers / --doh-url, /etc/hosts, an IP-literal url without a rerouting flag.
+# MAILAPICURL-EV C (card bea25259): --connect-to / --resolve / a Host: header (a REROUTE sign) is closed, fail-closed: a token
+# holding a mail-API host, or any token whose path has a send shape, is a hit (_curl_reroute_target); the verdict decides.
 # Mirrored in email-send-gate.mjs (CURL_MAIL_HOSTS); curlrc-default-cases.json binds the twins.
 _CURL_MAIL_ANCHOR = (r"^(?:https?://)?(?:[^/@?# \t\r\n\f\v]*@)?(?:[^/@?#: \t\r\n\f\v]*\.)?(?:%s)\.?(?::[0-9]*)?(?![^/?#])")
-_CURL_MAIL_HOSTS = tuple((re.compile(_CURL_MAIL_ANCHOR % h, re.I | re.A), re.compile(s, re.I | re.A)) for h, s in (
+_CURL_MAIL_SPEC = (
     (r"graph\.microsoft\.(?:com|us)|dod-graph\.microsoft\.us|microsoftgraph\.chinacloudapi\.cn",
      r"/(?:microsoft\.graph\.)?sendMail" + _ACTION_END
      + r"|/messages(?:/[^\n]{1,200}?|\('[^'\n]{1,200}?'\))/(?:microsoft\.graph\.)?(?:send|reply|replyAll|forward)" + _ACTION_END
@@ -526,8 +533,43 @@ _CURL_MAIL_HOSTS = tuple((re.compile(_CURL_MAIL_ANCHOR % h, re.I | re.A), re.com
     (r"sendgrid\.com", r"/v3/mail/send" + _ACTION_END),
     (r"mailgun\.net", r"/v3/[^\n]{1,200}?/messages(?:\.mime)?" + _ACTION_END),
     (r"api\.postmarkapp\.com", r"^/email" + _ACTION_END),
-))
+)
+_CURL_MAIL_HOSTS = tuple((re.compile(_CURL_MAIL_ANCHOR % h, re.I | re.A), re.compile(s, re.I | re.A)) for h, s in _CURL_MAIL_SPEC)
 _CURL_MAIL_ODD = re.compile(r"/\.{1,2}(?![^/])|//|[{}\[\]]")
+
+
+# MAILAPICURL-EV B1 (card bea25259): a curl URL glob in the AUTHORITY part (`https://{G,x}/..`, `gr[a-a]ph..`) cannot be
+# decided statically, so such a token is a hit and the method verdict decides. The head is the scheme + authority (or the
+# front of a `{https://G/..,x}` token); a candidate holds `://`, or a `.` and none of space, quote, `=` (a body that
+# parses as JSON is no URL). IPv6 literals, `\{` / `\[` escapes and `${..}` are no glob; the last -g / --globoff /
+# --no-globoff decides (a cluster such as -sg is not recognised: fail-closed). The twin is curlGlobUndecidable.
+_CURL_GLOB_HEAD = re.compile(r"^(?:[^/]*:/{1,3})?[^/?#]*")
+_CURL_GLOB_NOT_URL = re.compile("[ \t\r\n\f\v\"'=]")
+_CURL_GLOB_SKIP = re.compile(r"\\[\s\S]|\$\{[^{}]*\}|\[(?=[0-9A-Fa-f.]*:)[0-9A-Fa-f:.]+(?:%25[^\]]+)?\]")
+
+
+def _curl_glob_undecidable(crest):
+    flags = [t for t in crest if t in ("-g", "--globoff", "--no-globoff")]
+    if flags and flags[-1] != "--no-globoff":
+        return False
+    for t in crest:
+        head = _CURL_GLOB_HEAD.match(t).group(0)
+        if "{" not in head and "[" not in head:
+            continue
+        if "://" not in head and ("." not in head or _CURL_GLOB_NOT_URL.search(head)):
+            continue
+        if t[:1] in ("{", "[") and _is_json_data(t):
+            continue
+        if re.search(r"[{\[]", _CURL_GLOB_SKIP.sub("", head)):
+            return True
+    return False
+
+
+def _is_json_data(t):
+    try:
+        return isinstance(json.loads(t), (dict, list))
+    except ValueError:
+        return False
 
 
 def _curl_mail_api_target(crest):
@@ -535,6 +577,7 @@ def _curl_mail_api_target(crest):
     for i, t in enumerate(crest):
         if t[:10].lower() == "--expand-u" and "{{" in "".join(crest[i:i + 2]):
             return True
+        t = _curl_unexpand(t)   # B2: `--expand-url=..` and `--expand-request-target` read like the unprefixed option
         u = t[6:] if t[:6].lower() == "--url=" else t
         for anchor, shape in _CURL_MAIL_HOSTS:
             m = anchor.match(u)
@@ -545,7 +588,24 @@ def _curl_mail_api_target(crest):
             dec = re.sub(r"%([0-9A-Fa-f]{2})", lambda x: chr(int(x[1], 16)), path)
             if any(shape.search(p) or _CURL_MAIL_ODD.search(p) for p in (path, dec)):
                 return True
-    return hit and any(t[:11].lower() == "--request-t" for t in crest)
+    return hit and any(_curl_unexpand(t)[:11].lower() == "--request-t" for t in crest)
+
+
+_CURL_ANY_HOST = re.compile(r"(?<![A-Za-z0-9-])(?:" + "|".join(h for h, _ in _CURL_MAIL_SPEC) + r"|api\.resend\.com)\.?(?![A-Za-z0-9-])", re.I | re.A)
+_CURL_SEND_PATH = re.compile("|".join(s for _, s in _CURL_MAIL_SPEC) + r"|^/emails(?:/batch)?" + _ACTION_END, re.I | re.A)
+_CURL_REROUTE = re.compile(r"^(?:--(?:connect-to|resolve)(?:=|$)|(?:-H|--header=)?\s*host\s*:)", re.I)
+
+
+def _curl_reroute_target(crest):
+    toks = [_curl_unexpand(t) for t in crest]
+    if not any(_CURL_REROUTE.match(t) for t in toks):
+        return False
+    for t in toks:   # C-a: a token holds a mail-API host; C-b: any token's path (raw or once decoded) has a send shape
+        path = re.split(r"[?#]", t[_CURL_GLOB_HEAD.match(t).end():], maxsplit=1)[0]
+        dec = re.sub(r"%([0-9A-Fa-f]{2})", lambda x: chr(int(x[1], 16)), path)
+        if _CURL_ANY_HOST.search(t) or any(_CURL_SEND_PATH.search(p) for p in (path, dec)):
+            return True
+    return False
 # A tovabbi kuldes-jellegu literalok, amikre a parse-hiba eseten (es CSAK
 # akkor) konzervativan visszaesunk -- lasd is_send_invocation vegen.
 # graph-forward T3 (Brainy 2958, measured 2026-10-18): graph-mail was NOT here, so
@@ -2312,6 +2372,25 @@ def _head_is_send_inheriting(h, depth: int, names, inherit: bool) -> bool:
         _STDIN_INHERITED[0] = saved
 
 
+def _xargs_curl_sends(h, toks, prev, depth: int, names=None) -> bool:
+    """MAILAPICURL-EV XA (card bea25259): a curl behind `xargs` gets the stdin words appended. Literal stdin (echo / printf /
+    here-string) is judged with them appended; an opaque stdin (`cat f |`, `< f`, `xargs -a f`, none) is a send when the
+    method is not a read. Twin: xargsCurlSends."""
+    base = [_basename(t) if _plain_tok(t) else "" for t in toks]
+    ix = base.index("xargs") if "xargs" in base else len(toks)
+    ic = next((i for i in range(ix + 1, len(toks)) if _CURLISH.match(base[i])), None)
+    if ic is None:
+        return False
+    here = _herestring_operands(toks)
+    words = list(here)
+    for ph in _command_heads(prev) if prev is not None else ():
+        words += _herestring_operands(ph[1:]) if ph else []
+        words += [ph[1 + i] for i in _word_index(ph[1:]) if not re.fullmatch(r"-[neE]+", ph[1 + i])] if ph and _basename(ph[0]) in ("echo", "printf") else []
+    opaque = (prev is not None and not _literal_producer(prev, names)) or any(_tok_param_uncertain(w, names) for w in here) or not words
+    opaque = opaque or any(re.match(r"-[^-]*a|--arg-file", o) for o in toks[ix + 1:ic]) or any(_plain_tok(t) and _STDIN_FILE_REDIRECT.match(t) for t in toks)
+    return _curl_resend_verdict(_basename(h[0]), h[1:]) != "read" if opaque else _head_is_send(list(h) + " ".join(words).split(), depth, names)
+
+
 def _segment_is_send(toks, depth: int, names=None, prev=None, structural: bool = False) -> bool:
     cont = isinstance(toks, _Seg)   # CCDA9C57 (N4b, S): a continuation is no command start: R1/R2 skip it
     if any("\0" in t for t in toks):   # the NUL marker kept by _nul_segments: eval / source / . read the text themselves
@@ -2325,6 +2404,8 @@ def _segment_is_send(toks, depth: int, names=None, prev=None, structural: bool =
     comment = bool(toks) and _plain_tok(toks[0]) and toks[0].startswith("#")
     for h in _command_heads(_fold_subst_values(toks)):
         if _head_is_send_inheriting(h, depth, names, has_stdin):
+            return True
+        if h and _CURLISH.match(_basename(h[0])) and _xargs_curl_sends(h, toks, prev, depth, names):
             return True
         if h and not comment and _reads_program_from_stdin(h) and _stdin_is_opaque(h, prev, structural, names):   # HIGH-2
             return True
@@ -3006,7 +3087,11 @@ def _head_is_send(toks, depth: int, names=None) -> bool:
     # fenn; a read-only GET/HEAD lekerdezes atmegy; a nem-donthato metodus
     # tovabbra is fail-closed.
     # MAILAPICURL1116: the real mail-API hosts join the Resend target; the same verdict decides
-    if _CURLISH.match(prog) and (any(_RESEND_TARGET.match(t) for t in crest) or _curl_mail_api_target(crest)):
+    # MAILAPICURL-EV B3 (card bea25259, py only: the js tokenizer already unescapes): the dq-unescaped reading of a token
+    # holding a backslash (`"https://G/v1.0/\$batch"`) is a second target candidate; B1: an undecidable glob authority
+    tgt = crest + [re.sub(r'\\([$`"\\\n])', r"\1", t) for t in crest if "\\" in t]
+    if _CURLISH.match(prog) and (any(_RESEND_TARGET.match(t) for t in tgt) or _curl_mail_api_target(tgt)
+                                 or _curl_glob_undecidable(crest) or _curl_reroute_target(tgt)):
         return _curl_resend_verdict(prog, crest) != "read"
     return False
 
