@@ -324,6 +324,81 @@ describe('vault-headers-helper via the dashboard', () => {
   })
 })
 
+// Card 646f3f37 (S1): the send key signs the resolve request; a refusal for a missing signature is final.
+describe('signed reads (VAULT_SIGNED_READS)', () => {
+  const FAKE_KEY = 'mvak_FAKEkey0123456789abcdefghijklmnopqrstuvwx'
+  const keyFile = join(ROOT, 'agent-key')
+  const withKeyFile = (content: string | null) => {
+    if (content !== null) writeFileSync(keyFile, content, { mode: 0o600 })
+    return { MARVEEN_AGENT_KEY_FILE: content === null ? join(ROOT, 'no-such-key-file') : keyFile }
+  }
+
+  it('G1 a valid key file adds X-Agent-Key to the resolve request, and only there', async () => {
+    answer = { values: { A: 'dash-A' }, missing: [], refused: [] }
+    const r = await resolveRun('X=A\n', withKeyFile(`X-Agent-Key: ${FAKE_KEY}\n`))
+    expect(r.code).toBe(0)
+    expect(requests).toHaveLength(1)
+    expect(requests[0].headers['x-agent-key']).toBe(FAKE_KEY)
+    expect(requests[0].headers['x-agent-id']).toBe('zz-agent')
+    expect(r.stdout).toBe('X=dash-A\n')
+    expect(r.stdout + r.stderr).not.toContain(FAKE_KEY)
+  })
+  it('G2 trailing whitespace on the key line is fine; the headers helper signs too', async () => {
+    answer = { values: { A: 'dash-A' }, missing: [], refused: [] }
+    const r = await headersRun(withKeyFile(`X-Agent-Key: ${FAKE_KEY}  \r\n`))
+    expect(r.code).toBe(0)
+    expect(requests[0].headers['x-agent-key']).toBe(FAKE_KEY)
+    expect(r.stdout + r.stderr).not.toContain(FAKE_KEY)
+  })
+  it('G3 an unset, missing, empty or malformed key file sends unsigned: no header, no error, nothing printed', async () => {
+    answer = { values: { A: 'dash-A' }, missing: [], refused: [] }
+    const bad: Array<string | null> = [
+      null, '', `Authorization: Bearer ${FAKE_KEY}\n`, `X-Agent-Key: ${FAKE_KEY}\nX-Evil: 1\n`,
+      `X-Agent-Key: ${FAKE_KEY};x\n`, `X-Agent-Key: ${'k'.repeat(129)}\n`, `X-Agent-Key: ${FAKE_KEY}`.padEnd(400, ' '),
+    ]
+    for (const content of bad) {
+      requests = []
+      const r = await resolveRun('X=A\n', withKeyFile(content))
+      expect(r.code).toBe(0)
+      expect(requests).toHaveLength(1)
+      expect(requests[0].headers['x-agent-key']).toBeUndefined()
+      expect(r.stdout).toBe('X=dash-A\n')
+      expect(r.stderr).toBe('')
+    }
+    requests = []
+    expect((await resolveRun('X=A\n')).code).toBe(0)
+    expect(requests[0].headers['x-agent-key']).toBeUndefined()
+  })
+  it('G4 agentSendKey never throws on an unreadable path and returns undefined', async () => {
+    const mod = await import(join(process.cwd(), 'scripts', 'vault-dashboard-client.mjs'))
+    expect(mod.agentSendKey({})).toBeUndefined()
+    expect(mod.agentSendKey({ MARVEEN_AGENT_KEY_FILE: ROOT })).toBeUndefined() // a directory
+    expect(mod.agentSendKey({ MARVEEN_AGENT_KEY_FILE: join(ROOT, 'no-such-key-file') })).toBeUndefined()
+    writeFileSync(keyFile, `X-Agent-Key: ${FAKE_KEY}\n`, { mode: 0o600 })
+    expect(mod.agentSendKey({ MARVEEN_AGENT_KEY_FILE: keyFile })).toBe(FAKE_KEY)
+  })
+  it('G5 vault-resolve: reason unsigned exits 4 with its own message, and never falls back to the local vault', async () => {
+    answer = { values: {}, missing: [], refused: [{ id: 'A', reason: 'unsigned' }] }
+    for (const env of [{} as Record<string, string>, { VAULT_ACL_MODE: 'enforce' }]) {
+      const r = await resolveRun('X=A\n', env)
+      expect(r.code).toBe(4)
+      expect(r.stdout).toBe('')
+      expect(r.stderr).toContain('refused: signed identity required: A')
+      expect(r.stderr).not.toContain('no secret in the vault')
+      expect(existsSync(IMPORT_LOG)).toBe(false)
+    }
+  })
+  it('G6 vault-headers-helper: reason unsigned drops the header with its own message, no local fallback', async () => {
+    answer = { values: {}, missing: [], refused: [{ id: 'A', reason: 'unsigned' }] }
+    const r = await headersRun()
+    expect(r.code).toBe(0)
+    expect(JSON.parse(r.stdout)).toEqual({})
+    expect(r.stderr).toContain('refused: signed identity required: "A"')
+    expect(r.stderr).not.toContain('not found')
+    expect(existsSync(IMPORT_LOG)).toBe(false)
+  })
+})
+
 describe('token and agent name', () => {
   it('S8 the token never reaches stdout or stderr', () => {
     expect(outputs.length).toBeGreaterThan(0)

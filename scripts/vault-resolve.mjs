@@ -106,6 +106,12 @@ for (const { envVar, secretId, unsendable } of valid) {
       refused++
       continue
     }
+    // Card 646f3f37 (S1): VAULT_SIGNED_READS=enforce refuses a read without a signed identity; never a local fallback.
+    else if (!unsendable && fromDashboard.refused.some(x => x && x.id === secretId && x.reason === 'unsigned')) {
+      process.stderr.write(`vault-resolve: refused: signed identity required: ${secretId}\n`)
+      refused++
+      continue
+    }
   } else if (!unsendable || !dashboardConfigured(projectRoot)) {
     // with a dashboard token file (the warning fallback) an unsendable id counts as missing here too
     value = getSecret(secretId)
