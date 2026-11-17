@@ -43,12 +43,6 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# Dashboard port: env WEB_PORT, else the install .env, else 3420.
-# `|| true`: with pipefail a missing .env would otherwise end the run silently.
-WEB_PORT="${WEB_PORT:-$(grep -E '^WEB_PORT=' "$(dirname "$0")/../.env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d ' "' || true)}"
-WEB_PORT="${WEB_PORT:-3420}"
-API="http://localhost:${WEB_PORT}/api/vault"
-
 # Pinned output format: user config (color.ui=always, diff.external,
 # textconv, noprefix, relative) must not change what is scanned and sent.
 git diff --no-color --no-ext-diff --no-textconv --no-relative \
@@ -109,30 +103,23 @@ PY
 }
 
 # vault_header <secret-id> <out-file> <header-name> <prefix>
-# Fetches a vault entry straight into a 0600 file and turns it into a header
-# file. Returns non-zero when the entry is missing, empty or unreadable.
+# Reads a vault entry through scripts/vault-get.sh (the signed read, card 8bf2b58e)
+# straight into a 0600 file and turns it into a header file. The value travels
+# on a pipe only: never argv, never a shell variable, never a temp file but the
+# header file itself. Returns non-zero when the entry is missing, empty,
+# refused or unreadable (the pipeline status: pipefail is on).
 vault_header() {
-  local id="$1" out="$2" name="$3" prefix="$4" code
-  code="$(curl -s "${CURL_LIMITS[@]}" -H @"$WORK/dashboard.hdr" \
-    -o "$WORK/vault.json" -w '%{http_code}' "$API/$id" 2>/dev/null)" || code=000
-  if [ "$code" != 200 ]; then
-    rm -f "$WORK/vault.json"
-    return 1
-  fi
-  python3 -I - "$WORK/vault.json" "$out" "$name" "$prefix" <<'PY' || { rm -f "$WORK/vault.json"; return 1; }
-import json, os, sys
-src, out, name, prefix = sys.argv[1:5]
-try:
-    val = str(json.load(open(src, encoding='utf-8')).get('value', '') or '').strip()
-except Exception:
-    sys.exit(1)
-if not val or '\r' in val or '\n' in val:
+  local id="$1" out="$2" name="$3" prefix="$4"
+  bash "$INSTALL_DIR/scripts/vault-get.sh" "$id" 2>/dev/null | python3 -I -c '
+import os, sys
+out, name, prefix = sys.argv[1:4]
+val = sys.stdin.read().strip()
+if not val or "\r" in val or "\n" in val:
     sys.exit(1)
 fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-with os.fdopen(fd, 'w') as fh:
-    fh.write(f'{name}: {prefix}{val}\nContent-Type: application/json\n')
-PY
-  rm -f "$WORK/vault.json"
+with os.fdopen(fd, "w") as fh:
+    fh.write(f"{name}: {prefix}{val}\nContent-Type: application/json\n")
+' "$out" "$name" "$prefix"
 }
 
 # Request bodies: built by python from the diff file, written to 0600 files.

@@ -27,6 +27,17 @@ REPO="$SANDBOX/install"; BIN="$SANDBOX/bin"; SCRIPT_TMP="$SANDBOX/tmp"
 mkdir -p "$REPO/scripts" "$REPO/store" "$REPO/src/security" "$BIN" "$SCRIPT_TMP"
 cp "$ROOT/scripts/pre-pr-review.sh" "$ROOT/scripts/pre-pr-review-scan.ts" "$ROOT/scripts/secret-gate.ts" "$REPO/scripts/"
 cp "$ROOT/src/security/secret-gate.ts" "$REPO/src/security/"
+# Card 8bf2b58e: the script reads the vault through scripts/vault-get.sh (the signed read). This stub plays it:
+# one line per asked id in VGET_LOG, the value on stdout, exit 3 when the id has no value (as vault-resolve).
+cat > "$REPO/scripts/vault-get.sh" <<'VGET'
+#!/usr/bin/env bash
+echo "$1" >> "$VGET_LOG"
+case "$1" in
+  OPENAI_API_KEY) [ -n "${OPENAI_VAL:-}" ] || exit 3; printf '%s\n' "$OPENAI_VAL" ;;
+  GEMINI_API_KEY) [ -n "${GEMINI_VAL:-}" ] || exit 3; printf '%s\n' "$GEMINI_VAL" ;;
+  *) exit 3 ;;
+esac
+VGET
 cp "$ROOT/package.json" "$REPO/"
 # The secret scan runs on the install's own tsx. Without it the script must
 # refuse (tested below), so the suite needs `npm ci` to say anything else.
@@ -89,9 +100,9 @@ commit_change() {
 
 # run [VAR=value ...]: the script in the sandbox repo, clean env plus the given vars.
 run() {
-  : > "$SANDBOX/curl.log"; : > "$SANDBOX/hdr.log"; : > "$SANDBOX/body.log"
+  : > "$SANDBOX/curl.log"; : > "$SANDBOX/hdr.log"; : > "$SANDBOX/body.log"; : > "$SANDBOX/vget.log"
   (cd "$REPO" && env -u WEB_PORT PATH="$BIN:$PATH" TMPDIR="$SCRIPT_TMP" \
-      CURL_LOG="$SANDBOX/curl.log" HDR_LOG="$SANDBOX/hdr.log" BODY_LOG="$SANDBOX/body.log" \
+      CURL_LOG="$SANDBOX/curl.log" HDR_LOG="$SANDBOX/hdr.log" BODY_LOG="$SANDBOX/body.log" VGET_LOG="$SANDBOX/vget.log" \
       OPENAI_VAL="$OPENAI_VAL" GEMINI_VAL="$GEMINI_VAL" "$@" \
       /bin/bash scripts/pre-pr-review.sh base >"$SANDBOX/out.txt" 2>"$SANDBOX/err.txt")
   RC=$?
@@ -104,7 +115,7 @@ printf 'def add(a, b):\n    return a + b  # DIFF-BODY-MARKER\n' > "$SANDBOX/c1"
 commit_change src/calc.py "$SANDBOX/c1"
 run
 ok "happy path exits 0" "$RC" "rc=$RC err=$(head -3 "$SANDBOX/err.txt")"
-ok "four curl calls (2 vault + 2 LLM)" "$(yes_if '[ "$CALLS" = 4 ]')" "calls=$CALLS"
+ok "two curl calls (the 2 LLMs); the vault is read through vault-get.sh" "$(yes_if '[ "$CALLS" = 2 ] && has "$SANDBOX/vget.log" OPENAI_API_KEY && has "$SANDBOX/vget.log" GEMINI_API_KEY')" "calls=$CALLS"
 ok "ChatGPT review printed" "$(yes_if 'has "$SANDBOX/out.txt" "=== ChatGPT Review ===" && has "$SANDBOX/out.txt" OPENAI-REVIEW-TEXT')"
 ok "Gemini review printed" "$(yes_if 'has "$SANDBOX/out.txt" "=== Gemini Review ===" && has "$SANDBOX/out.txt" GEMINI-REVIEW-TEXT')"
 for v in "$DASH_TOKEN" "$OPENAI_VAL" "$GEMINI_VAL"; do
@@ -114,8 +125,8 @@ ok "no ?key= in any URL" "$(yes_if '! grep -q "key=" "$SANDBOX/curl.log"')"
 ok "diff body is not in argv (sent via --data-binary @file)" "$(yes_if '! has "$SANDBOX/curl.log" DIFF-BODY-MARKER && has "$SANDBOX/body.log" DIFF-BODY-MARKER')"
 ok "Gemini key travels as x-goog-api-key header" "$(yes_if 'has "$SANDBOX/hdr.log" "x-goog-api-key: $GEMINI_VAL"')"
 ok "OpenAI key travels as Authorization header file" "$(yes_if 'has "$SANDBOX/hdr.log" "Authorization: Bearer $OPENAI_VAL"')"
-ok "dashboard token travels as Authorization header file" "$(yes_if 'has "$SANDBOX/hdr.log" "Authorization: Bearer $DASH_TOKEN"')"
-ok "every header file is 0600" "$(yes_if '[ "$(grep -c "^MODE " "$SANDBOX/hdr.log")" = 4 ] && ! grep "^MODE " "$SANDBOX/hdr.log" | grep -qv "0o600"')"
+ok "the dashboard token never reaches curl (the vault read signs on its own path)" "$(yes_if '! has "$SANDBOX/hdr.log" "$DASH_TOKEN" && ! has "$SANDBOX/curl.log" /api/vault/')"
+ok "every header file is 0600" "$(yes_if '[ "$(grep -c "^MODE " "$SANDBOX/hdr.log")" = 2 ] && ! grep "^MODE " "$SANDBOX/hdr.log" | grep -qv "0o600"')"
 python3 - "$SANDBOX/curl.log" > "$SANDBOX/limits.txt" <<'PY'
 import sys
 calls = open(sys.argv[1]).read().split('--CALL--\n')[1:]
@@ -123,7 +134,7 @@ bad = [i for i, c in enumerate(calls) if '--connect-timeout\n10\n' not in c or '
 print('ok' if calls and not bad else f'missing on calls {bad}')
 PY
 ok "every curl call has --connect-timeout 10 and --max-time 120" "$(yes_if '[ "$(cat "$SANDBOX/limits.txt")" = ok ]')" "$(cat "$SANDBOX/limits.txt")"
-ok "vault is asked on the .env port" "$(yes_if 'has "$SANDBOX/curl.log" "http://localhost:3999/api/vault/OPENAI_API_KEY"')"
+ok "vault asked once per key through vault-get.sh" "$(yes_if '[ "$(grep -c . "$SANDBOX/vget.log")" = 2 ]')"
 # (tsx keeps its own cache under TMPDIR; only the script's work dir counts.)
 ok "temp dir removed on exit" "$(yes_if '[ -z "$(ls -A "$SCRIPT_TMP" | grep "^pre-pr-review\.")" ]')"
 
@@ -191,7 +202,7 @@ ok "Gemini still runs after the ChatGPT failure" "$(yes_if 'has "$SANDBOX/out.tx
 # ---- 6. compatibility paths ----
 run OPENAI_VAL= GEMINI_VAL=
 ok "keys missing from vault: both skipped, exit 0" "$(yes_if '[ "$RC" = 0 ] && has "$SANDBOX/out.txt" "OPENAI_API_KEY not set in vault" && has "$SANDBOX/out.txt" "GEMINI_API_KEY not set in vault"')"
-ok "keys missing: only the two vault calls" "$(yes_if '[ "$CALLS" = 2 ]')" "calls=$CALLS"
+ok "keys missing: no curl call, both keys asked" "$(yes_if '[ "$CALLS" = 0 ] && [ "$(grep -c . "$SANDBOX/vget.log")" = 2 ]')" "calls=$CALLS"
 
 g checkout -q -B work base
 run
@@ -200,7 +211,7 @@ ok "empty diff: exit 0, nothing sent" "$(yes_if '[ "$RC" = 0 ] && [ "$CALLS" = 0
 commit_change src/calc.py "$SANDBOX/c1"
 mv "$REPO/.env" "$SANDBOX/env.bak"
 run
-ok "no .env: falls back to port 3420 instead of dying under pipefail" "$(yes_if '[ "$RC" = 0 ] && has "$SANDBOX/curl.log" "http://localhost:3420/api/vault/OPENAI_API_KEY"')" "rc=$RC"
+ok "no .env: still runs under pipefail and reads the vault" "$(yes_if '[ "$RC" = 0 ] && has "$SANDBOX/vget.log" OPENAI_API_KEY')" "rc=$RC"
 mv "$SANDBOX/env.bak" "$REPO/.env"
 
 mv "$REPO/store/.dashboard-token" "$SANDBOX/tok.bak"

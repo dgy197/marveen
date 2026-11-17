@@ -14,7 +14,7 @@ purge-ját is tartalmazza, ami az idő múlásától függ, nem az új levelekt�
   pending:  {uidvalidity, max_uid, at}  -- a legutóbb engedélyezett kör indulási pillanatának pillanatképe
 A --commit a pending-et teszi last_ok-vá (így a kör közben érkezett levél nem vész el, és hibás kör
 után a last_ok nem lép előre). A jelszó a Vaultból jön (dashboard API), nem íródik ki és nem naplózódik."""
-import imaplib, json, os, sys, time, urllib.parse, urllib.request
+import imaplib, importlib.util, json, os, sys, time
 
 ROOT = '/Users/gyorgydecsi/marveen'
 STATE = f'{ROOT}/store/feszek-gmail-triazs-state.json'
@@ -38,13 +38,16 @@ def save(st):
 
 
 def snapshot():
-    tok = open(f'{ROOT}/store/.dashboard-token').read().strip()
-    d = json.load(urllib.request.urlopen(urllib.request.Request(
-        'http://localhost:3420/api/vault/' + urllib.parse.quote(VAULT_LABEL),
-        headers={'Authorization': 'Bearer ' + tok}), timeout=10))
+    # Aláírt Vault-olvasás (kártya 8bf2b58e S2a): scripts/lib/vault_client.py, a küldő-kulccsal aláírva.
+    os.environ['MARVEEN_ROOT'] = ROOT
+    os.environ['WEB_PORT'] = '3420'
+    spec = importlib.util.spec_from_file_location('vault_client', f'{ROOT}/scripts/lib/vault_client.py')
+    vault_client = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vault_client)
+    secret = vault_client.get_secret(VAULT_LABEL)
     m = imaplib.IMAP4_SSL('imap.gmail.com', 993, timeout=20)
     try:
-        m.login('georgd1979@gmail.com', d['value'])
+        m.login('georgd1979@gmail.com', secret)
         typ, data = m.select('INBOX', readonly=True)
         if typ != 'OK':
             raise RuntimeError('select')

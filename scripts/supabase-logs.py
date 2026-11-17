@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import importlib.util
 import json
 import os
 import sys
@@ -80,13 +81,16 @@ def _pat(vault_key: str) -> str:
     token_file = ROOT / "store" / ".dashboard-token"
     if not token_file.is_file():
         raise RuntimeError(f"FAIL-CLOSED, a dashboard-token nem olvashato: {token_file}")
-    tok = token_file.read_text().strip()
-    req = urllib.request.Request(
-        f"{DASH}/api/vault/{urllib.parse.quote(vault_key, safe='')}",
-        headers={"Authorization": "Bearer " + tok},
-    )
+    # The signed read (card 8bf2b58e S2a): scripts/lib/vault_client.py sends the agent's send key next to the
+    # shared token. It reads the token from <MARVEEN_ROOT>/store and talks to 127.0.0.1:<WEB_PORT>, so both
+    # follow this install and the dashboard origin the script was given.
     try:
-        val = json.load(urllib.request.urlopen(req, timeout=10)).get("value", "")
+        os.environ["MARVEEN_ROOT"] = str(ROOT)
+        os.environ["WEB_PORT"] = str(urllib.parse.urlsplit(DASH).port or 3420)
+        spec = importlib.util.spec_from_file_location("vault_client", str(ROOT / "scripts" / "lib" / "vault_client.py"))
+        vault_client = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(vault_client)
+        val = vault_client.get_secret(vault_key)
     except Exception as ex:  # noqa: BLE001 - any vault failure is fail-closed
         raise RuntimeError(f"FAIL-CLOSED, a vault nem elerheto ({vault_key}): {type(ex).__name__}") from ex
     if not val:

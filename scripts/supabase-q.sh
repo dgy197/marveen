@@ -85,7 +85,6 @@ done
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 VAULT_KEY="${SUPABASE_VAULT_KEY:-SUPABASE_NEW_TOKEN}"
-DASH="${CLAW_DASHBOARD_ORIGIN:-http://localhost:3420}"
 # FIXED, deliberately not overridable: the PAT goes in this request, and an
 # environment override would let any command line send it to any host.
 API="https://api.supabase.com"
@@ -93,16 +92,10 @@ TOKEN_FILE="$ROOT/store/.dashboard-token"
 
 [ -r "$TOKEN_FILE" ] || { echo "supabase-q: FAIL-CLOSED, a dashboard-token nem olvashato: $TOKEN_FILE" >&2; exit 3; }
 
-# The vault call is localhost-only; the fetched value never reaches stdout. The
-# dashboard token goes in a curl config on stdin, so it is not in argv either.
-PAT="$(curl -s -K - "$DASH/api/vault/$VAULT_KEY" <<EOF | python3 -c 'import sys,json
-try:
-    print(json.load(sys.stdin).get("value",""))
-except Exception:
-    print("")'
-header = "Authorization: Bearer $(cat "$TOKEN_FILE")"
-EOF
-)"
+# The vault read is localhost-only and signed (scripts/vault-get.sh -> vault-resolve.mjs,
+# card 8bf2b58e); the fetched value never reaches stdout, and the dashboard token is never
+# in argv. Any failure (missing, refused, unreachable) leaves PAT empty: FAIL-CLOSED below.
+PAT="$(bash "$ROOT/scripts/vault-get.sh" "$VAULT_KEY" 2>/dev/null || true)"
 
 if [ -z "$PAT" ]; then
   echo "supabase-q: FAIL-CLOSED, a vault nem adott erteket ($VAULT_KEY). Semmit nem futtattam." >&2
