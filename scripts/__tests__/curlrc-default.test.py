@@ -5,7 +5,8 @@ command-line options.
 Reads scripts/hooks/curlrc-default-cases.json, the case list shared with the sub-agent gate's vitest twin
 (src/__tests__/curlrc-default.test.ts). Each case writes its rc into a fresh temp dir, points the hook environment at
 temp dirs only (HOME is an empty temp dir, never the real one), and asks is_send_invocation. Text only: nothing in a
-case is executed, and every host is a placeholder of the reserved .invalid TLD.
+case is executed or called, and every host is a placeholder of the reserved .invalid TLD, except the MAILAPICURL1116
+cases (card 6618665d), which carry real mail-API host names as classifier text only.
 
 Run: python3 <thisfile>   Exit 0 = all pass.
 """

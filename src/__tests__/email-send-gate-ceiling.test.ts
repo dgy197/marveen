@@ -55,7 +55,7 @@ const CASES: Array<{ id: string; decision: Decision }> = [
   { id: "mail-big-body", decision: {"deny":true} }, // 23 ms
   { id: "mail-many-recipients", decision: {"deny":true} }, // 30 ms
   { id: "sendmail-heredoc-body", decision: {"deny":true} }, // 13 ms
-  { id: "curl-graph-json", decision: {"deny":false} }, // 37 ms
+  { id: "curl-graph-json", decision: {"deny":true} }, // 37 ms; MAILAPICURL1116 (card 6618665d): a curl POST to the real Graph sendMail is a send now (was allow)
   { id: "mail-big-subject-prose", decision: {"deny":true} }, // 27 ms
   { id: "mail-big-body-prose", decision: {"deny":true} }, // 26 ms
   { id: "mcp-big-body-prose", decision: {"deny":false} }, // 4 ms

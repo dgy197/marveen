@@ -502,6 +502,50 @@ def _curl_resend_verdict(prog, rest):
         # gyanus "GET torzzsel" alak -- mindketto kuldeskent kezelve
         return "send"
     return "read"
+
+
+# MAILAPICURL1116 (card 6618665d): a curl/wget/httpie call aimed at a real mail-API send endpoint (Microsoft Graph and its
+# national clouds, Gmail, SendGrid, Mailgun, Postmark) is a send like the Resend target above, and the same method
+# verdict decides (_curl_resend_verdict: a read passes, a send or an undecidable method is denied). The host and the send
+# shape must sit in the SAME url token, the host anchored at its start (userinfo, port and a trailing dot are allowed;
+# `<host>.evil.invalid` is not the host). The path is read raw AND once percent-decoded, byte-wise (the JS twin does the
+# same). Drafts (POST /me/messages, createReply, PATCH) are no send. On a host-proven token an undecidable path counts as a
+# hit (dot segments, `//`, curl glob chars, Graph $batch, Gmail /batch/, --request-target); --expand-url with a `{{` value
+# counts on any token (the host comes from a variable). STATED LIMITS, no code: Outlook REST (outlook.office.com/api),
+# Graph calendar forwards, SendGrid singlesend schedule, a url built from a variable, an IP literal, a proxy,
+# X-HTTP-Method-Override, and (C) --connect-to / --resolve / a Host: header that steers a harmless-looking url to a mail
+# host; over TLS curl checks the certificate against the URL host, so those forms likely need -k (NOT measured).
+# Mirrored in email-send-gate.mjs (CURL_MAIL_HOSTS); curlrc-default-cases.json binds the twins.
+_CURL_MAIL_ANCHOR = (r"^(?:https?://)?(?:[^/@?# \t\r\n\f\v]*@)?(?:[^/@?#: \t\r\n\f\v]*\.)?(?:%s)\.?(?::[0-9]*)?(?![^/?#])")
+_CURL_MAIL_HOSTS = tuple((re.compile(_CURL_MAIL_ANCHOR % h, re.I | re.A), re.compile(s, re.I | re.A)) for h, s in (
+    (r"graph\.microsoft\.(?:com|us)|dod-graph\.microsoft\.us|microsoftgraph\.chinacloudapi\.cn",
+     r"/(?:microsoft\.graph\.)?sendMail" + _ACTION_END
+     + r"|/messages(?:/[^\n]{1,200}?|\('[^'\n]{1,200}?'\))/(?:microsoft\.graph\.)?(?:send|reply|replyAll|forward)" + _ACTION_END
+     + r"|/\$batch" + _ACTION_END),
+    (r"(?:gmail|www)\.googleapis\.com", r"/gmail/v1(?:/[^\n]{0,200}?)?/(?:messages|drafts)/send" + _ACTION_END + r"|/batch/"),
+    (r"sendgrid\.com", r"/v3/mail/send" + _ACTION_END),
+    (r"mailgun\.net", r"/v3/[^\n]{1,200}?/messages(?:\.mime)?" + _ACTION_END),
+    (r"api\.postmarkapp\.com", r"^/email" + _ACTION_END),
+))
+_CURL_MAIL_ODD = re.compile(r"/\.{1,2}(?![^/])|//|[{}\[\]]")
+
+
+def _curl_mail_api_target(crest):
+    hit = False
+    for i, t in enumerate(crest):
+        if t[:10].lower() == "--expand-u" and "{{" in "".join(crest[i:i + 2]):
+            return True
+        u = t[6:] if t[:6].lower() == "--url=" else t
+        for anchor, shape in _CURL_MAIL_HOSTS:
+            m = anchor.match(u)
+            if not m:
+                continue
+            hit = True
+            path = re.split(r"[?#]", u[m.end():], maxsplit=1)[0]
+            dec = re.sub(r"%([0-9A-Fa-f]{2})", lambda x: chr(int(x[1], 16)), path)
+            if any(shape.search(p) or _CURL_MAIL_ODD.search(p) for p in (path, dec)):
+                return True
+    return hit and any(t[:11].lower() == "--request-t" for t in crest)
 # A tovabbi kuldes-jellegu literalok, amikre a parse-hiba eseten (es CSAK
 # akkor) konzervativan visszaesunk -- lasd is_send_invocation vegen.
 # graph-forward T3 (Brainy 2958, measured 2026-10-18): graph-mail was NOT here, so
@@ -2961,7 +3005,8 @@ def _head_is_send(toks, depth: int, names=None) -> bool:
     # RESENDGATE826: csak a TENYLEGES kuldes (POST/PUT/... vagy torzs) akad
     # fenn; a read-only GET/HEAD lekerdezes atmegy; a nem-donthato metodus
     # tovabbra is fail-closed.
-    if _CURLISH.match(prog) and any(_RESEND_TARGET.match(t) for t in crest):
+    # MAILAPICURL1116: the real mail-API hosts join the Resend target; the same verdict decides
+    if _CURLISH.match(prog) and (any(_RESEND_TARGET.match(t) for t in crest) or _curl_mail_api_target(crest)):
         return _curl_resend_verdict(prog, crest) != "read"
     return False
 
@@ -3498,7 +3543,8 @@ def _is_send_invocation_line(cmd: str, _depth: int = 0, _names=None) -> bool:
             # Konzervativ visszaeses: csak akkor auditalunk, ha eros kuldes-literal
             # all a szovegben -- igy egy fura, de valodi kuldes nem csuszik at
             # neman, a tipikus belso parancsok viszont nem kapnak hamis pozitivot.
-            if _FALLBACK_LITERALS.search(cmd):
+            # MAILAPICURL1116: a real mail-API send url in the text counts too (the code-string rules)
+            if _FALLBACK_LITERALS.search(cmd) or _web_mail_sends(cmd):
                 return True
             continue
         if _segments_send(segments, _depth, names, base):
@@ -3519,7 +3565,7 @@ def _is_send_invocation_line(cmd: str, _depth: int = 0, _names=None) -> bool:
             if _segments_send(_segments_tokens(flat, comments), _depth, names, base):
                 return True
         except ValueError:
-            if _FALLBACK_LITERALS.search(cmd):
+            if _FALLBACK_LITERALS.search(cmd) or _web_mail_sends(cmd):
                 return True
     return False
 

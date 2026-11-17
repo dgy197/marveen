@@ -312,6 +312,49 @@ const mailApiSends = (text) => {
 }
 // A Microsoft Graph send or an HTTP mail API send in a code string or a script file.
 const webMailSends = (text) => graphSends(text) || mailApiSends(text)
+// MAILAPICURL1116 (card 6618665d): a curl/wget/httpie call aimed at a real mail-API send endpoint (Microsoft Graph and its
+// national clouds, Gmail, SendGrid, Mailgun, Postmark) is a send like RESEND_TARGET, and the same method verdict decides
+// (curlResendVerdict: a read passes, a send or an undecidable method is denied). The host and the send shape must sit in
+// the SAME url token, the host anchored at its start (userinfo, port and a trailing dot are allowed; `<host>.evil.invalid`
+// is not the host). The path is read raw AND once percent-decoded, byte-wise (the python twin does the same). Drafts
+// (POST /me/messages, createReply, PATCH) are no send. On a host-proven token an undecidable path counts as a hit (dot
+// segments, `//`, curl glob chars, Graph $batch, Gmail /batch/, --request-target); --expand-url with a `{{` value counts
+// on any token (the host comes from a variable). STATED LIMITS, no code: Outlook REST (outlook.office.com/api), Graph
+// calendar forwards, SendGrid singlesend schedule, a url built from a variable, an IP literal, a proxy,
+// X-HTTP-Method-Override, and (C) --connect-to / --resolve / a Host: header that steers a harmless-looking url to a mail
+// host; over TLS curl checks the certificate against the URL host, so those forms likely need -k (NOT measured).
+// Mirrored in hooks/outgoing-copy-gate.py (_CURL_MAIL_HOSTS); hooks/curlrc-default-cases.json binds the twins.
+const CURL_MAIL_HOSTS = [
+  [String.raw`graph\.microsoft\.(?:com|us)|dod-graph\.microsoft\.us|microsoftgraph\.chinacloudapi\.cn`,
+    String.raw`\/(?:microsoft\.graph\.)?sendMail` + ACTION_END
+    + String.raw`|\/messages(?:\/[^\n]{1,200}?|\('[^'\n]{1,200}?'\))\/(?:microsoft\.graph\.)?(?:send|reply|replyAll|forward)` + ACTION_END
+    + String.raw`|\/\$batch` + ACTION_END],
+  [String.raw`(?:gmail|www)\.googleapis\.com`, String.raw`\/gmail\/v1(?:\/[^\n]{0,200}?)?\/(?:messages|drafts)\/send` + ACTION_END + String.raw`|\/batch\/`],
+  [String.raw`sendgrid\.com`, String.raw`\/v3\/mail\/send` + ACTION_END],
+  [String.raw`mailgun\.net`, String.raw`\/v3\/[^\n]{1,200}?\/messages(?:\.mime)?` + ACTION_END],
+  [String.raw`api\.postmarkapp\.com`, String.raw`^\/email` + ACTION_END],
+].map(([h, s]) => [
+  new RegExp(String.raw`^(?:https?:\/\/)?(?:[^/@?# \t\r\n\f\v]*@)?(?:[^/@?#: \t\r\n\f\v]*\.)?(?:${h})\.?(?::[0-9]*)?(?![^/?#])`, 'i'),
+  new RegExp(s, 'i'),
+])
+const CURL_MAIL_ODD = /\/\.{1,2}(?![^/])|\/\/|[{}[\]]/
+function curlMailApiTarget(crest) {
+  let hit = false
+  for (let i = 0; i < crest.length; i++) {
+    const t = crest[i]
+    if (t.slice(0, 10).toLowerCase() === '--expand-u' && crest.slice(i, i + 2).join('').includes('{{')) return true
+    const u = t.slice(0, 6).toLowerCase() === '--url=' ? t.slice(6) : t
+    for (const [anchor, shape] of CURL_MAIL_HOSTS) {
+      const m = anchor.exec(u)
+      if (!m) continue
+      hit = true
+      const path = u.slice(m[0].length).split(/[?#]/, 1)[0]
+      const dec = path.replace(/%([0-9a-f]{2})/gi, (_, x) => String.fromCharCode(parseInt(x, 16)))
+      if ([path, dec].some((p) => shape.test(p) || CURL_MAIL_ODD.test(p))) return true
+    }
+  }
+  return hit && crest.some((t) => t.slice(0, 11).toLowerCase() === '--request-t')
+}
 // MAILGATEHEREDOCFP1027: a send marker that only sits in DATA is no send. The interpreter's code is read with its
 // prose blanked: a string literal whose text holds whitespace and every comment become spaces (length and line
 // breaks kept); a literal without whitespace (a URL, a package name, a 'sendmail' argv item) stays, and so do the
@@ -2718,7 +2761,8 @@ function headIsSend(toks, depth, names = null) {
   }
   // RESENDGETTWIN1010: only an actual send (POST/PUT/..., or a body) fires; a
   // read-only GET/HEAD passes; an undecidable method stays fail-closed.
-  if (CURLISH.test(prog) && crest.some((t) => RESEND_TARGET.test(t))) {
+  // MAILAPICURL1116: the real mail-API hosts join the Resend target; the same verdict decides
+  if (CURLISH.test(prog) && (crest.some((t) => RESEND_TARGET.test(t)) || curlMailApiTarget(crest))) {
     return curlResendVerdict(prog, crest) !== 'read'
   }
   return false
@@ -3165,7 +3209,8 @@ function isSendInvocationLine(cmd, depth = 0, inheritedNames = null) {
     if (segments === null) {
       // Unparseable command: fall back to the LEGACY content patterns, so on
       // this path the gate is exactly as strict as before -- never weaker.
-      if (SEND_PATTERNS.some((re) => re.test(cmd))) return true
+      // MAILAPICURL1116: a real mail-API send url in the text counts too (the code-string rules)
+      if (SEND_PATTERNS.some((re) => re.test(cmd)) || webMailSends(cmd)) return true
       continue
     }
     if (segmentsSend(segments, depth, names, base)) return true
@@ -3185,7 +3230,7 @@ function isSendInvocationLine(cmd, depth = 0, inheritedNames = null) {
     try {
       if (segmentsSend(segmentsTokens(flat, comments), depth, names, base)) return true
     } catch {
-      if (SEND_PATTERNS.some((re) => re.test(cmd))) return true
+      if (SEND_PATTERNS.some((re) => re.test(cmd)) || webMailSends(cmd)) return true
     }
   }
   return false
