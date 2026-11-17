@@ -667,11 +667,17 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
       const f = await call('POST', '/api/fleet/import?apply=true', MAIN_TOKEN, applyBody)
       expect(f.status).toBe(403)
       expect(String(f.json.error)).toContain('FLEET_IMPORT_APPLY_ENABLED')
-      // BEARER_CODE_EXEC_ADMIN_ENABLED off (import switch on)
+      // BEARER_CODE_EXEC_ADMIN_ENABLED off (import switch on). Merge 502aae6b D1 (Brainy 11825): the upstream owner gate
+      // (OWNERGATE4-1104) runs before the fork switch; an applied import is no first-run path, so it refuses first.
       writeFileSync(envFile, 'FLEET_IMPORT_APPLY_ENABLED=1\n')
       const c = await call('POST', '/api/fleet/import?apply=true', MAIN_TOKEN, applyBody)
       expect(c.status).toBe(403)
-      expect(c.json.code).toBe('bearer_code_exec_admin_off')
+      expect(c.json.code).toBe('owner_session_required')
+      // ... and with the code-exec switch ON as well: the bearer still does not import (stricter than before the merge).
+      writeFileSync(envFile, 'FLEET_IMPORT_APPLY_ENABLED=1\nBEARER_CODE_EXEC_ADMIN_ENABLED=1\n')
+      const c2 = await call('POST', '/api/fleet/import?apply=true', MAIN_TOKEN, applyBody)
+      expect(c2.status).toBe(403)
+      expect(c2.json.code).toBe('owner_session_required')
       // BEARER_CREDENTIAL_ADMIN_ENABLED off
       writeFileSync(envFile, '')
       const k = await call('POST', '/api/auth/device-keys', MAIN_TOKEN, { name: 'kapcsolo-nelkuli-kulcs' })

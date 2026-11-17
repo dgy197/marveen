@@ -256,29 +256,28 @@ describe('POST /api/security/bridge-enroll (HTTP)', () => {
     expect(listDeviceKeys()).toHaveLength(0)
   })
 
-  it('the token\'s pairing is the gate: 403 with the switch off (no key, no line, no audit), the same request passes it with the switch on', async () => {
+  it('the token does not pair past the first device: 403 owner_session_required with the switch off AND on (no key, no line, no audit)', async () => {
     const { line, installId } = makeKeyLine()
     const body = { key_line: line, name: 'Gated Phone' }
+    // Merge 502aae6b D1 (Brainy 11825): the upstream owner gate runs before the fork switch; see the positive control.
     setSwitch(false)
     const refused = await call(tryHandleSecurity, 'POST', '/api/security/bridge-enroll', { auth: { kind: 'token' }, body })
     expect(refused.statusCode).toBe(403)
-    expect(refused.json()).toMatchObject({ code: 'bearer_credential_admin_off' })
+    expect(refused.json()).toMatchObject({ code: 'owner_session_required' })
     expect(refused.json()).not.toHaveProperty('bundle')
     expect(listDeviceKeys()).toHaveLength(0)
     expect(findDeviceKeyByInstallId(installId)).toBeNull()
     expect(authKeysContent()).toBe('')
     expect(getDb().prepare("SELECT COUNT(*) AS c FROM config_change_log WHERE key = 'security.bridge_enroll'").get()).toEqual({ c: 0 })
-    // Positive control on the same fixture: with the switch open the request is no longer refused by the gate.
-    // 201 = enrolled; 400 = the documented hard fail when no ssh-ed25519 host key is obtainable here.
+    // Merge 502aae6b D1: with the switch ON the bare token is still refused by the owner gate (stricter than before).
     setSwitch(true)
-    const admitted = await call(tryHandleSecurity, 'POST', '/api/security/bridge-enroll', { auth: { kind: 'token' }, body })
-    expect([201, 400]).toContain(admitted.statusCode)
-    if (admitted.statusCode === 201) {
-      expect(findDeviceKeyByInstallId(installId)).not.toBeNull()
-      expect(authKeysContent()).toContain(`marveen-remote:${installId}`)
-    } else {
-      expect(String(admitted.json().error ?? '')).toMatch(/host key/i)
-    }
+    const still = await call(tryHandleSecurity, 'POST', '/api/security/bridge-enroll', { auth: { kind: 'token' }, body })
+    expect(still.statusCode).toBe(403)
+    expect(still.json()).toMatchObject({ code: 'owner_session_required' })
+    expect(still.json()).not.toHaveProperty('bundle')
+    expect(listDeviceKeys()).toHaveLength(0)
+    expect(findDeviceKeyByInstallId(installId)).toBeNull()
+    expect(authKeysContent()).toBe('')
   })
 
   // OWNERGATE4-1104: the caller below is the owner's session; the bare token pairs only the FIRST device of an install

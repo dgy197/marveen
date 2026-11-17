@@ -296,7 +296,9 @@ export { isAgentReadableVaultId }
  *  allowlist's verdict for every such read. */
 export function isAgentVaultReadAllowed(agent: string, rawId: string, acl: VaultAcl, agentMode: AgentVaultMode = agentVaultMode()): boolean {
   if (!isAgentReadableVaultId(rawId)) return false
-  if (agentMode === 'audit') return true
+  // Merge 502aae6b D2 (Brainy 11825): the fork rule, an agent principal is held to the allowlist in EVERY mode;
+  // VAULT_ACL_AGENT_MODE=audit only labels the logged row, it never lets an unlisted read through.
+  void agentMode
   let id: string
   try { id = decodeURIComponent(rawId) } catch { return false }
   // Own keys only: `acl[id]` on a plain object also finds the prototype, so an

@@ -1,7 +1,7 @@
 // VAULTSZELES826 PR-A: VAULT_ACL_AGENT_MODE, the observation week for a sub-agent's OWN token (AGENT_TOKENS).
 // enforce (code default, today's behaviour): the token reads only what store/vault-acl.json lists for it.
-// audit: every read passes and leaves a row with the allowlist's verdict, so the list can be proposed from measured
-// rows. The SSH / sub-resource floor binds in both. A shared-token caller (X-Agent-Id claim) is not affected.
+// audit: upstream let every read pass and logged the allowlist's verdict; the fork (merge 502aae6b D2, Brainy 11825)
+// keeps the allowlist binding in audit too, the mode only labels the row. The SSH / sub-resource floor binds in both. A shared-token caller (X-Agent-Id claim) is not affected.
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -139,17 +139,18 @@ describe('the route, enforce (default)', () => {
 
 describe('the route, audit (the observation week)', () => {
   beforeEach(() => { setOverride('VAULT_ACL_AGENT_MODE', 'audit') })
-  it('AA1 an unlisted read passes and its row says what enforce would decide', async () => {
+  it('AA1 audit does not loosen: an unlisted read is refused, and its row is labelled audit', async () => {
     const res = await get('EXISTS', OWN)
-    expect(res.statusCode).toBe(200)
+    expect(res.statusCode).toBe(403)
     const row = rows().at(-1)
-    expect(row).toMatchObject({ id: 'EXISTS', kind: 'agent', principal: 'zz-agent', acl: 'no-acl', agent_mode: 'audit', refused: false })
+    expect(row).toMatchObject({ id: 'EXISTS', kind: 'agent', principal: 'zz-agent', acl: 'no-acl', agent_mode: 'audit', refused: true })
     expect(JSON.stringify(logSpy.info.mock.calls)).not.toContain(SECRET_VALUE)
+    expect(res.body ?? '').not.toContain(SECRET_VALUE)
   })
-  it('AA2 the batch resolve passes the same way', async () => {
+  it('AA2 the batch resolve refuses the same way, no value', async () => {
     const body = JSON.parse((await resolve(['EXISTS'], OWN)).body)
-    expect(body.values.EXISTS).toBe(SECRET_VALUE)
-    expect(body.refused).toEqual([])
+    expect(body.values).toEqual({})
+    expect(body.refused).toEqual([{ id: 'EXISTS', reason: 'acl' }])
   })
   it('AA3 the floor still refuses SSH material and sub-resources', async () => {
     expect((await get('sshfoo', OWN)).statusCode).toBe(403)
@@ -165,10 +166,11 @@ describe('the route, audit (the observation week)', () => {
 })
 
 describe('the auth gate (GET /api/vault/<raw id>)', () => {
-  it('AG1 enforce: only listed ids; audit: the floor alone decides', () => {
+  it('AG1 only listed ids, in enforce AND in audit (audit does not loosen)', () => {
     expect(isAgentVaultReadAllowed('zz-agent', 'EXISTS', {}, 'enforce')).toBe(false)
     expect(isAgentVaultReadAllowed('zz-agent', 'EXISTS', { EXISTS: ['zz-agent'] }, 'enforce')).toBe(true)
-    expect(isAgentVaultReadAllowed('zz-agent', 'EXISTS', {}, 'audit')).toBe(true)
+    expect(isAgentVaultReadAllowed('zz-agent', 'EXISTS', {}, 'audit')).toBe(false)
+    expect(isAgentVaultReadAllowed('zz-agent', 'EXISTS', { EXISTS: ['zz-agent'] }, 'audit')).toBe(true)
     for (const raw of ['ssh-key-abc', '%73sh-key-abc', 'SSH-servers', 'bindings', 'resolve', '%E0%A4%A', 'a%2Fb']) {
       expect(isAgentVaultReadAllowed('zz-agent', raw, { [decodeURIComponentSafe(raw)]: ['zz-agent'] }, 'audit'), raw).toBe(false)
       expect(isAgentVaultReadAllowed('zz-agent', raw, { [decodeURIComponentSafe(raw)]: ['zz-agent'] }, 'enforce'), raw).toBe(false)
@@ -177,7 +179,7 @@ describe('the auth gate (GET /api/vault/<raw id>)', () => {
   it('AG2 the default argument reads the switch', () => {
     expect(isAgentVaultReadAllowed('zz-agent', 'EXISTS', {})).toBe(false)
     setOverride('VAULT_ACL_AGENT_MODE', 'audit')
-    expect(isAgentVaultReadAllowed('zz-agent', 'EXISTS', {})).toBe(true)
+    expect(isAgentVaultReadAllowed('zz-agent', 'EXISTS', {})).toBe(false)
   })
   it('AG3 one floor: the raw and the decoded predicates agree', () => {
     for (const id of ['EXISTS', 'sshfoo', 'bindings', 'x/y', ' ', 'ok-id']) {

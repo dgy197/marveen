@@ -255,19 +255,18 @@ describe('management endpoints (mint/list/revoke)', () => {
     const list = await call('GET', '/api/auth/device-keys', { auth: TOKEN_AUTH })
     expect(JSON.stringify(list.json())).not.toContain(String(body.key))
   })
-  it('the token\'s mint is the gate: 403 with the switch off (no key, no row), 201 with it on', async () => {
-    setSwitch(false)
-    const refused = await call('POST', '/api/auth/device-keys', { auth: TOKEN_AUTH, body: { name: 'MacBook Bridge' } })
-    expect(refused.res.statusCode).toBe(403)
-    expect(refused.json()).toMatchObject({ code: 'bearer_credential_admin_off' })
-    expect(refused.json()).not.toHaveProperty('key')
-    expect(listDeviceKeys()).toHaveLength(0)
-    expect(getDb().prepare('SELECT COUNT(*) AS c FROM device_keys').get()).toEqual({ c: 0 })
-    setSwitch(true)
-    const minted = await call('POST', '/api/auth/device-keys', { auth: TOKEN_AUTH, body: { name: 'MacBook Bridge' } })
-    expect(minted.res.statusCode).toBe(201)
-    expect(String(minted.json().key).startsWith('mvdk_')).toBe(true)
-    expect(listDeviceKeys()).toHaveLength(1)
+  // Merge 502aae6b D1 (Brainy 11825): the upstream owner gate runs before the fork switch. Past the first key of an
+  // install the bare token does not mint in EITHER switch state (stricter than before the merge).
+  it('the token does not mint past the first key: 403 owner_session_required with the switch off AND on (no key, no row)', async () => {
+    for (const on of [false, true]) {
+      setSwitch(on)
+      const refused = await call('POST', '/api/auth/device-keys', { auth: TOKEN_AUTH, body: { name: 'MacBook Bridge' } })
+      expect(refused.res.statusCode).toBe(403)
+      expect(refused.json()).toMatchObject({ code: 'owner_session_required' })
+      expect(refused.json()).not.toHaveProperty('key')
+      expect(listDeviceKeys()).toHaveLength(0)
+      expect(getDb().prepare('SELECT COUNT(*) AS c FROM device_keys').get()).toEqual({ c: 0 })
+    }
   })
   it('session may mint too (operator parity with token), whatever the token switch says', async () => {
     const r = await call('POST', '/api/auth/device-keys', { auth: { kind: 'session', user: 'op' }, body: { name: 'phone' } })

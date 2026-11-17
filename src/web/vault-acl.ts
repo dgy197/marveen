@@ -226,7 +226,9 @@ export function vaultReadRefused(
   if (auth?.kind === 'token' && auth.tokenAgent) {
     // The floor holds in both agent modes: SSH material and the vault's own sub-resources are never an agent's.
     if (!isAgentReadableDecodedVaultId(id)) return true
-    if (agentMode === 'audit') return false
+    // Merge 502aae6b D2 (Brainy 11825): the fork rule, an agent principal is held to the allowlist in EVERY mode;
+    // VAULT_ACL_AGENT_MODE=audit only labels the logged row, it never lets an unlisted read through.
+    void agentMode
     const listed = listedFor(acl, id)
     return !listed || !listed.includes(auth.tokenAgent)
   }
