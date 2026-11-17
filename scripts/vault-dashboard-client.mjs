@@ -143,7 +143,9 @@ export async function resolveViaDashboard(root, ids, { timeoutMs = resolveTimeou
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), timeoutMs)
   try {
-    const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ ids }), signal: ctrl.signal })
+    // Card 646f3f37 BE-1: never follow a redirect, the request carries the dashboard token and the send key and
+    // isLoopbackUrl only vets the first URL; a 3xx becomes a fetch error (the same path as an unreachable dashboard).
+    const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ ids }), signal: ctrl.signal, redirect: 'error' })
     if (!res.ok) return { ok: false, configured: true, error: `HTTP ${res.status}` }
     const body = await res.json()
     if (!body || typeof body !== 'object' || !body.values || typeof body.values !== 'object') {

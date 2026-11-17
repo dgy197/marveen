@@ -350,6 +350,23 @@ describe('signed reads (VAULT_SIGNED_READS)', () => {
     expect(requests[0].headers['x-agent-key']).toBe(FAKE_KEY)
     expect(r.stdout + r.stderr).not.toContain(FAKE_KEY)
   })
+  it('G7 a redirect from the loopback dashboard is not followed: the key and token never reach the target', async () => {
+    const far: Array<Record<string, unknown>> = []
+    const target = createServer((req, res) => { far.push(req.headers as Record<string, unknown>); res.end('{}') })
+    await new Promise<void>(r => target.listen(0, '127.0.0.1', () => r()))
+    const targetUrl = `http://127.0.0.1:${(target.address() as AddressInfo).port}/x`
+    const bouncer = createServer((_req, res) => { res.statusCode = 307; res.setHeader('Location', targetUrl); res.end() })
+    await new Promise<void>(r => bouncer.listen(0, '127.0.0.1', () => r()))
+    const bouncerUrl = `http://127.0.0.1:${(bouncer.address() as AddressInfo).port}/api/vault/resolve`
+    try {
+      const r = await resolveRun('X=A\n', { ...withKeyFile(`X-Agent-Key: ${FAKE_KEY}\n`), VAULT_RESOLVE_URL: bouncerUrl })
+      expect(far).toHaveLength(0)
+      expect(r.stdout + r.stderr).not.toContain(FAKE_KEY)
+    } finally {
+      await new Promise<void>(r => bouncer.close(() => r()))
+      await new Promise<void>(r => target.close(() => r()))
+    }
+  })
   it('G3 an unset, missing, empty or malformed key file sends unsigned: no header, no error, nothing printed', async () => {
     answer = { values: { A: 'dash-A' }, missing: [], refused: [] }
     const bad: Array<string | null> = [
