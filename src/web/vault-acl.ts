@@ -24,6 +24,7 @@ import { STORE_DIR } from '../config.js'
 import { logger } from '../logger.js'
 import { getEffectiveSettingValue } from '../settings-store.js'
 import { callerLabel } from './admin-switch.js'
+import { AGENT_SEND_KEY_MAX_LEN, resolveAgentSendKey } from './agent-send-keys.js'
 import type { RouteContext } from './routes/types.js'
 
 export const VAULT_ACL_PATH = join(STORE_DIR, 'vault-acl.json')
@@ -113,6 +114,64 @@ export function claimedAgentOf(auth: RouteContext['auth']): string | null {
   return a || null
 }
 
+// Card 646f3f37 (S1): how a value read proves WHO it is. The shared token alone names nobody, and X-Agent-Id is a
+// self-claimed label; only a session, a device key, a federation peer, a sub-agent's own token or a valid per-agent
+// X-Agent-Key (the key of agent-send-keys.ts, minted per agent) vouches for a name.
+//   session | device | federation   the owner lanes, kept as their own label
+//   agent_token                     a sub-agent's own dashboard token (it already says who it is)
+//   signed                          a valid X-Agent-Key (and any X-Agent-Id claim names the same agent)
+//   mismatch                        a valid X-Agent-Key whose agent differs from the X-Agent-Id claim
+//   invalid                         an X-Agent-Key that is repeated, empty, oversized, unknown, expired or whose lookup threw
+//   claimed_unsigned                no key, but an X-Agent-Id claim
+//   bare                            no key and no claim: the nameless shared token
+export type VaultReadSig = 'session' | 'device' | 'federation' | 'agent_token' | 'signed' | 'mismatch' | 'invalid' | 'claimed_unsigned' | 'bare'
+
+const READ_KEY_HEADER = 'x-agent-key'
+
+// Never returns, logs or throws the key: it goes only to resolveAgentSendKey, which hashes it. A key-store error is 'invalid'.
+export function vaultReadSignature(req: http.IncomingMessage, auth: RouteContext['auth']): { sig: VaultReadSig; signedAgent?: string } {
+  if (auth?.kind === 'session') return { sig: 'session' }
+  if (auth?.kind === 'device') return { sig: 'device' }
+  if (auth?.kind === 'federation') return { sig: 'federation' }
+  if (auth?.kind === 'token' && auth.tokenAgent) return { sig: 'agent_token' }
+  const headers = req.headers as Record<string, string | string[] | undefined> | undefined
+  const value = headers?.[READ_KEY_HEADER]
+  const rawHeaders: unknown = (req as { rawHeaders?: unknown }).rawHeaders
+  const repeated = Array.isArray(rawHeaders)
+    ? rawHeaders.reduce<number>((n, h, i) => (i % 2 === 0 && typeof h === 'string' && h.toLowerCase() === READ_KEY_HEADER ? n + 1 : n), 0) > 1
+    : false
+  const claimed = claimedAgentOf(auth)
+  if (value === undefined && !repeated) return { sig: claimed ? 'claimed_unsigned' : 'bare' }
+  if (repeated || typeof value !== 'string' || value.length === 0 || value.length > AGENT_SEND_KEY_MAX_LEN) return { sig: 'invalid' }
+  try {
+    const resolved = resolveAgentSendKey(value)
+    if (!resolved) return { sig: 'invalid' }
+    if (claimed && claimed !== resolved.agentId) return { sig: 'mismatch' }
+    return { sig: 'signed', signedAgent: resolved.agentId }
+  } catch {
+    return { sig: 'invalid' }
+  }
+}
+
+// Whether a verdict may read a value once signed reads are enforced.
+export function vaultReadSigAllowed(sig: VaultReadSig): boolean {
+  return sig === 'session' || sig === 'device' || sig === 'federation' || sig === 'agent_token' || sig === 'signed'
+}
+
+// The S1 switch, same pattern as vaultAclMode: 'enforce' in the process environment or in the registry setting
+// (Settings page / .env) enforces; anything else, and the code default, is 'shadow'.
+export type VaultSignedReadsMode = 'shadow' | 'enforce'
+export function vaultSignedReadsMode(env: NodeJS.ProcessEnv = process.env): VaultSignedReadsMode {
+  if ((env.VAULT_SIGNED_READS ?? '').trim() === 'enforce') return 'enforce'
+  return String(getEffectiveSettingValue('VAULT_SIGNED_READS')).trim() === 'enforce' ? 'enforce' : 'shadow'
+}
+
+const readSigCounters = new Map<VaultReadSig, number>()
+/** Per-process tally of the read verdicts since the dashboard started (the shadow-mode meter; bare and claimed_unsigned are the ones to watch). */
+export function getVaultReadSigCounters(): Record<string, number> {
+  return Object.fromEntries(readSigCounters)
+}
+
 // Whether this read is refused. Only in 'enforce', only for a caller that claims an agent, and only when
 // the allowlist does not list that agent for the secret (no entry, an empty list, or another agent).
 //
@@ -151,17 +210,21 @@ function claimedVerdict(id: string, claimed: string, acl: VaultAcl): VaultAclVer
 //
 // `extra` (upstream, VAULT_ACL_MODE=enforce): which channel the read came
 // through and whether the read was refused. Parameter order after the merge:
-// (id, auth, found, req, acl, extra).
+// (id, auth, found, req, acl, extra). `extra.sig` (card 646f3f37) is the signature verdict: the line carries the
+// verdict string and, when signed, the agent the key belongs to -- never the key.
 export function logVaultRead(
   id: string,
   auth: RouteContext['auth'],
   found: boolean,
   req: http.IncomingMessage,
   acl: VaultAcl = readVaultAcl(),
-  extra: { channel?: 'value' | 'resolve'; refused?: boolean } = {},
+  extra: { channel?: 'value' | 'resolve'; refused?: boolean; sig?: { sig: VaultReadSig; signedAgent?: string } } = {},
 ): void {
   const { kind, principal } = principalOf(auth)
   const claimed = claimedAgentOf(auth)
+  // The route computes the verdict once per request and passes it; a caller that does not gets it computed here.
+  const verdict = extra.sig ?? vaultReadSignature(req, auth)
+  readSigCounters.set(verdict.sig, (readSigCounters.get(verdict.sig) ?? 0) + 1)
   logger.info({
     event: 'vault-read',
     id,
@@ -174,6 +237,8 @@ export function logVaultRead(
     channel: extra.channel ?? 'value',
     refused: extra.refused === true,
     found,
+    sig: verdict.sig,
+    ...(verdict.sig === 'signed' && verdict.signedAgent ? { signed_agent: verdict.signedAgent } : {}),
   }, 'vault: secret value read')
 }
 

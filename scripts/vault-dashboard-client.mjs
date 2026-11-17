@@ -70,6 +70,26 @@ export function vaultAclMode(root) {
   return setting.trim() === 'enforce' ? 'enforce' : 'audit'
 }
 
+// Card 646f3f37 (S1): the per-agent send key, when MARVEEN_AGENT_KEY_FILE names a readable file holding exactly
+// one "X-Agent-Key: <key>" line (the format scripts/agent-msg-close.sh reads). It signs the request so the
+// dashboard can tell the agent from a bare shared-token caller. Unset, unreadable or malformed: undefined (the
+// request goes out unsigned, as before). Never throws, never prints the key or the file content.
+const KEY_FILE_MAX_BYTES = 256
+const KEY_LINE_RE = /^X-Agent-Key: ([A-Za-z0-9_.~-]{1,128})\s*$/
+
+export function agentSendKey(env = process.env) {
+  const path = env.MARVEEN_AGENT_KEY_FILE
+  if (typeof path !== 'string' || !path) return undefined
+  try {
+    const raw = readFileSync(path)
+    if (raw.length === 0 || raw.length > KEY_FILE_MAX_BYTES) return undefined
+    const m = KEY_LINE_RE.exec(raw.toString('latin1'))
+    return m ? m[1] : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function dashboardTokenFile(root) {
   return process.env.VAULT_RESOLVE_TOKEN_FILE || join(root, 'store', '.dashboard-token')
 }
@@ -118,10 +138,14 @@ export async function resolveViaDashboard(root, ids, { timeoutMs = resolveTimeou
   const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
   const agent = claimedAgentName()
   if (agent) headers['X-Agent-Id'] = agent
+  const agentKey = agentSendKey()
+  if (agentKey) headers['X-Agent-Key'] = agentKey
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), timeoutMs)
   try {
-    const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ ids }), signal: ctrl.signal })
+    // Card 646f3f37 BE-1: never follow a redirect, the request carries the dashboard token and the send key and
+    // isLoopbackUrl only vets the first URL; a 3xx becomes a fetch error (the same path as an unreachable dashboard).
+    const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ ids }), signal: ctrl.signal, redirect: 'error' })
     if (!res.ok) return { ok: false, configured: true, error: `HTTP ${res.status}` }
     const body = await res.json()
     if (!body || typeof body !== 'object' || !body.values || typeof body.values !== 'object') {
@@ -135,7 +159,8 @@ export async function resolveViaDashboard(root, ids, { timeoutMs = resolveTimeou
     }
   } catch (err) {
     const text = err && err.name === 'AbortError' ? 'timeout' : String((err && err.message) || err)
-    return { ok: false, configured: true, error: text.split(token).join('***') }
+    const masked = text.split(token).join('***')
+    return { ok: false, configured: true, error: agentKey ? masked.split(agentKey).join('***') : masked }
   } finally {
     clearTimeout(timer)
   }

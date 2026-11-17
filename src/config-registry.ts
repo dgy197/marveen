@@ -757,6 +757,18 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     loosens: (oldValue: string, newValue: string) => oldValue.trim() === 'enforce' && newValue.trim() !== 'enforce',
   },
   {
+    // Card 646f3f37 (S1): signed vault reads. Shadow by default: every value read gets a signature verdict in its audit line.
+    key: 'VAULT_SIGNED_READS',
+    type: 'string',
+    default: 'shadow',
+    valueSet: ['shadow', 'enforce'],
+    description: 'A vault-értékolvasás aláírás-szabálya. shadow = minden olvasás aláírás-ítéletet kap az auditsorban (sig), de semmi nem tiltva; enforce = csak az olvas titkot, aki aláírt identitással jön (munkamenet, eszközkulcs, federáció, saját ügynök-token, vagy érvényes X-Agent-Key), a puszta közös tokent és az aláíratlan X-Agent-Id-t a szerver elutasítja (resolve: reason unsigned; érték-olvasás: 403). Kikapcsolni (lazítás) csak a dashboard-belépéssel lehet.',
+    module: 'audit',
+    secret: false,
+    requiresRestart: false,
+    loosens: (oldValue: string, newValue: string) => oldValue.trim() === 'enforce' && newValue.trim() !== 'enforce',
+  },
+  {
     // SKILLAPPROVALOFF1101 (owner, Slack 2026-11-01 22:35): switchable, OFF by default. The scan, the hash binding and
     // an audit line run in both positions; only the hold for the owner's approval is what the switch turns on.
     key: 'SKILL_QUARANTINE',
