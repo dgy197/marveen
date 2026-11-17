@@ -324,14 +324,23 @@ export function verifiedEnvelope(r: BindableApproval): MailEnvelope | null {
   }
 }
 
+// APPROVALTAGEN1108: the field labels in the post's language (the owner's copy round has the English list).
+const ENVELOPE_LABELS = {
+  hu: { to: 'Címzett', cc: 'Másolat', bcc: 'Titkos másolat', account: 'Fiók', replyTo: 'Válasz erre', render: 'Megjelenítés',
+    format: 'Formátum', attachment: 'Csatolmány', text: 'Szöveg', anchor: 'Horgony (sha256)', none: '(nincs)', bytes: 'bájt' },
+  en: { to: 'To', cc: 'Cc', bcc: 'Bcc', account: 'Account', replyTo: 'Reply to', render: 'Rendering',
+    format: 'Format', attachment: 'Attachment', text: 'Text', anchor: 'Anchor (sha256)', none: '(none)', bytes: 'bytes' },
+}
+
 /** The letter as the owner reads it before deciding: every field the anchor covers, the full text. */
-export function envelopeText(env: MailEnvelope, contentHash: string): string {
-  const lines = [`Címzett: ${env.to.join(', ') || '(nincs)'}`, `Másolat: ${env.cc.join(', ') || '-'}`]
-  if (env.bcc && env.bcc.length > 0) lines.push(`Titkos másolat: ${env.bcc.join(', ')}`)
+export function envelopeText(env: MailEnvelope, contentHash: string, lang: 'hu' | 'en' = 'hu'): string {
+  const l = ENVELOPE_LABELS[lang]
+  const lines = [`${l.to}: ${env.to.join(', ') || l.none}`, `${l.cc}: ${env.cc.join(', ') || '-'}`]
+  if (env.bcc && env.bcc.length > 0) lines.push(`${l.bcc}: ${env.bcc.join(', ')}`)
   if (env.html_sha256) lines.push(`HTML sha256: ${env.html_sha256}`)
   if (env.attachments && env.attachments.length > 0) {
-    lines.push(`Csatolmány: ${env.attachments.map(a => `${a.name} (sha256 ${a.sha256}, ${a.size} bájt)`).join(', ')}`)
+    lines.push(`${l.attachment}: ${env.attachments.map(a => `${a.name} (sha256 ${a.sha256}, ${a.size} ${l.bytes})`).join(', ')}`)
   }
-  lines.push('Szöveg:', env.text, `Horgony (sha256): ${contentHash}`)
+  lines.push(`${l.text}:`, env.text, `${l.anchor}: ${contentHash}`)
   return lines.join('\n')
 }

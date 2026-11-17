@@ -172,7 +172,8 @@ function fakeCtx(method: string, path: string, body: unknown, auth: RouteContext
 }
 
 describe('POST /api/auth/device-keys with a scope', () => {
-  const owner = { kind: 'token' } as RouteContext['auth']
+  // OWNERGATE4-1104: the owner as a session; the bare token mints only the first key of an install with no login.
+  const owner = { kind: 'session', user: 'owner' } as RouteContext['auth']
 
   it('the token\'s operator-key mint is the gate: 403 with the switch off (no row), 201 with it on', async () => {
     setSwitch(false)

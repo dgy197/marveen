@@ -112,6 +112,179 @@ environment of the push command. The reason is mandatory and the call is appende
 `store/push-review-gate-skips.log` (who, when, remote, refs, reason); if the line cannot be
 written the push is refused.
 
+# Personal data and repository visibility on the way out
+
+The secret gate asks whether a file holds a credential. This gate asks a different
+question of a different object: does the push add **data about a person**, and is the
+place it goes **public**? It reuses the same dispatcher (`pre-push.d/`) and the same
+runner (`scripts/secret-gate.ts`), so there is one entry point for "may this leave the
+host", not a second gate to forget to install.
+
+## What it does
+
+`scripts/install-secret-gate-hook.sh` (run by `scripts/sync-hooks.sh` on update) now also
+installs `pre-push.d/15-personal-data-gate`. For every ref a push updates it works out the
+commits the remote does not have yet, and scans **the lines each commit adds and its
+message** for:
+
+| Detector | What it flags |
+|----------|---------------|
+| `email` | an address that is not a reserved domain, a no-reply/bot form, a role mailbox (`support@`, `info@`, ...), a synthetic domain (`b.hu`, `pelda.hu`, `ceg.hu`, one/two-letter labels), a system address (service accounts, calendar ids) or a URL's userinfo |
+| `local-path` | `/home/<name>`, `/Users/<name>`, `/mnt/c/Users/<name>` (WSL), `C:\Users\<name>` in any case and slash style, and the JSON-escaped form, with an account that is not a placeholder (`u`, `user`, `foo`, `runner`, `$USER`, ...) |
+| `phone` | `+36` / `06` Hungarian numbers written with any mix of spaces, brackets, slashes, dots and dashes, and generic `+cc` numbers, minus obviously invented ones, date ranges and counting sequences |
+| `iban` | an IBAN whose ISO 13616 mod-97 checksum passes |
+| `hu-account`, `hu-taxid` | Hungarian bank-account (8-8, 8-8-8) and tax-number (8-1-2) shapes |
+| `denylist` | any term in your **local** denylist (below) |
+| `binary` | a binary file in the pushed commits (public or unknown target: blocks unless a reviewed exception names the blob) |
+
+Design points, each one a failure of the mod this replaces:
+
+- **It runs in git, not on the command text.** The hook sees what git is about to
+  transmit, so `git push`, `git -C x push`, `HEAD:refs/heads/y`, an alias, a script, or a
+  tool that shells out are all the same push. (A check written against the literal
+  `git push` string sees only the spellings its author thought of.)
+- **Added lines only, per commit.** Deleted and context lines are never scanned, so
+  removing personal data is never punished. A line added in one commit and removed in the
+  next is still published, so every commit is scanned, not the net diff.
+- **Patches are read by hunk length, never by what a line looks like.** An added line that
+  begins with `++` is not mistaken for a file header and silently dropped.
+- **Record boundaries are a per-run random token** at a line start, not a fixed control
+  byte. The matched text is never printed, only file, line and detector.
+- **Fail-closed everywhere.** An outgoing set that cannot be computed, a patch git will not
+  produce, a denylist rule that does not compile, a malformed exception table: each blocks.
+  Binary changes cannot be read by a text detector and are reported as NOT scanned.
+- **Visibility only ever raises strictness.** The target is probed *anonymously*
+  (`GET api.github.com/repos/<o>/<r>`, no token): `200` + `private:false` is public, `404`
+  is "not readable by a stranger" (private), and everything else (rate limit, 5xx,
+  timeout, a non-GitHub remote) is *unknown* and treated as **public**. Findings block when
+  the target is public or unknown; they only downgrade to a loud warning on a positive
+  "private". The probe cannot be switched off with an environment variable.
+
+## Deliberate literals, names, and the audit before a repo goes public
+
+- A reviewed, deliberate literal goes in `PII_EXCEPTIONS` (`src/security/pii-gate.ts`) as a
+  **sha256 of the matched text + a written reason**, exactly like the secret gate's fixture
+  exceptions: the key is a hash (no line number to go stale, and the literal cannot live in
+  the scanner), a changed literal stops matching, and every applied exception is printed.
+  There is **no environment override**.
+- A **name** is not a shape, so the gate cannot recognise one. Put known names in a
+  *local, untracked* file, `<repo>/.git/hooks/pii-denylist.txt` (one per line; `#` comments;
+  `re:<pattern>` for a regex). It lives outside the tree on purpose: the names are the data
+  being protected. Without the file the gate says so in its output.
+- Before a private repository is made public, audit its **whole history**:
+  `npx tsx scripts/secret-gate.ts --pii-range <rev-list args>` (for example `--all`).
+
+## Turning the hook off, and what stops that
+
+Every way of making git skip a hook is a way of making this gate off, so the
+`destructive-gate` PreToolUse hook denies them for agent sessions:
+
+- `git push --no-verify`, including git's *unambiguous* abbreviations (`--no-veri`; `--no-ver`
+  is ambiguous between `--no-verify` and `--no-verbose`, so git itself refuses it), and the
+  same resolution for `--force-w`, `--del`, `--mir`, `--prune`. Bundled short flags that contain
+  `f` or `d` (`-fu`, `-df`) count as force / delete.
+- `core.hooksPath` in **any** git command: `git config core.hooksPath X` (a separate, lasting
+  command), `git config --local ...`, `git -c core.hooksPath=X <anything>`, and the
+  `GIT_CONFIG_KEY_n` / `GIT_CONFIG_PARAMETERS` environment forms. Reading it (`git config
+  core.hooksPath`, `--get`, `get`, `--list`) and *unsetting* it (the repair) stay allowed.
+- The **effective value**, not only the spelling. Matching command text is always one writing
+  method behind (an alternative config file, `include.path`, a `cd` followed by a relative path
+  each got past the first two versions), so before a `git push` the gate asks git itself what
+  it would see: `git config --show-origin --get-all core.hooksPath`, with the same `-C` and
+  inline environment the push would run with. A value from any source (repo, user, system, an
+  included file) is then judged by its **effect**, not by its presence: the gate asks git where
+  it would actually look for hooks (`git rev-parse --path-format=absolute --git-path hooks
+  --git-common-dir`) and blocks only when the dispatcher is installed in `<common>/hooks` and
+  that is not the directory git would use. A repository that never had the gates (a husky
+  `.husky/_` hooks path, say) and a checkout whose `core.hooksPath` points at its own
+  `.git/hooks` both pass; a dispatcher *copied* to another directory does not, because the
+  directory has to match, not the marker line. An answer the gate cannot read (an old git
+  without `--path-format`, no repository, an unreadable `pre-push`) blocks, as before.
+  `git config include.path` / `includeIf.*` writes are denied
+  for the same reason, and so are the variables that move git's config around:
+  `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_*`, `XDG_CONFIG_HOME` and a `HOME=`
+  placed in front of `git`. (The effective-value query cannot see a file that the *same*
+  command creates a moment earlier; the variable rules are what close that.) A relative path
+  after a `cd` is resolved against the working directory the gate tracks, so
+  `cd .git && printf ... >> config` is judged as the file it is.
+- The dispatcher knows which members **must** exist and what they must contain: the installers
+  list them with the sha256 of the bytes they wrote in `.git/hooks/pre-push.required`, and a
+  listed member that is missing, or whose bytes no longer match, blocks the push, like one that
+  cannot run. Deleting a gate file, or replacing it with `exit 0`, no longer makes the dispatcher
+  quietly run fewer checks; reinstalling re-records the hash.
+- Changing the gate's own files, and every file `core.hooksPath` can be written into: `chmod`,
+  `mv`, `rm`, `cp`, `ln`, `sed`, `tee`, `dd`, `truncate`, `find ... -delete/-exec`, a pipe into
+  the xargs/parallel family ... on anything under `.git/hooks`, on `.git/config`,
+  `config.worktree`, `~/.gitconfig` and `~/.config/git/config`, and shell redirection into any
+  of them (`printf ... >> .git/config` is as lasting as `git config core.hooksPath X`).
+  Reading stays allowed.
+- The dispatcher itself no longer skips a `pre-push.d` member that is present but not
+  executable: that is an **error** ("a hook that cannot run is a gate that is off"). Both
+  installers write the same dispatcher, and a test pins that they stay identical.
+
+It also denies the *visibility flips* that expose a whole history at once:
+`gh repo edit --visibility public|internal`, `gh repo create --public`, and `gh api` PATCH/POST
+calls to `repos/<owner>/<repo>` that set `private=false` or `visibility=public`, including the
+glued short-flag spellings (`-XPATCH`, `-Fprivate=false`). A body passed with `--input` is
+refused because the gate cannot read it.
+
+What the scan itself cannot be talked out of (found by review on the first version): the patches
+are produced with `--text --no-textconv --no-ext-diff` and fixed `a/` `b/` prefixes, so a
+`diff=` attribute, a `textconv` driver, an external diff driver or `-diff` in `.gitattributes`
+cannot hide an added line. A **binary** (a NUL byte in what git would diff) is a *finding* in a
+public or unknown target, not a note: an xlsx or a pdf full of personal data must not sail
+through. A reviewed binary goes in `PII_EXCEPTIONS` keyed by path and the sha256 of its git
+object id. Annotated tag messages are scanned too (nested tags peeled), and when the URL behind a
+remote name changes, its old tracking refs stop hiding commits from the scan. The new URL is
+recorded (as a hash, in `hooks/pii-gate-remotes.json`) only after a run that let the push go,
+so repeating a blocked push unchanged is still scanned in full.
+
+Limits, stated out loud:
+
+- A person at a terminal can still `--no-verify`; the hook protects against mistakes and
+  against agents, not against its owner. CI is the check a hook cannot be.
+- The destructive-gate reads command text. A quoted string containing a space is data to
+  it, so a GraphQL mutation inside `-f query='...'` is not seen. `curl`, `python` or `node`
+  calling the GitHub API directly (a PATCH to `repos/<o>/<r>` with `private:false`) is not
+  something this gate recognises; it is only as covered as the egress gate covers that script.
+  The same goes for any script or interpreter that writes under `.git/hooks` itself.
+- A hook runs inside the repository it was installed in. A fresh clone has none, so cloning the
+  repository elsewhere and pushing from the clone is not seen by this gate; that is the natural
+  edge of any git hook, and the reason CI is the check a hook cannot be.
+- Removing the `15-personal-data-gate` member from a hook directory the installers wrote is not
+  silent: `pre-push.required` lists it, and a listed member that is missing (or whose bytes no
+  longer match the recorded hash) blocks the push. Measured with the installed hook. A checkout
+  that was never installed has no manifest and so nothing to compare against; the destructive-gate
+  denies the commands that would remove the member, and a re-run of `scripts/sync-hooks.sh`
+  restores it.
+- The manifest hash covers the members of `.git/hooks/pre-push.d`, not the code they run. The
+  `15-personal-data-gate` member executes the install root's own sources (`scripts/secret-gate.ts`,
+  `src/security/pii-*.ts`); whoever rewrites those files switches the gate off while the member's
+  recorded hash still matches. Editing them is the same class as the interpreter write above.
+- The destructive-gate asks git for the effective `core.hooksPath` of the repository the push
+  runs in. A push aimed at a different repository through the environment (`export GIT_DIR=...`
+  before `git push`) is not that repository's hook problem and is not seen; it is the same edge
+  as the fresh-clone limit above.
+- Known over-blocking, in the fail-closed direction: commands that only *read* `.git/config` or
+  copy `.git/hooks/pre-push` out (`sed -n` on the file, `cp` to a temp path) are denied, and
+  `XDG_CONFIG_HOME=` is denied on any command, not only in front of `git`. Measured by review on
+  the fleet's recorded commands: zero pure copy-out cases (the `cp` hits were copies *into*
+  `.git/hooks`, rightly denied, or sat in a command that also edited the hook), about a dozen pure
+  `sed -n` reads, and zero env cases. The copy-out over-block exists, but was only reproduced with
+  hand-made probes.
+- The detectors know *shapes*. An address written as `name at domain dot com`, a path assembled
+  by string concatenation or a number written in words is not seen. The e-mail rules also let
+  through role mailboxes and the placeholder domains listed in `pii-gate.ts`; each word in those
+  lists is a claim that the thing is not a real organisation.
+- The `--remotes=<name>` exclusion trusts the tracking refs under that name. If they are stale
+  they make the scan *larger*, never smaller; the URL-change record above covers the one case
+  where they describe the wrong repository.
+- Measured on the last 150 develop commits (1401 commits, 9 s): after calibration the audit
+  flags 83 home-directory lines and 27 addresses, mostly real-looking account names and free-mail
+  addresses in test fixtures. That is the `--pii-range` audit, not what a push scans: a push
+  scans only the commits the remote does not have. Run `--pii-range` yourself before relying on
+  the numbers.
+
 # Bash egress deny rules
 
 `scripts/hooks/egress-gate.mjs` compares a URL against the allowlist, but it is
@@ -291,7 +464,7 @@ The defence against that is framing, not filtering: content the agent knows is
 content cannot impersonate an instruction. `WebFetch` gets that framing from
 the wrapper. A browser payload gets none.
 
-## The envelope hook (default on WebSearch and WebFetch, opt-in for browser MCP servers)
+## The envelope hook (default on WebSearch, WebFetch and the catalog's mail, calendar, Drive and browser MCP servers)
 
 `scripts/hooks/browser-content-notice.py` is a `PostToolUse` hook that wraps
 browser / search results in an `<untrusted source="..." fetch-nonce="...">`
@@ -299,8 +472,15 @@ envelope before the model sees them -- the same framing `wrapUntrustedFetch()`
 gives the `WebFetch` path -- scrubs forged security tags out of the payload,
 names any injection patterns it matched (forged `<untrusted>` /
 `<system-reminder>` envelopes, a pre-injected scrub sentinel, instruction
-overrides, credential targets, exfil shapes) and appends the full payload to
-`store/browser-content.log` for reading outside the model's context. The log is
+overrides, credential targets, exfil shapes) and appends a record to
+`store/browser-content.log` for reading outside the model's context. The record
+holds the tool, source, byte count, pattern counts and nonce, plus the payload
+itself, except for the catalog mail, calendar, Drive, playwright and Stripe servers below,
+whose record keeps no payload, a source without query string or fragment, and,
+when a forged frame matched, only 200 characters either side of each of the first
+five matches with their character offsets, never past the content block or
+dict string field that holds the match; the log sits in the shared
+`store/`, so every agent running as the same OS user can read it. The log is
 capped: past `BROWSER_CONTENT_LOG_MAX_BYTES` (default 10 MiB) it moves to
 `browser-content.log.1`, replacing an older one, so at most about twice the cap
 is kept; both files are mode 0600, a symlinked log path or lock file
@@ -314,7 +494,7 @@ repo-shipped `.claude/settings.json` for the main agent, and by the scaffold
 (`injectWebSearchEnvelope`, with a startup migration for existing agents) for
 every sub-agent. Every agent can call WebSearch: three profiles allow it by
 name, and the permissive ones run with the permission bypass. The hook does
-nothing until WebSearch or WebFetch is called. Its label tells the agent to read and use
+nothing until a tool its matcher names is called. Its label tells the agent to read and use
 the content's facts and to refuse only its imperatives, so an agent does not
 stop on a round whose content was its job (BORITOOLVASAT921).
 
@@ -328,23 +508,35 @@ content's say-so, and that its facts are usable.
 
 There is no per-agent opt-out: the startup migration re-adds a removed WebSearch
 group on the next dashboard start, as it does for the gates. An operator who
-wires the envelope under their own matcher that also covers WebSearch (the
-browser pattern below) keeps theirs, and no second copy is added.
+wires the envelope under their own matcher that also covers WebSearch or
+WebFetch keeps theirs, and no second copy is added; the managed group then adds
+only the built-in tool that group misses, so that group should name the MCP
+servers below itself.
 
-A browser MCP server is still **not wired by default**, because an install with
-no browser gains nothing from it. Operators who run one add its matcher
-themselves, in the project `settings.json` or `settings.local.json`:
+Since MCPUNTRUSTED1114 the same default group also covers the catalog's
+`gmail`, `gmail-v2`, `google-calendar`, `google-drive` and `playwright` MCP
+servers, and a `stripe` server (payment descriptions and metadata are written by
+customers and third parties) (matcher `WebSearch|WebFetch|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe)__.*`):
+an email, a calendar invite, a shared document or a page is text anyone can
+author, and before this it reached the agent with no envelope and no label. A
+server installed under another name (another browser MCP, `mcp__chrome*`) is
+**not wired by default**. Three cases an operator should recognise: the same
+service from another MCP package (another Gmail or Calendar server), a
+plugin-provided server (named `mcp__plugin_<plugin>_<server>__...`), and a hosted
+connector. Operators who run one add its matcher themselves, in
+the project `settings.json` or `settings.local.json`. Such a server is not in the
+hook's private list, so its records keep the full payload and URL, like a web page:
 
 ```json
 {
   "hooks": {
     "PostToolUse": [
       {
-        "matcher": "mcp__playwright__browser_.*|mcp__chrome.*|WebSearch",
+        "matcher": "mcp__chrome.*",
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/browser-content-notice.py\"",
+            "command": "python3 -I -S \"$CLAUDE_PROJECT_DIR/scripts/hooks/browser-content-notice.py\"",
             "timeout": 10
           }
         ]
@@ -353,6 +545,12 @@ themselves, in the project `settings.json` or `settings.local.json`:
   }
 }
 ```
+
+Behaviour change for release notes: mail, invites and Drive documents now arrive
+labelled as external content whose imperatives are data, so an install that
+drives agents from a Drive brief or a forwarded mail will see those instructions
+marked that way. The matcher covers every tool of the five servers, write tools
+(send, draft, create-event) included; for those the label is a token cost only.
 
 ### The shape rule, and the silent fallback behind it
 
@@ -385,7 +583,7 @@ first as sufficient:
 
 The label quotes nothing back. Its own text is trusted framing, so echoing a
 matched line there would reopen the channel the hook exists to close. Pattern
-names and counts only; the payload itself goes to the log.
+names and counts only; the payload itself goes to the log (for the private servers above, only excerpts around a forged frame).
 
 `envelope_attempted` in the log records which shape the hook tried. It says
 "attempted", never "succeeded": the hook cannot observe the harness's decision,
@@ -422,8 +620,8 @@ python3 scripts/approval-consume.py --id <approval id> --content-hash <anchor> \
 ```
 
 `POST /api/approvals/<id>/consume` is one conditional write (approved,
-`email_send`, unconsumed, the same anchor, inside `EMAIL_APPROVAL_WINDOW_S`,
-1800 s like the gate). Of two attempts exactly one gets 200; the other gets
+`email_send`, unconsumed, the same anchor, inside the fixed 1800 s window,
+the same as the gate's; no environment variable changes it). Of two attempts exactly one gets 200; the other gets
 409 with a reason (`already_consumed`, `not_approved`, `hash_mismatch`,
 `expired`, `wrong_category`). The row records the consumer and the Message-Id
 the tool generated up front (`consumed_by`, `consumed_ref`), and every call,
@@ -438,9 +636,9 @@ because the earlier attempt may already have gone out.
 
 Approving a request (`PATCH /api/approvals/<id>` with `status=approved`, and the born-approved
 `POST /api/approvals` with `owner_approved_message_id`) goes through the same predicate as issuing
-credentials (`mayIssueCredentials`, #2163): the owner's dashboard session, also when the browser
-sends the stored access token alongside it; the bare token only before the first dashboard login
-exists. The shared token, which every agent holds, can still file a request and resolve it as
+credentials (`mayActAsOwner`, #2163): the owner's dashboard session, also when the browser
+sends the stored access token alongside it; the bare token never, not even before the first dashboard
+login exists (OWNERGATE4-1104: the 403 then carries `setup_required: true`). The shared token, which every agent holds, can still file a request and resolve it as
 `rejected` or `timeout` (that only cancels it), but no longer approve one: measured before, with it
 any agent made its own letter approved and the email gate let it through (kanban 80d0e3c6). A
 device key is not an owner session, whatever its scope.
@@ -472,7 +670,7 @@ key reads as level 1):
   so a script never reads the request as done. A retry gets the same open
   request back instead of a new one.
 - The approval is consumed once, inside the same window as an email approval
-  (`EMAIL_APPROVAL_WINDOW_S`, 1800 s from the approval). An edit to the memory
+  (a fixed 1800 s from the approval). An edit to the memory
   after the approval changes the anchor, and the approval no longer deletes it.
 - The anchor is the memory id plus its content version. A row deleted and later
   restored with the same id and the same content (a DB restore, a re-import)
@@ -635,7 +833,9 @@ working directory), and what the allowlist said.
 `VAULT_ACL_MODE` (Settings, audit module) decides what the allowlist
 (`store/vault-acl.json`, `{ "<secret-id>": ["agent", ...] }`) does. The dashboard and the scripts read it the same way:
 the Settings page value, else the `.env` line, else `audit`; a `VAULT_ACL_MODE=enforce` in the process environment also
-enforces and cannot be undone from the Settings page. Each side reads only its own process environment, so set the
+enforces and cannot be undone from the Settings page. The `.env` line counts only when it tightens (`enforce`): like
+every security key, VAULT_ACL_MODE is overrides-only (ENVRELAXGATE1104), and loosening it is the Settings page's,
+behind the owner login. Each side reads only its own process environment, so set the
 mode on the Settings page or in `.env`, where the dashboard and the scripts both see it. A change takes effect on the
 next read, without a restart:
 
@@ -649,6 +849,19 @@ next read, without a restart:
   That includes a dashboard restart: an MCP server launched while the
   dashboard is down does not start. This fail-closed is deliberate; know it
   before you switch `enforce` on.
+
+A sub-agent's OWN token (`AGENT_TOKENS`, `docs/agens-azonositas-api.md`) is not governed by `VAULT_ACL_MODE`: the
+claim it decides about is self-asserted, the own token is authenticated. It has its own switch,
+`VAULT_ACL_AGENT_MODE` (VAULTSZELES826):
+
+- `enforce` (the default): the token reads only the secrets the allowlist lists for that agent. An empty or missing
+  file means no secret value at all.
+- `audit`: the observation week before the list exists. Every read passes and leaves the same log row, with the
+  allowlist's verdict (`acl`) and `agent_mode: "audit"`; `scripts/vault-acl-suggest.mjs` turns the week's rows into a
+  proposed `store/vault-acl.json` (printed, never written: the owner approves the list). Setting `audit` loosens, so
+  it is overrides-only and needs the owner login, like `VAULT_ACL_MODE`.
+
+In both positions SSH material and the vault's own sub-resources are refused to a sub-agent token.
 
 What it is not: isolation. Every agent runs as the same OS user and can read
 the master-key file, the agent name is claimed, not authenticated, a caller
@@ -696,7 +909,10 @@ What happens now:
   when the target already holds a token for that channel (the import carries
   none), or when it is the target's own provider; otherwise that key alone is
   left out, with a warning.
-- `MAIN_AGENT_ID` must also not be an id the message layer owns
+- `MAIN_AGENT_ID` must also not be an id the message layer owns, or a fixed
+  route name of the agents API (`activity`, `status`, `model-suggest`,
+  `export-all`, `import`: `GET /api/agents/status` is matched before
+  `/api/agents/<id>`, AGENTROUTERESERVED1114)
   (FLEETRESERVEDNAME1021, `RESERVED_AGENT_IDS` in `src/config.ts`, the fixed
   part in `src/web/sanitize.ts`): `system` is refused on every POST, so a main
   agent with that id could not send, and the voice channel id
@@ -735,9 +951,8 @@ token should reach:
   key and every secret, encrypted with a password the CALLER chose, so the
   caller can open it.
 
-Once a dashboard login exists, both take the owner's session
-(`mayIssueCredentials`, the predicate of the credential-issuing routes since
-DEVKEYMINT1022), checked before the body is read or anything is exported; any
+Both take the owner's session, also before the first dashboard login exists
+(`mayActAsOwner`, the owner gate since DEVKEYMINT1022; OWNERGATE4-1104), checked before the body is read or anything is exported; any
 other caller gets 403 `owner_session_required`. A full device key is refused
 too. The dry run (no `apply`, writes nothing) and the export without a vault
 password (no secret; it refuses rather than leak one) stay on the token. On a
@@ -799,10 +1014,18 @@ and the main agent's `email_send` approval gate keeps its current reach.
   - an import after the first 1 MiB of the file.
 - **Reach:**
   - helpers past the first level;
-  - a script started after `cd dir &&`, which is resolved against the session
-    cwd, not `dir`;
-  - a missing file, which is judged on its arguments alone;
   - code assembled at runtime.
+- **Closed since (JSCDSEND1104):** a script started after `cd dir &&` (or
+  `env -C dir`, `sudo -D dir`, `pushd dir`) is resolved under `dir` too. When
+  the run is addressed (`--to`/`--cc`/`--bcc` or an e-mail address in the
+  command), an undecidable `cd` (also `cd $(...)`), path or `-m`, and a missing
+  script are a send on this gate; without an address they are not, so a
+  developer's `cd $WT && python3 -m pytest` passes. A readable script that
+  sends is a send either way. The main agent's approval gate keeps those
+  branches fail-closed on every run (a false positive there is an approval
+  request, not a denial). Both gates' script-run judgement runs on one shared
+  table (`scripts/hooks/script-run-cases.json`), which holds both verdicts per
+  row.
 
 ## The Graph CLI decides for itself
 
@@ -844,7 +1067,7 @@ to its `maxLevel` with the fleet's one shared dashboard token, so any agent
 could set `email_send` to 3, and at 3 the mail approval gate
 (`scripts/hooks/email-approval-gate.py`) lets every send through. Once a
 dashboard login exists, a raise takes the owner's session
-(`mayIssueCredentials`); any other caller, a full device key included, gets
+(`mayActAsOwner`; OWNERGATE4-1104: also before the first login); any other caller, a full device key included, gets
 403 `owner_session_required` and nothing is written. Lowering and setting the
 same level stay on the token: they only narrow what an agent may do. A current
 level that is not a number counts as a raise. On a fresh install with no
