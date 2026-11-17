@@ -30,6 +30,8 @@ export interface ScaffoldFrags {
   payload: (kind: ApiPayloadKind) => string
   /** The absolute path of scripts/recipient-ledger.mjs. */
   ledgerScript: string
+  /** The absolute path of scripts/agent-msg-close.sh (the signed message-close helper). */
+  closeScript: string
 }
 
 export const ONE_FILE_ONE_SEND_EN = 'One file, one send: write it, send it, and only then the next one; never prepare two in parallel (it is the same file, the second would overwrite the first). After a successful send the helper empties the file, and it stops with an error on an empty file: it never sends an old text.'
@@ -265,13 +267,19 @@ export function buildMessageCloseBodyEn(helper: boolean, f: ScaffoldFrags): stri
       'tool what you did), and `--failed` on a failure. Closing a message whose sender is `system` sends no receipt anyway.',
       ONE_FILE_ONE_SEND_EN,
     ] : [
+      // Card f137f980: the close goes through the signed helper, not a raw curl PUT (the twin of the Hungarian recipe).
       '```bash',
-      `curl -s -X PUT ${f.dashboardOrigin}/api/messages/<id> -H "Content-Type: application/json" \\`,
-      `  -H "Authorization: Bearer $(cat ${f.tokenPath})" --data-binary '{"status":"done","notify":false}'`,
+      `bash ${f.closeScript} <id> done --notify false`,
       '```',
-      '`notify` can only be a real JSON boolean: the string `"false"` gets a 400, and then the close does not',
-      'happen either. Closing a message whose sender is `system` sends no receipt anyway.',
+      'For a delegated task, use `--result-file <fájl>` instead of `--notify false` (first write into the file with the Write',
+      'tool what you did; `-` is stdin), and `failed` instead of `done` on a failure. `--notify` can only be',
+      '`true` or `false` (the helper sends a real JSON boolean). Closing a message whose sender is `system`',
+      'sends no receipt anyway. Do not use a raw `curl -X PUT` close: it is unsigned, and it swallows the error.',
+      'On a failure (not 200, or not `{"ok":true}`) the helper prints `FAIL` loudly, and retries on a 5xx.',
     ]),
+    // Card f137f980: the dashboard records WHO closed a row from the per-agent send key (closer_auth).
+    'The close is signed: the server records who closed the message from the sender key (`X-Agent-Key`). The helper reads',
+    'the key from the `MARVEEN_AGENT_KEY_FILE` file; you do not print it or copy it.',
     'Closing an ALREADY closed (done/failed) message again gives a 409 (`Message already closed`): the first',
     'close stands, nothing changed, no receipt went out. This is not an error, there is nothing to retry or report.',
   ].join('\n')
@@ -976,7 +984,7 @@ Output ONLY the markdown content, no code fences.`
 // upgrade passes in agent-scaffold.ts match. Who gets it, and how a later wording reaches the English agents: see
 // localizeSettingsTemplate and retiredHookPromptsFor in agent-scaffold.ts (a new agent, or one with no PreCompact agent
 // hook yet; an existing prompt is replaced only when it is a retired ENGLISH stock prompt, "en:PreCompact").
-export const PRECOMPACT_PROMPT_EN_TPL = `The context is about to be compacted. Do three things:
+export const PRECOMPACT_PROMPT_EN_TPL = `The context is about to be compacted. Do four things:
 
 {{BOT_NAME}}'s /api/* calls go through ONE helper: bash {{PROJECT_ROOT}}/scripts/marveen-api.sh <verb> (the verbs: bash {{PROJECT_ROOT}}/scripts/marveen-api.sh --help). The helper reads the token itself, so you need neither a raw curl nor command substitution: on a strict profile Claude Code refuses those without asking. The helper takes the text ONLY from a file: first write it into your working folder with the Write tool, and pass the file's path. Never put text on the command line.
 
@@ -1044,4 +1052,13 @@ Write the record as JSON into the api-payload.json file in your working folder:
 then:
 bash {{PROJECT_ROOT}}/scripts/marveen-api.sh taskstate-save SAJAT_NEVED api-payload.json
 
-IMPORTANT: doneSteps = what you have ALREADY done (do NOT repeat it), alreadyDelegated = what you have ALREADY handed to another agent (do NOT send it again), nextAction = the next concrete step. If there is NO active task (only conversation/idle), skip this step completely -- then no record is needed.`
+IMPORTANT: doneSteps = what you have ALREADY done (do NOT repeat it), alreadyDelegated = what you have ALREADY handed to another agent (do NOT send it again), nextAction = the next concrete step. If there is NO active task (only conversation/idle), skip this step completely -- then no record is needed.
+
+## 4. Episode memory (six fields)
+Before the compact, save ONE episode memory of the session so far, always with the same six fields: Goal / What happened / Decision / Failure / Open / Next. Each field is 1-2 sentences; where there is nothing, write: none. Put no secret, token or password in it. Today's date comes from the date command (YYYY-MM-DD).
+
+First write it with the Write tool into your working folder, into the api-epizod.txt file, on ONE line: [Episode YYYY-MM-DD] Goal: ... | What happened: ... | Decision: ... | Failure: ... | Open: ... | Next: ...
+Then send it with the helper (category cold, sector episodic):
+bash {{PROJECT_ROOT}}/scripts/marveen-api.sh memory-save SAJAT_NEVED cold "epizod, episodic, ugynok:SAJAT_NEVED, YYYY-MM-DD" api-epizod.txt --sector episodic
+
+If it was only conversation and there is nothing to record, skip it. If the save fails (no id comes back), skip it silently.`

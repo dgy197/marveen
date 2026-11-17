@@ -98,6 +98,7 @@ export function scaffoldFrags(name: string): ScaffoldFrags {
     ownToken: tokenPath !== mainTokenPath(),
     payload: (kind) => shellWord(apiPayloadPath(name, kind)),
     ledgerScript: join(PROJECT_ROOT, 'scripts', 'recipient-ledger.mjs'),
+    closeScript: join(PROJECT_ROOT, 'scripts', 'agent-msg-close.sh'),
   }
 }
 
@@ -4079,10 +4080,8 @@ const closeHelper = join(PROJECT_ROOT, 'scripts', 'agent-msg-close.sh')
 // every other agent, a profile that denies the helper included, gets the signed agent-msg-close.sh recipe. That
 // helper refuses on a bad or missing key file instead of sending unsigned, and there is no raw curl fallback.
 export function buildMessageCloseBody(helper = false, name: string = MAIN_AGENT_ID): string {
-  // The English text is upstream's helper recipe. Its non-helper recipe is a raw curl PUT, which this fork
-  // refuses (card f137f980: the close goes through the signed agent-msg-close.sh), so only the helper
-  // recipe takes the English text; the signed non-helper recipe below has no English variant yet.
-  if (agentTextLang() === 'en' && helper) return buildMessageCloseBodyEn(helper, scaffoldFrags(name))
+  // Both recipes have an English twin (the non-helper one is the signed agent-msg-close.sh recipe below, card f137f980).
+  if (agentTextLang() === 'en') return buildMessageCloseBodyEn(helper, scaffoldFrags(name))
   return [
     '## Üzenet lezárása: bejövő riportnál `notify:false`',
     '',

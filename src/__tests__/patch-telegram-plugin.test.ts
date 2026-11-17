@@ -1280,7 +1280,7 @@ describe('apv: email-approval buttons (345f34e2)', () => {
     expect(text).not.toContain('marveenApprovalCallback')
     // kbd and apv share the perm-regex anchor: a moved one skips both (each loudly), every other anchor only apv
     const kbd = name === 'perm regex' ? 'anchor-missing:callback perm regex' : 'patched'
-    expect(readState(state).files[0].patches).toEqual({ d4: 'patched', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'patched', kbd, apv: `anchor-missing:${name}`, invis: 'patched' })
+    expect(readState(state).files[0].patches).toEqual({ d4: 'patched', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'patched', kbd, apv: `anchor-missing:${name}`, invis: 'patched', pairtext: 'patched' })
   })
 
   it('a plugin that already has one of the block\'s names: nothing inserted, loudly', () => {
@@ -1349,7 +1349,7 @@ describe('apv: email-approval buttons (345f34e2)', () => {
     expect(r.status).toBe(0)
     expect(r.stderr).toContain(`LOUD: source-unusable:${why} in`)
     expect(readFileSync(server, 'utf-8')).not.toContain(APV)
-    expect(readState(state).files[0].patches).toEqual({ d4: 'patched', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'patched', kbd: 'patched', apv: `source-unusable:${why}`, invis: 'patched' })
+    expect(readState(state).files[0].patches).toEqual({ d4: 'patched', fwd: 'patched', evid: 'patched', quote: 'patched', silent: 'patched', kbd: 'patched', apv: `source-unusable:${why}`, invis: 'patched', pairtext: 'patched' })
   })
 
   it('the denylist covers the whole source, comments included; prefixed names, comments and closers pass', () => {
@@ -1369,7 +1369,7 @@ describe('apv: email-approval buttons (345f34e2)', () => {
       'export async function marveenApprovalCallback() { await marveenApvHelper() }',
       '',
     ].join('\n')))
-    expect(ok.stderr).toMatch(/patched .*\(d4, fwd, evid, quote, silent, kbd, apv, invis\)/)
+    expect(ok.stderr).toMatch(/patched .*\(d4, fwd, evid, quote, silent, kbd, apv, invis, pairtext\)/)
     copyFileSync(FIXTURE, server)
     const bad = runWith(scratchInstall("// an import-free module\nexport async function marveenApprovalCallback() {}\n"))
     expect(bad.stderr).toContain('LOUD: source-unusable:denied import in')

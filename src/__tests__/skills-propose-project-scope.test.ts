@@ -65,7 +65,7 @@ describe('proposeTarget and the propose route', () => {
     liveSkill(PROJECT, 'sync-skill')
     const r = await propose('sync-skill')
     expect(r.status).toBe(200)
-    expect(r.body.target).toBe('project')
+    expect(r.body.target.scope).toBe('project')
     expect(r.body.replaces).toBe(true)
     const p = q.getPending(r.body.id)!
     expect(p.target).toEqual({ scope: 'project' })
@@ -90,10 +90,10 @@ describe('proposeTarget and the propose route', () => {
   it('a name living only globally, or nowhere: the global root, as before', async () => {
     liveSkill(GLOBAL, 'g-skill')
     const g = await propose('g-skill')
-    expect(g.body.target).toBe('global')
+    expect(g.body.target.scope).toBe('global')
     expect(g.body.replaces).toBe(true)
     const n = await propose('new-skill')
-    expect(n.body.target).toBe('global')
+    expect(n.body.target.scope).toBe('global')
     expect(n.body.replaces).toBe(false)
     expect(existsSync(join(PROJECT, 'new-skill'))).toBe(false)
   })

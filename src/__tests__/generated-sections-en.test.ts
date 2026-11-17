@@ -385,6 +385,7 @@ const PRECOMPACT_TRANSLATED: Array<[string, string]> = [
   ['mit kinek adtál már át', 'what you already handed to whom'],
   ['a következő konkrét lépés', 'the next concrete step'],
   ['nyitott döntés vagy blokkoló ha van', 'an open decision or blocker, if any'],
+  ['ÉÉÉÉ-HH-NN', 'YYYY-MM-DD'],
 ]
 const commandLines = (prompt: string, map: Array<[string, string]> = []) => prompt.split('\n')
   .filter((l) => /^\s*(bash |mkdir |\{"summary"|SKILLEOF$)/.test(l) || /scripts\/skill-index\.sh/.test(l))
@@ -503,10 +504,10 @@ const HU_SOURCE_HASHES: Record<string, string> = {
   'fleet-roster': '4849b0f0ec0dab70',
   'skill-section': 'ccb3df74b18e6c8f',
   'claude-md-prompt': '47a4cd6b4097e6be',
-  'precompact-prompt': 'ba0d64daf27b1316',
+  'precompact-prompt': '3026cde46a81f154',
   'mcp-list-channel': 'a7ccf3ed2f0ca342',
   'memory-search-label': '9ddf9811134c353e',
-  'message-close': '835ee6c92d6e0a7a',
+  'message-close': '78571a779a5f2e8d',
   'pane-at-escape': '81d1f7d930d89739',
   'skills-path-trap': '76b7632b730c8120',
   'strict-api': 'e619c666af284fec',
