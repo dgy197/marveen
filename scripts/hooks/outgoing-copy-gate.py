@@ -4630,6 +4630,10 @@ def _head_runs_sender_script(toks, cwd, read_script, depth, cmd_words) -> bool:
         # Samu 69538: node loads an extensionless script as X, X.js or X.json; a native X.node addon cannot be read here
         if addressed and any(read_script(p + ".node", _SHEBANG_READ_LIMIT) is not None for p in paths):
             return True
+        # MISSINGSEND502 (Brainy 11920): db495a22 called `node X` with no file X a send; that rule stays even where
+        # node would load X.js (`node scripts/build` with scripts/build.js only)
+        if not any(read_script(p, _SHEBANG_READ_LIMIT) is not None or os.path.isdir(p) for p in paths):  # a dir: MAILGATEDIRZIP1027
+            return True
         paths = [c for p in paths for c in (p, p + ".js", p + ".json")]
     readable, verdict = _judge_candidates(paths, kind, read_script)
     if readable:

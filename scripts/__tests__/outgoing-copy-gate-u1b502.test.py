@@ -51,6 +51,12 @@ try:
     imap = (f"cat > {D}/w/d.py <<'EOF'\nimport imaplib\ni = imaplib.IMAP4_SSL('any.example')\n"
             f"i.append('INBOX', '', None, b'x')\nEOF\npython3 -I -S {D}/w/d.py")
     check("WRITTENRISK502: a written imaplib body appending anywhere is a send", ocg.script_run_sends(imap, D) is True)
+    os.makedirs(os.path.join(D, "scripts"), exist_ok=True)
+    open(os.path.join(D, "scripts", "build.js"), "w").write("console.log(1)\n")
+    check("MISSINGSEND502: `node scripts/build` with no file scripts/build is a send (db495a22), build.js or not",
+          ocg.script_run_sends("node scripts/build", D) is True)
+    check("MISSINGSEND502: a missing relative script without an address is a send",
+          ocg.script_run_sends("python3 nosuch.py", D) is True)
     check("SUBSTCD502: cd into a resolved $(dirname ...) stays undecidable (db495a22)",
           ocg.script_run_sends('cd "$(dirname pkg/__main__.py)" && python3 plain.py', D) is True)
 
