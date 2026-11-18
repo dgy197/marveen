@@ -13,7 +13,10 @@ const unit = JSON.parse(process.argv[2])
 const size = Number(process.argv[3])
 const gate = await import(pathToFileURL(join(ROOT, 'scripts', 'email-send-gate.mjs')).href)
 const cwd = mkdtempSync(join(tmpdir(), 'mailgate-rep-'))
-const cmd = unit.repeat(Math.max(1, Math.ceil(size / unit.length)))
+// WORKCAP502: an optional head before the repeats; MAIL_GATE_NUMBERED=1 appends the repeat index to each unit (x0 x1 ...)
+const reps = Math.max(1, Math.ceil(size / unit.length))
+const body = process.env.MAIL_GATE_NUMBERED === "1" ? Array.from({ length: reps }, (_, i) => unit + i).join("").slice(0, size) : unit.repeat(reps)
+const cmd = (process.env.MAIL_GATE_PREFIX ?? "") + body
 const t = performance.now()
 let verdict
 try { verdict = gate.gateDecision('Bash', { command: cmd }, () => true, cwd) } catch (e) { verdict = { threw: (e && e.name) || 'Error' } }

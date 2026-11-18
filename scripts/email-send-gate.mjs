@@ -927,10 +927,12 @@ function closingLines(cmd) {
 // the opener, then looks the marker up in closingLines. The regex order is kept: the longest marker first (the word
 // may give back characters, `<<EOFX` closes at `EOF` when no `EOFX` line follows), and for one marker the first line
 // start after the opener's newline. ctx: {} shared by the calls on ONE cmd string (holds the closing-line index).
-function heredocAt(cmd, i, ctx = {}) {
+function heredocAt(cmd, i, ctx = {}, plainClose = false) {
   const n = cmd.length
-  const dashed = cmd.startsWith('<<-', i)
-  let j = i + (dashed ? 3 : 2)
+  const opensDash = cmd.startsWith('<<-', i)
+  const dashed = opensDash && !plainClose // plainClose: HEREDOC_RE's own reading (a `<<-` opener closes only at a column-0 marker)
+  const skip = opensDash ? 3 : 2
+  let j = i + skip
   while (j < n && SPACE_CH.test(cmd[j])) j++
   const qc = cmd[j]
   if (qc === "'" || qc === '"') {
@@ -961,6 +963,19 @@ function heredocAt(cmd, i, ctx = {}) {
     return m
   }
   return null
+}
+
+// PERFMEMO502: the matches of cmd.matchAll(HEREDOC_RE), quoted `<<` included, in order, with the same groups and index,
+// found linearly (heredocAt with HEREDOC_RE's plain close at every `<<`, resuming after a match as matchAll does). The
+// v1.50.0 writtenScripts / heredocBodySpans ran the regex itself: a 50 KB heredoc word took 0.95 s, 200 KB past 20 s.
+function heredocRawMatches(cmd) {
+  const out = []
+  const ctx = {}
+  for (let i = cmd.indexOf('<<'); i !== -1;) {
+    const m = heredocAt(cmd, i, ctx, true)
+    if (m) { out.push(m); i = cmd.indexOf('<<', i + Math.max(1, m[0].length)) } else i = cmd.indexOf('<<', i + 1)
+  }
+  return out
 }
 
 // CCDA9C57-R1 (replay): [end, inner] when the `$((` at i is an arithmetic expansion without a double quote inside,
@@ -3502,7 +3517,29 @@ function readScriptHead(path, limit = SCRIPT_READ_LIMIT) {
 // DIR alone under the cwd). undecidable: some `cd` names a directory that cannot be known here.
 const CD_OPTIONS = new Set(['-P', '-L', '-e', '-@'])
 
+// PERFMEMO502 (card 502aae6b U1b): cmdWords is the word list of the WHOLE command, one array shared by every head of a
+// reading (scriptRunSends builds it once and never changes it). What depends on it alone (cdBases, the address and the
+// substitution-cd tests) was computed again for every head: quadratic in the command size ('a;' repeated to 200 KB
+// ran past 20 s, under 0.3 s on db495a22). It is computed once per array now; the values are the same.
+const CMD_WORDS_MEMO = new WeakMap()
+function cmdWordsMemo(cmdWords) {
+  let m = CMD_WORDS_MEMO.get(cmdWords)
+  if (!m) {
+    m = { addressed: undefined, subst: undefined, cd: new Map() }
+    CMD_WORDS_MEMO.set(cmdWords, m)
+  }
+  return m
+}
+
 function cdBases(cwd, cmdWords) {
+  const memo = cmdWordsMemo(cmdWords).cd
+  const key = typeof cwd === 'string' ? 's' + cwd : 'x' // a non-string cwd is never absolute: one value for all of them
+  let r = memo.get(key)
+  if (!r) { r = cdBasesOnce(cwd, cmdWords); memo.set(key, r) } // callers only read the result
+  return r
+}
+
+function cdBasesOnce(cwd, cmdWords) {
   const cwdAbs = typeof cwd === 'string' && isAbsolute(cwd)
   let cur = cwdAbs ? cwd : null
   const bases = cwdAbs ? [cwd] : []
@@ -3550,7 +3587,31 @@ function resolveScriptPaths(script, cwd, cmdWords) {
   let p = script
   if (p === '~' || p.startsWith('~/')) p = join(homedir(), p.slice(1))
   if (isAbsolute(p)) return [p]
-  return [...new Set(cdBases(cwd, cmdWords).bases.map((b) => resolve(b, p)))]
+  // PERFMEMO502: the same operand under the same command's cds gives the same list (callers only read it)
+  const memo = cmdWordsMemo(cmdWords)
+  if (!memo.paths) memo.paths = new Map()
+  const key = (typeof cwd === 'string' ? 's' + cwd : 'x') + '\0' + p
+  let r = memo.paths.get(key)
+  if (!r) { r = [...new Set(cdBases(cwd, cmdWords).bases.map((b) => resolve(b, p)))]; memo.paths.set(key, r) }
+  return r
+}
+
+// PERFMEMO502: within one scriptRunSends every head looks at the same candidate files; each (path, limit) is read once.
+// The value is exactly what the wrapped reader returned (a throw is not cached and propagates as before).
+const CACHED_READERS = new WeakSet()
+function cachedReader(read) {
+  if (CACHED_READERS.has(read)) return read
+  const cache = new Map()
+  const r = (path, limit) => {
+    if (typeof path !== 'string') return read(path, limit)
+    const key = (limit === undefined ? 'u' : String(limit)) + '\0' + path
+    if (cache.has(key)) return cache.get(key)
+    const v = read(path, limit)
+    cache.set(key, v)
+    return v
+  }
+  CACHED_READERS.add(r)
+  return r
 }
 
 // node/tsx/bun/deno: the first non-option word is the script; -e/--eval code
@@ -3749,9 +3810,32 @@ function pythonModule(rest) {
 // python twin) keeps the fail-closed branches on every run (its _FAIL_CLOSED_NEEDS_ADDRESS is false): this is the one
 // place the two gates differ, and script-run-cases.json holds both verdicts per row (main / sub).
 const FAIL_CLOSED_NEEDS_ADDRESS = true
-const EMAIL_IN_WORD = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/
+// An e-mail address anywhere in the word: the match of /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/,
+// found linearly (PERFMEMO502): the unanchored regex retries from every start of a long local-part run. The local part
+// needs one allowed character right before an @, and the domain (which holds no @) starts right after it.
+const EMAIL_LOCAL_CHAR = /^[A-Za-z0-9._%+-]$/
+const EMAIL_DOMAIN_HEAD = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/
+function hasEmailInWord(w) {
+  for (let at = w.indexOf('@'); at !== -1;) {
+    const next = w.indexOf('@', at + 1)
+    if (at > 0 && EMAIL_LOCAL_CHAR.test(w[at - 1]) && EMAIL_DOMAIN_HEAD.test(w.slice(at + 1, next === -1 ? w.length : next))) return true
+    at = next
+  }
+  return false
+}
+function wordIsAddress(w) {
+  return ADDRESS_FLAG.test(w) || hasEmailInWord(w)
+}
 function runIsAddressed(rest, cmdWords) {
-  return [...rest, ...cmdWords].some((w) => ADDRESS_FLAG.test(w) || EMAIL_IN_WORD.test(w))
+  if (rest.some(wordIsAddress)) return true
+  const m = cmdWordsMemo(cmdWords)
+  if (m.addressed === undefined) m.addressed = cmdWords.some(wordIsAddress)
+  return m.addressed
+}
+function cmdWordsHaveSubstCd(cmdWords) {
+  const m = cmdWordsMemo(cmdWords)
+  if (m.subst === undefined) m.subst = cmdWords.includes(SUBST_MARK)
+  return m.subst
 }
 
 function pythonModuleSends(module, cwd, readScript, cmdWords = [], addressed = false) {
@@ -3759,8 +3843,29 @@ function pythonModuleSends(module, cwd, readScript, cmdWords = [], addressed = f
   const rel = module.split('.').join('/')
   const { bases, undecidable } = cdBases(cwd, cmdWords)
   if (undecidable && addressed) return true // JSCDSEND1104: a cd that cannot be resolved: fail-closed when addressed
-  const paths = bases.flatMap((b) => [resolve(b, rel + '.py'), resolve(b, rel, '__main__.py')])
-  return judgeCandidates(paths, 'py', readScript).sends
+  // PERFMEMO502 (review E1): the candidates depend on (module, cwd, the command's cds) only: judged once per command and reader
+  const mm = cmdWordsMemo(cmdWords)
+  if (mm.moduleReader !== readScript) { mm.moduleReader = readScript; mm.module = new Map() }
+  const mkey = (typeof cwd === 'string' ? 's' + cwd : 'x') + '\0' + module
+  let sends = mm.module.get(mkey)
+  if (sends === undefined) {
+    const paths = bases.flatMap((b) => [resolve(b, rel + '.py'), resolve(b, rel, '__main__.py')])
+    sends = judgeCandidates(paths, 'py', readScript).sends
+    mm.module.set(mkey, sends)
+  }
+  return sends
+}
+
+// PERFMEMO502 (review E1): a `bash -c CODE` head runs scriptRunSends on CODE with the outer command's words as its cd
+// words; the same CODE under the same outer command, cwd, depth and reader gives the same answer, so it is judged once.
+function nestedRunSends(code, cwd, readScript, depth, cmdWords) {
+  if (typeof code !== 'string') return scriptRunSends(code, cwd, readScript, depth, cmdWords)
+  const nm = cmdWordsMemo(cmdWords)
+  if (nm.nestedReader !== readScript) { nm.nestedReader = readScript; nm.nested = new Map() }
+  const key = [depth, typeof cwd === 'string' ? 's' + cwd : 'x', code].join('\0')
+  let r = nm.nested.get(key)
+  if (r === undefined) { r = scriptRunSends(code, cwd, readScript, depth, cmdWords); nm.nested.set(key, r) }
+  return r
 }
 
 function headRunsSenderScript(toks, cwd, readScript, depth, cmdWords = []) {
@@ -3772,7 +3877,7 @@ function headRunsSenderScript(toks, cwd, readScript, depth, cmdWords = []) {
     for (let i = 0; i < rest.length - 1; i++) {
       if (!SHELL_C_FLAG.test(rest[i])) continue
       const v = afterRedirs(rest, i + 1)
-      if (v < rest.length && scriptRunSends(rest[v], cwd, readScript, depth + 1, cmdWords)) return true
+      if (v < rest.length && nestedRunSends(rest[v], cwd, readScript, depth + 1, cmdWords)) return true
     }
     return false
   }
@@ -3780,7 +3885,7 @@ function headRunsSenderScript(toks, cwd, readScript, depth, cmdWords = []) {
   let kind
   // the fail-closed branches below fire when `addressed` (see FAIL_CLOSED_NEEDS_ADDRESS)
   // Samu 69648 (3a): after a command-substitution cd, what runs is out of sight even without an address
-  const addressed = !FAIL_CLOSED_NEEDS_ADDRESS || cmdWords.includes(SUBST_MARK) || runIsAddressed(rest, cmdWords)
+  const addressed = !FAIL_CLOSED_NEEDS_ADDRESS || cmdWordsHaveSubstCd(cmdWords) || runIsAddressed(rest, cmdWords)
   if (PYTHON.test(prog)) {
     if (addressFlagGiven(rest)) return true // also under -m / -c, where no file is named
     const module = pythonModule(rest)
@@ -3800,17 +3905,30 @@ function headRunsSenderScript(toks, cwd, readScript, depth, cmdWords = []) {
     const extKind = /\.py$/i.test(toks[0]) ? 'py' : SCRIPT_FILE.test(toks[0]) ? 'node' : null
     if (addressed && relativeUnderUndecidableCd(toks[0], cwd, cmdWords)) return true
     const addr = addressFlagGiven(rest)
-    let readable = false
-    for (const path of resolveScriptPaths(toks[0], cwd, cmdWords)) {
-      const head = readScript(path, SHEBANG_READ_LIMIT)
-      if (head === null) continue
-      const k = shebangKind(head) ?? extKind
-      if (!k) continue
-      if (addr) return true
-      readable = true
-      if (scriptFileSends(path, k, readScript)) return true
+    // PERFMEMO502: which candidates are readable with a kind, and whether one of them sends, depend on the operand, the
+    // cwd and the command's cds only: computed once per command and reader. Same verdict as the per-head loop it
+    // replaces: a readable candidate + an address flag is a send; else a send iff one readable candidate sends.
+    const dm = cmdWordsMemo(cmdWords)
+    if (dm.directReader !== readScript) { dm.directReader = readScript; dm.direct = new Map() }
+    const dkey = [extKind ?? '', typeof cwd === 'string' ? 's' + cwd : 'x', toks[0]].join('\0')
+    let direct = dm.direct.get(dkey)
+    if (!direct) {
+      const found = []
+      for (const path of resolveScriptPaths(toks[0], cwd, cmdWords)) {
+        const head = readScript(path, SHEBANG_READ_LIMIT)
+        if (head === null) continue
+        const k = shebangKind(head) ?? extKind
+        if (k) found.push([path, k])
+      }
+      direct = { found, sends: undefined }
+      dm.direct.set(dkey, direct)
     }
-    if (readable) return false
+    const readable = direct.found.length > 0
+    if (readable && addr) return true
+    if (readable) {
+      if (direct.sends === undefined) direct.sends = direct.found.some(([path, k]) => scriptFileSends(path, k, readScript))
+      return direct.sends
+    }
     if (!extKind) return false // no candidate with a kind is readable: a #! line cannot be known, the extension gives none
     // the kind is known and no candidate is readable: fail-closed when addressed (JSCDSEND1104); an undecidable path
     // (`$D/x.py`) always (ISSUE2582, Samu 72403, the same tightening as above)
@@ -3830,7 +3948,14 @@ function headRunsSenderScript(toks, cwd, readScript, depth, cmdWords = []) {
     if (addressed && paths.some((p) => readScript(p + '.node', SHEBANG_READ_LIMIT) !== null)) return true
     paths = paths.flatMap((p) => [p, p + '.js', p + '.json'])
   }
-  const { readable, sends } = judgeCandidates(paths, kind, readScript)
+  // PERFMEMO502: the candidates depend on (operand, cwd, the command's cds, node's extension rule) only, so a repeated run of
+  // the same script is judged once per command and reader
+  const jm = cmdWordsMemo(cmdWords)
+  if (jm.judgeReader !== readScript) { jm.judgeReader = readScript; jm.judge = new Map() }
+  const jkey = [kind, prog === 'node' ? 'n' : '', typeof cwd === 'string' ? 's' + cwd : 'x', script].join('\0')
+  let judged = jm.judge.get(jkey)
+  if (!judged) { judged = judgeCandidates(paths, kind, readScript); jm.judge.set(jkey, judged) }
+  const { readable, sends } = judged
   if (readable) return sends
   // JSCDSEND1104: a missing script is a send when addressed; `bun test` is not
   return addressed && (SCRIPT_FILE.test(script) || script.includes('/'))
@@ -3997,10 +4122,14 @@ function bindName(s, at) {
   return m ? { name: m[0], end: at + m[0].length } : null
 }
 function heredocBodySpans(cmd) {
-  return [...cmd.matchAll(new RegExp(HEREDOC_RE.source, 'g'))].map((m) => [m.index + m[1].length + 1, m.index + m[0].length - m[2].length])
+  return heredocRawMatches(cmd).map((m) => [m.index + m[1].length + 1, m.index + m[0].length - m[2].length])
 }
 function bindScan(cmd) {
   const spans = heredocBodySpans(cmd)
+  // SPANMAP502: the first non-empty span at each start, looked up per character in O(1) (a search of every span per
+  // character is quadratic on many heredocs); the same span the in-order search picked.
+  const spanAt = new Map()
+  for (const [s, e] of spans) if (e > s && !spanAt.has(s)) spanAt.set(s, e)
   const segs = []
   const stack = []
   let depth = 0
@@ -4018,8 +4147,10 @@ function bindScan(cmd) {
   const n = cmd.length
   let i = 0
   while (i < n) {
-    const span = spans.find(([s]) => s === i)
-    if (span) { i = span[1]; continue } // a heredoc body: data, not shell
+    // EMPTYBODY502 (card 502aae6b): the db495a22 HEREDOC_RE also matches an empty body (`<<EOF\nEOF`), whose span is
+    // [s, s]; jumping to s again never moved on (a 338-byte command hung the gate). An empty body holds nothing to skip.
+    const skipTo = spanAt.get(i)
+    if (skipTo !== undefined) { i = skipTo; continue } // a heredoc body: data, not shell
     const ch = cmd[i]
     if (q === "'") {
       if (ch === "'") q = null
@@ -4259,11 +4390,30 @@ function writtenSafeBefore(text) {
   }
   return true
 }
+// PERFMEMO502: /(?:^|[\s;&|(])(?:g?env)\s[^\n]*(?:-C|--chdir)/.test(cmd), linearly (the regex re-read the rest of the line
+// for every `env `: 'env -S x; ' x 20000 took 1.5 s). Every start is tried; for one line end, the first env reads the most.
+function envChdirOnLine(cmd) {
+  const re = /(?:^|[\s;&|(])(?:g?env)\s/g
+  let checkedEnd = -1
+  for (let m = re.exec(cmd); m; m = re.exec(cmd)) {
+    const from = m.index + m[0].length
+    const nl = cmd.indexOf('\n', from)
+    const e = nl === -1 ? cmd.length : nl
+    if (e !== checkedEnd) {
+      const s = cmd.slice(from, e)
+      if (s.includes('-C') || s.includes('--chdir')) return true
+      checkedEnd = e
+    }
+    re.lastIndex = m.index + 1
+  }
+  return false
+}
+
 export function writtenScripts(cmd, cwd) {
   const out = new Map()
   // a control word anywhere (outside the bodies) can make the write conditional: `if x; then :; cat > P <<TAG`
-  const hasCd = /(?:^|[\s;&|(])(?:cd|pushd)(?:\s|$)|(?:^|[\s;&|(])(?:g?env)\s[^\n]*(?:-C|--chdir)/.test(cmd)
-  for (const m of cmd.matchAll(new RegExp(HEREDOC_RE.source, 'g'))) {
+  const hasCd = /(?:^|[\s;&|(])(?:cd|pushd)(?:\s|$)/.test(cmd) || envChdirOnLine(cmd)
+  for (const m of heredocRawMatches(cmd)) {
     const lineStart = cmd.lastIndexOf('\n', m.index - 1) + 1
     const openerEnd = m.index + m[1].length
     const opener = cmd.slice(lineStart, openerEnd)
@@ -4296,7 +4446,34 @@ export function writtenScripts(cmd, cwd) {
   return out
 }
 
+// WORKCAP502 (card 502aae6b, Brainy 11914): every reading of every (nested) run charges the length of the word list it
+// scans; past SRS_WORK_LIMIT the whole call answers "sends" (deny), in a bounded time and the same way on every machine.
+// v1.50.0 rescans the outer command's words for each nested `bash -c` (bash -c x0 -c x1 ... at 200 KB ran past the
+// hook's 8 s alarm). The limit sits far above every measured legitimate command (see the perfmemo test).
+export const SRS_WORK_LIMIT = 2_000_000
+const SRS_BUDGET = { budget: true }
+let srsWork = 0
+let srsActive = 0
+let srsLastWork = 0
+export function lastScriptRunWork() { return srsLastWork }
+function chargeWork(n) {
+  srsWork += n
+  if (srsWork > SRS_WORK_LIMIT) throw SRS_BUDGET
+}
 export function scriptRunSends(cmdIn, cwd = process.cwd(), readScript = readScriptHead, depth = 0, cdWords = []) {
+  if (srsActive === 0) srsWork = 0
+  srsActive++
+  try {
+    return scriptRunSendsOnce(cmdIn, cwd, readScript, depth, cdWords)
+  } catch (e) {
+    if (e === SRS_BUDGET && srsActive === 1) return true // over the work cap: fail closed
+    throw e
+  } finally {
+    srsActive--
+    if (srsActive === 0) srsLastWork = srsWork
+  }
+}
+function scriptRunSendsOnce(cmdIn, cwd, readScript, depth, cdWords) {
   const bound = bindLiteralVars(cmdIn)
   const allWritten = writtenScripts(bound, cwd)
   // Dani (review of #2586): a P that exists now may survive the write: its body is judged next to the file on disk
@@ -4314,6 +4491,7 @@ export function scriptRunSends(cmdIn, cwd = process.cwd(), readScript = readScri
       return body !== undefined ? body.slice(0, limit) : diskRead(path, limit)
     }
   }
+  readScript = cachedReader(readScript)
   const cmd = resolveDeterministicSubst(bound, cwd)
   const text = stripHeredocBodies(cmd)
   // Both comment readings (QUOTEPARITY1018): upstream's comment-stripped reading, the tokenizer's own comment
@@ -4333,6 +4511,7 @@ export function scriptRunSends(cmdIn, cwd = process.cwd(), readScript = readScri
     // JSCDSEND1104: every word of the command, so a `cd DIR` before the run is seen; ENVOPTHEAD1104 (Bence 69475):
     // `env -C DIR` runs its command in DIR, handed on as a `cd DIR` word (an undecidable DIR then makes it a send).
     const flat = [...cdWords, ...segments.flat()]
+    chargeWork(flat.length + 1)
     const cmdWords = [...flat, ...envChdirDirs(flat).flatMap((d) => ['cd', d]), ...assignedCdDirs(segments).flatMap((d) => ['cd', d]),
       ...(SUBST_CD.test(cmd) ? ['cd', SUBST_MARK] : [])]
     return segments.some((toks) => commandHeads(toks).some((h) => headRunsSenderScript(h, cwd, readScript, depth, cmdWords)))
@@ -4386,9 +4565,14 @@ const CHDIR_SPECS = new Map([
 
 // ENVOPTHEAD1104 / JSCDSEND1104: the directories `env -C DIR` and `sudo -D DIR` (also `--chdir DIR`, `--chdir=DIR`,
 // joined, in a cluster, by a unique prefix, and for env also inside an -S value) run their command in.
-function envChdirDirs(words, d = 0) {
+// PERFMEMO502: heads = how many leading words may be a head here. The re-read of an -S value (below) looks only at the
+// env itself and the words of its value: the heads after it are the caller's words too and the caller's own loop reads
+// them (one level shallower, so at least as deep). Before, every -S re-read them all, once per -S before them: exponential
+// in the number of `env -S` heads ('env -S x; ' x 50 took 20 s+). The directories found are the same, in the same order;
+// only the repeats are gone.
+function envChdirDirs(words, d = 0, heads = words.length) {
   const out = []
-  for (let i = 0; i < words.length; i++) {
+  for (let i = 0; i < Math.min(words.length, heads); i++) {
     const spec = CHDIR_SPECS.get(basename(words[i]))
     if (!spec) continue
     const [shortVal, chdirCh, longNames, longVals] = spec
@@ -4402,7 +4586,15 @@ function envChdirDirs(words, d = 0) {
           // Bence 69552: env parses the options at the start of the -S value (and the words after it) again
           let splitWords = []
           try { splitWords = segmentsTokens(split[0]).flat() } catch { /* an unsplittable value is a send already */ }
-          if (d < HEAD_DEPTH) out.push(...envChdirDirs(['env', ...splitWords, ...words.slice(split[1])], d + 1))
+          // PERFMEMO502: the re-read only reads the words after the value while they are options, option values or
+          // assignments, and the first word that is none of these (where every option scan stops): only that run is
+          // copied (over-approximated: any word after a `-` word counts as a possible value), not the whole rest.
+          // the word before the first one is the value's last word (an option there takes the first word as its value)
+          const before = (k) => (k > split[1] ? words[k - 1] : splitWords.length ? splitWords[splitWords.length - 1] : 'env')
+          let end = split[1]
+          while (end < words.length && (words[end].startsWith('-') || ENV_ASSIGN.test(words[end]) || before(end).startsWith('-'))) end++
+          const tail = words.slice(split[1], Math.min(words.length, end + 1))
+          if (d < HEAD_DEPTH) out.push(...envChdirDirs(['env', ...splitWords, ...tail], d + 1, 1 + splitWords.length))
           break
         }
       }

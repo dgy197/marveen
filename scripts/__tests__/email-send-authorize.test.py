@@ -25,6 +25,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -946,16 +947,22 @@ store = standing_store()
 res = decide(store, req(to=(ADDR,), text=em))
 check("QA before the standing path too: no trace is written", res["reason"] == "qa_failed"
       and not os.path.exists(os.path.join(store, "email-standing-sends.log")), res)
-rules = os.path.join(TD, "bad-rules.json")
-with open(rules, "w") as fh:
+# ENVRELAXGATE1104: the copy gate reads only <its own install>/store/outgoing-copy-gate-rules.json,
+# and the helper finds its install by realpath. So the invalid rules file lives in the store of a
+# disposable copy of scripts/hooks + scripts/lib, and the helper is loaded from that copy.
+bad_root = os.path.join(TD, "bad-rules-install")
+_skip = shutil.ignore_patterns("__pycache__")
+shutil.copytree(HOOKS, os.path.join(bad_root, "scripts", "hooks"), ignore=_skip)
+shutil.copytree(os.path.join(os.path.dirname(HOOKS), "lib"), os.path.join(bad_root, "scripts", "lib"), ignore=_skip)
+os.makedirs(os.path.join(bad_root, "store"))
+with open(os.path.join(bad_root, "store", "outgoing-copy-gate-rules.json"), "w") as fh:
     fh.write("{nope")
-os.environ["OUTGOING_COPY_GATE_RULES"] = rules
+H_bad = load(os.path.join(bad_root, "scripts", "hooks", os.path.basename(HELPER)), "email_send_authorize_bad_rules")
 store = make_store()
 approve(store, anchor)
-res = decide(store, r)
+res = H_bad.run(r, paths_of(store))
 check("a rules file that exists but is invalid refuses (qa_failed), nothing consumed",
       res["reason"] == "qa_failed" and rows(store)[0][0] is None, res)
-os.environ["OUTGOING_COPY_GATE_RULES"] = os.path.join(TD, "no-rules.json")
 
 # ============================================================================
 print("N1: the stdin/stdout entry point")
@@ -1012,9 +1019,16 @@ GM_TEXT_BODY = "Szia Andi! Kérlek, nézd meg."
 
 
 def run_hook(store, payload):
-    e = dict(os.environ, EMAIL_APPROVAL_GATE_STORE=store, EMAIL_APPROVAL_WINDOW_S="1800", WEB_PORT="1",
-             OUTGOING_COPY_GATE_RULES=os.path.join(TD, "no-rules.json"))
-    p = subprocess.run([PY, "-I", GATE], input=json.dumps(payload).encode(), capture_output=True, env=e, timeout=60)
+    # ENVRELAXGATE1104: the hook reads only <its own install>/store, never a store named by the
+    # environment. So the real hook runs from a tmp install whose store/ is linked to `store`
+    # and whose scripts/ is linked to this repo's (the hook takes its root from abspath, not
+    # realpath); no rules file in it means no name rules.
+    root = tempfile.mkdtemp(prefix="hk", dir=TD)
+    os.symlink(os.path.abspath(store), os.path.join(root, "store"))
+    os.symlink(os.path.dirname(HOOKS), os.path.join(root, "scripts"))
+    gate = os.path.join(root, "scripts", "hooks", os.path.basename(GATE))
+    e = dict(os.environ, EMAIL_APPROVAL_WINDOW_S="1800", WEB_PORT="1")
+    p = subprocess.run([PY, "-I", gate], input=json.dumps(payload).encode(), capture_output=True, env=e, timeout=60)
     return p.returncode, p.stdout.decode(), p.stderr.decode()
 
 

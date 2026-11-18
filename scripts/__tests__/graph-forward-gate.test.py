@@ -237,9 +237,40 @@ def consumed_state(store):
         con.close()
 
 
+_INSTALLS = {}
+
+
+def install_root(store):
+    """The tmp install that owns `store` (the real hooks run from it)."""
+    store = os.path.abspath(store)
+    if store not in _INSTALLS:
+        root = tempfile.mkdtemp(prefix="inst", dir=TD)
+        os.symlink(store, os.path.join(root, "store"))
+        os.symlink(os.path.join(REPO, "scripts"), os.path.join(root, "scripts"))
+        _INSTALLS[store] = root
+    return _INSTALLS[store]
+
+
+def install_hook(hook, store):
+    """ENVRELAXGATE1104: a hook reads only <its own install>/store, never a store named by the
+    environment (and an absent rules file means no name rules). So a hook runs from a tmp
+    install that owns `store`: for the real hooks <root>/scripts is linked to this repo's
+    scripts/ (the hook takes its root from abspath, not realpath); a disposable copy of the
+    hooks (<root>/scripts/hooks/...) just gets its store/ re-pointed. Returns the hook path to run."""
+    store = os.path.abspath(store)
+    hook = os.path.abspath(hook)
+    if hook.startswith(HOOKS + os.sep):
+        return os.path.join(install_root(store), "scripts", "hooks", os.path.relpath(hook, HOOKS))
+    link = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(hook))), "store")
+    if os.path.islink(link):
+        os.unlink(link)
+    os.symlink(store, link)
+    return hook
+
+
 def run(hook, store, payload, extra=None, timeout=30):
-    env = dict(os.environ, EMAIL_APPROVAL_GATE_STORE=store, EMAIL_APPROVAL_WINDOW_S="1800",
-               OUTGOING_COPY_GATE_RULES=os.path.join(TD, "no-rules", "rules.json"),
+    hook = install_hook(hook, store)
+    env = dict(os.environ, EMAIL_APPROVAL_WINDOW_S="1800",
                GRAPH_MAIL_OUTBOX_DIR=ROOT, WEB_PORT="9")
     env.update(extra or {})
     assert int(env["WEB_PORT"]) not in FORBIDDEN_PORTS, "a gate may never be pointed at a live port"
@@ -736,6 +767,9 @@ WL3 = make_store("wl-l3", level=3)
 WL2 = make_store("wl-l2-standing", level=2, standing=WL_STAND, live=WL_STAND)
 for c in GM["cases"]:
     cmd = c["cmd"].replace("{ROOT}", ROOT).replace("{REPO}", REPO)
+
+    def cmd_at(store):  # the hook pins the CLI path to ITS install (<install>/scripts/graph-mail.ts)
+        return c["cmd"].replace("{ROOT}", ROOT).replace("{REPO}", install_root(store))
     tag = f"[{c['expect']}{'/' + c['gate'] if c.get('gate') else ''}] {c['rule']} {c['name']}"
     kind, _fields, why = EX.classify_graph_mail(cmd)
     check(f"grammar {tag}: classify_graph_mail says {c['expect']}", kind == c["expect"], f"got {kind}: {why}")
@@ -743,10 +777,10 @@ for c in GM["cases"]:
           EX.is_forward_invocation(cmd) == (kind in ("forward", "deny")))
     if c["expect"] == "none":
         continue
-    c3, _, e3 = gate(WL3, cmd)
-    c2, o2, e2 = gate(WL2, cmd)
-    c1, _, e1 = gate(WL1, cmd)
-    cc, _, ce = copy_gate(cmd)
+    c3, _, e3 = gate(WL3, cmd_at(WL3))
+    c2, o2, e2 = gate(WL2, cmd_at(WL2))
+    c1, _, e1 = gate(WL1, cmd_at(WL1))
+    cc, _, ce = copy_gate(cmd_at(os.path.join(TD, "stores")))
     if c["expect"] == "deny":
         check(f"grammar {tag}: denied at level 3, at level 2 with a live standing recipient, and at level 1; the copy gate blocks it",
               (c3, c2, c1, cc) == (2, 2, 2, 2) and "TILTVA" in ce
@@ -962,8 +996,8 @@ code, _, err = copy_gate(f"npx tsx {CLI} send --to a@fireeng.hu --subject Teszt 
 check("and a clean body file passes the copy gate", code == 0, err[:200])
 
 print("r3: an extractor that does not load is a deny for a graph-mail mention (fail-closed), and only for a mention")
-broken = os.path.join(TD, "broken-hooks")
-os.mkdir(broken)
+broken = os.path.join(TD, "broken-install", "scripts", "hooks")  # a disposable install (ENVRELAXGATE1104)
+os.makedirs(broken)
 for name in ("email-approval-gate.py", "outgoing-copy-gate.py"):
     with open(os.path.join(HOOKS, name), "rb") as src_fh, open(os.path.join(broken, name), "wb") as dst_fh:
         dst_fh.write(src_fh.read())

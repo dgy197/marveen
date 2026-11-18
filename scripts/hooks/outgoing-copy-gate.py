@@ -96,6 +96,27 @@ _HEREDOC_DASH = re.compile(r"""(<<-\s*(?:'(?=\w+')|"(?=\w+")|\\|(?!['"\\]))(\w+)
 def _heredoc_at(cmd: str, i: int):
     """The heredoc match whose `<<` is at index i (the `<<-` form closes at a tab-indented marker line)."""
     return (_HEREDOC_DASH if cmd.startswith("<<-", i) else _HEREDOC).match(cmd, i)
+
+
+def _heredoc_raw_matches(cmd: str):
+    """PERFMEMO502 (card 502aae6b): the matches of _HEREDOC.finditer(cmd), the same ones in the same order. A match
+    starts at a `<<` and needs a newline after it, so no `<<` after the last newline can open one: the scan stops
+    there instead of retrying the regex at every later `<<` (each retry read to the end: 'x<<<' x 50000 took 20 s)."""
+    out = []
+    last_nl = cmd.rfind("\n")
+    pos = 0
+    while True:
+        i = cmd.find("<<", pos)
+        if i == -1 or i > last_nl:
+            return out
+        m = _HEREDOC.match(cmd, i)
+        if m:
+            out.append(m)
+            pos = max(m.end(), i + 1)
+        else:
+            pos = i + 1
+
+
 # CCDA9C57: a quoted marker (a quote or a backslash right after `<<` / `<<-`) means the shell
 # expands nothing in the body.
 _HEREDOC_QUOTED = re.compile(r"""<<-?\s*['"\\]""")
@@ -2541,13 +2562,43 @@ _CHDIR_SPECS = {
 }
 
 
-def _env_chdir_dirs(words, _d=0):
+_ENV_ON_LINE = re.compile(r"(?:^|[\s;&|(])(?:g?env)\s")
+
+
+def _env_chdir_on_line(cmd) -> bool:
+    """PERFMEMO502: re.search(r"(?:^|[\s;&|(])(?:g?env)\s[^\n]*(?:-C|--chdir)", cmd), linearly (the regex re-read the
+    rest of the line for every `env `). Every start is tried; for one line end, the first env reads the most."""
+    checked_end = -1
+    pos = 0
+    while True:
+        m = _ENV_ON_LINE.search(cmd, pos)
+        if not m:
+            return False
+        start = m.end()
+        nl = cmd.find("\n", start)
+        e = len(cmd) if nl == -1 else nl
+        if e != checked_end:
+            seg = cmd[start:e]
+            if "-C" in seg or "--chdir" in seg:
+                return True
+            checked_end = e
+        pos = m.start() + 1
+
+
+def _env_chdir_dirs(words, _d=0, _heads=None):
     """ENVOPTHEAD1104 (Bence 69475) / JSCDSEND1104: the directories `env -C DIR` (`--chdir DIR`, `--chdir=DIR`,
     `-CDIR`, a cluster, a unique prefix, and inside an -S value, Bence 69552) and `sudo -D DIR` (the same forms) run
     their command in. A relative script there is resolved under DIR, not the cwd: they are handed to the cd logic as
     `cd DIR` words, which also makes an undecidable DIR a send."""
+    # PERFMEMO502 (card 502aae6b, the JS twin's envChdirDirs): _heads = how many leading words may be a head here. The
+    # re-read of an -S value looks only at the env itself and its value's words; the heads after it are the caller's
+    # words too and the caller's loop reads them. Before, every -S re-read them all: exponential in the number of
+    # `env -S` heads. The directories found are the same, in the same order; only the repeats are gone.
     out = []
+    heads = len(words) if _heads is None else _heads
     for i, w in enumerate(words):
+        if i >= heads:
+            break
         spec = _CHDIR_SPECS.get(_basename(w))
         if spec is None:
             continue
@@ -2566,8 +2617,20 @@ def _env_chdir_dirs(words, _d=0):
                         split_words = [x for seg in _segments_tokens(value) for x in seg]
                     except ValueError:
                         split_words = []  # an unsplittable value is already a send by _env_split_heads
+                    # PERFMEMO502: only the run of options, option values and assignments after the value (and the
+                    # first word that is none of these) can be read by the re-read: only that run is copied
+                    # (over-approximated: any word after a `-` word counts as a possible value).
+                    def _before(k):
+                        if k > after:
+                            return words[k - 1]
+                        return split_words[-1] if split_words else "env"
+                    end = after
+                    while end < len(words) and (words[end].startswith("-") or _ENV_ASSIGN.match(words[end])
+                                                or _before(end).startswith("-")):
+                        end += 1
+                    tail = list(words[after:min(len(words), end + 1)])
                     if _d < _HEAD_DEPTH:
-                        out += _env_chdir_dirs(["env"] + split_words + list(words[after:]), _d + 1)
+                        out += _env_chdir_dirs(["env"] + split_words + tail, _d + 1, 1 + len(split_words))
                     break
             long = _long_name(t, long_names) if t.startswith("--") else None
             if t == "-" + chdir_ch or (long == "chdir" and "=" not in t):
@@ -4768,7 +4831,7 @@ _BIND_ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z_0-9]*)(\[[^\]]*\])?(\+?)=")
 
 def _heredoc_body_spans(cmd: str):
     """The (start, end) of every heredoc body in `cmd` (the text between the opener line and the closing tag)."""
-    return [(m.end(1) + 1, m.end() - len(m.group(2))) for m in _HEREDOC.finditer(cmd)]
+    return [(m.end(1) + 1, m.end() - len(m.group(2))) for m in _heredoc_raw_matches(cmd)]
 
 
 def _bind_scan(cmd: str):
@@ -4776,6 +4839,12 @@ def _bind_scan(cmd: str):
     {text (unquoted), quoted, escaped, refs [(name, start, end)], start}; a ref is an unquoted or double-quoted
     `$NAME` / `${NAME}`. Returns None when the command cannot be read."""
     spans = _heredoc_body_spans(cmd)
+    # SPANMAP502: the first non-empty span at each start, looked up per character in O(1) (a scan of every span per
+    # character made 200 KB of heredoc lines quadratic); the same span the in-order search below used to pick.
+    span_at = {}
+    for _s, _e in spans:
+        if _e > _s:
+            span_at.setdefault(_s, _e)
     segs = []
     cur = {"words": [], "sep_before": None, "depth": 0}
     word = None
@@ -4804,7 +4873,9 @@ def _bind_scan(cmd: str):
         cur = {"words": [], "sep_before": sep, "depth": depth}
 
     while i < n:
-        skip = next((e for s, e in spans if s == i), None)
+        # EMPTYBODY502 (card 502aae6b): an empty body (`<<EOF\nEOF`, which _HEREDOC also matches) has the span (s, s);
+        # jumping to s again never moved on. An empty body holds nothing to skip.
+        skip = span_at.get(i)
         if skip is not None:
             i = skip  # a heredoc body: data, not shell
             continue
@@ -5163,8 +5234,8 @@ def _written_safe_before(text: str) -> bool:
 def _written_scripts(cmd: str, cwd):
     """ISSUE2582 (B): {absolute path: heredoc body} for the scripts this command writes and then runs (see above)."""
     out = {}
-    has_cd = bool(re.search(r"(?:^|[\s;&|(])(?:cd|pushd)(?:\s|$)|(?:^|[\s;&|(])(?:g?env)\s[^\n]*(?:-C|--chdir)", cmd))
-    for m in _HEREDOC.finditer(cmd):
+    has_cd = bool(re.search(r"(?:^|[\s;&|(])(?:cd|pushd)(?:\s|$)", cmd)) or _env_chdir_on_line(cmd)
+    for m in _heredoc_raw_matches(cmd):
         line_start = cmd.rfind("\n", 0, m.start()) + 1
         opener = cmd[line_start:m.end(1)]
         w = _WRITTEN_OPENER.match(opener)
@@ -5211,7 +5282,44 @@ def _outside_bodies(cmd: str, lo: int, hi: int) -> str:
     return "".join(out)
 
 
+# WORKCAP502 (card 502aae6b, Brainy 11914): every reading of every (nested) run charges the length of the word list it
+# scans; past SRS_WORK_LIMIT the whole call answers "sends", in a bounded time and the same way on every machine
+# (v1.50.0 rescans the outer command's words for each nested `bash -c`: 200 KB ran past the hook's 8 s alarm).
+SRS_WORK_LIMIT = 2_000_000
+_SRS = {"work": 0, "active": 0, "last": 0}
+
+
+class _SrsBudget(Exception):
+    pass
+
+
+def _charge_work(n: int) -> None:
+    _SRS["work"] += n
+    if _SRS["work"] > SRS_WORK_LIMIT:
+        raise _SrsBudget()
+
+
+def last_script_run_work() -> int:
+    return _SRS["last"]
+
+
 def script_run_sends(cmd: str, cwd, read_script=None, depth: int = 0, _cd_words=()) -> bool:
+    if _SRS["active"] == 0:
+        _SRS["work"] = 0
+    _SRS["active"] += 1
+    try:
+        return _script_run_sends_once(cmd, cwd, read_script, depth, _cd_words)
+    except _SrsBudget:
+        if _SRS["active"] == 1:
+            return True  # over the work cap: fail closed
+        raise
+    finally:
+        _SRS["active"] -= 1
+        if _SRS["active"] == 0:
+            _SRS["last"] = _SRS["work"]
+
+
+def _script_run_sends_once(cmd: str, cwd, read_script=None, depth: int = 0, _cd_words=()) -> bool:
     if read_script is None:
         read_script = _read_script_head
     cmd = _bind_literal_vars(cmd)
@@ -5237,6 +5345,7 @@ def script_run_sends(cmd: str, cwd, read_script=None, depth: int = 0, _cd_words=
         segments = _segments_tokens(cmd)
     except ValueError:
         return False  # unparseable: is_send_invocation's legacy fallback already judged it
+    _charge_work(len(_cd_words) + sum(len(toks) for toks in segments) + 1)
     cmd_words = _with_env_chdir(list(_cd_words) + [w for toks in segments for w in toks])
     for d in _assigned_cd_dirs(segments):
         cmd_words += ["cd", d]
@@ -6809,9 +6918,17 @@ def main():
         fork_audited = bool(_manage_email_outbound(op) or action_outbound)
         ops = multiplexer_ops(tool_input)
         if str(tool or "").lower().replace("-", "_").endswith("email__messages"):
-            outbound = [o for o in ops if o not in EMAIL_MUX_READ_OPS]
-            if ops and not outbound and not fork_audited:
+            # MUXREADS502 (card 502aae6b, Brainy 11855): upstream's allow list decides this tool. A call passes
+            # only when it names at least one op key and EVERY op key it names is a string on the read list;
+            # a non-string, blank or unlisted value, or no op key at all, is audited. The fork's closed rule
+            # (a missing `operation` is audited) is not applied here: it turned every plain
+            # {"action": "read"} into a deny, stricter than both db495a22 (which audited no call of this tool)
+            # and upstream.
+            named = [tool_input[k] for k in MANAGE_EMAIL_OP_KEYS if k in tool_input]
+            if named and all(isinstance(v, str) and v.strip().lower().replace("-", "_") in EMAIL_MUX_READ_OPS
+                             for v in named):
                 sys.exit(0)  # every named operation is a measured read: no outgoing text of ours
+            outbound = [o for o in ops if o not in EMAIL_MUX_READ_OPS]
         else:
             outbound = [o for o in ops if o in MANAGE_EMAIL_OUTBOUND_OPS]
             if not outbound and not fork_audited:

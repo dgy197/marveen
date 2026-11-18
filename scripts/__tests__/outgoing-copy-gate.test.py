@@ -274,6 +274,36 @@ def main():
         check("email__messages action=search is not audited (exit 0)", code, 0)
         code, out, err = run_hook(messages_payload("read", uid=1), rules_file=active)
         check("email__messages action=read is not audited (exit 0)", code, 0)
+        # MUXREADS502 (card 502aae6b, Brainy 11855): only a call whose every named op key is a string on the
+        # read list passes unaudited; a body with an em dash shows the audit ran (exit 2).
+        dash = CLEAN_HU_OK + " — mégis."
+        for label, ti, want in (
+                ("read with a dashed body still passes (a read, no text of ours)", {"action": "read", "uid": 1, "body": dash}, 0),
+                ("mixed-case read op passes", {"action": " Mark-Read ", "uid": 1}, 0),
+                ("send-shaped action is audited", {"action": "send", "to": "a@b.hu", "body": dash}, 2),
+                ("non-string action is audited", {"action": 123, "uid": 1, "body": dash}, 2),
+                ("no op key at all is audited", {"uid": 1, "body": dash}, 2),
+                ("read action + null operation is audited", {"action": "read", "operation": None, "body": dash}, 2),
+                ("read action + blank operation is audited", {"action": "read", "operation": " ", "body": dash}, 2),
+                ("read action + unlisted operation is audited", {"action": "read", "operation": "compose", "body": dash}, 2)):
+            code, out, err = run_hook({"tool_name": "mcp__email__messages",
+                                       "tool_input": {"account": "x@y.hu", **ti}}, rules_file=active)
+            check(f"MUXREADS502 email__messages: {label} (exit {want})", code, want)
+        # EMPTYBODY502 (card 502aae6b): an empty heredoc body (`<<EOF\nEOF`, which _HEREDOC matches) gave _bind_scan the
+        # span (s, s) and the scan never moved on: script_run_sends looped for ever on these 27 bytes.
+        try:
+            probe = subprocess.run(
+                [sys.executable, "-c",
+                 "import importlib.util,sys,os,json\n"
+                 "sys.path.insert(0, os.path.dirname(sys.argv[1]))\n"
+                 "spec=importlib.util.spec_from_file_location('g',sys.argv[1]); g=importlib.util.module_from_spec(spec); spec.loader.exec_module(g)\n"
+                 "print(json.dumps(bool(g.script_run_sends(sys.argv[2], sys.argv[3]))))",
+                 HOOK, "X=1; cat <<EOF\nEOF\necho $X\n", _BARE_PARENT],
+                capture_output=True, text=True, timeout=20)
+            got = probe.stdout.strip()
+        except subprocess.TimeoutExpired:
+            got = "TIMEOUT"
+        check("EMPTYBODY502: an empty heredoc body does not hang script_run_sends (false, in time)", got, "false")
         # EMAILMUXFOLLOWUP1111 (Dani's #2635 review, Samu 75811): on the #2635 head
         # each of these exited 0 with an em dash in the body.
         bad = CLEAN_HU_OK + " — mégis."

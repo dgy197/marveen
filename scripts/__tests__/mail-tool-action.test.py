@@ -25,6 +25,7 @@ Proven here:
 
 Run: python3 <thisfile>   Exit 0 = all pass.
 """
+import atexit
 import hashlib
 import importlib.util
 import json
@@ -69,7 +70,8 @@ def make_store(td, level):
     with open(os.path.join(store, "autonomy-config.json"), "w", encoding="utf-8") as fh:
         json.dump({"version": 1, "categories": [
             {"key": "email_send", "label": "Email", "level": level, "locked": False}]}, fh)
-    with open(os.path.join(store, "rules.json"), "w", encoding="utf-8") as fh:
+    # the copy gate reads only <its own install>/store/outgoing-copy-gate-rules.json (ENVRELAXGATE1104)
+    with open(os.path.join(store, "outgoing-copy-gate-rules.json"), "w", encoding="utf-8") as fh:
         json.dump({"no_name_rule": True, "no_name_rule_reason": "mail-tool-action test"}, fh)
     con = sqlite3.connect(os.path.join(store, "claudeclaw.db"))
     con.execute("""
@@ -97,11 +99,36 @@ def approve(store, anchor, approval_id="appr-1"):
     con.close()
 
 
+_INSTALLS = {}
+_INSTALL_BASE = tempfile.mkdtemp(prefix="mta-installs-")
+atexit.register(shutil.rmtree, _INSTALL_BASE, True)
+
+
+def install_hook(script, store):
+    """ENVRELAXGATE1104: a hook reads only <its own install>/store, never a store named by the
+    environment. So a hook runs from a tmp install that owns `store`: for the real hooks
+    <root>/scripts is linked to this repo's scripts/ (the hook takes its root from abspath, not
+    realpath); a disposable copy of the hooks (<root>/scripts/hooks/...) just gets its store/
+    re-pointed. Returns the hook path to run."""
+    store = os.path.abspath(store)
+    script = os.path.abspath(script)
+    if script.startswith(HOOKS + os.sep):
+        if store not in _INSTALLS:
+            root = tempfile.mkdtemp(prefix="inst-", dir=_INSTALL_BASE)
+            os.symlink(store, os.path.join(root, "store"))
+            os.symlink(os.path.join(ROOT, "scripts"), os.path.join(root, "scripts"))
+            _INSTALLS[store] = root
+        return os.path.join(_INSTALLS[store], "scripts", "hooks", os.path.relpath(script, HOOKS))
+    link = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(script))), "store")
+    if os.path.islink(link):
+        os.unlink(link)
+    os.symlink(store, link)
+    return script
+
+
 def run(script, store, tool, ti):
-    env = dict(os.environ,
-               EMAIL_APPROVAL_GATE_STORE=store,
-               EMAIL_APPROVAL_WINDOW_S="1800",
-               OUTGOING_COPY_GATE_RULES=os.path.join(store, "rules.json"))
+    script = install_hook(script, store)
+    env = dict(os.environ, EMAIL_APPROVAL_WINDOW_S="1800")
     p = subprocess.run([sys.executable, "-I", script],
                        input=json.dumps({"tool_name": tool, "tool_input": ti}).encode("utf-8"),
                        capture_output=True, env=env, timeout=60)
@@ -160,8 +187,6 @@ def mk_ex(inert=(), name=(), file=()):
 
 
 with tempfile.TemporaryDirectory(prefix="mta-") as td:
-    os.environ["EMAIL_APPROVAL_GATE_STORE"] = make_store(os.path.join(td, "inproc"), 2)
-    os.environ["OUTGOING_COPY_GATE_RULES"] = os.path.join(os.environ["EMAIL_APPROVAL_GATE_STORE"], "rules.json")
     sys.path.insert(0, HOOKS)
     import email_extract as ee  # noqa: E402
     gate = load("mta_approval_gate", GATE)
@@ -738,6 +763,10 @@ with tempfile.TemporaryDirectory(prefix="mta-") as td:
     # operation for a send; the copy gate stripped and lower-cased.
     pre_approval = {"send", "reply", "reply_all", "replyall", "forward"}
     pre_copy = {"send", "reply", "replyall", "forward"}
+    # v1.50.0 merge (card 502aae6b, review E2): the copy gate also audits "reply_all" (upstream EMAILMUXFOLLOWUP1111,
+    # normalised with str.strip(), so an NBSP-padded "\xa0reply_all" is audited too). Stricter than the PRE oracle,
+    # never narrower: added here as a tightening, the PRE set above is unchanged.
+    post_copy_extra = {"reply_all"}
     for r in OPS:
         op = r["op"]
         isstr = isinstance(op, str)
@@ -747,7 +776,8 @@ with tempfile.TemporaryDirectory(prefix="mta-") as td:
         check(f"approval gate L1: operation {op!r} -> {'DENIED' if want else 'passes'}",
               (code == 2 and "szint 1" in err) if want else code == 0, f"exit={code} err={err[:120]!r}")
         code, _, err = run(COPY, s1, ME, {"operation": op, "body": "Szia " + EM_DASH + " vége."})
-        want = closed or (isstr and op.strip().lower() in pre_copy)
+        want = closed or (isstr and (op.strip().lower() in pre_copy
+                                     or op.strip().lower().replace("-", "_") in post_copy_extra))
         check(f"copy gate: operation {op!r} -> {'audited (exit 2)' if want else 'not audited (exit 0)'}",
               code == (2 if want else 0), f"exit={code} err={err[:120]!r}")
     # AC5: the draft flag is honoured for the new alias exactly as for reply.
