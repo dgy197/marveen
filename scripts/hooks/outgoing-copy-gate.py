@@ -4588,8 +4588,9 @@ def _head_runs_sender_script(toks, cwd, read_script, depth, cmd_words) -> bool:
         if _address_flag_given(rest):
             return True
         kind = "node"
-    elif _subst_artefact(toks[0]):
-        return False  # Samu 69682: a piece of a cut command substitution, not a file that runs
+    # SUBSTART502 (card 502aae6b, Brainy 11949): the v1.50.0 `_subst_artefact` pass (a head that starts with
+    # whitespace or has more `)` than `(` is no file run) is not taken: it also passed a quoted word whose text
+    # stands unquoted in the outer shell (corpus 20746, 26072), and db495a22 judges such a head as a file run.
     elif _SCRIPT_FILE.search(toks[0]) or "/" in toks[0]:
         # a directly executed file: its #! line picks the interpreter, else its extension
         # MAILGATESCRIPT1027 R1: every candidate is judged on its own, with its own kind

@@ -106,6 +106,16 @@ try:
     check("BINDBODY502 control: plain binding to the sender is a send",
           ocg.script_run_sends("X=send.py; python3 $X", bb) is True)
 
+    # --- SUBSTART502 (U1c, Brainy 11949): a quoted head word that starts with whitespace is still a file run ------
+    # (db495a22). Corpus 20746 / 26072: an apostrophe in a heredoc body closes the outer `bash -c '...'` quote, and the
+    # next quoted word (starting with a newline, naming a .py path) stands unquoted at a command head.
+    check("SUBSTART502: a quoted head starting with a space and naming a missing .py is a send",
+          ocg.script_run_sends("' ./tools/x.py' --flag", D) is True)
+    check("SUBSTART502: a quoted head starting with a newline and naming a missing .py is a send",
+          ocg.script_run_sends('"\n./tools/x.py"', D) is True)
+    check("SUBSTART502 control: the nested-substitution assignment then grep is no send",
+          ocg.script_run_sends('H="$(cd "$(git rev-parse --git-common-dir)" && pwd)/hooks/post-checkout"; grep -c x "$H"', D) is False)
+
     # --- WORKCAP502 -------------------------------------------------------------------------------------------
     big = "bash" + "".join(f" -c x{i}" for i in range(40000))
     t = time.perf_counter()

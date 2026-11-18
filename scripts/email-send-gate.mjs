@@ -3898,8 +3898,6 @@ function headRunsSenderScript(toks, cwd, readScript, depth, cmdWords = []) {
     if (prog === 'npx' && script === null) return false
     if (addressFlagGiven(rest)) return true
     kind = 'node'
-  } else if (substArtefact(toks[0])) {
-    return false // Samu 69682: a piece of a cut command substitution, not a file that runs
   } else if (SCRIPT_FILE.test(toks[0]) || toks[0].includes('/')) {
     // a directly executed file: its #! line picks the interpreter, else its extension; every candidate on its own
     const extKind = /\.py$/i.test(toks[0]) ? 'py' : SCRIPT_FILE.test(toks[0]) ? 'node' : null
@@ -3971,6 +3969,9 @@ const SUBST_MARK = '$CMD_SUBST_CD'
 // Samu 69682 (1): the tokenizer does not nest quotes inside a command substitution, so `H="$(cd "$(...)" && pwd)/x"`
 // comes out in pieces, and ` && pwd)/x` stood at a segment's head like a file run by path. A head that starts with
 // whitespace, or has more `)` than `(`, is such a piece: no file runs under that name. The python twin agrees.
+// SUBSTART502 (card 502aae6b, Brainy 11949): not called. It also passed a quoted word whose text stands unquoted in
+// the outer shell (corpus 20746, 26072); db495a22 judges such a head as a file run. The python twin agrees.
+// eslint-disable-next-line no-unused-vars
 function substArtefact(t) {
   if (/^\s/.test(t)) return true
   let open = 0, close = 0
