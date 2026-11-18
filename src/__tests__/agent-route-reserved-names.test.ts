@@ -40,7 +40,7 @@ const { PROJECT_ROOT, RESERVED_AGENT_IDS, resolveVoiceChannelId } = await import
 const { AGENT_ROUTE_RESERVED_IDS, MESSAGE_LAYER_RESERVED_AGENT_IDS, FIXED_RESERVED_AGENT_IDS, sanitizeAgentName } = await import('../web/sanitize.js')
 
 // Literal on purpose: the list this file was written against, independent of the constant.
-const FIXED_SEGMENTS = ['activity', 'status', 'model-suggest', 'export-all', 'import']
+const FIXED_SEGMENTS = ['activity', 'status', 'model-suggest', 'export-all', 'import', 'fleet-token']
 
 async function createAgent(name: string): Promise<{ status: number; body: any; reachedScaffold: boolean }> {
   scaffoldAgentDir.mockClear()
