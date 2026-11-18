@@ -4421,9 +4421,20 @@ def _py_walk_verdict(path, text, read_script):
     return "clean"
 
 
-def _py_address_run_sends(paths, read_script) -> bool:
-    """A python script run with an address flag: a send unless some candidate is readable and every readable
-    candidate walks 'clean' (COPYGATEDRAFTFP1104)."""
+def _cwd_candidate(script, cwd):
+    """CDCAND502: the candidate a relative script has under the cwd itself (None for an absolute one)."""
+    if not isinstance(script, str) or not isinstance(cwd, str) or os.path.isabs(script):
+        return None
+    return os.path.normpath(os.path.join(cwd, script))
+
+
+def _py_address_run_sends(paths, read_script, cwd_candidate=None) -> bool:
+    """A python script run with an address flag: a send unless EVERY candidate is readable and walks 'clean'
+    (COPYGATEDRAFTFP1104). CDCAND502 (card 502aae6b, Brainy 11916): the candidates over-approximate where the script
+    is (the cwd stays one after `cd DIR`, and a bare `cd;` read the next command's first word as DIR), so a candidate
+    that cannot be read may be the one that runs: `cd ~; python3 -I -S plain.py --to a@b.hu` judged ./plain.py
+    while ~/plain.py runs. An unreadable candidate keeps the address rule, except the cwd one next to another
+    candidate (after `cd /abs/dir && python3 -I -S draft.py` only dir/draft.py can run, and it must walk clean)."""
     found = False
     for path in paths:
         text = read_script(path, _SCRIPT_READ_LIMIT + 1)
@@ -4431,7 +4442,9 @@ def _py_address_run_sends(paths, read_script) -> bool:
             path = os.path.join(path, "__main__.py")
             text = read_script(path, _SCRIPT_READ_LIMIT + 1)
         if text is None:
-            continue
+            if cwd_candidate is not None and len(paths) > 1 and os.path.normpath(os.path.dirname(path) if path.endswith("__main__.py") else path) == cwd_candidate:
+                continue
+            return True
         found = True
         if _py_walk_verdict(path, text, read_script) != "clean":
             return True
@@ -4561,7 +4574,7 @@ def _head_runs_sender_script(toks, cwd, read_script, depth, cmd_words) -> bool:
             # turns it off, so without them the old rule holds (the approval gate names the fix: draft_isolation_hint).
             if not _address_run_judgeable(rest, module, script, cwd, cmd_words, toks[0]):
                 return True
-            return _py_address_run_sends(_resolve_script_paths(script, cwd, cmd_words), read_script)
+            return _py_address_run_sends(_resolve_script_paths(script, cwd, cmd_words), read_script, _cwd_candidate(script, cwd))
         if module:
             return _python_module_sends(module, cwd, cmd_words, read_script, addressed)
         kind = "py"
@@ -4789,7 +4802,7 @@ def draft_isolation_hint(cmd: str, cwd, read_script=None) -> bool:
             script = None if module else _python_script_operand(rest)[0]
             if not _address_run_judgeable(["-I", "-S"] + list(rest), module, script, cwd, cmd_words, h[0]):
                 continue
-            if not _py_address_run_sends(_resolve_script_paths(script, cwd, cmd_words), read_script):
+            if not _py_address_run_sends(_resolve_script_paths(script, cwd, cmd_words), read_script, _cwd_candidate(script, cwd)):
                 return True
     return False
 
@@ -5319,7 +5332,30 @@ def script_run_sends(cmd: str, cwd, read_script=None, depth: int = 0, _cd_words=
             _SRS["last"] = _SRS["work"]
 
 
+# WRITTENRISK502 (card 502aae6b, Brainy 11916): v1.50.0 judges a script written by the same command (heredoc) by its
+# body, like a file on disk; db495a22 called the run of such a not-yet-existing script a send. The file judge does not
+# follow a process or a network call to a sender (`subprocess.run(['python3', 'scripts/support-mail/send.py', ...])`,
+# `import { sendMail } from './src/graph-mail.ts'`), so a written body that names a process, a network client or a
+# sender keeps the db495a22 rule: running it is a send. Other written bodies are still judged by content.
+_WRITTEN_RISK = re.compile(
+    r"subprocess|\bos\s*\.\s*(?:system|popen|exec\w*|spawn\w*|fork\w*|posix_spawn\w*)|\bpty\b|child_process|execSync"
+    r"|execFile|\bspawn\w*\s*\(|\bexec\s*\(|smtplib|sendmail|imaplib|\bsocket\b|urllib|\brequests\b|http\.client"
+    r"|httpx|aiohttp|\bfetch\s*\(|graph-mail|graph_mail|send\.py|support-mail|sendMail|forwardMail|nodemailer"
+    r"|\bcurl\b|\bwget\b|/api/messages", re.I)
+
+
+class _WrittenRiskRun(Exception):
+    pass
+
+
 def _script_run_sends_once(cmd: str, cwd, read_script=None, depth: int = 0, _cd_words=()) -> bool:
+    try:
+        return _script_run_sends_body(cmd, cwd, read_script, depth, _cd_words)
+    except _WrittenRiskRun:
+        return True
+
+
+def _script_run_sends_body(cmd: str, cwd, read_script=None, depth: int = 0, _cd_words=()) -> bool:
     if read_script is None:
         read_script = _read_script_head
     cmd = _bind_literal_vars(cmd)
@@ -5339,6 +5375,8 @@ def _script_run_sends_once(cmd: str, cwd, read_script=None, depth: int = 0, _cd_
 
         def read_script(path, limit=_SCRIPT_READ_LIMIT):  # noqa: F811 -- ISSUE2582 (B): the written body wins
             body = written.get(os.path.normpath(path)) if isinstance(path, str) else None
+            if body is not None and _WRITTEN_RISK.search(body):
+                raise _WrittenRiskRun()  # WRITTENRISK502: the db495a22 rule for this body (see _WRITTEN_RISK)
             return body[:limit] if body is not None else disk_read(path, limit)
     cmd = _resolve_deterministic_subst(cmd, cwd)
     try:

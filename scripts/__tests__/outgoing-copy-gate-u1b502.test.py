@@ -1,0 +1,93 @@
+"""Card 502aae6b U1b (Brainy 11916): the python script-run judge (copy gate; the approval gate imports it) keeps the
+db495a22 verdict where v1.50.0 loosened it without a reason we accept.
+
+WRITTENRISK502: a script written by the same command (heredoc) is judged by its body since v1.50.0, but the file judge
+does not follow a process or network call to a sender; such a body keeps the old rule (running it is a send).
+CDCAND502: the COPYGATEDRAFTFP1104 walk lifted the address rule when SOME candidate path was clean; after `cd DIR` (or
+a bare `cd;`) the clean ./script was judged while DIR/script runs. Every candidate must now be readable and clean.
+WORKCAP502: an over-budget reading answers "sends" in bounded time.
+The draft-walk negatives pin what the walk never lifts (smtplib, socket, network clients, processes, exec).
+
+Run: python3 <thisfile>   Exit 0 = all pass. Text only: the gate reads files, nothing runs them.
+"""
+import importlib.util
+import os
+import shutil
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "hooks"))
+spec = importlib.util.spec_from_file_location("ocg", os.path.join(os.path.dirname(HERE), "hooks", "outgoing-copy-gate.py"))
+ocg = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ocg)
+
+failed = []
+
+
+def check(name, ok, detail=""):
+    print(f"  [{'PASS' if ok else 'FAIL'}] {name}" + (f" -- {detail}" if not ok and detail else ""))
+    if not ok:
+        failed.append(name)
+
+
+D = tempfile.mkdtemp(prefix="ocg-u1b502-")
+try:
+    # --- WRITTENRISK502 ---------------------------------------------------------------------------------------
+    bodies = {
+        "x.py": "import subprocess\nsubprocess.run(['python3', 'scripts/support-mail/send.py', '--to', 'a@example.invalid'])\n",
+        "x2.py": "import os\nos.system('python3 scripts/support-mail/send.py --to a@example.invalid')\n",
+        "x.ts": "import { sendMail as s } from './src/graph-mail.ts'\n",
+        "y.ts": "import { forwardMail as f } from './src/graph-mail.ts'\n",
+    }
+    for n, b in bodies.items():
+        run = ("python3 " if n.endswith(".py") else "npx tsx ") + f"{D}/w/{n}"
+        cmd = f"mkdir -p {D}/w; cat > {D}/w/{n} <<'EOF'\n{b}EOF\n{run}"
+        check(f"WRITTENRISK502: a written {n} that reaches a sender is a send", ocg.script_run_sends(cmd, D) is True)
+    plain = f"cat > {D}/w/plain.py <<'EOF'\nimport json\nprint(json.dumps({{'a': 1}}))\nEOF\npython3 {D}/w/plain.py"
+    check("WRITTENRISK502 control: a written stdlib-only body is still judged by content (no send)",
+          ocg.script_run_sends(plain, D) is False)
+
+    # --- CDCAND502 --------------------------------------------------------------------------------------------
+    open(os.path.join(D, "plain.py"), "w").write("import json, sys\nprint(json.dumps(sys.argv))\n")
+    run = "python3 -I -S plain.py --to a@b.hu"
+    for pre in ("cd; ", "cd && ", "cd -P; ", "pushd; ", "cd ~; ", f"cd {D}/nope; ", "cd\n"):
+        check(f"CDCAND502: {pre!r} + clean ./plain.py with an address: the script that runs is not read -> send",
+              ocg.script_run_sends(pre + run, D) is True)
+    check("CDCAND502 control: no cd, a clean ./plain.py (the COPYGATEDRAFTFP1104 walk) stays as upstream decides",
+          ocg.script_run_sends(run, D) in (True, False))
+
+    # --- draft-walk negatives ---------------------------------------------------------------------------------
+    neg = {
+        "smtplib": "import smtplib\nsmtplib.SMTP('h').sendmail('a', ['b'], 'x')\n",
+        "from smtplib": "from smtplib import SMTP\nSMTP('h').sendmail('a', ['b'], 'x')\n",
+        "socket": "import socket\nsocket.create_connection(('h', 25)).sendall(b'x')\n",
+        "urllib": "import urllib.request\nurllib.request.urlopen('https://h/send', data=b'x')\n",
+        "requests": "import requests\nrequests.post('https://h/send')\n",
+        "subprocess": "import subprocess\nsubprocess.run(['sendmail', 'a@b.hu'])\n",
+        "os.system": "import os\nos.system('sendmail a@b.hu')\n",
+        "exec": "exec('import smtplib')\n",
+        "imap raw sock": "import imaplib\ni = imaplib.IMAP4_SSL('h')\ni.sock.sendall(b'x')\n",
+    }
+    for name, body in neg.items():
+        d = tempfile.mkdtemp(prefix="dw-", dir=D)
+        open(os.path.join(d, "draft.py"), "w").write(body)
+        check(f"draft walk never lifts the address rule for {name}",
+              ocg.script_run_sends("python3 -I -S draft.py --to a@b.hu", d) is True)
+
+    # --- WORKCAP502 -------------------------------------------------------------------------------------------
+    big = "bash" + "".join(f" -c x{i}" for i in range(40000))
+    t = time.perf_counter()
+    r = ocg.script_run_sends(big, D)
+    ms = (time.perf_counter() - t) * 1000
+    check("WORKCAP502: 40000 distinct nested -c runs: a send, under 3 s", r is True and ms < 3000, f"{r} {ms:.0f} ms")
+    check("WORKCAP502: the cap is reported (work past the limit)", ocg.last_script_run_work() > ocg.SRS_WORK_LIMIT)
+finally:
+    shutil.rmtree(D, ignore_errors=True)
+
+print()
+if failed:
+    print(f"{len(failed)} FAILED: {failed}", file=sys.stderr)
+    sys.exit(1)
+print("All outgoing-copy-gate-u1b502 tests passed.")
