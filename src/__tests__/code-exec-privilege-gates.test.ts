@@ -112,6 +112,7 @@ function setEnv(lines: string | null): void {
   writeFileSync(ENV_PATH, 'MAIN_AGENT_ID=mainbot\n' + (lines === null ? '' : `${lines}\n`))
 }
 const OWNER_REQUIRED_BODY = { error: expect.any(String), code: 'owner_session_required' }
+const OWNER_FIRST = new Set(['fleet.import', 'agents.security', 'skills.assign'])
 const EXEC_ON = 'BEARER_CODE_EXEC_ADMIN_ENABLED=1'
 
 type Handler = 'agents' | 'fleetq' | 'skills' | 'fleet'
@@ -187,7 +188,9 @@ describe('switch off: 403 before the body is read, target files byte-identical',
         // Card bb81ffdf: upstream's owner-session gate (mayActAsOwner) now runs BEFORE the code-exec gate on
         // fleet.import apply, so a token or device key is refused with owner_session_required (still 403, still
         // before the body is read). Stricter than the code-exec refusal, which stays pinned for the other routes.
-        expect(res.json()).toEqual(r.action === 'fleet.import' ? OWNER_REQUIRED_BODY : EXEC_OFF_BODY)
+        // U1C502 pin (D1): the same upstream owner gate stands before the switch on agents.security (the owner-only
+        // security profile) and skills.assign (OWNERGATE2-1104); a token or a device key with no owner cookie meets it.
+        expect(res.json()).toEqual(OWNER_FIRST.has(r.action) ? OWNER_REQUIRED_BODY : EXEC_OFF_BODY)
         expect(res.bodyRead).toBe(false)
         expect(snapshot()).toEqual(before)
         expect(tree(globalSkillDir)).toEqual(skillBefore)
@@ -206,14 +209,21 @@ describe('switch off: 403 before the body is read, target files byte-identical',
 describe('switch on: today\'s response, audited', () => {
   it('agents.security: token -> 200, profile and settings written, start + outcome rows', async () => {
     setEnv(EXEC_ON)
-    const res = await call('agents', 'PUT', `/api/agents/${NAME}/security`, TOKEN, { profile: 'default' })
+    // U1C502 pin (D1): the owner gate stands before the switch; the bare token is refused whatever the switch says.
+    const bare = await call('agents', 'PUT', `/api/agents/${NAME}/security`, TOKEN, { profile: 'default' })
+    expect(bare.status).toBe(403)
+    expect(bare.json()).toEqual(OWNER_REQUIRED_BODY)
+    expect(bare.bodyRead).toBe(false)
+    expect(auditRows()).toEqual([])
+    // The work behind the gate (profile and settings written, start + outcome rows) is exercised by a full device key beside the owner cookie.
+    const res = await call('agents', 'PUT', `/api/agents/${NAME}/security`, DEVICE_FULL, { profile: 'default' }, { cookie: liveSessionCookie() })
     expect(res.status).toBe(200)
     expect(res.json()).toMatchObject({ ok: true })
     expect(res.bodyRead).toBe(true)
     expect(JSON.parse(readFileSync(join(agentDirPath(), 'agent-config.json'), 'utf8')).securityProfile).toBe('default')
     expect(auditRows()).toEqual([
-      { actor: 'token', new_value: `agents.security ${NAME}` },
-      { actor: 'token', new_value: `agents.security ${NAME} -> ok` },
+      { actor: 'device', new_value: `agents.security ${NAME}` },
+      { actor: 'device', new_value: `agents.security ${NAME} -> ok` },
     ])
   })
 
@@ -231,7 +241,12 @@ describe('switch on: today\'s response, audited', () => {
 
   it('skills.assign: full device key -> 200, skill copied into the agent, audited', async () => {
     setEnv(EXEC_ON)
-    const res = await call('skills', 'POST', `/api/skills/${SKILL}/assign`, DEVICE_FULL, { agents: [NAME] })
+    // U1C502 pin (D1): a full device key passes the owner gate only with the owner's session cookie beside it
+    const bare = await call('skills', 'POST', `/api/skills/${SKILL}/assign`, DEVICE_FULL, { agents: [NAME] })
+    expect(bare.status).toBe(403)
+    expect(bare.json()).toEqual(OWNER_REQUIRED_BODY)
+    expect(auditRows()).toEqual([])
+    const res = await call('skills', 'POST', `/api/skills/${SKILL}/assign`, DEVICE_FULL, { agents: [NAME] }, { cookie: liveSessionCookie() })
     expect(res.status).toBe(200)
     expect(res.json()).toEqual({ ok: true })
     expect(existsSync(join(agentDirPath(), '.claude', 'skills', SKILL, 'SKILL.md'))).toBe(true)

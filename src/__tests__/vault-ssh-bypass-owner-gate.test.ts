@@ -177,11 +177,14 @@ describe('POST /api/vault/ssh-servers/:id/generate-key', () => {
       expect(poolSecretIds()).toEqual([])
     })
 
-    it('the shared token still passes (the upstream first-run rule)', async () => {
+    it('the shared token is refused too: no first-run branch (the strict owner gate)', async () => {
+      // U1C502 pin (D1): the upstream owner gate (VAULTSSHOWNER1109, sshWriteRefused -> mayActAsOwner) has no first-run
+      // branch, so before the first login the bare token is refused with owner_session_required and nothing is minted.
       const r = await ssh('POST', '/api/vault/ssh-servers/srv1/generate-key', TOKEN)
-      expect(r.status).toBe(200)
-      expect(listVaultSshKeys().length).toBe(1)
-      expect(getVaultSshServer('srv1')!.ssh_key_id).toBe(listVaultSshKeys()[0].id)
+      expect(r.status).toBe(403)
+      expect(r.json().code).toBe('owner_session_required')
+      expect(listVaultSshKeys().length).toBe(0)
+      expect(getVaultSshServer('srv1')!.ssh_key_id).toBeFalsy()
     })
   })
 })
@@ -236,18 +239,31 @@ describe('PUT /api/vault/ssh-servers/:id with sshKeyId', () => {
     })
   })
 
-  describe('a PUT without sshKeyId keeps its old behaviour on the token', () => {
+  // U1C502 pin (D1): VAULTSSHOWNER1109 made every SSH server write owner-only (sshWriteRefused), also a PUT without
+  // sshKeyId. The token no longer keeps its old behaviour: it is refused and the row stays; the owner's PUT does the
+  // update the tests used to pin on the token.
+  describe('a PUT without sshKeyId is owner-only too (VAULTSSHOWNER1109)', () => {
     beforeEach(() => { resetState(); loginPresent(); seedServer() })
 
-    it('shared token {name} -> 200 and the name is updated', async () => {
+    it('shared token {name} -> 403 owner_session_required, the name is unchanged; the owner updates it', async () => {
+      const before = getVaultSshServer('srv1')
       const r = await ssh('PUT', '/api/vault/ssh-servers/srv1', TOKEN, { name: 'x' })
-      expect(r.status).toBe(200)
+      expect(r.status).toBe(403)
+      expect(r.json().code).toBe('owner_session_required')
+      expect(getVaultSshServer('srv1')).toEqual(before)
+      const o = await ssh('PUT', '/api/vault/ssh-servers/srv1', SESSION, { name: 'x' })
+      expect(o.status).toBe(200)
       expect(getVaultSshServer('srv1')!.name).toBe('x')
     })
 
-    it('sub-agent token {host, port, desc} -> 200', async () => {
+    it('sub-agent token {host, port, desc} -> 403 owner_session_required, the row is unchanged; the owner updates it', async () => {
+      const before = getVaultSshServer('srv1')
       const r = await ssh('PUT', '/api/vault/ssh-servers/srv1', SUB_AGENT_TOKEN, { host: 'h.example.test', port: 2222, desc: 'd' })
-      expect(r.status).toBe(200)
+      expect(r.status).toBe(403)
+      expect(r.json().code).toBe('owner_session_required')
+      expect(getVaultSshServer('srv1')).toEqual(before)
+      const o = await ssh('PUT', '/api/vault/ssh-servers/srv1', SESSION, { host: 'h.example.test', port: 2222, desc: 'd' })
+      expect(o.status).toBe(200)
       expect(getVaultSshServer('srv1')).toMatchObject({ host: 'h.example.test', port: 2222, description: 'd' })
     })
   })

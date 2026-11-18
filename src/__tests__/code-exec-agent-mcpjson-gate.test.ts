@@ -139,6 +139,24 @@ function liveSessionCookie(): string {
   return `${SESSION_COOKIE_NAME}=${createSession({ userId: u.id, username: 'owner' })}`
 }
 
+// A full device key beside the owner's session cookie: passes the owner gate, and the code-exec switch still decides.
+const deviceHeaders = () => ({ cookie: liveSessionCookie() })
+// U1C502 pin (D1): the upstream owner gate (APIAGENTWRITE1104: mayActAsOwner/refuseOwner) stands before the code-exec
+// switch. A bare token with no owner cookie gets 403 owner_session_required for any body that names mcpJson (also ""
+// and null) or claudeMd/soulMd; asserted on status and code (the error text and `fields` are per route).
+const OWNER_CODE = 'owner_session_required'
+async function expectTokenOwnerRefusal(body: Record<string, unknown>) {
+  const before = tree()
+  const res = await put(body, TOKEN)
+  expect(res.status).toBe(403)
+  expect(res.json().code).toBe(OWNER_CODE)
+  expect(tree()).toEqual(before)
+  expect(auditRows()).toEqual([])
+  expect(notified).toEqual([])
+  expect(warns(REFUSED)).toHaveLength(0)
+  expect(warns(ADMITTED)).toHaveLength(0)
+}
+
 beforeAll(() => {
   process.env.NODE_ENV = 'test'
   initDatabase(':memory:')
@@ -168,8 +186,9 @@ describe('G3/G8: switch closed, the shared token and a full device key are refus
   for (const [who, auth] of [['token', TOKEN], ['full device key', DEVICE_FULL]] as const) {
     for (const [label, body] of BODIES) {
       it(`${who}: ${label} -> 403, the whole agent directory is byte-identical`, async () => {
+        if (auth === TOKEN) { await expectTokenOwnerRefusal(body); return }
         const before = tree()
-        const res = await put(body, auth)
+        const res = await put(body, auth, deviceHeaders())
         expect(res.status).toBe(403)
         expect(res.json()).toEqual(OFF_BODY)
         expect(tree()).toEqual(before)
@@ -187,8 +206,9 @@ describe('G3/G8: switch closed, the shared token and a full device key are refus
 
   it('the credential switch does not open mcpJson', async () => {
     setEnv('BEARER_CREDENTIAL_ADMIN_ENABLED=1')
+    await expectTokenOwnerRefusal({ mcpJson: EVIL_MCP })
     const before = tree()
-    const res = await put({ mcpJson: EVIL_MCP }, TOKEN)
+    const res = await put({ mcpJson: EVIL_MCP }, DEVICE_FULL, deviceHeaders())
     expect(res.status).toBe(403)
     expect(res.json().code).toBe('bearer_code_exec_admin_off')
     expect(tree()).toEqual(before)
@@ -212,7 +232,10 @@ describe('G3/G8: switch closed, the shared token and a full device key are refus
 
 describe('G9: a PUT without mcpJson is not gated for the shared token', () => {
   it('claudeMd and soulMd only -> 200, written, no gate WARN, no audit', async () => {
-    const res = await put({ claudeMd: 'new claude', soulMd: 'new soul' }, TOKEN)
+    // U1C502 pin (D1): claudeMd/soulMd are owner fields upstream (APIAGENTWRITE1104), so the bare token is refused;
+    // with the owner cookie beside it the original behaviour (written, mcpJson untouched, the code-exec gate silent) holds.
+    await expectTokenOwnerRefusal({ claudeMd: 'new claude', soulMd: 'new soul' })
+    const res = await put({ claudeMd: 'new claude', soulMd: 'new soul' }, TOKEN, { cookie: liveSessionCookie() })
     expect(res.status).toBe(200)
     expect(readFileSync(join(agentDirPath(), 'CLAUDE.md'), 'utf8')).toBe('new claude')
     expect(readFileSync(join(agentDirPath(), 'SOUL.md'), 'utf8')).toBe('new soul')
@@ -228,7 +251,8 @@ describe('G6/G8: switch open, the gated caller gets today\'s write plus one WARN
   for (const [who, auth, actor] of [['token', TOKEN, 'token'], ['full device key', DEVICE_FULL, 'device']] as const) {
     it(`${who}: mcpJson with claudeMd -> both written, audited with the agent name only`, async () => {
       setEnv('BEARER_CODE_EXEC_ADMIN_ENABLED=1')
-      const res = await put({ mcpJson: EVIL_MCP, claudeMd: 'new claude' }, auth)
+      if (auth === TOKEN) { await expectTokenOwnerRefusal({ mcpJson: EVIL_MCP, claudeMd: 'new claude' }); return }
+      const res = await put({ mcpJson: EVIL_MCP, claudeMd: 'new claude' }, auth, deviceHeaders())
       expect(res.status).toBe(200)
       expect(res.json()).toEqual({ ok: true })
       expect(readFileSync(join(agentDirPath(), '.mcp.json'), 'utf8')).toBe(EVIL_MCP)
@@ -247,9 +271,10 @@ describe('G6/G8: switch open, the gated caller gets today\'s write plus one WARN
 
   it('the switch is read per request: closing the .env again refuses the next call', async () => {
     setEnv('BEARER_CODE_EXEC_ADMIN_ENABLED=1')
-    expect((await put({ mcpJson: '{"a":1}' }, TOKEN)).status).toBe(200)
+    // U1C502 pin (D1): probed with a full device key + owner cookie, the only gated caller that reaches the switch
+    expect((await put({ mcpJson: '{"a":1}' }, DEVICE_FULL, deviceHeaders())).status).toBe(200)
     setEnv('BEARER_CODE_EXEC_ADMIN_ENABLED=true')
-    expect((await put({ mcpJson: '{"b":2}' }, TOKEN)).status).toBe(403)
+    expect((await put({ mcpJson: '{"b":2}' }, DEVICE_FULL, deviceHeaders())).status).toBe(403)
     expect(readFileSync(join(agentDirPath(), '.mcp.json'), 'utf8')).toBe('{"a":1}')
   })
 })

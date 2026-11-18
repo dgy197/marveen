@@ -15,6 +15,7 @@ import { readFileOr, AGENTS_BASE_DIR, listAgentNames , readJsonObjectForWrite } 
 import { getMcpListCache, refreshMcpListCache, purgeFromMcpListCache } from '../mcp-list.js'
 import { readBody, json } from '../http-helpers.js'
 import { execGateApplies, admitCodeExecAdmin, codeExecAuditTrail } from '../code-exec-admin.js'
+import { mayActAsOwner, refuseOwner } from './auth.js'
 import { getExternalProjectPaths, addExternalProjectPath, removeExternalProjectPath, getGitHubRepos, installGitHubRepo, removeGitHubRepo, updateGitHubRepo, detectRequiredEnvVars, parseRunScriptsFlag } from '../dashboard-settings.js'
 import { listSecrets, setSecret, getSecret, deleteSecret, updateSecretLabel, normalizeVaultLabel, VAULT_LABEL_MAX_LENGTH } from '../vault.js'
 import { logVaultRead, isSshPrivateKeyId, principalOf, readVaultAcl, vaultReadRefused, vaultAclMode, vaultReadSignature, vaultReadSigAllowed, vaultSignedReadsMode } from '../vault-acl.js'
@@ -326,6 +327,11 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
   }
 
   if (path === '/api/connectors/external-paths' && method === 'POST') {
+    // OWNERGATE2-1104: adds a project directory whose .mcp.json servers the dashboard then lists and offers to assign to agents; owner-only.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Adding an external project path needs the dashboard login (an owner session).')
+      return true
+    }
     // Card 24e137ef B3: an external project path becomes a directory the fleet can
     // assign and run in; gated for the bare Bearer, before the body. GET and DELETE stay open.
     const gated = execGateApplies(ctx.auth, req)
@@ -339,6 +345,11 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
   }
 
   if (path === '/api/connectors/external-paths' && method === 'DELETE') {
+    // OWNERGATE2-1104: removes an external project path (symmetric with the POST); owner-only.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Removing an external project path needs the dashboard login (an owner session).')
+      return true
+    }
     const body = await readBody(req)
     const { path: p } = JSON.parse(body.toString()) as { path: string }
     const paths = removeExternalProjectPath(p)
@@ -352,6 +363,11 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
   }
 
   if (path === '/api/connectors/github-repos' && method === 'POST') {
+    // OWNERGATE2-1104: clones a GitHub repo onto the host and runs npm install in it (with runScripts, its lifecycle scripts: code execution), and vaults the env values sent with it; owner-only.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Installing a GitHub repo needs the dashboard login (an owner session).')
+      return true
+    }
     // Card 89df7a00: a clone becomes a project path the fleet can assign, and its
     // package.json may run npm scripts; gated whatever runScripts says, before the body.
     const gated = execGateApplies(ctx.auth, req)
@@ -394,6 +410,11 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
 
   const githubRepoMatch = path.match(/^\/api\/connectors\/github-repos\/([^/]+)$/)
   if (githubRepoMatch && method === 'DELETE') {
+    // OWNERGATE2-1104: deletes an installed GitHub repo's directory and entry; owner-only.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Removing a GitHub repo needs the dashboard login (an owner session).')
+      return true
+    }
     const name = decodeURIComponent(githubRepoMatch[1])
     const result = removeGitHubRepo(name)
     if (result.error) { json(res, { error: result.error }, 404); return true }
@@ -402,6 +423,11 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
   }
 
   if (githubRepoMatch && method === 'PATCH') {
+    // OWNERGATE2-1104: git pull plus npm install in the repo, and flips runScripts (lifecycle scripts: code execution); owner-only, like the POST.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Updating a GitHub repo needs the dashboard login (an owner session).')
+      return true
+    }
     const name = decodeURIComponent(githubRepoMatch[1])
     // Card 89df7a00: even a body-less PATCH is a `git pull` that brings new code into a
     // repo that may already run scripts, so the gate does not look at the body.
@@ -498,6 +524,12 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
   }
 
   if (path === '/api/connectors' && method === 'POST') {
+    // OWNERGATE2-1104: runs `claude mcp add` (user or project scope) with a caller-given stdio command, i.e. a
+    // command every agent on that scope will launch; owner-only, before the body is read and before any spawn.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Adding a connector needs the dashboard login (an owner session).')
+      return true
+    }
     // Card 89df7a00: every type (stdio, http, sse) leaves an MCP server entry that
     // outlives a token rotation; gated before the body is read.
     const gated = execGateApplies(ctx.auth, req)
@@ -641,6 +673,12 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
 
   const connectorAssignMatch = path.match(/^\/api\/connectors\/(.+)\/assign$/)
   if (connectorAssignMatch && method === 'POST') {
+    // OWNERGATE2-1104: writes agents/<name>/.mcp.json (which MCP servers, and so which commands, an agent runs),
+    // the same file PUT /api/agents/:name gates as mcpJson; without this the assign was a way around that gate.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Assigning a connector to agents needs the dashboard login (an owner session).')
+      return true
+    }
     const connectorName = decodeURIComponent(connectorAssignMatch[1])
     const body = await readBody(req)
     const { agents: rawTargetAgents, allAgents: rawVisibleAgents } = JSON.parse(body.toString()) as { agents: string[], allAgents?: string[] }
@@ -763,6 +801,11 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
 
   const catalogInstallMatch = path.match(/^\/api\/mcp-catalog\/([^/]+)\/install$/)
   if (catalogInstallMatch && method === 'POST') {
+    // OWNERGATE2-1104: runs `claude mcp add --scope user`, i.e. adds an MCP server (a command the host runs) for every agent on the machine, and vaults the keys sent with it; owner-only.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Installing an MCP server from the catalog needs the dashboard login (an owner session).')
+      return true
+    }
     const id = decodeURIComponent(catalogInstallMatch[1])
     // Card 89df7a00: decided before the catalog is read, so a gated caller gets the
     // same 403 for every id and learns nothing about the catalog (no 404 vs 403).
@@ -829,6 +872,12 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
 
   const catalogUninstallMatch = path.match(/^\/api\/mcp-catalog\/([^/]+)\/uninstall$/)
   if (catalogUninstallMatch && method === 'DELETE') {
+    // OWNERGATE3-1104 (review): runs `claude mcp remove` on the user and project scope, i.e. takes an MCP server away
+    // from every agent on the machine; the install twin is owner-only, so is this. Before the catalog read and any spawn.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Removing an MCP server installed from the catalog needs the dashboard login (an owner session).')
+      return true
+    }
     const id = decodeURIComponent(catalogUninstallMatch[1])
     try {
       const catalog = loadMcpCatalog()
@@ -855,6 +904,14 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
   }
 
   // === Vault ===
+  // MAINAUTH1107 (Samu 72304/72307, Dani 72305): an agent's API key (agent-<name>-api-key, the main agent's too) decides
+  // which Anthropic Console account that agent's prompts go to. With the shared access token any sub-agent could
+  // otherwise swap the main agent's key for one of its own account (its prompts would then reach that account:
+  // data leaving, not only billing) or delete it. So writing or deleting one through the generic routes needs the
+  // dashboard login, the same gate as the agent editor's authMode/apiKey fields. Reading is unchanged (the vault ACL).
+  const AGENT_API_KEY_ID = /^agent-[^/]+-api-key$/
+  const agentApiKeyWriteRefused = (id: string): boolean => AGENT_API_KEY_ID.test(id) && !mayActAsOwner(ctx.auth, req)
+
   if (path === '/api/vault' && method === 'GET') {
     // ssh-key-* entries are managed exclusively via the SSH key pool
     // (/api/vault/ssh-keys) and must not appear as generic secret cards too.
@@ -869,6 +926,10 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
     // SSHKEYBYPASS1115 (card 5e541ae8): the pool writes ssh-key-* in-process; no HTTP caller may plant or overwrite one.
     if (isSshPrivateKeyId(id)) {
       json(res, { error: 'SSH private keys are managed by the SSH key pool' }, 403)
+      return true
+    }
+    if (agentApiKeyWriteRefused(id.trim())) {
+      refuseOwner(res, 'Storing an agent API key needs the dashboard login (an owner session): it decides which Console account the agent runs on.')
       return true
     }
     if (label !== undefined && label !== null && typeof label !== 'string') { json(res, { error: 'label must be a string' }, 400); return true }
@@ -1009,6 +1070,10 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
     // SSHKEYBYPASS1115 (card 5e541ae8): pool keys are deleted only via DELETE /api/vault/ssh-keys/:id (owner-gated).
     if (isSshPrivateKeyId(id)) {
       json(res, { error: 'SSH private keys are managed by the SSH key pool' }, 403)
+      return true
+    }
+    if (agentApiKeyWriteRefused(id)) {
+      refuseOwner(res, 'Deleting an agent API key needs the dashboard login (an owner session).')
       return true
     }
     if (!deleteSecret(id)) { json(res, { error: 'Not found' }, 404); return true }
@@ -1175,6 +1240,11 @@ export async function tryHandleConnectors(ctx: RouteContext): Promise<boolean> {
         json(res, { error: 'SSH private keys are managed by the SSH key pool' }, 403)
         return true
       }
+    }
+    // MAINAUTH1107: an import names its vault id freely, so it is the same write door as POST /api/vault.
+    if (Array.isArray(importRequests) && importRequests.some((imp) => typeof imp?.vaultId === 'string' && agentApiKeyWriteRefused(imp.vaultId.trim()))) {
+      refuseOwner(res, 'Importing into an agent API key needs the dashboard login (an owner session).')
+      return true
     }
     let imported = 0
     let bound = 0

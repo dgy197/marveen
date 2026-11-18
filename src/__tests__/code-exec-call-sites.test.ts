@@ -145,7 +145,16 @@ describe('schedules.ts / agents.ts: the exec-field and .mcp.json writers are gat
     const end = lines.findIndex((l, i) => i > start && l.includes('scheduleUpdateMatch = '))
     expect(start).toBeGreaterThan(-1)
     expect(end).toBeGreaterThan(start)
-    const create = lines.slice(start, end).join('\n')
+    const createAll = lines.slice(start, end)
+    // U1C502 pin (M, OWNEREXEC1109): upstream's create handler now names 'command' in an owner check
+    // (`data.type === 'command' && !mayActAsOwner`) ahead of the write. The pin is therefore on the write itself
+    // (the writeScheduledTask payload), and the owner check is pinned to stand before it.
+    const writeAt = createAll.findIndex(l => /writeScheduledTask\(name, \{/.test(l))
+    expect(writeAt).toBeGreaterThan(-1)
+    const ownerCheck = createAll.findIndex(l => /data\.type === 'command' && !mayActAsOwner\(ctx\.auth, req\)/.test(l))
+    expect(ownerCheck).toBeGreaterThan(-1)
+    expect(ownerCheck).toBeLessThan(writeAt)
+    const create = createAll.slice(writeAt).join('\n')
     expect(create).toMatch(/writeScheduledTask\(name, \{/)
     expect(create).not.toMatch(/\bcommand\b|preCheck/)
   })

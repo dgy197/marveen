@@ -73,10 +73,17 @@ def make_store(td):
 
 def gate_anchor(store, payload):
     """The anchor the gate itself hands a requester when it denies this call."""
-    env = dict(os.environ, EMAIL_APPROVAL_GATE_STORE=store,
-               OUTGOING_COPY_GATE_RULES=os.path.join(store, "no-rules.json"))
-    proc = subprocess.run([sys.executable, "-I", GATE], input=json.dumps(payload).encode(),
-                          capture_output=True, env=env)
+    # ENVRELAXGATE1104: the gate reads only <its own install>/store, never a store named by the
+    # environment, and an absent rules file means no rules. So the real gate runs from the tmp
+    # install that owns `store` (<root>/scripts linked to this repo's; the gate takes its root
+    # from abspath, not realpath).
+    root = os.path.dirname(os.path.abspath(store))
+    link = os.path.join(root, "scripts")
+    if not os.path.lexists(link):
+        os.symlink(SCRIPTS, link)
+    gate = os.path.join(link, "hooks", "email-approval-gate.py")
+    proc = subprocess.run([sys.executable, "-I", gate], input=json.dumps(payload).encode(),
+                          capture_output=True, env=dict(os.environ))
     m = re.search(r"Tartalom-horgony[^\n]*?:\s*([0-9a-f]{64})", proc.stderr.decode("utf-8", "replace"))
     return m.group(1) if m else None
 

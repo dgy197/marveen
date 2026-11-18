@@ -498,15 +498,26 @@ describe('injectEmailSendGate', () => {
     expect(hooks).toHaveLength(1)
     const matcher = hooks[0].matcher as string
     expect(matcher).toBe(EMAIL_GATE_MATCHER)
-    // Pinned independently of the constant, so dropping an alternative goes red:
-    // 36 name-keyed alternatives + the 5 verb alternatives (reply, fwd, forward, send, draft)
+    // Pinned independently of the constant, so dropping an alternative goes red. The name-keyed alternatives, as
+    // upstream pins them (v1.50.0, 37 of them, `.*email__messages.*` among them), stand at the front of the matcher:
+    expect(matcher.startsWith('Bash|.*send_email.*|.*manage_email.*|.*email__messages.*|.*[Gg]mail.*__.*|.*draft_email.*'
+      + '|.*send_draft.*|.*update_draft.*|.*create_draft.*|.*reply_all.*|.*send_gmail_message.*|.*draft_gmail_message.*'
+      + '|.*[Gg][Mm][Aa][Ii][Ll].*send_message.*|.*[Gg][Mm][Aa][Ii][Ll].*reply.*|.*[Gg][Mm][Aa][Ii][Ll].*forward.*'
+      + '|.*send[-_]mail.*|.*send[-_]shared[-_]mailbox[-_]mail.*|.*send[-_]shared[-_]mailbox[-_]draft.*|.*send[-_]draft[-_]message.*'
+      + '|.*reply[-_]mail[-_]message.*|.*reply[-_]all[-_]mail[-_]message.*|.*forward[-_]mail[-_]message.*'
+      + '|.*reply[-_]shared[-_]mailbox[-_]mail.*|.*reply[-_]all[-_]shared[-_]mailbox[-_]mail.*|.*forward[-_]shared[-_]mailbox[-_]mail.*'
+      + '|.*forward[-_]calendar[-_]event.*|.*reply[-_]to[-_]group[-_]thread.*|.*draft[-_]email.*'
+      + '|.*create[-_]shared[-_]mailbox[-_]draft.*|.*create[-_]reply[-_]draft.*|.*create[-_]reply[-_]all[-_]draft.*|.*create[-_]forward[-_]draft.*'
+      + '|.*create[-_]shared[-_]mailbox[-_]reply[-_]draft.*|.*create[-_]shared[-_]mailbox[-_]reply[-_]all[-_]draft.*|.*create[-_]shared[-_]mailbox[-_]forward[-_]draft.*'
+      + '|.*update[-_]mail[-_]message.*|.*update[-_]shared[-_]mailbox[-_]message.*|')).toBe(true)
+    // 37 name-keyed alternatives + the 5 verb alternatives (reply, fwd, forward, send, draft)
     // + the 14 mail-server word alternatives of card 3d6e5181 (every tool of a mail-like server)
     // + 1 mail-word-in-the-tool-name alternative (3d6e5181 N4 B1: google_workspace, gws, zoho)
     // + 1 `calendar` server-word alternative and 9 calendar / rule tool-name alternatives
     // (event, invite, meeting, filter, rule; card e057e7bf K1, AC12; calendar, attendee, guest,
     // appointment: review round 1, L2, the word in the TOOL name counts too).
     const alts = matcher.split('|')
-    expect(alts).toHaveLength(66)
+    expect(alts).toHaveLength(67)
     for (const w of ['mail', 'outlook', 'exchange', 'ms365', 'm365', 'office365', 'o365', 'imap', 'smtp', 'jmap', 'sieve', 'proton', 'msgraph', 'microsoft', 'calendar']) {
       expect(new RegExp(`^(?:${matcher})$`).test(`mcp__${w}__create_rule`), `mail-server alternative for ${w}`).toBe(true)
     }

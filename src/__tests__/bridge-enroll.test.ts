@@ -256,35 +256,36 @@ describe('POST /api/security/bridge-enroll (HTTP)', () => {
     expect(listDeviceKeys()).toHaveLength(0)
   })
 
-  it('the token\'s pairing is the gate: 403 with the switch off (no key, no line, no audit), the same request passes it with the switch on', async () => {
+  it('the token does not pair past the first device: 403 owner_session_required with the switch off AND on (no key, no line, no audit)', async () => {
     const { line, installId } = makeKeyLine()
     const body = { key_line: line, name: 'Gated Phone' }
+    // Merge 502aae6b D1 (Brainy 11825): the upstream owner gate runs before the fork switch; see the positive control.
     setSwitch(false)
     const refused = await call(tryHandleSecurity, 'POST', '/api/security/bridge-enroll', { auth: { kind: 'token' }, body })
     expect(refused.statusCode).toBe(403)
-    expect(refused.json()).toMatchObject({ code: 'bearer_credential_admin_off' })
+    expect(refused.json()).toMatchObject({ code: 'owner_session_required' })
     expect(refused.json()).not.toHaveProperty('bundle')
     expect(listDeviceKeys()).toHaveLength(0)
     expect(findDeviceKeyByInstallId(installId)).toBeNull()
     expect(authKeysContent()).toBe('')
     expect(getDb().prepare("SELECT COUNT(*) AS c FROM config_change_log WHERE key = 'security.bridge_enroll'").get()).toEqual({ c: 0 })
-    // Positive control on the same fixture: with the switch open the request is no longer refused by the gate.
-    // 201 = enrolled; 400 = the documented hard fail when no ssh-ed25519 host key is obtainable here.
+    // Merge 502aae6b D1: with the switch ON the bare token is still refused by the owner gate (stricter than before).
     setSwitch(true)
-    const admitted = await call(tryHandleSecurity, 'POST', '/api/security/bridge-enroll', { auth: { kind: 'token' }, body })
-    expect([201, 400]).toContain(admitted.statusCode)
-    if (admitted.statusCode === 201) {
-      expect(findDeviceKeyByInstallId(installId)).not.toBeNull()
-      expect(authKeysContent()).toContain(`marveen-remote:${installId}`)
-    } else {
-      expect(String(admitted.json().error ?? '')).toMatch(/host key/i)
-    }
+    const still = await call(tryHandleSecurity, 'POST', '/api/security/bridge-enroll', { auth: { kind: 'token' }, body })
+    expect(still.statusCode).toBe(403)
+    expect(still.json()).toMatchObject({ code: 'owner_session_required' })
+    expect(still.json()).not.toHaveProperty('bundle')
+    expect(listDeviceKeys()).toHaveLength(0)
+    expect(findDeviceKeyByInstallId(installId)).toBeNull()
+    expect(authKeysContent()).toBe('')
   })
 
+  // OWNERGATE4-1104: the caller below is the owner's session; the bare token pairs only the FIRST device of an install
+  // with no login (owner-gate-first-run.test.ts), and these tests enroll and revoke repeatedly.
   it('400s on a missing name or invalid key line without side effects', async () => {
-    const bad1 = await call(tryHandleSecurity, 'POST', '/api/security/bridge-enroll', { auth: { kind: 'token' }, body: { key_line: makeKeyLine().line, name: '' } })
+    const bad1 = await call(tryHandleSecurity, 'POST', '/api/security/bridge-enroll', { auth: { kind: 'session', user: 'owner' }, body: { key_line: makeKeyLine().line, name: '' } })
     expect(bad1.statusCode).toBe(400)
-    const bad2 = await call(tryHandleSecurity, 'POST', '/api/security/bridge-enroll', { auth: { kind: 'token' }, body: { key_line: 'not a key', name: 'ok name' } })
+    const bad2 = await call(tryHandleSecurity, 'POST', '/api/security/bridge-enroll', { auth: { kind: 'session', user: 'owner' }, body: { key_line: 'not a key', name: 'ok name' } })
     expect(bad2.statusCode).toBe(400)
     expect(listDeviceKeys()).toHaveLength(0)
   })
@@ -297,7 +298,7 @@ describe('POST /api/security/bridge-enroll (HTTP)', () => {
     // would be worse than the original bug.
     const { line } = makeKeyLine()
     const r = await call(tryHandleSecurity, 'POST', '/api/security/bridge-enroll', {
-      auth: { kind: 'token' },
+      auth: { kind: 'session', user: 'owner' },
       body: { key_line: line, name: 'Route Phone', host: 'jaequas2605@gmail.com' },
     })
     expect(r.statusCode).toBe(400)
@@ -317,7 +318,7 @@ describe('POST /api/security/bridge-enroll (HTTP)', () => {
     // control that passes on both outcomes is not a control, so the success and
     // failure cases are now told apart explicitly.
     const ok = await call(tryHandleSecurity, 'POST', '/api/security/bridge-enroll', {
-      auth: { kind: 'token' },
+      auth: { kind: 'session', user: 'owner' },
       body: { key_line: line, name: 'Route Phone', host: '100.124.123.12' },
     })
     expect(String(ok.json().error ?? '')).not.toMatch(/Invalid host/)
@@ -341,7 +342,7 @@ describe('POST /api/security/bridge-enroll (HTTP)', () => {
     // a host-key file candidate instead: point readFile via a real file the
     // resolver checks -- not injectable here, so accept either outcome:
     const { line, installId } = makeKeyLine()
-    const r = await call(tryHandleSecurity, 'POST', '/api/security/bridge-enroll', { auth: { kind: 'token' }, body: { key_line: line, name: 'Route Phone' } })
+    const r = await call(tryHandleSecurity, 'POST', '/api/security/bridge-enroll', { auth: { kind: 'session', user: 'owner' }, body: { key_line: line, name: 'Route Phone' } })
     if (r.statusCode === 400) {
       // No host key obtainable in this environment -- the documented hard-fail
       // path; assert it stayed side-effect-free.
@@ -365,7 +366,7 @@ describe('DELETE /api/auth/device-keys/:id for a paired key', () => {
     // (file deleted out-of-band), so removal cannot succeed.
     rmSync(join(sshDir, 'authorized_keys'), { force: true })
     process.env.MARVEEN_SSH_DIR = sshDir
-    const r = await call(tryHandleAuth, 'DELETE', `/api/auth/device-keys/${outcome.deviceKeyId}`, { auth: { kind: 'token' } })
+    const r = await call(tryHandleAuth, 'DELETE', `/api/auth/device-keys/${outcome.deviceKeyId}`, { auth: { kind: 'session', user: 'owner' } })
     expect(r.statusCode).toBe(200)
     // The key itself is revoked (dead) even though the ssh half failed...
     expect(listDeviceKeys()).toHaveLength(0)
@@ -380,7 +381,7 @@ describe('DELETE /api/auth/device-keys/:id for a paired key', () => {
     const { line, installId } = makeKeyLine()
     const outcome = await bridgeEnroll({ keyLine: line, name: 'Pair' }, testDeps())
     process.env.MARVEEN_SSH_DIR = sshDir
-    const r = await call(tryHandleAuth, 'DELETE', `/api/auth/device-keys/${outcome.deviceKeyId}`, { auth: { kind: 'token' } })
+    const r = await call(tryHandleAuth, 'DELETE', `/api/auth/device-keys/${outcome.deviceKeyId}`, { auth: { kind: 'session', user: 'owner' } })
     expect(r.statusCode).toBe(200)
     expect(r.json().ssh_removed).toBe(true)
     expect(authKeysContent()).toBe('')

@@ -21,7 +21,7 @@ Ezek a fájlok a dashboard által kezelt, futásidőben módosuló konfiguráci�
 | `store/schedule-last-run.json` | automatikus | Ütemezett feladatok utolsó futási időbélyege (crash-safe skip) |
 | `store/kanban-audit-state.json` | automatikus | Kanban audit utolsó futása |
 | `store/claudeclaw.db` | nem direktben | SQLite adatbázis -- memória, kanban, üzenetek, token-log, stb. |
-| `store/custom-providers.json` | dashboard UI (Beállítások > Provider-ok) | Egyéni Anthropic Messages API-kompatibilis végpontok listája -- ld. docs/custom-providers.md |
+| `store/custom-providers.json` | dashboard UI (Beállítások > Szolgáltatók) | Egyéni Anthropic Messages API-kompatibilis végpontok listája -- ld. docs/custom-providers.md |
 | `store/config-overrides.json` | dashboard UI | Beállítások-oldal által mentett felülbírálatok (plain értékek, sosem tartalmaz titkokat) |
 | `store/update.pid` | automatikus | Frissítési folyamat PID fájl (concurrency lock) |
 | `store/telegram-topics.json` | `/topic new <név>` (Telegram) | A fő chat elnevezett témái: `{ "chatId", "topics": { "<név>": <message_thread_id> } }` (0600); csak `TELEGRAM_TOPICS_ENABLED` mellett íródik |
@@ -163,6 +163,7 @@ Minden dashboard-szerkeszthető beállítás egy bejegyzésként szerepel a regi
 | `EMBED_KEEPWARM_MINUTES` | int | `5` | Melegen tartás: ennyi perc embedding-hívás nélküli idő után a dashboard egy rövid, rögzített szövegű embedding-kérést küld a már betöltött modellnek, hogy a tétlenség utáni első keresés ne legyen lassú. Előtte a `GET /api/ps`-ből megnézi, hogy az `EMBED_MODEL` be van-e töltve, és mennyi ideje van hátra: a ping `keep_alive`-ja ez a hátralévő idő (egész másodperc, lefelé kerekítve), így az `EMBED_KEEP_ALIVE` ablakát nem hosszabbítja, és modellt soha nem tölt be. Nincs ping, ha a modell nincs betöltve, ha legfeljebb 60 másodperc vagy 30 napnál több van hátra, futó embedding-hívás vagy backfill alatt, embedding-kimaradás alatt, és ha az `EMBED_URL` nem loopback cím (127.0.0.1, ::1, localhost). Hiba után 15 perc szünet, duplázva legfeljebb 4 óráig; egy sikeres valódi embedding-hívás véget vet neki. `0` = kikapcsolva; érvényes még az 5-10 egész. Hibás érték = 5, egyszer WARN; a Beállítások oldal mentéskor elutasítja. Csak a `store/config-overrides.json`-ből és a `.env`-ből olvassa, a launchd plist kulcsa NEM számít | igen |
 | `MEMORY_IMPORT_CATEGORIZE_MODEL` | string | (üres) | Memória-import besoroló Ollama modellje (felülbírálás); üres = telepített `gemma4` felismerése, olyan híján minden warm | igen |
 | `MEMORY_CONTENT_FILTER_STRICT_COMMANDS` | boolean | `0` (ki) | A memória-tartalomszűrő szigorú parancs-szintaxis csoportja (curl http(s), bash -c, eval(, exec(, import subprocess, rm -rf) a memória POST/PUT/PATCH-en; ára: a parancsot csak idéző szöveg is 400-at kap | igen |
+| `CLI_INVENTORY_DIRS` | string | (üres) | Vesszővel elválasztott abszolút vagy `~/` kezdetű mappák, amelyek almappáiból a CLI-nyilvántartás (Kapcsolatok > CLI oldal, `GET /api/cli-inventory`) az eszközöket olvassa (almappánként egy `manifest.json`), legfeljebb 16, szóköz és `..` nélkül, pl. `~/printing-press/library`. Üresen (alapállapot) a nyilvántartás ki van kapcsolva, semmi nem fut. A leltár az ott talált `*-pp-cli` fájlokat a dashboard jogával elindítja (`agent-context` vagy `--help`, időkorláttal, tisztított környezettel): csak megbízható mappát adj meg. A futást csak a gazda dashboard-munkamenete indítja, más hívó a mentett leltárt kapja. Csak a gazda állíthatja (dashboard-belépés), a közös ügynök-token nem, és a .env-sor nem érvényesül, mert aki átírja, az dönti el, mit futtat a dashboard. Lásd [cli-inventory](cli-inventory.md) | nem |
 | `OSS_INVENTORY_NOTES_DIRS` | string | `research` | Vesszővel elválasztott mappanevek az ügynök mappáján belül, amelyek `*.md` kutatási jegyzeteiből az átvett nyílt forrású projektek leltára (Kapcsolatok oldal, `GET /api/opensource-inventory`) a csillagszámot és a mért előtte/utána hatást olvassa, pl. `research,kutatas`; csak sima mappanév (nincs `/`, nincs `..`) | nem |
 | `OSS_INVENTORY_OWN_OWNERS` | string | (üres) | Vesszővel elválasztott repó-tulajdonosnevek az átvett nyílt forrású projektek leltárához, pl. a saját GitHub-fiók(ok). A bejárás által elért, olvasható http(s)- vagy ssh-originű klónok a listán vannak, hacsak az origin-tulajdonosnevük nem szerepel az OSS_INVENTORY_OWN_OWNERS beállításban. A bejárás nem néz bele másik klónba, node_modules-ba, gyorsítótárakba, virtuális környezetekbe, kicsomagolt vendor-csomagokba és szimbolikus linkkel bekötött mappákba. A név a klón saját origin-címének első útvonal-tagja, bármelyik hoszton (a hosztot nem nézi); az egyező klónt, egy ilyen tulajdonosnál tartott, harmadik féltől származó forkot is, megszámolja (`summary.unlisted_clones`), nem listázza. A tulajdonjogot nem a telepítés remote-jaiból következteti ki. Az olvasható http(s)- vagy ssh-origin nélküli klónt megszámolja, nem listázza | nem |
 
@@ -193,6 +194,7 @@ Minden dashboard-szerkeszthető beállítás egy bejegyzésként szerepel a regi
 |-------|-------|-----------|----------|-------------|
 | `MAIN_AGENT_ISOLATED_CONFIG` | boolean | `0` (ki) | csak macOS | igen |
 | `TELEGRAM_TOPICS_ENABLED` | boolean | `0` (ki) | mind | igen (csatorna-indítás) |
+| `TELEGRAM_REPLY_BUTTONS` | boolean | `1` (be) | mind | igen (csatorna-indítás) |
 
 #### `MAIN_AGENT_ISOLATED_CONFIG` -- a fő agent config-izolációja (macOS)
 
@@ -313,6 +315,20 @@ kiegészítést, a plugin fájlja bájtra a kiegészítés előtti.
 a kiegészítés horgonyai nem illeszkednek, a kiegészítés egészében kimarad (egy hangos
 sor a `store/channels-failures.log`-ban, és a `/status` is jelzi); a válaszok ilyenkor a
 témán kívülre mennek, a csatorna maga működik tovább.
+
+#### `TELEGRAM_REPLY_BUTTONS`: válasz-gombok a Telegramon
+
+**Mire szolgál.** Bekapcsolva (alapértelmezés) az ügynök egy kérdés alá egy koppintással
+választható gombokat tehet: ez a reply tool `buttons` mezője. Kikapcsolva egy ügynök sem
+küld gombot. A nem üres `buttons` listát a csatorna eldobja, az üzenet gombok nélkül megy
+ki, és a tool válasza figyelmezteti az ügynököt, hogy a választást sima szövegben kérje.
+Az üres lista (`buttons: []`) ekkor is leveszi a korábban fent ragadt billentyűzetet. Egy
+kapcsolás előtt kiküldött gombra koppintás egyszer még válaszol.
+
+**Kikapcsolás.** Dashboard: *Beállítások → Csatornák → `TELEGRAM_REPLY_BUTTONS`*, vagy
+`.env`-ben `TELEGRAM_REPLY_BUTTONS=0`. A csatorna következő indításakor a script átírja a
+plugin forrását. Az ügynökök viszont addig a régi kóddal futnak, amíg a saját plugin-folyamatuk
+újra nem indul: a session újraindítása hozza el náluk.
 
 **API végpontok:**
 

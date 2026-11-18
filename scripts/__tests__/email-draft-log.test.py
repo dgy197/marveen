@@ -276,11 +276,16 @@ def run_hook(stdin_text, port, token="test-token-123", extra_env=None):
         if token is not None:
             with open(os.path.join(store, ".dashboard-token"), "w", encoding="utf-8") as fh:
                 fh.write(token + "\n")
-        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "EMAIL_APPROVAL_GATE_STORE": store,
+        # ENVRELAXGATE1104: the hook reads the token from <its own install>/store, never from a
+        # store named by the environment: it runs from this tmp install, whose scripts/ is linked
+        # to the repo's (the hook takes its root from abspath, not realpath).
+        os.symlink(os.path.dirname(HOOKS), os.path.join(td, "scripts"))
+        hook = os.path.join(td, "scripts", "hooks", os.path.basename(HOOK))
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                "WEB_PORT": str(port), "HOME": td}
         env.update(extra_env or {})
         t0 = time.time()
-        r = subprocess.run([sys.executable, HOOK], input=stdin_text, capture_output=True, text=True,
+        r = subprocess.run([sys.executable, hook], input=stdin_text, capture_output=True, text=True,
                            env=env, timeout=30)
         return r.returncode, r.stdout, r.stderr, time.time() - t0
 

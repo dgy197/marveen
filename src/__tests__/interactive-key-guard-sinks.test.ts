@@ -71,7 +71,7 @@ export const INVENTORY: Entry[] = [
   // ---- N3b: the main agent ----
   {
     file: 'src/web/channel-monitor.ts', match: "execFileSync(tmuxBin(), ['respawn-pane', '-k', '-t', exactTmuxTarget(MAIN_CHANNELS_SESSION), claudeCmd]", count: 3, status: 'n3b',
-    guard: ['const claudeCmd = buildMainSessionRespawnCmd({', 'config: resolveMainConfigDecision(),'], window: 30,
+    guard: ['const claudeCmd = buildMainSessionRespawnCmd({', 'config: mainRespawnConfigWithAuth(),'], window: 30,
     note: 'main-session respawn (fresh, continue, keep-alive/stuck recovery) via buildMainSessionRespawnCmd (unset + assert inside, checked below); resolveMainConfigDecision runs the settings scan',
   },
   {
@@ -86,8 +86,8 @@ export const INVENTORY: Entry[] = [
   },
   {
     file: 'scripts/channel-watchdog.sh', match: '"$TMUX_BIN" respawn-pane -k -t "=$SESSION:" "$RESPAWN_CMD"', status: 'n3b',
-    guard: ['KEY_POLICY="$(bash "$INSTALL_DIR/scripts/channels.sh" --interactive-key-policy', '[ "$KEY_POLICY" = allow ] || KEY_UNSET_ENV="unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN && "', 'RESPAWN_CMD="${KEY_UNSET_ENV}export PATH='], window: 25,
-    note: 'main channels watchdog respawn',
+    guard: ['KEY_POLICY="$(bash "$INSTALL_DIR/scripts/channels.sh" --interactive-key-policy', '[ "$KEY_POLICY" = allow ] || KEY_UNSET_ENV="unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN && "', 'RESPAWN_CMD="${KEY_UNSET_ENV}export PATH='], window: 30,
+    note: 'main channels watchdog respawn (window 30: v1.50.0 put 4 lines of pane-auth/gromzo setup between the guard and the sink)',
   },
   {
     file: 'scripts/stuck-modal-guard.sh', match: '"$TMUX_BIN" respawn-pane -k -t "=$SESSION:" "$RESPAWN_CMD"', status: 'n3b',
@@ -177,6 +177,15 @@ describe('the launch-sink inventory', () => {
     const pending = guarded.filter((x) => !x.guard || x.guard.length === 0)
     expect(pending.map((x) => `${x.file}: ${x.match}`)).toEqual([])
     expect(guarded.filter((x) => x.status === 'n3b')).toHaveLength(5)
+  })
+
+  it('mainRespawnConfigWithAuth (the config of every main respawn sink) starts with the settings-scan guard and returns that decision', () => {
+    const cm = readFileSync(join(ROOT, 'src/web/channel-monitor.ts'), 'utf-8')
+    const at = cm.indexOf('export function mainRespawnConfigWithAuth(): MainConfigDecision {')
+    expect(at).toBeGreaterThan(0)
+    const body = cm.slice(at, cm.indexOf('\n}\n', at))
+    expect(body).toMatch(/^export function mainRespawnConfigWithAuth\(\): MainConfigDecision \{\n  const config = resolveMainConfigDecision\(\)\n/)
+    expect(body).toMatch(/\n  return config$/)
   })
 
   it('buildMainSessionRespawnCmd, the one builder of all three main respawns, prefixes the unset under forbid and asserts what it returns', () => {

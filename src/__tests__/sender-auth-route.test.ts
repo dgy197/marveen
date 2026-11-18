@@ -172,9 +172,10 @@ describe('verdicts (always HTTP 200, row always stored)', () => {
     expect(getSenderAuthCounters().unsigned).toBe(before + 1)
     expect(r.json.status).toBe('pending')
     // Exactly the keys 9d75d5e0 returned for this row (the queue field rides along); sender_auth is stored, never served.
+    // U1C502 (M, golden shape): v1.50.0 adds two message columns the row now carries, affects_current_work and redelivered_at.
     expect(Object.keys(r.json).sort()).toEqual([
-      'completed_at', 'content', 'created_at', 'delivered_at', 'from_agent', 'id', 'origin_note', 'parent_span_id', 'priority',
-      'queue', 'remote_ref', 'result', 'seen_at', 'span_id', 'status', 'stop_authorized', 'to_agent', 'trace_id', 'urgent',
+      'affects_current_work', 'completed_at', 'content', 'created_at', 'delivered_at', 'from_agent', 'id', 'origin_note', 'parent_span_id', 'priority',
+      'queue', 'redelivered_at', 'remote_ref', 'result', 'seen_at', 'span_id', 'status', 'stop_authorized', 'to_agent', 'trace_id', 'urgent',
     ])
     expect(r.raw).not.toContain('sender_auth')
   })
