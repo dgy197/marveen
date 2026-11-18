@@ -47,3 +47,34 @@ describe('self-pace-gate: heredoc piped into an interpreter', () => {
     expect(stripHeredocBodies(`cat <<'EOF' | tee f\n${TMUX}\nEOF`)).not.toContain(TMUX)
   })
 })
+
+// SELFPACE502 (card 502aae6b, Brainy 11989): the fleet message helper scripts/agent-msg.sh reads its stdin as the
+// message content, so a heredoc piped into the LONE helper call is data (as on db495a22). The list is fixed in the
+// gate; any other script, shell, path or shape keeps the stricter v1.50.0 reading.
+describe('SELFPACE502: a heredoc piped into the fleet message helper is data, nothing else is', () => {
+  const ROOT = new URL('../..', import.meta.url).pathname.replace(/\/$/, '')
+  const HELPER = `${ROOT}/scripts/agent-msg.sh`
+  it('ALLOWS the fleet idiom when the message names a pane verb or a protected store file', () => {
+    for (const cmd of [
+      `cat <<'EOF' | bash ${HELPER} ezermester brainy -\nreport: ${TMUX} is blocked by the gate\nEOF`,
+      `cat <<'MSG' | bash ${HELPER} fejleszto ezermester -\nprotected store file: store/egress-vendor-hosts.json\nMSG`,
+    ]) {
+      expect(deny(cmd), cmd).toBe(false)
+    }
+  })
+  it('DENIES the same body piped into anything outside the fixed list or shape', () => {
+    for (const cmd of [
+      `cat <<'EOF' | bash ${ROOT}/scripts/other.sh ezermester brainy -\n${TMUX}\nEOF`,
+      `cat <<'EOF' | bash ${ROOT}/scripts/agent-msg-close.sh 1 done --result-file -\n${TMUX}\nEOF`,
+      `cat <<'EOF' | sh ${HELPER} a b -\n${TMUX}\nEOF`,
+      `cat <<'EOF' | bash scripts/agent-msg.sh a b -\n${TMUX}\nEOF`,
+      `cat <<'EOF' | bash ${HELPER} a b c\n${TMUX}\nEOF`,
+      `cat <<'EOF' | bash -x ${HELPER} a b -\n${TMUX}\nEOF`,
+      `cat <<'EOF' | X=1 bash ${HELPER} a b -\n${TMUX}\nEOF`,
+      `cat <<'EOF' | bash ${HELPER} "$A" b -\n${TMUX}\nEOF`,
+      `cat <<'EOF' | bash /tmp/x/scripts/agent-msg.sh a b -\n${TMUX}\nEOF`,
+    ]) {
+      expect(deny(cmd), cmd).toBe(true)
+    }
+  })
+})

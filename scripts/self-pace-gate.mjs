@@ -4875,6 +4875,21 @@ export function substitutionInCommandPosition(command, { heredoc: asHeredocBody 
   return found
 }
 
+// SELFPACE502 (card 502aae6b, Brainy 11989): v1.50.0 reads a heredoc piped into a shell that runs no -c string
+// (`cat <<'EOF' | bash x.sh -`) as code on that shell's stdin. For the fleet message helper that over-blocks the
+// fleet's daily idiom whenever the message text names a trigger word (a pane-inject verb, a protected store file),
+// which db495a22 allows. The exception is a FIXED list, not "any script file": a script may eval its stdin or hand it
+// to a shell. scripts/agent-msg.sh reads it only as the message content (`[ "$C" = "-" ] && C="$(cat)"`). The segment
+// must be exactly the lone call: the bare word `bash`, the helper of THIS install byte for byte, plain-word arguments
+// (LONE_HELPER_CALL_RX), and `-` among them. Every other `| bash <script>` keeps the stricter v1.50.0 reading.
+const STDIN_DATA_HELPERS = () => [join(PROJECT_ROOT, 'scripts', 'agent-msg.sh')]
+function pipedIntoMessageHelper(own) {
+  const text = String(own ?? '')
+  if (!LONE_HELPER_CALL_RX.test(text)) return false
+  const tokens = text.trim().split(/[ \t]+/)
+  return tokens[0] === 'bash' && STDIN_DATA_HELPERS().includes(tokens[1] ?? '') && tokens.slice(2).includes('-')
+}
+
 function scanShellCode(command) {
   const segs = codeSegments(command)
   const codes = []
@@ -4903,7 +4918,9 @@ function scanShellCode(command) {
     const stdinCodes = () => {
       if (stdinBodies == null) {
         // a heredoc of the command piped into this one reaches its stdin too (`cat <<'EOF' | bash`)
-        const piped = k > 0 && /^\|&?$/.test(segs[k - 1].sep ?? '') ? segs[k - 1].bodies ?? [] : []
+        // SELFPACE502 (card 502aae6b, Brainy 11989): a heredoc piped into the fleet message helper is message data,
+        // as on db495a22 (`cat <<'EOF' | bash <root>/scripts/agent-msg.sh <from> <to> -`); see pipedIntoMessageHelper.
+        const piped = k > 0 && /^\|&?$/.test(segs[k - 1].sep ?? '') && !pipedIntoMessageHelper(seg.own) ? segs[k - 1].bodies ?? [] : []
         stdinBodies = [...(seg.bodies ?? []), ...piped].map((b) => ({ value: b, ansi: false }))
         for (let j = 0; j < words.length; j++) {
           if (words[j].redirect && /^\d*<<<$/.test(words[j].value) && words[j + 1]?.target) stdinBodies.push(words[j + 1])
