@@ -662,6 +662,23 @@ describe('PROFILE502: the kontextus-profil.py profiles stay on the token, nothin
     expect((await scriptPut(PROF, 'konnyu')).status).toBe(200)
     expect(stored(PROF)).toMatchObject(CONTEXT_PROFILES.konnyu)
   })
+  it('route, bare token: default -> MÉLY is 200, and what is checked is what is stored (U1c-P-B2)', async () => {
+    seedFor(PROF, {})
+    expect((await scriptPut(PROF, 'mely')).status).toBe(200)
+    expect(stored(PROF)).toMatchObject(CONTEXT_PROFILES.mely)
+  })
+  it('route, bare token: a coerced input is judged after normalization, as stored (U1c-P-B2)', async () => {
+    // limitTokens "300000" (a string) normalizes to null: with the MÉLY values that IS the MÉLY profile (stored null) ...
+    seedFor(PROF, CONTEXT_PROFILES.konnyu)
+    expect((await scriptPut(PROF, 'mely', { limitTokens: '300000' })).status).toBe(200)
+    expect(stored(PROF).limitTokens).toBeNull()
+    expect(stored(PROF)).toMatchObject(CONTEXT_PROFILES.mely)
+    // ... and with the KÖNNYŰ values it is no profile at all: 403, store unchanged.
+    seedFor(PROF, CONTEXT_PROFILES.mely)
+    const before = readFileSync(CONTEXT_GUARD_FILE, 'utf-8')
+    expect(refusedByOwnerGate(await scriptPut(PROF, 'konnyu', { limitTokens: '300000' }))).toBe(true)
+    expect(readFileSync(CONTEXT_GUARD_FILE, 'utf-8')).toBe(before)
+  })
   it('route, bare token: a profile plus any other refused field is still 403 (only that field named), store unchanged', async () => {
     seedFor(PROF, CONTEXT_PROFILES.konnyu)
     const before = readFileSync(CONTEXT_GUARD_FILE, 'utf-8')
