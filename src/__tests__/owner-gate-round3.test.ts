@@ -26,6 +26,22 @@ vi.mock('node:os', async (orig) => {
   return { ...real, default: { ...real, homedir: () => HOME_SANDBOX }, homedir: () => HOME_SANDBOX }
 })
 
+// U1C502 fixture: the fork's admin switches are read per request from the install .env. This file measures the OWNER
+// gate, so CLAUDECLAW_ENV_DIR points at a throwaway dir (before any app module loads): every switch is off unless a
+// test opens it (setSwitches), instead of depending on the checkout's own .env. (No node:os here: it is mocked below.)
+const ENVF = await vi.hoisted(async () => {
+  const fs = await import('node:fs')
+  const path = await import('node:path')
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'og3-env-')))
+  process.env.CLAUDECLAW_ENV_DIR = dir
+  for (const k of ['BEARER_CREDENTIAL_ADMIN_ENABLED', 'BEARER_CREDENTIAL_ADMIN_UNTIL', 'BEARER_CREDENTIAL_ADMIN_NONCE', 'BEARER_CODE_EXEC_ADMIN_ENABLED']) delete process.env[k]
+  return { dir, file: path.join(dir, '.env') }
+})
+function setSwitches(...on: Array<'credential' | 'codeExec'>): void {
+  const keys = { credential: 'BEARER_CREDENTIAL_ADMIN_ENABLED', codeExec: 'BEARER_CODE_EXEC_ADMIN_ENABLED' }
+  writeFileSync(ENVF.file, on.map((n) => `${keys[n]}=1\n`).join(''))
+}
+
 const vaultSecrets = new Map<string, string>()
 vi.mock('../web/vault.js', async (orig) => ({
   ...(await orig<typeof import('../web/vault.js')>()),
@@ -190,6 +206,7 @@ beforeAll(() => {
 beforeEach(() => {
   getDb().exec('DELETE FROM auth_sessions; DELETE FROM dashboard_users')
   _clearSessionCacheForTest()
+  setSwitches()
   ownerId = createDashboardUser('owner', 'x'.repeat(60)).id
   seed()
   agentRunning = true
@@ -200,6 +217,7 @@ beforeEach(() => {
   for (const m of [execFileMock, spawnMock, sendPromptToSession, capturePane, hardRestartMarveenChannels]) m.mockClear()
 })
 afterAll(() => {
+  rmSync(ENVF.dir, { recursive: true, force: true })
   for (const d of [DIR, PEER_DIR, MAIN_SKILL_DIR]) rmSync(d, { recursive: true, force: true })
   if (!mainSkillsRootExisted && existsSync(MAIN_SKILLS_ROOT) && readdirSync(MAIN_SKILLS_ROOT).length === 0) rmSync(MAIN_SKILLS_ROOT, { recursive: true })
   for (const [p, v] of saved) { if (v !== null) writeFileSync(p, v); else rmSync(p, { force: true }) }
@@ -348,11 +366,29 @@ describe('OWNERGATE3-1104: the owner lanes pass the gate', () => {
   for (const c of CASES) {
     for (const [lane, auth, headers] of OWNER_LANES) {
       it(`${c.label}: ${lane}`, async () => {
+        // U1C502 fixture (the fork's switches stay on a FULL device key even beside the owner cookie, execGateApplies):
+        // this block measures the owner gate and what runs behind it, so the Bridge lane runs with both switches open.
+        // The switch-off refusal of that lane is pinned below.
+        if (auth === BRIDGE) setSwitches('credential', 'codeExec')
         const r = await hit(c.handler, c.method, c.path, auth, ownerBody(c), headers())
         expect(refusedByOwnerGate(r)).toBe(false)
         ownerCheckFor(c)(r)
       })
     }
+  }
+  // U1C502 pin (D1 / the fork's code-exec switch, stricter stays): a FULL device key with the owner cookie passes the
+  // owner gate, but the routes that register code or copy a skill into an agent still answer 403 from the fork's
+  // switch when it is off; upstream has no such switch. The refusal is the switch's, not the owner gate's.
+  for (const label of ['POST /api/mcp-catalog/:id/install', 'POST /api/skills/:name/assign']) {
+    it(`${label}: full device key + owner cookie with the switches off is 403 from the switch, nothing changes`, async () => {
+      const c = CASES.find((k) => k.label === label)!
+      const before = state()
+      const r = await hit(c.handler, c.method, c.path, BRIDGE, c.body, ownerCookie())
+      expect(r.status).toBe(403)
+      expect(refusedByOwnerGate(r)).toBe(false)
+      expect(state()).toEqual(before)
+      noChildProcess()
+    })
   }
   it('terminal input ON: the owner session switches it on', async () => {
     writeTerminalInputEnabled(false)

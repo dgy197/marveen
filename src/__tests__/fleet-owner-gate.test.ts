@@ -130,7 +130,9 @@ describe('the install switches in their default (off) state refuse the shared to
     await withEnv('FLEET_IMPORT_APPLY_ENABLED=1\n', async () => {
       const r = await applyImport(TOKEN_AUTH)
       expect(r.status).toBe(403)
-      expect(r.json().code).toBe('bearer_code_exec_admin_off')
+      // U1C502 pin (D1): the upstream owner gate (mayActAsOwner) stands before the code-exec switch on the applied import,
+      // and has no first-run branch, so the bare token is refused with owner_session_required, not bearer_code_exec_admin_off.
+      expect(r.json().code).toBe('owner_session_required')
       expect(h.imports).toEqual([])
     })
   })

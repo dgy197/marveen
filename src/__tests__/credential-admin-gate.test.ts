@@ -331,6 +331,17 @@ describe('token caller in the first-run state (no dashboard user): upstream\'s e
     const key = await call('POST', DEVICE_KEYS.path, { auth: TOKEN, body: DEVICE_KEYS.body() })
     expect(key.status).toBe(201)
     expect(String(key.json().key)).toMatch(/^mvdk_/)
+    // U1C502 pin (D1, OWNERGATE4-1104 'first-device'): the device key and the Bridge pairing share ONE first-device
+    // pass for the install ("no device key was ever issued"). With the key just minted, the pairing is the owner gate's
+    // owner_session_required (it answers before the switch: no WARN, nothing written, the stand-in never called).
+    const brRefused = await call('POST', '/api/security/bridge-enroll', { auth: TOKEN, body: ROUTES[3]!.body() })
+    expect(brRefused.status).toBe(403)
+    expect(brRefused.json()).toMatchObject({ code: 'owner_session_required', setup_required: true })
+    expect(bridge.calls).toBe(0)
+    // Back to an install that never issued a key (the in-memory test db: rows and the autoincrement counter), so the
+    // pairing's own first pass, with the switch on, is measured on the same footing as the key's.
+    getDb().exec("DELETE FROM device_keys; DELETE FROM sqlite_sequence WHERE name = 'device_keys'")
+    _clearDeviceKeyCacheForTest()
     const br = await call('POST', '/api/security/bridge-enroll', { auth: TOKEN, body: ROUTES[3]!.body() })
     expect(br.status).toBe(201)
     expect(bridge.calls).toBe(1)
@@ -671,8 +682,19 @@ describe('not gated: listing and revoking keep today\'s answers, no gate WARN (G
       expect(Array.isArray(keys.json().keys)).toBe(true)
 
       const key = createDeviceKey('to-revoke', { expiresInDays: 30 })
-      expect((await call('DELETE', `/api/auth/device-keys/${key.id}`, { auth })).status).toBe(200)
-      expect((await call('DELETE', `/api/auth/device-keys/${key.id}`, { auth })).status).toBe(404)
+      if (auth === TOKEN) {
+        // U1C502 pin (D1, OWNERGATE4-1104): revoking a device key takes the owner's session; the bare token gets
+        // owner_session_required and the key stays (it is dropped by hand below, as the user is).
+        const refused = await call('DELETE', `/api/auth/device-keys/${key.id}`, { auth })
+        expect(refused.status).toBe(403)
+        expect(refused.json()).toMatchObject({ code: 'owner_session_required' })
+        expect(resolveDeviceKey(key.key)).not.toBeNull()
+        getDb().prepare('DELETE FROM device_keys WHERE id = ?').run(key.id)
+        _clearDeviceKeyCacheForTest()
+      } else {
+        expect((await call('DELETE', `/api/auth/device-keys/${key.id}`, { auth })).status).toBe(200)
+        expect((await call('DELETE', `/api/auth/device-keys/${key.id}`, { auth })).status).toBe(404)
+      }
 
       createDashboardUser('to-delete', OWNER_HASH)
       if (auth === TOKEN) {

@@ -190,6 +190,27 @@ function liveSessionCookie(): string {
   const u = getDb().prepare('SELECT id FROM dashboard_users WHERE username = ?').get('owner') as { id: number }
   return `${SESSION_COOKIE_NAME}=${createSession({ userId: u.id, username: 'owner' })}`
 }
+// A full device key beside the owner's session cookie: passes the owner gate, and the code-exec switch still decides.
+const deviceHeaders = () => ({ cookie: liveSessionCookie() })
+const OWNER_CODE = 'owner_session_required'
+// U1C502 pin (D1): the upstream owner gate (mayActAsOwner/refuseOwner) stands before the code-exec switch. A bare token
+// with no owner cookie gets 403 owner_session_required before the body is read, whatever the switches say; nothing is
+// staged, written, audited or notified. Asserted on status and code (the error text is per route).
+async function expectTokenOwnerRefusal(opts: { channels: boolean; fleet?: boolean }) {
+  const before = tree()
+  const res = await importBundle(makeBundle(opts), TOKEN)
+  expect(res.status).toBe(403)
+  expect(res.json().code).toBe(OWNER_CODE)
+  expect(res.bodyRead).toBe(false)
+  expect(tree()).toEqual(before)
+  expect(importTempDirs()).toEqual([])
+  expect(auditRows()).toEqual([])
+  expect(notified).toEqual([])
+  expect(warns(EXEC_REFUSED)).toHaveLength(0)
+  expect(warns(EXEC_ADMITTED)).toHaveLength(0)
+  expect(warns(CRED_REFUSED)).toHaveLength(0)
+  expect(warns(CRED_ADMITTED)).toHaveLength(0)
+}
 const importTempDirs = () => readdirSync(H.tmp).filter(n => /^marveen-(agent|fleet)-import-/.test(n))
 
 beforeAll(() => {
@@ -218,8 +239,9 @@ describe('B1: code-exec switch closed -> 403 before the body is read, the agent 
     for (const [shape, fleet] of SHAPES) {
       for (const channels of [false, true]) {
         it(`${who}: ${shape} bundle, channels=${channels} -> 403, nothing read, nothing written`, async () => {
+          if (auth === TOKEN) { await expectTokenOwnerRefusal({ channels, fleet }); return }
           const before = tree()
-          const res = await importBundle(makeBundle({ channels, fleet }), auth)
+          const res = await importBundle(makeBundle({ channels, fleet }), auth, deviceHeaders())
           expect(res.status).toBe(403)
           expect(res.json()).toEqual(EXEC_OFF_BODY)
           expect(res.bodyRead).toBe(false)
@@ -239,8 +261,9 @@ describe('B1: code-exec switch closed -> 403 before the body is read, the agent 
 
   it('the credential switch alone does not open the import', async () => {
     setEnv(CRED_ON)
+    await expectTokenOwnerRefusal({ channels: false })
     const before = tree()
-    const res = await importBundle(makeBundle({ channels: false }), TOKEN)
+    const res = await importBundle(makeBundle({ channels: false }), DEVICE_FULL, deviceHeaders())
     expect(res.status).toBe(403)
     expect(res.json().code).toBe('bearer_code_exec_admin_off')
     expect(res.bodyRead).toBe(false)
@@ -260,7 +283,8 @@ describe('B1: code-exec switch open, bundle without channel state -> imported, a
   for (const [who, auth, actor] of GATED) {
     it(`${who}: single bundle -> the agent dir is replaced, one WARN, one audit row, one notification`, async () => {
       setEnv(EXEC_ON)
-      const res = await importBundle(makeBundle({ channels: false }), auth)
+      if (auth === TOKEN) { await expectTokenOwnerRefusal({ channels: false }); return }
+      const res = await importBundle(makeBundle({ channels: false }), auth, deviceHeaders())
       expect(res.status).toBe(200)
       expect(res.json()).toMatchObject({ ok: true, kind: 'agent', name: NAME, overwritten: true })
       expect(readFileSync(join(agentDirPath(), 'CLAUDE.md'), 'utf8')).toBe('bundle claude\n')
@@ -284,13 +308,14 @@ describe('B1: code-exec switch open, bundle without channel state -> imported, a
 
   it('fleet bundle without channels -> imported as well', async () => {
     setEnv(EXEC_ON)
-    const res = await importBundle(makeBundle({ channels: false, fleet: true }), TOKEN)
+    await expectTokenOwnerRefusal({ channels: false, fleet: true }) // U1C502 pin (D1): the bare token is refused first
+    const res = await importBundle(makeBundle({ channels: false, fleet: true }), DEVICE_FULL, deviceHeaders())
     expect(res.status).toBe(200)
     expect(res.json()).toMatchObject({ ok: true, kind: 'fleet' })
     expect(readFileSync(join(agentDirPath(), 'CLAUDE.md'), 'utf8')).toBe('bundle claude\n')
     expect(auditRows()).toEqual([
-      { actor: 'token', new_value: `${ACTION} fleet ${NAME}` },
-      { actor: 'token', new_value: `${ACTION} fleet ${NAME} -> ok` },
+      { actor: 'device', new_value: `${ACTION} fleet ${NAME}` },
+      { actor: 'device', new_value: `${ACTION} fleet ${NAME} -> ok` },
     ])
     expect(notified).toHaveLength(1)
   })
@@ -301,8 +326,9 @@ describe('B1: a bundle carrying channel state also needs the credential switch',
     for (const [shape, fleet] of SHAPES) {
       it(`${who}: ${shape} bundle, code-exec on, credential off -> 403, dir byte-identical, staged temp removed`, async () => {
         setEnv(EXEC_ON)
+        if (auth === TOKEN) { await expectTokenOwnerRefusal({ channels: true, fleet }); return }
         const before = tree()
-        const res = await importBundle(makeBundle({ channels: true, fleet }), auth)
+        const res = await importBundle(makeBundle({ channels: true, fleet }), auth, deviceHeaders())
         expect(res.status).toBe(403)
         expect(res.json()).toEqual(CRED_OFF_BODY)
         expect(tree()).toEqual(before)
@@ -319,7 +345,8 @@ describe('B1: a bundle carrying channel state also needs the credential switch',
 
       it(`${who}: ${shape} bundle, both switches on -> imported with the channel state`, async () => {
         setEnv(`${EXEC_ON}\n${CRED_ON}`)
-        const res = await importBundle(makeBundle({ channels: true, fleet }), auth)
+        if (auth === TOKEN) { await expectTokenOwnerRefusal({ channels: true, fleet }); return }
+        const res = await importBundle(makeBundle({ channels: true, fleet }), auth, deviceHeaders())
         expect(res.status).toBe(200)
         expect(readFileSync(join(agentDirPath(), '.claude', 'channels', 'telegram', 'access.json'), 'utf8')).toContain('999')
         // overwrite of an existing agent: the bundle hooks do not land (BD3); the seeded agent has none
@@ -337,8 +364,9 @@ describe('B1: a bundle carrying channel state also needs the credential switch',
 
   it('credential switch on but code-exec off -> still 403 on the code-exec switch', async () => {
     setEnv(CRED_ON)
+    await expectTokenOwnerRefusal({ channels: true }) // U1C502 pin (D1)
     const before = tree()
-    const res = await importBundle(makeBundle({ channels: true }), TOKEN)
+    const res = await importBundle(makeBundle({ channels: true }), DEVICE_FULL, deviceHeaders())
     expect(res.status).toBe(403)
     expect(res.json().code).toBe('bearer_code_exec_admin_off')
     expect(tree()).toEqual(before)
@@ -392,9 +420,10 @@ describe('N6: an import that dies after it started is audited (start + failed)',
   for (const [who, auth, actor] of GATED) {
     it.skipIf(runsAsRoot)(`${who}: single, the old agent dir cannot be replaced -> start + failed, 2 notifications, 400 stays`, async () => {
       setEnv(EXEC_ON)
+      if (auth === TOKEN) { await expectTokenOwnerRefusal({ channels: false }); return }
       lock(agentDirPath())
       try {
-        const res = await importBundle(makeBundle({ channels: false }), auth)
+        const res = await importBundle(makeBundle({ channels: false }), auth, deviceHeaders())
         expect(res.status).toBe(400)
         expect(auditRows()).toEqual([
           { actor, new_value: `${ACTION} ${NAME}` },
@@ -411,9 +440,10 @@ describe('N6: an import that dies after it started is audited (start + failed)',
 
     it.skipIf(runsAsRoot)(`${who}: fleet, one agent dir cannot be replaced -> start + failed with both names, 2 notifications, 400 stays`, async () => {
       setEnv(EXEC_ON)
+      if (auth === TOKEN) { await expectTokenOwnerRefusal({ channels: false, fleet: true }); return }
       lock(agentDirPath(LOCKED_FLEET_PEER))
       try {
-        const res = await importBundle(makeBundle({ channels: false, fleet: true, names: [NAME, LOCKED_FLEET_PEER] }), auth)
+        const res = await importBundle(makeBundle({ channels: false, fleet: true, names: [NAME, LOCKED_FLEET_PEER] }), auth, deviceHeaders())
         expect(res.status).toBe(400)
         // readdirSync is sorted (libuv scandir), so NAME is copied first and the
         // locked peer fails second: a real mid-copy failure that used to leave no trace.
@@ -445,7 +475,8 @@ describe('N6: an import that dies after it started is audited (start + failed)',
 
   it('a bundle that is rejected before the importer asks admit (malformed) leaves no row and no notification', async () => {
     setEnv(EXEC_ON)
-    const res = await importBundle(Buffer.from('this is not a tar.gz'), TOKEN)
+    // U1C502 pin (D1): a full device key + owner cookie reaches the importer; the bare token would meet the owner gate first
+    const res = await importBundle(Buffer.from('this is not a tar.gz'), DEVICE_FULL, deviceHeaders())
     expect(res.status).toBe(400)
     expect(auditRows()).toEqual([])
     expect(notified).toEqual([])
@@ -453,8 +484,10 @@ describe('N6: an import that dies after it started is audited (start + failed)',
 
   it('a refusal by the channel credential gate leaves no row (the gate already logged), even though the switch is open', async () => {
     setEnv(EXEC_ON)
-    const res = await importBundle(makeBundle({ channels: true }), TOKEN)
+    // U1C502 pin (D1): full device key + owner cookie (the bare token meets the owner gate first)
+    const res = await importBundle(makeBundle({ channels: true }), DEVICE_FULL, deviceHeaders())
     expect(res.status).toBe(403)
+    expect(res.json()).toEqual(CRED_OFF_BODY)
     expect(auditRows()).toEqual([])
     expect(notified).toEqual([])
   })
@@ -463,7 +496,7 @@ describe('N6: an import that dies after it started is audited (start + failed)',
     setEnv(EXEC_ON)
     getDb().exec("CREATE TRIGGER n6_fail_insert BEFORE INSERT ON config_change_log BEGIN SELECT RAISE(ABORT, 'n6 audit down'); END")
     try {
-      const res = await importBundle(makeBundle({ channels: false }), TOKEN)
+      const res = await importBundle(makeBundle({ channels: false }), DEVICE_FULL, deviceHeaders()) // U1C502 pin (D1)
       expect(res.status).toBe(200)
       expect(res.json()).toMatchObject({ ok: true, kind: 'agent', name: NAME })
       expect(log.error).toHaveBeenCalled()

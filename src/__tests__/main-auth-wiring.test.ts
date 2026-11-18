@@ -68,7 +68,9 @@ describe('every main launch path applies main-auth and sources the post-file rig
     expect(call).toBeGreaterThan(-1)
     expect(call).toBeLessThan(sh.indexOf('respawn-pane -k -t'))
     // GROMZONEEDSAUTHGUARDS1109: the Gromzo needs-auth step sits between the Gromzo exports and claude
-    expect(sh).toContain(`\${PANE_AUTH_SRC}\${CFG_ENV}\${PANE_AUTH_POST}\${GROMZO_ENV}\${GROMZO_NA_STEP}${claude}`)
+    // U1C502 pin (KEYFORBID502): the key-unset piece (KEY_UNSET_ENV) now sits between the pane-auth source and the
+    // config branch, so a forbidden key cannot come back through the sourced file; the post piece still follows CFG_ENV.
+    expect(sh).toContain(`\${PANE_AUTH_SRC}\${KEY_UNSET_ENV}\${CFG_ENV}\${PANE_AUTH_POST}\${GROMZO_ENV}\${GROMZO_NA_STEP}${claude}`)
   })
 
   it('stuck-modal-guard.sh reads the config helper on fd 3 now, as the other two callers do', () => {

@@ -18,7 +18,7 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { buildMainSessionRespawnCmd } from '../web/channel-monitor.js'
+import { buildMainSessionRespawnCmd, PANE_AUTH_PATH } from '../web/channel-monitor.js'
 import { mainConfigDecisionForTest } from '../web/main-config-decision.js'
 import {
   INTERACTIVE_UNSET,
@@ -82,7 +82,11 @@ describe('buildMainSessionRespawnCmd under INTERACTIVE_ANTHROPIC_KEY_POLICY', ()
         const forbid = buildMainSessionRespawnCmd({ ...BASE, continueSession, config: config(), keyPolicy: 'forbid' })
         expect(allow.startsWith('export PATH=')).toBe(true)
         expect(allow).not.toContain('unset ANTHROPIC_API_KEY')
-        expect(forbid).toBe(INTERACTIVE_UNSET + allow)
+        // U1C502 pin (KEYFORBID502): under forbid the unset goes in twice, up front and again right after the
+        // pane-auth file is sourced (the file could carry a key back), before the config branch.
+        const afterPaneAuth = `|| . '${PANE_AUTH_PATH}'; }`
+        expect(allow).toContain(afterPaneAuth)
+        expect(forbid).toBe(INTERACTIVE_UNSET + allow.replace(afterPaneAuth, () => `${afterPaneAuth} && ${INTERACTIVE_UNSET.replace(/ && $/, '')}`))
         expect(forbid.startsWith('unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN && export PATH=')).toBe(true)
       })
     }

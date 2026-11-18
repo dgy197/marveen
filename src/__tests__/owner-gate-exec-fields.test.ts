@@ -166,7 +166,13 @@ describe('PUT /api/schedules/<name>: what a task executes is the owner\'s', () =
 
   it('re-sending the stored exec values is no change: a full re-save passes on the shared token', async () => {
     expect((await put(TASK, TOKEN, { type: 'task', preCheck: 'old.sh', description: 'resave' })).status).toBe(200)
-    expect((await put(CMD_TASK, TOKEN, { type: 'command', command: 'true', timeoutMs: 10000 })).status).toBe(200)
+    // U1C502 pin (fork code-exec gate stays, stricter than upstream): the owner gate sees no change here, but the
+    // fork's gate (card 89df7a00) treats ANY `command` key in the body as a planting PUT, value-independent, and the
+    // switch is off in this suite, so the bare token gets 403 bearer_code_exec_admin_off.
+    const bare = await put(CMD_TASK, TOKEN, { type: 'command', command: 'true', timeoutMs: 10000 })
+    expect(bare.status).toBe(403)
+    // The owner (the token beside a valid owner session cookie) is never gated: the full re-save passes.
+    expect((await put(CMD_TASK, TOKEN, { type: 'command', command: 'true', timeoutMs: 10000 }, { cookie: ownerCookie() })).status).toBe(200)
   })
 
   it('task <-> heartbeat is not an exec change (both run the prompt)', async () => {

@@ -132,14 +132,28 @@ describe('PUT /api/agents/:name on the owner lanes', () => {
   ]
   for (const [label, auth, headers] of lanes) {
     it(`${label}: CLAUDE.md, SOUL.md and .mcp.json are written`, async () => {
+      // U1C502 pin (fork code-exec gate stays, card 89df7a00): a full device key is a gated caller even beside the owner
+      // cookie, so a body that names mcpJson needs the BEARER_CODE_EXEC_ADMIN_ENABLED switch (off in this suite) and is
+      // refused whole (pinned in the next test). The Bridge lane therefore writes CLAUDE.md and SOUL.md here.
+      const withMcp = auth?.kind !== 'device'
       const body = { claudeMd: `# by ${label}\n`, soulMd: `soul ${label}`, mcpJson: '{"mcpServers":{}}' }
-      const r = await hit(tryHandleAgents, 'PUT', `/api/agents/${AGENT}`, auth, body, headers())
+      const sent: Record<string, string> = withMcp ? body : { claudeMd: body.claudeMd, soulMd: body.soulMd }
+      const r = await hit(tryHandleAgents, 'PUT', `/api/agents/${AGENT}`, auth, sent, headers())
       expect(r.status).toBe(200)
       expect(readFileSync(join(DIR, 'CLAUDE.md'), 'utf-8')).toBe(body.claudeMd)
       expect(readFileSync(join(DIR, 'SOUL.md'), 'utf-8')).toBe(body.soulMd)
-      expect(readFileSync(join(DIR, '.mcp.json'), 'utf-8')).toBe(body.mcpJson)
+      if (withMcp) expect(readFileSync(join(DIR, '.mcp.json'), 'utf-8')).toBe(body.mcpJson)
     })
   }
+
+  it('full device key + owner cookie (the Bridge): a body with mcpJson meets the fork code-exec switch (off) and writes nothing', async () => {
+    // U1C502 pin (fork code-exec gate stays, stricter than upstream): the owner gate passes, the switch refuses.
+    const before = snapshot()
+    const r = await hit(tryHandleAgents, 'PUT', `/api/agents/${AGENT}`, { kind: 'device', scope: 'full', device: 'Bridge' }, { claudeMd: '# x\n', soulMd: 'soul x', mcpJson: '{"mcpServers":{}}' }, ownerCookie())
+    expect(r.status).toBe(403)
+    expect(r.body.code).toBe('bearer_code_exec_admin_off')
+    expect(snapshot()).toEqual(before)
+  })
 
   // OWNERGATE2-1104 (review finding, tech lead decision): the first-run branch no longer reaches these gates. Before the
   // first dashboard login the bare token is refused too, with setup_required (create a login first).

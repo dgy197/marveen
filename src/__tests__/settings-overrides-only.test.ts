@@ -454,8 +454,16 @@ describe('grep guard: script mentions of overrides-only keys', () => {
   ])
   // file -> pinned mention count (comments and messages only, measured 2026-11-04)
   const MENTION_ONLY: Record<string, number> = {
-    'scripts/vault-headers-helper.mjs': 1,
-    'scripts/vault-resolve.mjs': 1,
+    // U1C502 (M, v1.50.0 mention counts, each measured on the script text): a comment and a stderr message in each of
+    // the two resolver scripts (the second is the SIGNED_READS comment); none of them reads the setting.
+    'scripts/vault-headers-helper.mjs': 2,
+    'scripts/vault-resolve.mjs': 2,
+    // U1C502 (M, v1.50.0 new scripts): vault_client.py names VAULT_SIGNED_READS in its docstring; vault-sig-report.mjs
+    // in its header comment; vault-get.sh names VAULT_ACL_MODE in two comments and sets VAULT_ACL_MODE=enforce for the
+    // resolver child only (it tightens, it never reads the store's value).
+    'scripts/lib/vault_client.py': 1,
+    'scripts/vault-get.sh': 3,
+    'scripts/vault-sig-report.mjs': 1,
     'scripts/watchdog.sh': 1,
     'scripts/self-pace-gate.mjs': 1,
     'scripts/notify.sh': 1,

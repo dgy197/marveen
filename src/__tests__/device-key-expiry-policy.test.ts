@@ -42,7 +42,9 @@ vi.mock('../notify.js', () => ({
   notifySecurityEvent: vi.fn(async () => {}),
 }))
 
-import { initDatabase, getDb } from '../db.js'
+import { initDatabase, getDb, createDashboardUser } from '../db.js'
+import { createSession } from '../web/auth-sessions.js'
+import { SESSION_COOKIE_NAME } from '../web/auth-gate.js'
 import { tryHandleAuth } from '../web/routes/auth.js'
 import {
   resolveDeviceKey,
@@ -78,6 +80,11 @@ async function mint(auth: RouteContext['auth'], body: Record<string, unknown> | 
   const text = 'raw' in body && typeof body.raw === 'string' ? body.raw : JSON.stringify(body)
   const req = Readable.from([Buffer.from(text)]) as unknown as http.IncomingMessage
   req.headers = { 'content-type': 'application/json' }
+  // U1C502 fixture (D1, OWNERGATE4-1104): the owner gate stands before the fork's switch, and a bare shared token may
+  // mint only the FIRST key of an install with no dashboard login (first-device). This file is about the expiry rule,
+  // not the gate, and mints many keys, so the "token" caller carries the owner's session cookie beside the bearer (an
+  // admitted owner lane); the bare-token refusal is pinned in owner-gate-first-run.test.ts and credential-admin-gate.test.ts.
+  if (auth?.kind === 'token') req.headers.cookie = `${SESSION_COOKIE_NAME}=${createSession({ userId: ownerUserId, username: 'op' })}`
   const out = { status: 0, text: '' }
   const res = {
     setHeader() { return res },
@@ -90,9 +97,11 @@ async function mint(auth: RouteContext['auth'], body: Record<string, unknown> | 
   return { status: out.status, body: JSON.parse(out.text || '{}') }
 }
 
+let ownerUserId = 0
 beforeAll(() => {
   process.env.NODE_ENV = 'test'
   initDatabase(':memory:')
+  ownerUserId = createDashboardUser('op', 'x'.repeat(60)).id
 })
 
 beforeEach(() => {

@@ -176,16 +176,23 @@ describe('POST /api/auth/device-keys with a scope', () => {
   const owner = { kind: 'session', user: 'owner' } as RouteContext['auth']
 
   it('the token\'s operator-key mint is the gate: 403 with the switch off (no row), 201 with it on', async () => {
+    // U1C502 fixture (D1, OWNERGATE4-1104 'first-device'): the owner gate stands before the switch, so the bare token
+    // reaches the switch only on an install that never issued a device key and has no dashboard login. The earlier
+    // cases of this file issued keys on this in-memory db, so back to that install first (rows and the autoincrement
+    // counter, which deviceKeyEverIssued reads).
+    getDb().exec("DELETE FROM device_keys; DELETE FROM sqlite_sequence WHERE name = 'device_keys'")
+    _clearDeviceKeyCacheForTest()
+    const token = { kind: 'token' } as RouteContext['auth']
     setSwitch(false)
     const before = (getDb().prepare('SELECT COUNT(*) AS c FROM device_keys').get() as { c: number }).c
-    const refused = fakeCtx('POST', '/api/auth/device-keys', { name: 'it-op', scope: 'operator' }, owner)
+    const refused = fakeCtx('POST', '/api/auth/device-keys', { name: 'it-op', scope: 'operator' }, token)
     await tryHandleAuth(refused.ctx)
     expect(refused.out.status).toBe(403)
     expect(refused.out.body).toMatchObject({ code: 'bearer_credential_admin_off' })
     expect(refused.out.body).not.toHaveProperty('key')
     expect((getDb().prepare('SELECT COUNT(*) AS c FROM device_keys').get() as { c: number }).c).toBe(before)
     setSwitch(true)
-    const ok = fakeCtx('POST', '/api/auth/device-keys', { name: 'it-op', scope: 'operator' }, owner)
+    const ok = fakeCtx('POST', '/api/auth/device-keys', { name: 'it-op', scope: 'operator' }, token)
     await tryHandleAuth(ok.ctx)
     expect(ok.out.status).toBe(201)
     expect(ok.out.body.scope).toBe('operator')

@@ -185,6 +185,25 @@ async function call(method: string, path: string, body: unknown, auth: Auth, ext
   return { ...out, status: out.status || 200 }
 }
 
+// U1C502 pin (D1): upstream's owner gate (mayActAsOwner/refuseOwner) stands on every channel route in this file (invites,
+// approve, channel requests, setup, GET/DELETE too), BEFORE the credential switch. A bare token gets 403
+// owner_session_required and never reaches the switch; the switch is reachable only by a FULL device key that carries
+// the owner's session cookie (execGateApplies stays true for it). The switch tests below therefore drive the gate with
+// DEVICE_FULL + ownerHdr(), and the bare token is pinned to the owner refusal.
+const OWNER_CODE = 'owner_session_required'
+const ownerHdr = () => ({ cookie: liveSessionCookie() })
+async function expectTokenOwnerRefusal(method: string, path: string, body: unknown) {
+  const before = state()
+  const r = await call(method, path, body, TOKEN)
+  expect(r.status).toBe(403)
+  expect(r.body?.code).toBe(OWNER_CODE)
+  expect(r.bodyRead).toBe(false)
+  expect(state()).toEqual(before)
+  expect(probes).toEqual({ validate: 0, busy: 0, welcome: 0, notify: 0 })
+  expect(warns(REFUSED)).toHaveLength(0)
+  expect(warns(ADMITTED)).toHaveLength(0)
+}
+
 const warns = (re: RegExp) => log.warn.mock.calls.filter((c: any[]) => typeof c[1] === 'string' && re.test(c[1]))
 
 beforeEach(() => {
@@ -212,8 +231,9 @@ describe('E, F, G on a sub-agent: a gated caller needs the credential switch (G4
     '%s: switch off -> 403 before the body, nothing written, one WARN',
     async (_l, method, path, body, action, auth) => {
       resetInstall()
+      if (auth === TOKEN) { await expectTokenOwnerRefusal(method, path, body); return }
       const before = state()
-      const r = await call(method, path, body, auth)
+      const r = await call(method, path, body, auth, ownerHdr())
       expect(r.status).toBe(403)
       expect(r.body).toEqual(OFF_BODY)
       expect(r.bodyRead).toBe(false)
@@ -230,8 +250,9 @@ describe('E, F, G on a sub-agent: a gated caller needs the credential switch (G4
 
   it.each([['token', TOKEN], ['device full', DEVICE_FULL]] as const)('G (%s): switch off -> 403 before the body; the request stays pending, access.json unchanged', async (_l, auth) => {
     resetInstall()
+    if (auth === TOKEN) { await expectTokenOwnerRefusal('POST', gPath(), { allowFromAll: true }); return }
     const before = state()
-    const r = await call('POST', gPath(), { allowFromAll: true }, auth)
+    const r = await call('POST', gPath(), { allowFromAll: true }, auth, ownerHdr())
     expect(r.status).toBe(403)
     expect(r.body).toEqual(OFF_BODY)
     expect(r.bodyRead).toBe(false)
@@ -242,18 +263,25 @@ describe('E, F, G on a sub-agent: a gated caller needs the credential switch (G4
 
   it.each([['true'], ['yes'], ['" 1"'], [''], ['0']])('switch value %s keeps it closed', async (v) => {
     resetInstall([`${SWITCH}=${v}`])
-    expect((await call('POST', F[2], F[3], TOKEN)).status).toBe(403)
+    // U1C502 pin (D1): the switch is probed with a full device key + owner cookie (the bare token meets the owner gate first)
+    const r = await call('POST', F[2], F[3], DEVICE_FULL, ownerHdr())
+    expect(r.status).toBe(403)
+    expect(r.body).toEqual(OFF_BODY)
   })
 
   it('a process-environment value does not open it', async () => {
     resetInstall()
     process.env[SWITCH] = '1'
-    expect((await call('POST', E[2], {}, TOKEN)).status).toBe(403)
+    const r = await call('POST', E[2], {}, DEVICE_FULL, ownerHdr()) // U1C502 pin (D1): device key + owner cookie
+    expect(r.status).toBe(403)
+    expect(r.body).toEqual(OFF_BODY)
   })
 
   it('the code-exec switch does not open it (K3: two separate switches)', async () => {
     resetInstall(['BEARER_CODE_EXEC_ADMIN_ENABLED=1'])
-    expect((await call('POST', E[2], {}, TOKEN)).status).toBe(403)
+    const r = await call('POST', E[2], {}, DEVICE_FULL, ownerHdr()) // U1C502 pin (D1): device key + owner cookie
+    expect(r.status).toBe(403)
+    expect(r.body).toEqual(OFF_BODY)
   })
 
   it('a non-existent agent is still 404 for a gated caller (the 404 comes first)', async () => {
@@ -274,14 +302,18 @@ describe('E, F, G on a sub-agent: a gated caller needs the credential switch (G4
 describe('E, F, G: switch open, session, token with a live session cookie (G6, G7)', () => {
   it('switch "1": token invite, approve and channel request work as before, one admitted WARN each', async () => {
     resetInstall([`${SWITCH}=1`])
-    const inv = await call('POST', E[2], {}, TOKEN)
+    // U1C502 pin (D1): the bare token is refused by the owner gate whatever the switch says; the work behind the gate
+    // runs as a full device key beside the owner cookie (the only gated caller that reaches the switch).
+    await expectTokenOwnerRefusal('POST', E[2], {})
+    const hdr = ownerHdr()
+    const inv = await call('POST', E[2], {}, DEVICE_FULL, hdr)
     expect(inv.status).toBe(200)
     expect(typeof inv.body?.token).toBe('string')
-    const ap = await call('POST', F[2], F[3], TOKEN)
+    const ap = await call('POST', F[2], F[3], DEVICE_FULL, hdr)
     expect(ap.status).toBe(200)
     expect(readJson(join(SUB_TG, 'access.json')).allowFrom).toEqual(['222', '777'])
     expect(existsSync(join(SUB_TG, 'approved', '777'))).toBe(true)
-    const g = await call('POST', gPath(), {}, TOKEN)
+    const g = await call('POST', gPath(), {}, DEVICE_FULL, hdr)
     expect(g.status).toBe(200)
     expect(readJson(join(SLACK_DIR, 'access.json')).channels.C123).toEqual({ requireMention: true, allowFrom: ['U9'] })
     expect(listPendingChannelRequests(SLACKY)).toHaveLength(0)
@@ -293,7 +325,7 @@ describe('E, F, G: switch open, session, token with a live session cookie (G6, G
 
   it('switch "1": a full device key is admitted like the token', async () => {
     resetInstall([`${SWITCH}=1`])
-    expect((await call('POST', F[2], F[3], DEVICE_FULL)).status).toBe(200)
+    expect((await call('POST', F[2], F[3], DEVICE_FULL, ownerHdr())).status).toBe(200) // U1C502 pin (D1): + owner cookie
     expect(warns(ADMITTED)).toHaveLength(1)
   })
 
@@ -327,7 +359,8 @@ describe('the main agent: its own gate decides first (G5)', () => {
 
   it('main switch "1": the main agent is not behind the sub-agent gate (as designed, blueprint N4)', async () => {
     resetInstall([`${MAIN_SWITCH}=1`])
-    expect((await call('POST', '/api/agents/mainbot/channels/telegram/invites', {}, TOKEN)).status).toBe(200)
+    // U1C502 pin (D1): a gated caller that passes the owner gate (full device key + owner cookie) is still not behind the credential gate on the main agent
+    expect((await call('POST', '/api/agents/mainbot/channels/telegram/invites', {}, DEVICE_FULL, ownerHdr())).status).toBe(200)
     expect(warns(REFUSED)).toHaveLength(0)
   })
 })
@@ -338,7 +371,10 @@ describe('H, the sub-agent setup (K1=b, H1)', () => {
 
   it('token, allowFrom within the main allowlist (the uj-csapattag call) -> 200 as today, no WARN', async () => {
     resetInstall()
-    const r = await setup({ botToken: '123:abc', allowFrom: ['111'] }, TOKEN)
+    // U1C502 pin (D1): the uj-csapattag call on the bare token meets the owner gate first (403); the skill's behaviour
+    // behind the gate (200, no WARN) holds for a full device key beside the owner cookie.
+    await expectTokenOwnerRefusal('POST', `/api/agents/${SUB}/channels/telegram`, { botToken: '123:abc', allowFrom: ['111'] })
+    const r = await setup({ botToken: '123:abc', allowFrom: ['111'] }, DEVICE_FULL, ownerHdr())
     expect(r.status).toBe(200)
     expect(r.body).toMatchObject({ ok: true, botName: 'subby_bot' })
     expect(readJson(join(SUB_TG, 'access.json'))).toMatchObject({ dmPolicy: 'allowlist', allowFrom: ['111'] })
@@ -349,7 +385,8 @@ describe('H, the sub-agent setup (K1=b, H1)', () => {
 
   it('the uj-csapattag call through the legacy /telegram path works the same', async () => {
     resetInstall()
-    expect((await call('POST', `/api/agents/${SUB}/telegram`, { botToken: '123:abc', allowFrom: ['111', '111'] }, TOKEN)).status).toBe(200)
+    await expectTokenOwnerRefusal('POST', `/api/agents/${SUB}/telegram`, { botToken: '123:abc', allowFrom: ['111', '111'] }) // U1C502 pin (D1)
+    expect((await call('POST', `/api/agents/${SUB}/telegram`, { botToken: '123:abc', allowFrom: ['111', '111'] }, DEVICE_FULL, ownerHdr())).status).toBe(200)
   })
 
   it.each([
@@ -359,8 +396,9 @@ describe('H, the sub-agent setup (K1=b, H1)', () => {
     ['the sub-agent owner only, not on the main list', { botToken: '123:abc', allowFrom: ['222'] }],
   ])('token, %s -> 403, no probe, nothing written', async (_l, body) => {
     resetInstall()
+    await expectTokenOwnerRefusal('POST', `/api/agents/${SUB}/channels/telegram`, body) // U1C502 pin (D1)
     const before = state()
-    const r = await setup(body, TOKEN)
+    const r = await setup(body, DEVICE_FULL, ownerHdr())
     expect(r.status).toBe(403)
     expect(r.body).toEqual(OFF_BODY)
     expect(state()).toEqual(before)
@@ -378,31 +416,32 @@ describe('H, the sub-agent setup (K1=b, H1)', () => {
   ])('main access.json %s -> not a subset, 403 (fail closed)', async (_l, content) => {
     resetInstall()
     writeFileSync(join(MAIN_TG, 'access.json'), content)
-    expect((await setup({ botToken: '123:abc', allowFrom: ['111'] }, TOKEN)).status).toBe(403)
+    expect((await setup({ botToken: '123:abc', allowFrom: ['111'] }, DEVICE_FULL, ownerHdr())).status).toBe(403) // U1C502 pin (D1): device key + owner cookie
   })
 
   it('main access.json missing -> 403', async () => {
     resetInstall()
     rmSync(join(MAIN_TG, 'access.json'))
-    expect((await setup({ botToken: '123:abc', allowFrom: ['111'] }, TOKEN)).status).toBe(403)
+    expect((await setup({ botToken: '123:abc', allowFrom: ['111'] }, DEVICE_FULL, ownerHdr())).status).toBe(403) // U1C502 pin (D1)
   })
 
   it('the subset is per provider: a main Telegram id does not admit a Discord setup', async () => {
     resetInstall()
-    const r = await call('POST', `/api/agents/${SUB}/channels/discord`, { botToken: 'x', allowFrom: ['111'], channelId: '123456789012345678' }, TOKEN)
-    expect(r.status).toBe(403)
+    const r = await call('POST', `/api/agents/${SUB}/channels/discord`, { botToken: 'x', allowFrom: ['111'], channelId: '123456789012345678' }, DEVICE_FULL, ownerHdr())
+    expect(r.status).toBe(403) // U1C502 pin (D1): device key + owner cookie, so it is the credential gate that refuses
   })
 
   it('device full: subset passes, a foreign id is gated', async () => {
     resetInstall()
-    expect((await setup({ botToken: '123:abc', allowFrom: ['111'] }, DEVICE_FULL)).status).toBe(200)
+    expect((await setup({ botToken: '123:abc', allowFrom: ['111'] }, DEVICE_FULL, ownerHdr())).status).toBe(200) // U1C502 pin (D1): + owner cookie
     resetInstall()
-    expect((await setup({ botToken: '123:abc', allowFrom: ['999'] }, DEVICE_FULL)).status).toBe(403)
+    expect((await setup({ botToken: '123:abc', allowFrom: ['999'] }, DEVICE_FULL, ownerHdr())).status).toBe(403)
   })
 
   it('switch "1": token with a foreign id -> 200 as today, one admitted WARN', async () => {
     resetInstall([`${SWITCH}=1`])
-    const r = await setup({ botToken: '123:abc', allowFrom: ['999'] }, TOKEN)
+    await expectTokenOwnerRefusal('POST', `/api/agents/${SUB}/channels/telegram`, { botToken: '123:abc', allowFrom: ['999'] }) // U1C502 pin (D1)
+    const r = await setup({ botToken: '123:abc', allowFrom: ['999'] }, DEVICE_FULL, ownerHdr())
     expect(r.status).toBe(200)
     expect(readJson(join(SUB_TG, 'access.json')).allowFrom).toEqual(['999'])
     expect(warns(ADMITTED)).toHaveLength(1)
@@ -424,7 +463,11 @@ describe('H, the sub-agent setup (K1=b, H1)', () => {
     const gc = { saKeyPath: '/k.json', projectId: 'p', subscription: 's', owner: 'users/1' }
     resetInstall()
     const before = state()
-    const r = await call('POST', `/api/agents/${SUB}/channels/googlechat`, gc, TOKEN)
+    // U1C502 pin (D1): the bare token meets the owner gate; the switch refusal is probed with a device key + owner cookie
+    const bare = await call('POST', `/api/agents/${SUB}/channels/googlechat`, gc, TOKEN)
+    expect(bare.status).toBe(403)
+    expect(bare.body?.code).toBe(OWNER_CODE)
+    const r = await call('POST', `/api/agents/${SUB}/channels/googlechat`, gc, DEVICE_FULL, ownerHdr())
     expect(r.status).toBe(403)
     expect(r.body).toEqual(OFF_BODY)
     expect(state()).toEqual(before)
@@ -437,14 +480,22 @@ describe('H, the sub-agent setup (K1=b, H1)', () => {
 describe('not gated: reads and revoking routes (G9)', () => {
   it('token, switch off: GET invites/allowed/requests, DELETE invite, DELETE allowed user, deny -> not 403', async () => {
     resetInstall()
-    expect((await call('GET', E[2], undefined, TOKEN)).status).toBe(200)
-    expect((await call('GET', `/api/agents/${SUB}/channels/telegram/allowed`, undefined, TOKEN)).status).toBe(200)
-    expect((await call('GET', `/api/agents/${SLACKY}/channel-requests`, undefined, TOKEN)).status).toBe(200)
-    expect((await call('DELETE', `/api/agents/${SUB}/channels/telegram/invites/subtok`, undefined, TOKEN)).status).not.toBe(403)
-    const del = await call('DELETE', `/api/agents/${SUB}/channels/telegram/allowed/user/222`, undefined, TOKEN)
+    // U1C502 pin (D1): the reads and the revoking routes are owner-only upstream too (OWNERGATE2-1104): the bare token
+    // is refused (owner_session_required, not the credential switch); with the owner's cookie beside it they are not gated.
+    for (const [m, pth] of [['GET', E[2]], ['GET', `/api/agents/${SUB}/channels/telegram/allowed`], ['GET', `/api/agents/${SLACKY}/channel-requests`],
+      ['DELETE', `/api/agents/${SUB}/channels/telegram/invites/subtok`], ['DELETE', `/api/agents/${SUB}/channels/telegram/allowed/user/222`],
+      ['POST', `/api/agents/${SLACKY}/channel-requests/${requestId}/deny`]] as const) {
+      await expectTokenOwnerRefusal(m, pth, m === 'POST' ? {} : undefined)
+    }
+    const hdr = ownerHdr()
+    expect((await call('GET', E[2], undefined, TOKEN, hdr)).status).toBe(200)
+    expect((await call('GET', `/api/agents/${SUB}/channels/telegram/allowed`, undefined, TOKEN, hdr)).status).toBe(200)
+    expect((await call('GET', `/api/agents/${SLACKY}/channel-requests`, undefined, TOKEN, hdr)).status).toBe(200)
+    expect((await call('DELETE', `/api/agents/${SUB}/channels/telegram/invites/subtok`, undefined, TOKEN, hdr)).status).not.toBe(403)
+    const del = await call('DELETE', `/api/agents/${SUB}/channels/telegram/allowed/user/222`, undefined, TOKEN, hdr)
     expect(del.status).toBe(200)
     expect(readJson(join(SUB_TG, 'access.json')).allowFrom).toEqual([])
-    expect((await call('POST', `/api/agents/${SLACKY}/channel-requests/${requestId}/deny`, {}, TOKEN)).status).not.toBe(403)
+    expect((await call('POST', `/api/agents/${SLACKY}/channel-requests/${requestId}/deny`, {}, TOKEN, hdr)).status).not.toBe(403)
     expect(warns(REFUSED)).toHaveLength(0)
   })
 })

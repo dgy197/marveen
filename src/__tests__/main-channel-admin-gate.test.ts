@@ -110,7 +110,11 @@ async function call(method: string, path: string, body: unknown = {}, agentId?: 
     },
   }
   const url = new URL(`http://localhost:3420${path}`)
-  const handled = await tryHandleAgents({ req, res, path: url.pathname, method, url } as RouteContext, '/nonexistent-web')
+  // U1C502 (owner-session caller): upstream's owner gate (mayActAsOwner) stands on the channel invite/approve/allowed
+  // routes, and the old no-auth ctx (auth undefined) now meets owner_session_required. The tests here are about the
+  // main-channel switch (checked first in tryHandleAgents, whatever the caller) and the sub-agent routes, so the
+  // caller is the owner's session. The 403 pins on the switch are unchanged: that gate does not look at the caller.
+  const handled = await tryHandleAgents({ req, res, path: url.pathname, method, url, auth: { kind: 'session', user: 'owner' } } as RouteContext, '/nonexistent-web')
   return { handled, ...out }
 }
 

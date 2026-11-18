@@ -16,6 +16,19 @@ import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 
 const T = vi.hoisted(() => ({ root: '' }))
+// U1C502 fixture: the fork's admin switches (credential, main-channel, fleet-import apply) are read per request from
+// the install .env. Before this file pointed CLAUDECLAW_ENV_DIR at a throwaway dir they read the checkout's own .env
+// (absent in a clean worktree, so everything off). They are off by default here and each test that is not ABOUT a
+// switch opens exactly the one it needs (setSwitches). Must be set before any app module loads.
+const ENVF = await vi.hoisted(async () => {
+  const fs = await import('node:fs')
+  const path = await import('node:path')
+  // No node:os here: this file mocks it below, and the throwaway root is made by that mock's first run.
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'og4-first-run-env-')))
+  process.env.CLAUDECLAW_ENV_DIR = dir
+  for (const k of ['BEARER_CREDENTIAL_ADMIN_ENABLED', 'BEARER_CREDENTIAL_ADMIN_UNTIL', 'BEARER_CREDENTIAL_ADMIN_NONCE', 'MAIN_CHANNEL_ADMIN_ENABLED', 'FLEET_IMPORT_APPLY_ENABLED']) delete process.env[k]
+  return { dir, file: path.join(dir, '.env') }
+})
 // The throwaway root is made by the node:os mock (the first factory to run: the config mock imports node:os).
 vi.mock('../config.js', async (orig) => {
   await import('node:os')
@@ -108,7 +121,18 @@ const { logger } = await import('../logger.js')
 const { CLI_VERSION_OVERRIDE_ENV } = await import('../web/claude-cli-version.js')
 type Auth = import('../web/routes/types.js').RouteContext['auth']
 
-afterAll(() => { rmSync(T.root, { recursive: true, force: true }) })
+afterAll(() => { rmSync(T.root, { recursive: true, force: true }); rmSync(ENVF.dir, { recursive: true, force: true }) })
+
+// The three fork switches, by what they guard. A key is on only with exactly "1" (admin-switch.ts).
+type SwitchName = 'credential' | 'mainChannel' | 'fleetImport'
+const SWITCH_KEYS: Record<SwitchName, string> = {
+  credential: 'BEARER_CREDENTIAL_ADMIN_ENABLED',
+  mainChannel: 'MAIN_CHANNEL_ADMIN_ENABLED',
+  fleetImport: 'FLEET_IMPORT_APPLY_ENABLED',
+}
+function setSwitches(...on: SwitchName[]): void {
+  writeFileSync(ENVF.file, on.map((n) => `${SWITCH_KEYS[n]}=1\n`).join(''))
+}
 
 const TOKEN: Auth = { kind: 'token' }
 const SUBAGENT: Auth = { kind: 'token', agent: 'samu', tokenAgent: 'samu' }
@@ -158,6 +182,7 @@ beforeEach(() => {
   _setFederationStoreDirForTest(join(T.root, 'store'))
   reloadFederationForTest()
   settings.clear()
+  setSwitches()
   for (const k of Object.keys(h) as Array<keyof typeof h>) h[k] = 0
 })
 
@@ -189,6 +214,9 @@ describe('zero dashboard users: every FIRST_RUN_PATHS route lets the bare shared
   })
   for (const c of FIRST_RUN_ROUTES) {
     it(`${c.why}: ${c.method} ${c.path} passes (then stops at its own validation or succeeds)`, async () => {
+      // U1C502 fixture (BE-B2, the fork's credential switch applies at first run too): this test is about the OWNER
+      // gate's first-run pass, so the switch is open; its own refusal is pinned in the next test.
+      setSwitches('credential')
       const r = await hit(c.handler, c.method, c.path, TOKEN, c.body)
       expect(refused(r), JSON.stringify(r.body)).toBe(false)
       c.expect(r)
@@ -200,6 +228,18 @@ describe('zero dashboard users: every FIRST_RUN_PATHS route lets the bare shared
       expect(listDeviceKeys()).toHaveLength(0)
     })
   }
+
+  // U1C502 pin (BE-B2 / FIRSTLOGINKEY502): with the credential switch off the owner gate's first-run pass is not
+  // enough for the bare token on the credential-minting routes; the fork's switch answers 403 before the body.
+  it('the credential switch off: the bare token is still 403 bearer_credential_admin_off on first-login, both first-device routes and first-pairing', async () => {
+    for (const c of FIRST_RUN_ROUTES.filter((r) => ['first-login', 'first-device', 'first-pairing'].includes(r.why))) {
+      const r = await hit(c.handler, c.method, c.path, TOKEN, c.body)
+      expect(r.status, `${c.path}: ${JSON.stringify(r.body)}`).toBe(403)
+      expect(r.body.code, c.path).toBe('bearer_credential_admin_off')
+    }
+    expect(listDashboardUsers()).toHaveLength(0)
+    expect(listDeviceKeys()).toHaveLength(0)
+  })
 
   it('each first-run pass writes one audit line { why, path, method }, with no credential in it', () => {
     const spy = vi.spyOn(logger, 'info')
@@ -237,7 +277,9 @@ describe('zero dashboard users: the formerly-loose routes off the list refuse th
       run: () => hit(tryHandleFleet, 'GET', '/api/fleet/export', TOKEN, undefined, { 'x-vault-password': 'a-long-vault-password-og4' }),
       unchanged: () => { expect(h.exports).toBe(0) } },
     { label: 'POST /api/fleet/import?apply=true',
-      run: () => hit(tryHandleFleet, 'POST', '/api/fleet/import?apply=true', TOKEN, { schemaVersion: 1 }),
+      // U1C502 fixture: the fork's apply switch (FLEET_IMPORT_APPLY_ENABLED) answers 403 before the owner gate; open
+      // here so the case measures the owner gate (setup_required) as the other cases do.
+      run: () => { setSwitches('fleetImport'); return hit(tryHandleFleet, 'POST', '/api/fleet/import?apply=true', TOKEN, { schemaVersion: 1 }) },
       unchanged: () => { expect(h.imports).toBe(0) } },
     { label: 'POST /api/fleet/unfreeze',
       run: () => hit(tryHandleFleetFreeze, 'POST', '/api/fleet/unfreeze', TOKEN, {}),
@@ -275,6 +317,7 @@ describe("'first-device': only while no device key was ever issued", () => {
   const mint = (auth: Auth, name = 'Second') => hit(tryHandleAuth, 'POST', '/api/auth/device-keys', auth, { name })
 
   it('zero users and no key: enrolment and mint pass the gate', async () => {
+    setSwitches('credential') // U1C502 fixture: the fork's credential switch is a second layer, open here (BE-B2)
     expect(deviceKeyEverIssued()).toBe(false)
     expect((await enroll(TOKEN)).status).toBe(400)
     expect((await mint(TOKEN, 'First')).status).toBe(201)
@@ -314,6 +357,7 @@ describe("'first-device': only while no device key was ever issued", () => {
 describe("'first-login': creating the FIRST dashboard login", () => {
   const addUser = (auth: Auth, username: string) => hit(tryHandleAuth, 'POST', '/api/auth/users', auth, { username, password: 'super-secret-pw' })
   it('zero users: the bare token creates it; with one user the bare token is 403 and no second user appears', async () => {
+    setSwitches('credential') // U1C502 fixture (BE-B2): the token's first login goes through the credential switch
     expect((await addUser(TOKEN, 'owner')).status).toBe(201)
     const r = await addUser(TOKEN, 'mallory')
     expect(refused(r)).toBe(true)
@@ -340,9 +384,14 @@ describe("'first-login': creating the FIRST dashboard login", () => {
   })
   it('no notice for a first login made with the shared token, nor for a later login the owner adds', async () => {
     notices.length = 0
+    setSwitches('credential') // U1C502 fixture (BE-B2): the token's first login goes through the credential switch
     expect((await addUser(TOKEN, 'owner')).status).toBe(201)
     expect((await addUser(SESSION, 'second')).status).toBe(201)
-    expect(notices).toHaveLength(0)
+    // U1C502 pin (BE-B2): the switch's own mint notice (recordBearerCredentialMint) is the ONE notice, for the token's
+    // login; there is none of the device-key first-login kind, and the owner's later login adds none.
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toContain('Dashboard-felhasználó a közös tokennel')
+    expect(notices.filter((n) => n.includes('Létrejött az első dashboard-belépés'))).toHaveLength(0)
   })
   it('a FULL key WITH the owner cookie creates a SECOND login: no first-login notice (Dani 71183)', async () => {
     notices.length = 0
@@ -376,6 +425,7 @@ describe('ONBOARDOWNERPW1107: the first login is created once, even when request
   })
   for (const [name, auth] of [['the shared token', TOKEN]] as const) {
     it(`two parallel first logins with ${name}, two names: exactly one 201, the other refused, one row`, async () => {
+      setSwitches('credential') // U1C502 fixture (BE-B2): both requests pass the switch, the recount decides
       const [a, b] = await Promise.all([addUser(auth, 'first-a'), addUser(auth, 'first-b')])
       expect([a.status, b.status].sort()).toEqual([201, 403])
       expect(refused(a.status === 403 ? a : b)).toBe(true)
@@ -383,6 +433,7 @@ describe('ONBOARDOWNERPW1107: the first login is created once, even when request
     })
   }
   it('a first-run request holding its body open is refused once the owner login exists, and inserts nothing', async () => {
+    setSwitches('credential') // U1C502 fixture (BE-B2): the switch answers before the body; open, so the recount is what refuses
     const req = new PassThrough() as unknown as http.IncomingMessage
     req.headers = { 'content-type': 'application/json' }
     ;(req as any).url = '/api/auth/users'
@@ -425,6 +476,7 @@ describe('BRIDGEFIRSTLOGIN1106: at zero users the HTTP issuers give a FULL key o
     expect(deviceKeyEverIssued()).toBe(false)
   })
   it('the shared token mints only the FIRST key; after it, mint and enrol are refused, and one key exists', async () => {
+    setSwitches('credential') // U1C502 fixture (BE-B2): the token's first mint goes through the credential switch
     expect((await mint(TOKEN, 'First')).status).toBe(201)
     expect(refused(await mint(TOKEN, 'Second'))).toBe(true)
     expect(refused(await enroll(TOKEN))).toBe(true)
@@ -516,6 +568,9 @@ describe("'channel-setup': only while that agent's that channel is unconfigured"
   })
   it("the main agent's channel (its own dir resolution): empty passes, configured is 403 and unchanged", async () => {
     const mainDir = join(T.root, 'main-slack-state')
+    // U1C502 fixture (card 053f4e66, MAIN_CHANNEL_ADMIN_ENABLED): the fork's main-channel switch answers before the
+    // owner gate; this test is about the owner gate's channel-setup pass, so the switch is open.
+    setSwitches('mainChannel')
     const saved = process.env.SLACK_STATE_DIR
     process.env.SLACK_STATE_DIR = mainDir
     try {

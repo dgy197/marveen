@@ -14,10 +14,11 @@ vi.mock('../notify.js', () => ({
   notifySecurityEvent: vi.fn(async () => {}),
 }))
 
-import { getDb, initDatabase, listSupportConsents } from '../db.js'
+import { createDashboardUser, getDb, initDatabase, listSupportConsents } from '../db.js'
 import { _clearSessionCacheForTest, resolveSession } from '../web/auth-sessions.js'
 import { parseCookies, SESSION_COOKIE_NAME } from '../web/auth-gate.js'
 import { _resetThrottleForTest } from '../web/login-throttle.js'
+import { hashPassword } from '../web/password-hash.js'
 import { tryHandleAuth } from '../web/routes/auth.js'
 import {
   handleSupportAccess,
@@ -178,8 +179,10 @@ describe('/api/support-access', () => {
     mkdirSync(supportDir, { recursive: true, mode: 0o700 })
     mkdirSync(sshDir, { recursive: true, mode: 0o700 })
     writeFileSync(join(sshDir, 'authorized_keys'), '', { mode: 0o600 })
-    const seeded = await callWith(tryHandleAuth, 'POST', '/api/auth/users', { auth: { kind: 'token' }, body: { username: 'alice', password: GOOD_PW } })
-    expect(seeded.res.statusCode).toBe(201)
+    // U1C502 fixture (FIRSTLOGINKEY502 / BE-B2): the first login by the bare token goes through the local
+    // BEARER_CREDENTIAL_ADMIN switch (off here, so 403); the subject of this file is the support routes, so the
+    // owner's login is seeded straight through the db helper.
+    createDashboardUser('alice', await hashPassword(GOOD_PW))
     bodyReads = 0
   })
   afterEach(() => {

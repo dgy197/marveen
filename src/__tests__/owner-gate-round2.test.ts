@@ -20,6 +20,28 @@ import { Readable } from 'node:stream'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+// U1C502 fixture: the fork's admin switches are read per request from the install .env. This file measures the OWNER
+// gate, so it points CLAUDECLAW_ENV_DIR at a throwaway dir (before any app module loads): every switch is off unless a
+// test opens it (setSwitches), instead of depending on the checkout's own .env.
+const ENVF = await vi.hoisted(async () => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'og2-env-')))
+  process.env.CLAUDECLAW_ENV_DIR = dir
+  for (const k of ['BEARER_CREDENTIAL_ADMIN_ENABLED', 'BEARER_CREDENTIAL_ADMIN_UNTIL', 'BEARER_CREDENTIAL_ADMIN_NONCE', 'BEARER_CODE_EXEC_ADMIN_ENABLED', 'MAIN_CHANNEL_ADMIN_ENABLED']) delete process.env[k]
+  return { dir, file: path.join(dir, '.env') }
+})
+type SwitchName = 'credential' | 'codeExec' | 'mainChannel'
+const SWITCH_KEYS: Record<SwitchName, string> = {
+  credential: 'BEARER_CREDENTIAL_ADMIN_ENABLED',
+  codeExec: 'BEARER_CODE_EXEC_ADMIN_ENABLED',
+  mainChannel: 'MAIN_CHANNEL_ADMIN_ENABLED',
+}
+function setSwitches(...on: SwitchName[]): void {
+  writeFileSync(ENVF.file, on.map((n) => `${SWITCH_KEYS[n]}=1\n`).join(''))
+}
+
 const vaultSecrets = new Map<string, string>()
 vi.mock('../web/vault.js', async (orig) => ({
   ...(await orig<typeof import('../web/vault.js')>()),
@@ -190,6 +212,7 @@ beforeAll(() => {
 beforeEach(() => {
   getDb().exec('DELETE FROM auth_sessions; DELETE FROM dashboard_users; DELETE FROM pending_channel_requests')
   _clearSessionCacheForTest()
+  setSwitches()
   ownerId = createDashboardUser('owner', 'x'.repeat(60)).id
   seedAgents()
   writeClaudePlans([PLAN_CFG, PLAN_TOK] as any)
@@ -204,6 +227,7 @@ beforeEach(() => {
   for (const m of [installGitHubRepo, removeGitHubRepo, updateGitHubRepo, addExternalProjectPath, removeExternalProjectPath]) m.mockClear()
 })
 afterAll(() => {
+  rmSync(ENVF.dir, { recursive: true, force: true })
   for (const d of [DIR, PEER_DIR]) rmSync(d, { recursive: true, force: true })
   if (!agentsRootExisted && existsSync(AGENTS_ROOT) && readdirSync(AGENTS_ROOT).length === 0) rmSync(AGENTS_ROOT, { recursive: true })
   if (plansBefore !== null) writeFileSync(CLAUDE_PLANS_PATH, plansBefore)
@@ -427,12 +451,43 @@ describe('OWNERGATE2-1104: the owner lanes pass the gate (and the write happens)
   for (const c of CASES) {
     for (const [lane, auth, headers] of OWNER_LANES) {
       it(`${c.label}: ${lane}`, async () => {
+        // U1C502 fixture (the fork's switches stay on a FULL device key even beside the owner cookie, execGateApplies):
+        // this block measures the owner gate and the write behind it, so the Bridge lane runs with both switches open.
+        // The switch-off refusal of that lane is pinned in the next block.
+        if (auth === BRIDGE) setSwitches('credential', 'codeExec')
         const path = c.path()
         const r = await hit(c.handler, c.method, path, auth, c.body, headers())
         expect(refusedByOwnerGate(r)).toBe(false)
         c.ownerCheck?.(r)
       })
     }
+  }
+})
+
+// U1C502 pin (D1 / the fork's switches, stricter stays): a FULL device key with the owner cookie passes the owner
+// gate, but on the routes that mint a channel credential or register code the fork's switch (credential, code-exec)
+// still answers 403 when it is off; upstream has no such switch. The refusal is the switch's, not the owner gate's.
+describe('OWNERGATE2-1104: the Bridge lane, switches off: the fork switch refuses where the owner gate admits', () => {
+  const SWITCH_GATED = [
+    'POST /api/agents/import (no overwrite)',
+    'POST /api/agents/:name/channels/telegram/approve',
+    'POST /api/agents/:name/channels/slack/invites',
+    'POST /api/agents/:name/channel-requests/:id/approve',
+    'POST /api/connectors',
+    'POST /api/connectors/github-repos',
+    'PATCH /api/connectors/github-repos/:name',
+    'POST /api/connectors/external-paths',
+    'POST /api/mcp-catalog/:id/install',
+  ]
+  for (const c of CASES.filter((k) => SWITCH_GATED.includes(k.label))) {
+    it(`${c.label}: full device key + owner cookie is 403 from the switch, nothing changes`, async () => {
+      const path = c.path()
+      const before = c.snapshot()
+      const r = await hit(c.handler, c.method, path, BRIDGE, c.body, ownerCookie())
+      expect(r.status).toBe(403)
+      expect(refusedByOwnerGate(r)).toBe(false)
+      expect(c.snapshot()).toEqual(before)
+    })
   }
 })
 
@@ -452,6 +507,9 @@ describe('OWNERGATE2-1104: the non-owner lanes are refused', () => {
 
 describe('OWNERGATE2-1104: the main agent shares the channel handlers, and the gate', () => {
   it('GET invites and POST approve for the main agent refuse the bare token', async () => {
+    // U1C502 fixture (card 053f4e66): the fork's main-channel switch answers before the owner gate; open, so the
+    // owner gate is what refuses here.
+    setSwitches('mainChannel')
     expect(refusedByOwnerGate(await hit(tryHandleAgents, 'GET', `/api/agents/${MAIN_AGENT_ID}/channels/telegram/invites`, TOKEN))).toBe(true)
     expect(refusedByOwnerGate(await hit(tryHandleAgents, 'POST', `/api/agents/${MAIN_AGENT_ID}/channels/telegram/approve`, TOKEN, { code: 'X' }))).toBe(true)
     expect(refusedByOwnerGate(await hit(tryHandleAgents, 'POST', `/api/agents/${MAIN_AGENT_ID}/channels/telegram`, TOKEN, {}))).toBe(true)
@@ -498,6 +556,9 @@ describe('OWNERGATE2-1104: pairing approve keeps the first-run branch for a chan
     it(`${route}: zero users, the first approve passes with the bare token; the second is 403 setup_required and access.json is unchanged`, async () => {
       zeroUsers()
       seedFirstPairing()
+      // U1C502 fixture (89df7a00 N4 / BE-B2): a sub-agent's pairing approve by the bare token goes through the
+      // credential switch after the owner gate; open here, so the first-run pass is what is measured.
+      setSwitches('credential')
       const first = await hit(tryHandleAgents, 'POST', `/api/agents/${AGENT}/${route}`, TOKEN, { code: 'FIRST1' })
       expect(refusedByOwnerGate(first)).toBe(false)
       expect(first.status).toBe(200)

@@ -218,15 +218,17 @@ describe('first run (zero dashboard users)', () => {
     expect(getVaultSshKey(genId)).toBeDefined()
   })
 
-  it('the shared token still passes (the upstream first-run rule): generate 201, import 201, delete 200', async () => {
-    const g = await generate(TOKEN)
-    expect(g.status).toBe(201)
-    const i = await importKey(TOKEN)
-    expect(i.status).toBe(201)
-    const row = getVaultSshKey(g.json().key.id as string)!
-    expect((await del(TOKEN, row.id)).status).toBe(200)
-    expect(getVaultSshKey(row.id)).toBeUndefined()
-    expect(getSecret(row.vault_key_id)).toBeNull()
+  it('the shared token is refused too: no first-run branch (the strict owner gate): generate, import and delete 403, nothing stored', async () => {
+    // U1C502 pin (D1): the upstream owner gate has no first-run branch any more, so before the first login the bare
+    // token meets owner_session_required on all three pool-key routes (the error text says to create a login first).
+    const { genId } = await seedKeys()
+    const before = listVaultSshKeys().length
+    for (const r of [await generate(TOKEN), await importKey(TOKEN), await del(TOKEN, genId)]) {
+      expect(r.status).toBe(403)
+      expect(r.json().code).toBe('owner_session_required')
+    }
+    expect(listVaultSshKeys().length).toBe(before)
+    expect(getVaultSshKey(genId)).toBeDefined()
   })
 
   it('a bare full device key is refused (the first-run branch is the shared token only)', async () => {

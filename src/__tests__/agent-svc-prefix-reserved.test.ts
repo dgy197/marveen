@@ -60,8 +60,10 @@ describe('POST /api/agents refuses a svc- id with 400', () => {
     const payload = JSON.stringify({ name, description: 'probe', model: 'sonnet' })
     const req = Object.assign(Readable.from([Buffer.from(payload)]), { headers: { 'content-type': 'application/json' } })
     const url = new URL('http://localhost:3420/api/agents')
+    // U1C502 fixture (D1, OWNERGATE4-1104): POST /api/agents answers the owner gate before it validates the name, and a
+    // context with no auth is refused (403). This test is about the name validation, so the caller is an owner session.
     const handled = await tryHandleAgents(
-      { req, res, path: url.pathname, method: 'POST', url } as unknown as RouteContext,
+      { req, res, path: url.pathname, method: 'POST', url, auth: { kind: 'session', user: 'owner' } } as unknown as RouteContext,
       join(PROJECT_ROOT, 'web'),
     )
     return { handled, out }
