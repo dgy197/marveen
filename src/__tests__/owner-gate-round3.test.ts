@@ -620,3 +620,81 @@ describe('OWNERGATE3-1104: the token may strengthen only up to the shipped defau
     expect(JSON.parse(readFileSync(CONTEXT_GUARD_FILE, 'utf-8'))[AGENT].actPct).toBe(0.8)
   })
 })
+
+// PROFILE502 (card 84c912fd, fork): scripts/kontextus-profil.py switches tuzvedelem / paragrafus between two fixed
+// context profiles with the shared token (task start, --vege, the kontextus-profil-lejarat preCheck). The exception is
+// bounded to the listed agents, the three profile fields and the two exact tuples; everything else keeps the gate.
+const { CONTEXT_PROFILES, CONTEXT_PROFILE_AGENTS, contextGuardRefusalsAfterProfileException } = await import('../context-guard-profiles.js')
+describe('PROFILE502: the kontextus-profil.py profiles stay on the token, nothing else does', () => {
+  const PROF = 'tuzvedelem'
+  const PROF_DIR = agentDir(PROF)
+  let createdProfDir = false
+  beforeAll(() => { if (!existsSync(PROF_DIR)) { mkdirSync(PROF_DIR, { recursive: true }); createdProfDir = true } })
+  afterAll(() => { if (createdProfDir) rmSync(PROF_DIR, { recursive: true, force: true }) })
+  const seedFor = (agent: string, cfg: Record<string, unknown>) => {
+    mkdirSync(STORE_ROOT, { recursive: true })
+    writeFileSync(CONTEXT_GUARD_FILE, JSON.stringify({ [agent]: { ...CG_DEFAULT, enabled: true, ...cfg } }, null, 2))
+  }
+  const stored = (agent: string) => JSON.parse(readFileSync(CONTEXT_GUARD_FILE, 'utf-8'))[agent]
+  // The script's own payload: GET the config, overlay the profile, PUT the whole object back.
+  const scriptPut = async (agent: string, profile: 'konnyu' | 'mely', extra: Record<string, unknown> = {}, auth: Auth = TOKEN) => {
+    const cur = (await hit(tryHandleAgents, 'GET', `/api/agents/${agent}/context-guard`, auth)).body.contextGuard
+    return hit(tryHandleAgents, 'PUT', `/api/agents/${agent}/context-guard`, auth, { ...cur, ...CONTEXT_PROFILES[profile], ...extra })
+  }
+
+  it('the profile values are exactly the PROFILOK of scripts/kontextus-profil.py, and the agents its UGYNOKOK', () => {
+    const py = readFileSync(join(PROJECT_ROOT, 'scripts', 'kontextus-profil.py'), 'utf-8')
+    const num = (v: string) => (v === 'None' ? null : Number(v.replace(/_/g, '')))
+    for (const name of ['konnyu', 'mely'] as const) {
+      const m = py.match(new RegExp(`'${name}': \\{'limitTokens': ([\\d_]+|None), 'idleFlushTokens': ([\\d_]+), 'idleMinutes': (\\d+)\\}`))
+      expect(m, name).not.toBeNull()
+      expect({ limitTokens: num(m![1]), idleFlushTokens: num(m![2]), idleMinutes: num(m![3]) }).toEqual(CONTEXT_PROFILES[name])
+    }
+    expect(py).toContain(`UGYNOKOK = (${CONTEXT_PROFILE_AGENTS.map(a => `'${a}'`).join(', ')})`)
+  })
+  it('route, bare token, the three directions: KÖNNYŰ -> MÉLY, MÉLY -> KÖNNYŰ (--vege, preCheck), default -> KÖNNYŰ: 200 and written', async () => {
+    seedFor(PROF, CONTEXT_PROFILES.konnyu)
+    expect((await scriptPut(PROF, 'mely')).status).toBe(200)
+    expect(stored(PROF)).toMatchObject(CONTEXT_PROFILES.mely)
+    expect((await scriptPut(PROF, 'konnyu')).status).toBe(200)
+    expect(stored(PROF)).toMatchObject(CONTEXT_PROFILES.konnyu)
+    seedFor(PROF, {})
+    expect((await scriptPut(PROF, 'konnyu')).status).toBe(200)
+    expect(stored(PROF)).toMatchObject(CONTEXT_PROFILES.konnyu)
+  })
+  it('route, bare token: a profile plus any other refused field is still 403 (only that field named), store unchanged', async () => {
+    seedFor(PROF, CONTEXT_PROFILES.konnyu)
+    const before = readFileSync(CONTEXT_GUARD_FILE, 'utf-8')
+    const r = await scriptPut(PROF, 'mely', { actPct: 0.5 })
+    expect(refusedByOwnerGate(r)).toBe(true)
+    expect(r.body.fields).toEqual(['actPct'])
+    expect(readFileSync(CONTEXT_GUARD_FILE, 'utf-8')).toBe(before)
+    const off = await scriptPut(PROF, 'mely', { enabled: false })
+    expect(refusedByOwnerGate(off)).toBe(true)
+    expect(off.body.fields).toEqual(['enabled'])
+    expect(readFileSync(CONTEXT_GUARD_FILE, 'utf-8')).toBe(before)
+  })
+  it('route, bare token: a near-profile value (idleMinutes 21, limitTokens 300001) is 403, store unchanged', async () => {
+    for (const extra of [{ idleMinutes: 21 }, { limitTokens: 300_001 }, { idleFlushTokens: 10_000 }]) {
+      seedFor(PROF, CONTEXT_PROFILES.mely)
+      const before = readFileSync(CONTEXT_GUARD_FILE, 'utf-8')
+      expect(refusedByOwnerGate(await scriptPut(PROF, 'konnyu', extra))).toBe(true)
+      expect(readFileSync(CONTEXT_GUARD_FILE, 'utf-8')).toBe(before)
+    }
+  })
+  for (const [who, target] of [['a peer agent', AGENT], ['the main agent', MAIN_ID]] as const) {
+    it(`route, bare token, ${who} (not listed): the exact MÉLY profile is 403, store unchanged`, async () => {
+      seedFor(target, CONTEXT_PROFILES.konnyu)
+      const before = readFileSync(CONTEXT_GUARD_FILE, 'utf-8')
+      expect(refusedByOwnerGate(await scriptPut(target, 'mely'))).toBe(true)
+      expect(readFileSync(CONTEXT_GUARD_FILE, 'utf-8')).toBe(before)
+    })
+  }
+  it('pure: never adds a refusal, never lifts a field outside the three, lifts nothing for an unlisted agent', () => {
+    const mely = { ...CG_DEFAULT, ...CONTEXT_PROFILES.mely }
+    expect(contextGuardRefusalsAfterProfileException(PROF, [], mely)).toEqual([])
+    expect(contextGuardRefusalsAfterProfileException(PROF, ['limitTokens', 'idleFlushTokens', 'idleMinutes', 'actPct'], mely)).toEqual(['actPct'])
+    expect(contextGuardRefusalsAfterProfileException(AGENT, ['limitTokens', 'idleMinutes'], mely)).toEqual(['limitTokens', 'idleMinutes'])
+    expect(contextGuardRefusalsAfterProfileException(PROF, ['idleMinutes'], { ...mely, idleMinutes: 91 })).toEqual(['idleMinutes'])
+  })
+})

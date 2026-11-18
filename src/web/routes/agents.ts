@@ -168,6 +168,7 @@ import type { ContextGuardConfig } from '../../context-guard.js'
 // drift away from what normalize*Config() actually reads.
 import { DEFAULT_AUTO_RESTART, LEGACY_AUTO_RESTART_FIELDS } from '../../auto-restart.js'
 import { DEFAULT_CONTEXT_GUARD, contextGuardTokenRefusals } from '../../context-guard.js'
+import { contextGuardRefusalsAfterProfileException } from '../../context-guard-profiles.js'
 import { setStoreWriteActor } from '../../store-watcher.js'
 import { attemptChannelMcpReconnect } from '../channel-mcp-reconnect.js'
 import { getChannelHealth } from '../channel-health-monitor.js'
@@ -2202,7 +2203,9 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     // Review (Dani 69657): strengthening is bounded too, see contextGuardTokenRefusals: with the token a switch may
     // only turn on and any other field may only go back to its shipped default (and never weaken).
     const { current: cgBefore, merged: cgAfter } = previewContextGuardMerge(name, data)
-    const tokenRefused = contextGuardTokenRefusals(cgBefore, cgAfter)
+    // PROFILE502 (card 84c912fd, fork): the two fixed kontextus-profil.py profiles on the two listed specialist
+    // agents stay on the token; see src/context-guard-profiles.ts for the exact bound.
+    const tokenRefused = contextGuardRefusalsAfterProfileException(name, contextGuardTokenRefusals(cgBefore, cgAfter), cgAfter)
     if (tokenRefused.length > 0 && !mayActAsOwner(ctx.auth, req)) {
       refuseOwner(res, `Changing ${tokenRefused.join(', ')} of an agent's context guard this way needs the dashboard login (an owner session); the access token can only turn the guard's switches on and restore the shipped defaults.`, { fields: tokenRefused })
       return true
