@@ -46,8 +46,13 @@ try:
         cmd = f"mkdir -p {D}/w; cat > {D}/w/{n} <<'EOF'\n{b}EOF\n{run}"
         check(f"WRITTENRISK502: a written {n} that reaches a sender is a send", ocg.script_run_sends(cmd, D) is True)
     plain = f"cat > {D}/w/plain.py <<'EOF'\nimport json\nprint(json.dumps({{'a': 1}}))\nEOF\npython3 {D}/w/plain.py"
-    check("WRITTENRISK502 control: a written stdlib-only body is still judged by content (no send)",
-          ocg.script_run_sends(plain, D) is False)
+    check("WRITTENRISK502 (Brainy 11918): a written stdlib-only body is a send too (db495a22 rule, no content judgment)",
+          ocg.script_run_sends(plain, D) is True)
+    imap = (f"cat > {D}/w/d.py <<'EOF'\nimport imaplib\ni = imaplib.IMAP4_SSL('any.example')\n"
+            f"i.append('INBOX', '', None, b'x')\nEOF\npython3 -I -S {D}/w/d.py")
+    check("WRITTENRISK502: a written imaplib body appending anywhere is a send", ocg.script_run_sends(imap, D) is True)
+    check("SUBSTCD502: cd into a resolved $(dirname ...) stays undecidable (db495a22)",
+          ocg.script_run_sends('cd "$(dirname pkg/__main__.py)" && python3 plain.py', D) is True)
 
     # --- CDCAND502 --------------------------------------------------------------------------------------------
     open(os.path.join(D, "plain.py"), "w").write("import json, sys\nprint(json.dumps(sys.argv))\n")

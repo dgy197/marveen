@@ -75,11 +75,15 @@ try:
     for name, cmd in (
         ("A1 a literal script path", f"python3 {D}/hello.py"),
         ("A2 the path through a variable the command sets", f"D={D}; python3 $D/hello.py"),
-        ("B1 a heredoc-written script, then run", harmless + f"python3 {D}/new.py"),
         ("B2 python3 - with a heredoc (control)", "python3 - <<'EOF'\nprint(\"hi\")\nEOF"),
     ):
         code, err = rc(cmd)
         check(f"{name} -> exit 0", code == 0, f"exit={code} err={err[:200]!r}")
+    # WRITTENRISK502 (card 502aae6b, Brainy 11918): the issue's B1 shape stays a send on this install (db495a22 rule: a
+    # script written by the same command is not judged by its body), so it is stopped like a sender at level 2.
+    code, err = rc(harmless + f"python3 {D}/new.py")
+    check("B1 a heredoc-written script, then run -> exit 2 (WRITTENRISK502: the db495a22 rule stays)", code == 2,
+          f"exit={code} err={err[:200]!r}")
 
     print("== every real send shape is stopped (level 2, no approval)")
     for name, cmd in (

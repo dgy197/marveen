@@ -4450,6 +4450,8 @@ export function writtenScripts(cmd, cwd) {
 // scans; past SRS_WORK_LIMIT the whole call answers "sends" (deny), in a bounded time and the same way on every machine.
 // v1.50.0 rescans the outer command's words for each nested `bash -c` (bash -c x0 -c x1 ... at 200 KB ran past the
 // hook's 8 s alarm). The limit sits far above every measured legitimate command (see the perfmemo test).
+// The deny it gives carries kind 'script-send' like any other script send (Brainy 11918: no separate kind); about
+// 1000 distinct `bash -c "echo N"` lines (19 KB) already reach the cap, so such a batch is split or run as a file.
 export const SRS_WORK_LIMIT = 2_000_000
 const SRS_BUDGET = { budget: true }
 let srsWork = 0

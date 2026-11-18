@@ -4614,15 +4614,16 @@ def _head_runs_sender_script(toks, cwd, read_script, depth, cmd_words) -> bool:
         if not ext_kind:
             # no candidate with a kind is readable: a #! line cannot be known, the extension gives none
             return False
-        # the kind is known and no candidate is readable: fail-closed when addressed; an undecidable path always
-        return addressed or bool(_UNDECIDABLE_PATH.search(toks[0]))
+        # MISSINGSEND502 (Brainy 11918): the kind is known and no candidate is readable: fail-closed, addressed or not
+        # (db495a22; v1.50.0 asked for an address first)
+        return True
     else:
         return False
     if script is None:
         return False
     if _UNDECIDABLE_PATH.search(script):
         return True  # what runs is undecidable here: a send, addressed or not (ISSUE2582: the JS twin agrees now)
-    if addressed and _relative_under_undecidable_cd(script, cwd, cmd_words):
+    if _relative_under_undecidable_cd(script, cwd, cmd_words):  # MISSINGSEND502: addressed or not (db495a22)
         return True  # MAILGATESCRIPT1027 R1: a relative script after a cd that cannot be resolved: fail-closed
     paths = _resolve_script_paths(script, cwd, cmd_words)
     if prog == "node" and not re.search(r"\.[^/]*$", _basename(script)):
@@ -4633,8 +4634,8 @@ def _head_runs_sender_script(toks, cwd, read_script, depth, cmd_words) -> bool:
     readable, verdict = _judge_candidates(paths, kind, read_script)
     if readable:
         return verdict
-    # a missing script is a send when addressed; `bun test` is not
-    return addressed and bool(_SCRIPT_FILE.search(script) or "/" in script)
+    # MISSINGSEND502: a missing script is a send, addressed or not (db495a22); `bun test` is not
+    return bool(_SCRIPT_FILE.search(script) or "/" in script)
 
 
 # Samu 69538: the tokenizer cuts a command substitution out of its word, so `cd $(git rev-parse --show-toplevel)` and a
@@ -5332,18 +5333,11 @@ def script_run_sends(cmd: str, cwd, read_script=None, depth: int = 0, _cd_words=
             _SRS["last"] = _SRS["work"]
 
 
-# WRITTENRISK502 (card 502aae6b, Brainy 11916): v1.50.0 judges a script written by the same command (heredoc) by its
-# body, like a file on disk; db495a22 called the run of such a not-yet-existing script a send. The file judge does not
-# follow a process or a network call to a sender (`subprocess.run(['python3', 'scripts/support-mail/send.py', ...])`,
-# `import { sendMail } from './src/graph-mail.ts'`), so a written body that names a process, a network client or a
-# sender keeps the db495a22 rule: running it is a send. Other written bodies are still judged by content.
-_WRITTEN_RISK = re.compile(
-    r"subprocess|\bos\s*\.\s*(?:system|popen|exec\w*|spawn\w*|fork\w*|posix_spawn\w*)|\bpty\b|child_process|execSync"
-    r"|execFile|\bspawn\w*\s*\(|\bexec\s*\(|smtplib|sendmail|imaplib|\bsocket\b|urllib|\brequests\b|http\.client"
-    r"|httpx|aiohttp|\bfetch\s*\(|graph-mail|graph_mail|send\.py|support-mail|sendMail|forwardMail|nodemailer"
-    r"|\bcurl\b|\bwget\b|/api/messages", re.I)
-
-
+# WRITTENRISK502 (card 502aae6b, Brainy 11916 + 11918): v1.50.0 judges a script written by the same command (heredoc)
+# by its body, like a file on disk; db495a22 called the run of such a not-yet-existing script a send, and that rule
+# stays: the file judge does not follow a process or network call to a sender (`subprocess.run([... 'send.py' ...])`,
+# `import { sendMail } from './src/graph-mail.ts'`), and an imaplib body that appends to any folder on any host walks
+# "clean". A written path that already exists is still judged next to the file on disk (the loop above).
 class _WrittenRiskRun(Exception):
     pass
 
@@ -5375,9 +5369,10 @@ def _script_run_sends_body(cmd: str, cwd, read_script=None, depth: int = 0, _cd_
 
         def read_script(path, limit=_SCRIPT_READ_LIMIT):  # noqa: F811 -- ISSUE2582 (B): the written body wins
             body = written.get(os.path.normpath(path)) if isinstance(path, str) else None
-            if body is not None and _WRITTEN_RISK.search(body):
-                raise _WrittenRiskRun()  # WRITTENRISK502: the db495a22 rule for this body (see _WRITTEN_RISK)
+            if body is not None:
+                raise _WrittenRiskRun()  # WRITTENRISK502: the db495a22 rule (see _WrittenRiskRun)
             return body[:limit] if body is not None else disk_read(path, limit)
+    raw_cmd = cmd
     cmd = _resolve_deterministic_subst(cmd, cwd)
     try:
         segments = _segments_tokens(cmd)
@@ -5387,7 +5382,7 @@ def _script_run_sends_body(cmd: str, cwd, read_script=None, depth: int = 0, _cd_
     cmd_words = _with_env_chdir(list(_cd_words) + [w for toks in segments for w in toks])
     for d in _assigned_cd_dirs(segments):
         cmd_words += ["cd", d]
-    if _SUBST_CD.search(cmd):
+    if _SUBST_CD.search(cmd) or _SUBST_CD.search(raw_cmd):  # SUBSTCD502: db495a22 read the unresolved text
         cmd_words += ["cd", _SUBST_MARK]
     if _PY_FUNC_DEF_RAW.search(cmd):
         cmd_words.append(_PY_REBOUND_MARK)
