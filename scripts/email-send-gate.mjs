@@ -4251,7 +4251,10 @@ export function bindLiteralVars(cmd) {
   const scanned = bindScan(cmd)
   if (scanned === null) return cmd
   const segs = scanned
-  const outside = outsideBodies(cmd, 0, cmd.length)
+  // BINDBODY502 (card 502aae6b U1c, BE-A1), the twin of outgoing-copy-gate.py: the skipped spans come from the
+  // quote-blind heredoc regex, so a quoted / commented `<<EOF` hid a real `X=send.py` line from the count. The names
+  // are counted in the WHOLE command, bodies included: a name written anywhere else is not bound.
+  const outside = cmd
   if (/(?<![A-Za-z0-9_])IFS(?![A-Za-z0-9_])/.test(outside)) return cmd
   let block = 0 // how many blocks are open at the segment
   for (const seg of segs) {

@@ -31,11 +31,12 @@ import { atomicWriteFileSync } from './atomic-write.js'
 import { envFileValue, authKeyModeFrom, type AuthKeyMode } from './auth-key-mode.js'
 import { readAgentAuthMode, readAgentCustomProvider, readJsonObjectForWrite } from './agent-config.js'
 import { getSecret } from './vault.js'
+import { interactiveKeyPolicy, type InteractiveKeyPolicy } from './interactive-key-guard.js'
 import { MAIN_AGENT_ID, PROJECT_ROOT, STORE_DIR } from '../config.js'
 
 export type MainCfgKind = 'own-login' | 'plan-token' | 'isolated' | 'shared'
 export type MainAuthEffective = 'api' | 'subscription' | 'keyonly' | 'none'
-export type MainAuthConflict = 'own-login' | 'plan-token' | 'custom-provider' | 'no-key' | 'own-team'
+export type MainAuthConflict = 'own-login' | 'plan-token' | 'custom-provider' | 'no-key' | 'own-team' | 'key-forbidden'
 type CredVar = 'CLAUDE_CODE_OAUTH_TOKEN' | 'ANTHROPIC_API_KEY'
 
 export interface MainAuthInputs {
@@ -53,6 +54,8 @@ export interface MainAuthInputs {
   cfgDir: string | null
   customProvider: boolean
   home?: string
+  /** INTERACTIVE_ANTHROPIC_KEY_POLICY (KEYFORBID502): 'forbid' keeps every key out of the main pane. */
+  keyPolicy?: InteractiveKeyPolicy
 }
 
 export interface MainAuthDecision {
@@ -94,8 +97,19 @@ function stampTargetFor(i: MainAuthInputs): string | null {
   return join(i.home ?? homedir(), '.claude.json')
 }
 
-/** Pure: what the main pane runs on, from the inputs alone. */
+/** Pure: what the main pane runs on, from the inputs alone.
+ *  KEYFORBID502 (card 502aae6b U1c, BE-B2 / N3): under INTERACTIVE_ANTHROPIC_KEY_POLICY=forbid no key reaches the
+ *  pane: db495a22's channels.sh did not read the .env key then and unset an inherited one. So the decision is taken
+ *  with no key at all (api falls back with the reason 'key-forbidden', keyonly runs on nothing), the post-file unsets
+ *  ANTHROPIC_API_KEY, and nothing is stamped into a .claude.json. */
 export function decideMainAuth(i: MainAuthInputs): MainAuthDecision {
+  if (i.keyPolicy !== 'forbid') return decideMainAuthAllowed(i)
+  const d = decideMainAuthAllowed({ ...i, vaultKey: '', envKey: '' })
+  const postUnset: CredVar[] = d.postUnset.includes('ANTHROPIC_API_KEY') ? d.postUnset : [...d.postUnset, 'ANTHROPIC_API_KEY']
+  return { ...d, key: '', keySource: null, stampTarget: null, postUnset, conflict: d.conflict === 'no-key' ? 'key-forbidden' : d.conflict }
+}
+
+function decideMainAuthAllowed(i: MainAuthInputs): MainAuthDecision {
   const configured: 'shared' | 'api' = i.authMode === 'api' ? 'api' : 'shared'
   let conflict: MainAuthConflict | null = i.authMode === 'own_team' ? 'own-team' : null
   if (configured === 'api') {
@@ -321,6 +335,7 @@ export function gatherMainAuthInputs(cfgKind: MainCfgKind, cfgDir: string | null
     cfgKind,
     cfgDir,
     customProvider: !!readAgentCustomProvider(main),
+    keyPolicy: interactiveKeyPolicy(),
   }
 }
 
@@ -338,6 +353,7 @@ export function mainAuthConflictText(c: MainAuthConflict | null): string | null 
     case 'custom-provider': return 'the main agent runs on a custom provider'
     case 'no-key': return 'no API key is stored for the main agent, in the vault or in the install env file'
     case 'own-team': return 'own_team is not available for the main agent'
+    case 'key-forbidden': return 'INTERACTIVE_ANTHROPIC_KEY_POLICY=forbid keeps API keys out of interactive sessions'
     default: return null
   }
 }

@@ -542,7 +542,11 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
       return true
     }
     // 053f4e66 B: a bare token caller only through the switch, before the body.
-    const admission = bareTokenNeedsSwitch(auth, req) ? admitBearerCredentialAdmin(ctx, 'auth.users.create') : undefined
+    // FIRSTLOGINKEY502 (card 502aae6b U1c, BE-B1): the device key's first-login pass goes through the same switch.
+    // db495a22 refused the key here (FORBIDDEN_KIND); with BEARER_CREDENTIAL_ADMIN off that holds, with it on the key
+    // may do what the token may.
+    const keyFirstLogin = !asOwner && firstLoginKey
+    const admission = (bareTokenNeedsSwitch(auth, req) || keyFirstLogin) ? admitBearerCredentialAdmin(ctx, 'auth.users.create') : undefined
     if (admission === null) return true
     let body: Record<string, unknown>
     try {

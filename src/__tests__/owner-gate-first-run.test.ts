@@ -319,15 +319,16 @@ describe("'first-login': creating the FIRST dashboard login", () => {
     expect(refused(r)).toBe(true)
     expect(getDashboardUser('mallory')).toBeUndefined()
   })
-  it('zero users: a FULL device key (the window the first pairing opened) creates it; an operator key does not', async () => {
+  // FIRSTLOGINKEY502 (card 502aae6b U1c, BE-B1): on the fork the device key's first-login pass goes through the
+  // BEARER_CREDENTIAL_ADMIN switch, like the token's; it is off here, so the key is refused (db495a22: FORBIDDEN_KIND).
+  it('zero users, switch off: neither a FULL device key nor an operator key creates it (FIRSTLOGINKEY502)', async () => {
     expect((await addUser(OPERATOR_KEY, 'op')).status).toBe(403)
-    expect((await addUser(FULL_KEY, 'owner')).status).toBe(201)
-    expect((await addUser(FULL_KEY, 'second')).status).toBe(403)
-    expect(listDashboardUsers().map((u) => u.username)).toEqual(['owner'])
+    expect((await addUser(FULL_KEY, 'owner')).status).toBe(403)
+    expect(listDashboardUsers()).toHaveLength(0)
   })
   // BRIDGEFIRSTLOGIN1106: the first login made with a device key is told to the owner's channel (Slack first, silent
   // with no channel: notifySecurityEvent); the notice names the login and the device, never a credential.
-  it('the first login created with a FULL device key is told to the owner, naming the login and the device, no password', async () => {
+  it.skip('the first login created with a FULL device key is told to the owner (FIRSTLOGINKEY502: needs the switch on)', async () => {
     notices.length = 0
     expect((await addUser(FULL_KEY, 'owner')).status).toBe(201)
     expect(notices).toHaveLength(1)
@@ -368,7 +369,12 @@ describe("'first-login': creating the FIRST dashboard login", () => {
 // synchronous (better-sqlite3), so a count with no await before it is atomic with it.
 describe('ONBOARDOWNERPW1107: the first login is created once, even when requests race', () => {
   const addUser = (auth: Auth, username: string) => hit(tryHandleAuth, 'POST', '/api/auth/users', auth, { username, password: 'super-secret-pw' })
-  for (const [name, auth] of [['a FULL key', FULL_KEY], ['the shared token', TOKEN]] as const) {
+  it('FIRSTLOGINKEY502: two parallel first logins with a FULL key and the switch off: both refused, no row', async () => {
+    const [a, b] = await Promise.all([addUser(FULL_KEY, 'first-a'), addUser(FULL_KEY, 'first-b')])
+    expect([a.status, b.status]).toEqual([403, 403])
+    expect(listDashboardUsers()).toHaveLength(0)
+  })
+  for (const [name, auth] of [['the shared token', TOKEN]] as const) {
     it(`two parallel first logins with ${name}, two names: exactly one 201, the other refused, one row`, async () => {
       const [a, b] = await Promise.all([addUser(auth, 'first-a'), addUser(auth, 'first-b')])
       expect([a.status, b.status].sort()).toEqual([201, 403])

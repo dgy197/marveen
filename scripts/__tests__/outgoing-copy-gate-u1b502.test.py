@@ -87,6 +87,25 @@ try:
         check(f"draft walk never lifts the address rule for {name}",
               ocg.script_run_sends("python3 -I -S draft.py --to a@b.hu", d) is True)
 
+    # --- BINDBODY502 (U1c, BE-A1): a `<<EOF` that is no heredoc must not hide a reassignment from the binder ------
+    bb = tempfile.mkdtemp(prefix="bb-", dir=D)
+    open(os.path.join(bb, "clean.py"), "w").write("print(1)\n")
+    open(os.path.join(bb, "send.py"), "w").write("import smtplib\nsmtplib.SMTP('h').sendmail('a', ['b'], 'x')\n")
+    hidden = {
+        "double-quoted": 'X=clean.py; echo "<<EOF"\nX=send.py\nEOF\npython3 $X',
+        "single-quoted": "X=clean.py; echo '<<EOF'\nX=send.py\nEOF\npython3 $X",
+        "here-string": "X=clean.py; cat <<<EOF\nX=send.py\nEOF\npython3 $X",
+        "comment": "X=clean.py # <<EOF\nX=send.py\nEOF\npython3 $X",
+        "escaped": "X=clean.py; echo \\<<EOF\nX=send.py\nEOF\npython3 $X",
+        "bash -c": "X=clean.py; bash -c 'cat <<EOF'\nX=send.py\nEOF\npython3 $X",
+    }
+    for name, cmd in hidden.items():
+        check(f"BINDBODY502: hidden reassignment ({name}) is a send", ocg.script_run_sends(cmd, bb) is True)
+    check("BINDBODY502 control: plain binding to the harmless script is no send",
+          ocg.script_run_sends("X=clean.py; python3 $X", bb) is False)
+    check("BINDBODY502 control: plain binding to the sender is a send",
+          ocg.script_run_sends("X=send.py; python3 $X", bb) is True)
+
     # --- WORKCAP502 -------------------------------------------------------------------------------------------
     big = "bash" + "".join(f" -c x{i}" for i in range(40000))
     t = time.perf_counter()

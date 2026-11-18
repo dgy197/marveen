@@ -54,6 +54,9 @@ main_auth_problem_notice() { # conflict failed lang -> one paragraph, or nothing
                      now_en="It runs on the previous start's authentication; if there was none yet, on the subscription login."; now_hu="Az előző indítás hitelesítésével fut tovább; ha még nem volt ilyen, az előfizetéses belépéssel."
                      todo_en="check that the dashboard's vault can be read, then restart the main agent; or set its authentication back to the subscription on the dashboard."
                      todo_hu="nézd meg, olvasható-e a dashboard széfje, és indítsd újra a fő ügynököt; vagy a dashboardon állítsd vissza a hitelesítését előfizetésre." ;;
+    key-forbidden)   why_en="INTERACTIVE_ANTHROPIC_KEY_POLICY=forbid keeps API keys out of interactive sessions"; why_hu="az INTERACTIVE_ANTHROPIC_KEY_POLICY=forbid kizárja az API-kulcsot az interaktív sessionökből"
+                     now_en="It does not run on a key now: it uses the subscription login, or, if there is none, it waits without a login (\"Not logged in\")."
+                     now_hu="Most nem kulcson fut: az előfizetéses belépést használja, vagy ha az nincs, belépés nélkül áll (\"Not logged in\")." ;;
     no-key)          why_en="no API key is stored for it"; why_hu="nincs hozzá tárolt API-kulcs"
                      # no key at all: there is no key question to stop at; without a subscription login it is "Not logged in"
                      now_en="It does not run on a key now: it uses the subscription login, or, if there is none, it waits without a login (\"Not logged in\")."

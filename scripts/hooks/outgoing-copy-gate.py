@@ -5073,7 +5073,11 @@ def _bind_literal_vars(cmd: str) -> str:
     if scanned is None:
         return cmd
     segs = scanned
-    outside = _outside_bodies(cmd, 0, len(cmd))
+    # BINDBODY502 (card 502aae6b U1c, BE-A1): the spans the scan skips come from the quote-blind heredoc regex, so a
+    # quoted / commented / escaped `<<EOF` makes a REAL line look like body text (`echo "<<EOF"` + `X=send.py` + `EOF`
+    # + `python3 $X` bound X to the first, harmless value). So the names are counted in the WHOLE command, bodies
+    # included: a name written anywhere else, even in a real body, is not bound (prod db495a22 bound nothing).
+    outside = cmd
     if re.search(r"(?<![A-Za-z0-9_])IFS(?![A-Za-z0-9_])", outside):
         return cmd
     block = 0  # how many blocks are open at the segment
