@@ -480,17 +480,18 @@ describe('H, the sub-agent setup (K1=b, H1)', () => {
 describe('not gated: reads and revoking routes (G9)', () => {
   it('token, switch off: GET invites/allowed/requests, DELETE invite, DELETE allowed user, deny -> not 403', async () => {
     resetInstall()
-    // U1C502 pin (D1): the reads and the revoking routes are owner-only upstream too (OWNERGATE2-1104): the bare token
+    // Prod-identical (U1C502, Brainy 11962): the two reads below stay open to the bare token on the candidate too.
+    expect((await call('GET', `/api/agents/${SUB}/channels/telegram/allowed`, undefined, TOKEN)).status).toBe(200)
+    expect((await call('GET', `/api/agents/${SLACKY}/channel-requests`, undefined, TOKEN)).status).toBe(200)
+    // U1C502 pin (D1): the invite read and the revoking routes are owner-only upstream (OWNERGATE2-1104): the bare token
     // is refused (owner_session_required, not the credential switch); with the owner's cookie beside it they are not gated.
-    for (const [m, pth] of [['GET', E[2]], ['GET', `/api/agents/${SUB}/channels/telegram/allowed`], ['GET', `/api/agents/${SLACKY}/channel-requests`],
-      ['DELETE', `/api/agents/${SUB}/channels/telegram/invites/subtok`], ['DELETE', `/api/agents/${SUB}/channels/telegram/allowed/user/222`],
+    for (const [m, pth] of [['GET', E[2]], ['DELETE', `/api/agents/${SUB}/channels/telegram/invites/subtok`],
+      ['DELETE', `/api/agents/${SUB}/channels/telegram/allowed/user/222`],
       ['POST', `/api/agents/${SLACKY}/channel-requests/${requestId}/deny`]] as const) {
       await expectTokenOwnerRefusal(m, pth, m === 'POST' ? {} : undefined)
     }
     const hdr = ownerHdr()
     expect((await call('GET', E[2], undefined, TOKEN, hdr)).status).toBe(200)
-    expect((await call('GET', `/api/agents/${SUB}/channels/telegram/allowed`, undefined, TOKEN, hdr)).status).toBe(200)
-    expect((await call('GET', `/api/agents/${SLACKY}/channel-requests`, undefined, TOKEN, hdr)).status).toBe(200)
     expect((await call('DELETE', `/api/agents/${SUB}/channels/telegram/invites/subtok`, undefined, TOKEN, hdr)).status).not.toBe(403)
     const del = await call('DELETE', `/api/agents/${SUB}/channels/telegram/allowed/user/222`, undefined, TOKEN, hdr)
     expect(del.status).toBe(200)
