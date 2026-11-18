@@ -230,7 +230,13 @@ describe('forbid: a first-party agent that may start, starts with the key names 
     G.setInteractiveKeyPolicyForTest('forbid')
     expect((await AP.startAgentProcess('fp1')).ok).toBe(true)
     const [allowCmd, forbidCmd] = launches('fp1')
-    expect(allowCmd).not.toContain('ANTHROPIC_API_KEY')
+    // U1C502 pin (v1.50.0 launch line, inherited-auth-unset.ts): a shared-mode launch now carries its own
+    // `unset ANTHROPIC_API_KEY && ` (the inherited-auth piece, every policy, once; measured here on the subscription
+    // install the test runs as), and only that; the guard's piece (INTERACTIVE_UNSET, which also names the auth token)
+    // is what the forbid command adds on top.
+    expect(allowCmd.split('unset ANTHROPIC_API_KEY').length - 1).toBe(1)
+    expect(allowCmd).toContain('unset ANTHROPIC_API_KEY && ')
+    expect(allowCmd).not.toContain('ANTHROPIC_AUTH_TOKEN')
     expect(forbidCmd).toBe(G.INTERACTIVE_UNSET + allowCmd)
     expect(events()).toEqual([])
   })
@@ -308,7 +314,7 @@ describe('isolated provisioning (fleet token present): forbid keeps the key name
 
   it('forbid: the isolated settings.json carries neither name nor apiKeyHelper, the rest survives, and the agent starts', async () => {
     G.setInteractiveKeyPolicyForTest('forbid')
-    writeFileSync(FLEET_TOKEN, 'sk-ant-oat01-FAKE-fleet-token-for-tests\n', { mode: 0o600 })
+    writeFileSync(FLEET_TOKEN, 'FAKE-fleet-token-for-tests\n', { mode: 0o600 })
     writeFileSync(SHARED_SETTINGS, JSON.stringify(shared()))
     const dir = agent('iso1', { model: 'claude-opus-5-5' })
     expect((await AP.startAgentProcess('iso1')).ok).toBe(true)
@@ -323,7 +329,7 @@ describe('isolated provisioning (fleet token present): forbid keeps the key name
 
   it('allow: the copy is today\'s (the names reach the isolated file)', async () => {
     G.setInteractiveKeyPolicyForTest('allow')
-    writeFileSync(FLEET_TOKEN, 'sk-ant-oat01-FAKE-fleet-token-for-tests\n', { mode: 0o600 })
+    writeFileSync(FLEET_TOKEN, 'FAKE-fleet-token-for-tests\n', { mode: 0o600 })
     writeFileSync(SHARED_SETTINGS, JSON.stringify(shared()))
     const dir = agent('iso2', { model: 'claude-opus-5-5' })
     expect((await AP.startAgentProcess('iso2')).ok).toBe(true)
