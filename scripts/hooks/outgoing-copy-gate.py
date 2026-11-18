@@ -4572,9 +4572,11 @@ def _head_runs_sender_script(toks, cwd, read_script, depth, cmd_words) -> bool:
             # 69345: code the interpreter runs at START-UP, before the script (a .pth line, sitecustomize,
             # usercustomize in a writable site-packages), is not visible to the walk; only -I with -S (or -E -s -S)
             # turns it off, so without them the old rule holds (the approval gate names the fix: draft_isolation_hint).
-            if not _address_run_judgeable(rest, module, script, cwd, cmd_words, toks[0]):
-                return True
-            return _py_address_run_sends(_resolve_script_paths(script, cwd, cmd_words), read_script, _cwd_candidate(script, cwd))
+            # DRAFTWALK502 (card 502aae6b, Gyuri tg 7485 via Brainy 11927): option A, the db495a22 rule stays. A python
+            # run with an address is a send, the walk does not lift it: an allowlisted imaplib draft writer still picks
+            # the IMAP host and the APPEND folder, so a "draft" can leave the house. The walk code stays for a later
+            # gate decision; nothing calls it on this path.
+            return True
         if module:
             return _python_module_sends(module, cwd, cmd_words, read_script, addressed)
         kind = "py"
@@ -4788,8 +4790,10 @@ def _address_run_judgeable(rest, module, script, cwd, cmd_words, prog_word="pyth
 
 def draft_isolation_hint(cmd: str, cwd, read_script=None) -> bool:
     """True when a python run with an address is a send only because the interpreter was not isolated: run with -I -S
-    it would be judged by its content, and its script walks clean (the approval gate names the fix then)."""
-    if read_script is None:
+    it would be judged by its content, and its script walks clean (the approval gate names the fix then).
+    DRAFTWALK502: with option A no isolation lifts the address rule, so there is no fix to name: never a hint."""
+    return False
+    if read_script is None:  # noqa -- kept unreachable with the walk (DRAFTWALK502)
         read_script = _read_script_head
     try:
         segments = _segments_tokens(cmd)

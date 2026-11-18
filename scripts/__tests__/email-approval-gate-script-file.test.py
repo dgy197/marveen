@@ -189,7 +189,7 @@ try:
         # COPYGATEDRAFTFP1104: an address still makes a script run a send, unless the interpreter is isolated (-I -S)
         # and the script walks clean (see below)
         (f"python3 {D}/plain.py --to b@example.test", D, True, "an address after --to makes a script run a send"),
-        (f"python3 -I -S {D}/plain.py --to b@example.test", D, False, "the same, isolated, on a script that does not send"),
+        (f"python3 -I -S {D}/plain.py --to b@example.test", D, True, "DRAFTWALK502 (A, prod rule): the same, isolated, is still a send"),
         (f"python3 {D}/plain.py", D, False, "the same script without an address"),
         (f"{D}/missing-direct.py", D, True, "a directly run .py file that cannot be read (fail-closed)"),
         ("cd $DEST && node job.mjs", D, True, "cd to a variable: fail-closed"),
@@ -354,11 +354,11 @@ try:
         # Bence 69343 / Samu 69345: start-up code (.pth, sitecustomize) runs before the script; only an isolated
         # interpreter lets the walk decide
         ("python3 draft.py --to a@example.test", True, "the clean draft writer, NOT isolated: a send"),
-        ("python3 -I -S draft.py --to a@example.test", False, "the same, isolated: the walk decides"),
-        ("python3 -IS draft.py --to a@example.test", False, "isolated, -IS"),
-        ("python3 -SI draft.py --to a@example.test", False, "isolated, -SI"),
-        ("python3 -E -s -S draft.py --to a@example.test", False, "isolated, -E -s -S"),
-        ("python3 -u -I -B -S draft.py --to a@example.test", False, "isolated among other options"),
+        ("python3 -I -S draft.py --to a@example.test", True, "DRAFTWALK502 (A, prod rule): the same, isolated: the walk decides"),
+        ("python3 -IS draft.py --to a@example.test", True, "DRAFTWALK502 (A, prod rule): isolated, -IS"),
+        ("python3 -SI draft.py --to a@example.test", True, "DRAFTWALK502 (A, prod rule): isolated, -SI"),
+        ("python3 -E -s -S draft.py --to a@example.test", True, "DRAFTWALK502 (A, prod rule): isolated, -E -s -S"),
+        ("python3 -u -I -B -S draft.py --to a@example.test", True, "DRAFTWALK502 (A, prod rule): isolated among other options"),
         ("python3 -I draft.py --to a@example.test", True, "-I alone leaves the site module on"),
         ("python3 -S draft.py --to a@example.test", True, "-S alone leaves the environment on"),
         ("python3 -E -S draft.py --to a@example.test", True, "-E -S without -s"),
@@ -376,13 +376,13 @@ try:
         ("alias python3=/tmp/planted/x; python3 -I -S draft.py --to a@example.test", True, "an alias"),
         ("hash -p /tmp/planted/x python3; python3 -I -S draft.py --to a@example.test", True, "a hash entry"),
         ("function python3 { /tmp/planted/x; }; python3 -I -S draft.py --to a@example.test", True, "function python3"),
-        ("/usr/bin/python3 -I -S draft.py --to a@example.test", False, "a system bin path is the real interpreter"),
-        ("/opt/homebrew/bin/python3 -I -S draft.py --to a@example.test", False, "the Homebrew bin path too"),
-        ("python3.12 -I -S draft.py --to a@example.test", False, "a versioned bare name"),
-        ("python3 -I -S draft.py --to a@example.test --subject s", False, "an IMAP draft writer with --to (the customer case)"),
-        ("python3 -I -S draft.py --to=a@example.test", False, "the same with --to="),
-        ("python3 -I -S draft.py --cc a@example.test --bcc b@example.test", False, "the same with --cc/--bcc"),
-        ("python3 -I -S drafthelp.py --to a@example.test", False, "a local helper that only uses imaplib"),
+        ("/usr/bin/python3 -I -S draft.py --to a@example.test", True, "DRAFTWALK502 (A, prod rule): a system bin path is the real interpreter"),
+        ("/opt/homebrew/bin/python3 -I -S draft.py --to a@example.test", True, "DRAFTWALK502 (A, prod rule): the Homebrew bin path too"),
+        ("python3.12 -I -S draft.py --to a@example.test", True, "DRAFTWALK502 (A, prod rule): a versioned bare name"),
+        ("python3 -I -S draft.py --to a@example.test --subject s", True, "DRAFTWALK502 (A, prod rule): an IMAP draft writer with --to (the customer case)"),
+        ("python3 -I -S draft.py --to=a@example.test", True, "DRAFTWALK502 (A, prod rule): the same with --to="),
+        ("python3 -I -S draft.py --cc a@example.test --bcc b@example.test", True, "DRAFTWALK502 (A, prod rule): the same with --cc/--bcc"),
+        ("python3 -I -S drafthelp.py --to a@example.test", True, "DRAFTWALK502 (A, prod rule): a local helper that only uses imaplib"),
         ("python3 -I -S smtpto.py --to a@example.test", True, "smtplib sendmail with an address"),
         ("python3 smtpto.py", True, "smtplib sendmail without an address"),
         ("python3 -I -S pkgsend.py --to a@example.test", True, "an installed package may send: the address rule holds"),
@@ -450,7 +450,7 @@ try:
         put(f"cg/p_{name}.py", body)
     for cmd, want, what in (
         [(f"python3 -I -S v_{n}.py --to a@example.test", True, f"round 2, not followed ({n})") for n in round2]
-        + [(f"python3 -I -S p_{n}.py --to a@example.test", False, f"round 2, plain form ({n})") for n in plain]
+        + [(f"python3 -I -S p_{n}.py --to a@example.test", True, f"DRAFTWALK502 (A, prod rule): round 2, plain form ({n})") for n in plain]
     ):
         got = ocg.script_run_sends(cmd, os.path.join(D, "cg"))
         check(f"COPYGATEDRAFTFP1104 {what}: {cmd!r} -> {want}", got is want, f"got {got}")
@@ -472,14 +472,15 @@ try:
     check("MAILGATESCRIPT1027 hook: a harmless script passes", code == 0, f"exit={code} err={err[:200]!r}")
     # COPYGATEDRAFTFP1104 end to end: the draft writer with an address passes the hook, the sender does not
     code, err = run_gate(f"cd {D}/cg && python3 -I -S draft.py --to a@example.test")
-    check("COPYGATEDRAFTFP1104 hook: the IMAP draft writer with --to, isolated, passes", code == 0, f"exit={code} err={err[:300]!r}")
+    check("DRAFTWALK502 hook: the IMAP draft writer with --to, isolated, is DENIED (A, prod rule)", code == 2, f"exit={code} err={err[:300]!r}")
     code, err = run_gate(f"cd {D}/cg && python3 draft.py --to a@example.test")
-    check("COPYGATEDRAFTFP1104 hook: the same NOT isolated is DENIED and the message names python3 -I -S",
-          code == 2 and "python3 -I -S" in err, f"exit={code} err={err[:400]!r}")
+    check("DRAFTWALK502 hook: the same NOT isolated is DENIED and names no -I -S fix (A: isolation lifts nothing)",
+          code == 2 and "python3 -I -S" not in err, f"exit={code} err={err[:400]!r}")
     code, err = run_gate(f"cd {D}/cg && python3 pkgsend.py --to a@example.test")
     check("COPYGATEDRAFTFP1104 hook: a real sender gets no -I -S hint", code == 2 and "python3 -I -S" not in err,
           f"exit={code} err={err[:400]!r}")
-    for cmd, want in ((f"python3 draft.py --to a@example.test", True), (f"python3 -I -S draft.py --to a@example.test", False),
+    # DRAFTWALK502: under A there is no isolation fix to name, so the hint is never given
+    for cmd, want in ((f"python3 draft.py --to a@example.test", False), (f"python3 -I -S draft.py --to a@example.test", False),
                       (f"python3 pkgsend.py --to a@example.test", False), (f"python3 draft.py", False)):
         got = ocg.draft_isolation_hint(cmd, os.path.join(D, "cg"))
         check(f"COPYGATEDRAFTFP1104 draft_isolation_hint: {cmd!r} -> {want}", got is want, f"got {got}")
@@ -490,7 +491,7 @@ try:
     # is denied (there by the approval gate's own fail-closed load of its email_extract dependency, EMAILGATEPY39-1104)
     old_py = next((x for x in ("/usr/bin/python3",) if os.path.exists(x)), None)
     if old_py and subprocess.run([old_py, "-c", "import sys; sys.exit(0 if sys.version_info < (3, 10) else 1)"]).returncode == 0:
-        for script, want in (("draft.py", 0), ("pkgsend.py", 2)):
+        for script, want in (("draft.py", 2), ("pkgsend.py", 2)):  # DRAFTWALK502: the draft writer is denied too (A)
             payload = {"tool_name": "Bash", "tool_input": {"command": f"cd {D}/cg && python3 -I -S {script} --to a@example.test"}, "cwd": D}
             p = subprocess.run([old_py, gate_for(store, GATE)], input=json.dumps(payload).encode(), capture_output=True)
             check(f"COPYGATEDRAFTFP1104 hook under Python < 3.10: {script} with an address -> exit {want}",
