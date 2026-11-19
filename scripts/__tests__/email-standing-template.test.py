@@ -291,6 +291,30 @@ check("send template does not match a forward envelope", not matches(ts, "T\nÜd
 check("an unknown kind never matches", not matches(ts, "T\nÜdvözlet,\nVége", kind="draft"))
 check("html_sha256 present: no match", not matches(ts, "T\nÜdvözlet,\nVége", html_sha256="ab" * 32))
 check("render set: no match", not matches(ts, "T\nÜdvözlet,\nVége", render="html"))
+# card ff0a0d2a: "lines-v1" is the one render mode a template may carry (G4); everything else refuses
+TXT_R = "T\nÜdvözlet,\nVége"
+check("render absent: still matches (plain letter unchanged)", matches(ts, TXT_R))
+check('render "lines-v1": matches, on the RAW text', matches(ts, TXT_R, render="lines-v1"))
+check('render "lines-v1" on a text that is no template: no match (E8)', not matches(ts, "T\nMás szöveg", render="lines-v1"))
+check('render "lines-v1" + html_sha256: no match', not matches(ts, TXT_R, render="lines-v1", html_sha256="ab" * 32))
+_odd = [("empty string", ""), ("None", None), ('"--html"', "--html"), ('"--html-wrap"', "--html-wrap"),
+        ('"LINES-V1"', "LINES-V1"), ('"lines-v1 " (trailing blank)', "lines-v1 "), ('" lines-v1"', " lines-v1"),
+        ('"lines-v1\\n"', "lines-v1\n"), ('"lines-v2"', "lines-v2"), ('"html"', "html"), ("True", True), ("1", 1),
+        ("0", 0), ("False", False), ('["lines-v1"]', ["lines-v1"]), ('{"lines-v1": 1}', {"lines-v1": 1}),
+        ("bytes", b"lines-v1")]
+for _label, _val in _odd:
+    check(f"render key present as {_label}: no match", not matches(ts, TXT_R, render=_val))
+_r = run(ts, TXT_R, render="--html")
+check("a refused render names the HTML reason", _r[0] is None and _r[1] == "HTML torzs nem illeszkedhet sablonra", _r)
+_r = run(ts, TXT_R, render="lines-v1")
+check('render "lines-v1": the detail is the plain "illeszkedik"', _r == ("t", "illeszkedik"), _r)
+check('a str subclass of "lines-v1" is no match (exact type)', not matches(ts, TXT_R, render=type("S", (str,), {})("lines-v1")))
+check('render "lines-v1" + attachments max 0 template + an attachment: no match',
+      not matches(ts, TXT_R, render="lines-v1", attachments=[{"name": "a.pdf", "sha256": "a" * 64, "size": 1}]))
+check('render "lines-v1" with the attachment list absent: no match (an absent list is no "none")',
+      not matches(ts, TXT_R, render="lines-v1", attachments=None))
+check('render "lines-v1" + a trailing LF still follows the one-LF rule', matches(ts, TXT_R + "\n", render="lines-v1"))
+check('render "lines-v1" + CR in the text: still no match', not matches(ts, "T\r\nÜdvözlet,\r\nVége", render="lines-v1"))
 
 body_att = [L("x")]
 t_a0 = loaded(body_att)

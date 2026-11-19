@@ -11,6 +11,10 @@ Contract (one JSON object on stdin, one JSON line on stdout):
   stdin : {"mode": "consume"|"peek", "tool": "graph-mail", "kind": "send"|"forward",
            "to": [str], "cc": [str], "bcc": [str], "text": str,
            "html_sha256": str?, "attachments": [{"name","sha256","size"}]?,
+           "render": "lines-v1"|"--html"?   (card ff0a0d2a, kind "send": present ONLY when the CLI
+            delivers the body as HTML: --render lines-v1, or the --html switch; absent for a plain
+            letter. "text" stays the RAW subject+body. It joins the content anchor; only "lines-v1"
+            can match a standing template; any other value is bad_request)
            (kind "forward": "attachments" = the original's [{"name","size","contentType","isInline"}],
             [] = none, absent = unknown -> no standing template can match; FWDATT1107)
            "forward": {"message_id","subject"}?   (kind "forward" only, required there)
@@ -64,6 +68,7 @@ _HERE = os.path.dirname(os.path.realpath(__file__))
 _ROOT = os.path.dirname(os.path.dirname(_HERE))
 _DEFAULT_WINDOW_S = 1800
 _ENV_SCRUB = ("EMAIL_APPROVAL_GATE_STORE", "OUTGOING_COPY_GATE_RULES")
+_RENDER_MODES = ("lines-v1", "--html")
 _GATE = None
 
 
@@ -130,6 +135,16 @@ def build_env(req):
     html = _opt_str(req, "html_sha256")
     if html:
         env["html_sha256"] = html
+    if "render" in req:
+        # Card ff0a0d2a: the render mode the CLI delivers the body in. Only the two values the CLI
+        # itself can send; anything else (a number, None, a list, another string) is a bad request.
+        # It goes into the envelope unchanged: content_anchor takes it, the template engine judges it.
+        render = req["render"]
+        if kind != "send":
+            raise ValueError("render is only valid for kind send")
+        if not (type(render) is str and render in _RENDER_MODES):
+            raise ValueError("render must be one of " + ", ".join(_RENDER_MODES))
+        env["render"] = render
     atts = req.get("attachments")
     if kind == "forward":
         # FWDATT1107: a forward declares the ORIGINAL's attachments, as Graph lists them (name, size,

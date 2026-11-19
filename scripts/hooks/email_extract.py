@@ -2912,12 +2912,15 @@ _GM_FLAGS = {
     "list": {"--unread": 0, "--top": 1, "--folder": 1, "--since": 1},
     "show": {"--id": 1},
     "send": {"--to": 1, "--cc": 1, "--subject": 1, "--body": 1, "--body-file": 1,
-             "--body-sha256": 1, "--html": 0, "--attach": 1},
+             "--body-sha256": 1, "--html": 0, "--attach": 1, "--render": 1},
 }
 _GM_REFUSED = {"send": ("--bcc",)}
 # The extractor's own regex shape over the value flags of a send (collect_bash_recipients,
 # collect_bash_body, collect_bash_attachments), each flag scanned ON ITS OWN.
-_GM_SEND_REGEX_FLAGS = ("body-sha256", "body-file", "body", "subject", "attach", "bcc", "cc", "to")
+_GM_SEND_REGEX_FLAGS = ("body-sha256", "body-file", "body", "subject", "attach", "bcc", "cc", "to", "render")
+# Card ff0a0d2a: the one render mode of --render (graph-mail.ts send); the CLI turns the hash-checked body
+# into HTML itself. Anything else, or --render together with --html, is a deny.
+_GM_RENDER_MODES = ("lines-v1",)
 _GM_SEND_REGEX = tuple((f, re.compile(r"--" + re.escape(f) + r"[= ]+(\"([^\"]*)\"|'([^']*)'|(\S+))"))
                        for f in _GM_SEND_REGEX_FLAGS)
 _GM_HTML_SWITCH = re.compile(r"(?:^|[ \t'\"])--html(?=$|[ \t'\"=])")
@@ -2928,7 +2931,7 @@ _GM_SINCE_RE = re.compile(
 GM_HELP = ("Helyes alakok (egy sorban, `npx tsx scripts/graph-mail.ts` utan, operator, valtozo es "
            "ujsor nelkul): verify | list [--unread] [--top N] [--since YYYY-MM-DD|ISO-ido Z vagy +HH:MM] "
            "[--folder inbox|sentitems] | show --id <id> | "
-           "send --to <cim> --subject '<targy>' --body '<egysoros szoveg>' [--cc <cim>] [--html] "
+           "send --to <cim> --subject '<targy>' --body '<egysoros szoveg>' [--cc <cim>] [--html | --render lines-v1] "
            "[--attach '<abszolut ut>'] (vagy --body-file <kimeno-mappa>/<nev> --body-sha256 <hex> a --body "
            "helyett) | forward --id <id> --to <cim>@fireeng.hu --comment-file <kimeno-mappa>/<nev> "
            "--comment-sha256 <hex> --orig-subject '<targy>' (vagy --comment '<egysoros szoveg>'). "
@@ -2990,6 +2993,11 @@ def _gm_send_fields(rest, vals, order):
     if "--attach" in vals and not vals["--attach"].startswith("/"):
         return None, ("az --attach csak abszolut utat kaphat (a kapu a fajlt a sajat munkakonyvtarabol "
                       "olvasna, a CLI a csatolmany-mappabol: a ketto nem lehet ugyanaz a fajl)")
+    if "--render" in vals:
+        if vals["--render"] not in _GM_RENDER_MODES:
+            return None, "a --render erteke csak: " + ", ".join(_GM_RENDER_MODES)
+        if "--html" in vals:
+            return None, "a --render es a --html egyutt nem adhato meg"
     # B4 for a send: the extractor's regexes, value for value, against the shlex words.
     by_regex = {}
     for flag, rx in _GM_SEND_REGEX:
@@ -3004,7 +3012,8 @@ def _gm_send_fields(rest, vals, order):
     if len(_GM_HTML_SWITCH.findall(rest)) != (1 if "--html" in vals else 0):
         return None, "a --html kapcsolo szovegben vagy idezetben is szerepel -- a ketfele olvasat elter"
     fields = {"to": vals["--to"], "cc": vals.get("--cc"), "subject": vals["--subject"],
-              "html": "--html" in vals, "attach": vals.get("--attach"), "order": order}
+              "html": "--html" in vals, "attach": vals.get("--attach"), "order": order,
+              "render": vals.get("--render")}
     if has_body:
         fields.update(source="inline", body=vals["--body"])
         return fields, None
@@ -3421,6 +3430,7 @@ def collect_email_envelope(tool_name: str, tool_input: dict):
     (EMAILHTMLHORGONY929). The CALLER decides policy
     (e.g. an empty recipient list on a send is itself grounds to deny)."""
     html_sha256, attachments, harder = None, [], {}
+    render = None  # card ff0a0d2a: set on a graph-mail send that delivers the body as HTML, else the key stays out
     # A prefixed name (mcp__gmail__v2_reply_all) is extracted like the bare one.
     # The `email__messages` multiplexer carries the envelope FLAT (to, cc, bcc,
     # subject, body), exactly like a send_email tool, so it is read on the flat
@@ -3487,12 +3497,19 @@ def collect_email_envelope(tool_name: str, tool_input: dict):
             to, cc, bcc = [], [], []
         if not reason:
             html_sha256, attachments, reason = collect_bash_attachments(cmd)
+        if kind == "send" and fields:
+            # Card ff0a0d2a (G3): the CLI puts the same value into its own envelope (--render lines-v1 ->
+            # "lines-v1", the --html switch -> "--html"), so hook peek and CLI consume read one anchor.
+            # Only a graph-mail send reaches here with kind "send"; every other path keeps its envelope.
+            render = "lines-v1" if fields.get("render") else "--html" if fields.get("html") else None
     else:
         return {"to": [], "cc": [], "bcc": [], "text": "",
                 "unreadable_reason": f"nem email-kuldo tool ({tool_name!r})"}
     env = {"to": to, "cc": cc, "bcc": bcc, "text": text, "unreadable_reason": reason}
     if html_sha256:
         env["html_sha256"] = html_sha256
+    if render:
+        env["render"] = render
     if attachments:
         env["attachments"] = attachments
     env.update(harder)

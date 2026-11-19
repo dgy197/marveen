@@ -1127,10 +1127,13 @@ def content_anchor(env: dict) -> str:
     plain letter's anchor is unchanged.
 
     `render` follows the same rule: the render mode a sender delivers the body
-    in (send.py --html / --html-wrap, graph-mail.ts --html), set by the
-    senders' own check (sender_check.py) and absent for a plain letter, so an
-    approved plain letter cannot go out as HTML. A separate field, so no body
-    text can forge it.
+    in (send.py --html / --html-wrap; graph-mail.ts --html, which puts "--html",
+    and graph-mail.ts --render lines-v1, which puts "lines-v1", card ff0a0d2a),
+    set by the senders' own check (sender_check.py) or by the graph-mail
+    envelope builders (the CLI and the hook's peek, one value for one command)
+    and absent for a plain letter, so an approved plain letter cannot go out as
+    HTML, and a render-mode approval cannot release a plain letter. A separate
+    field, so no body text can forge it.
 
     graph-forward (spec C1): a forward adds {"message_id", "subject"} under
     "forward", ONLY on a forward -- the extractor builds that key for nothing
@@ -2197,6 +2200,8 @@ def summarize(env: dict) -> str:
     extra = ""
     if env.get("html_sha256"):
         extra += f" | HTML sha256: {env['html_sha256'][:16]}"
+    if env.get("render"):
+        extra += f" | Megjelenites: {shown_text(env['render'])}"
     if env.get("attachments"):
         extra += " | Csatolmany: " + ", ".join(f"{shown_text(a['name'])} ({a['sha256'][:16]})" for a in env["attachments"])
     if env.get("account"):

@@ -1256,6 +1256,102 @@
       "cmd": "npx tsx scripts/graph-mail.ts list",
       "expect": "read",
       "rule": "Q2"
+    },
+    {
+      "name": "send: send inline with --render lines-v1",
+      "cmd": "npx tsx scripts/graph-mail.ts send --to a@fireeng.hu --subject Teszt --body Szia --render lines-v1",
+      "expect": "send",
+      "rule": "RENDER"
+    },
+    {
+      "name": "send: --render lines-v1 before the other flags",
+      "cmd": "npx tsx scripts/graph-mail.ts send --render lines-v1 --to a@fireeng.hu --subject Teszt --body Szia",
+      "expect": "send",
+      "rule": "RENDER"
+    },
+    {
+      "name": "send: --render lines-v1 with the body from a quoted value holding no flag text",
+      "cmd": "npx tsx scripts/graph-mail.ts send --to a@fireeng.hu --subject Teszt --body 'Szia Andi!' --render lines-v1",
+      "expect": "send",
+      "rule": "RENDER"
+    },
+    {
+      "name": "deny send: --render with a wrong-case value",
+      "cmd": "npx tsx scripts/graph-mail.ts send --to a@fireeng.hu --subject Teszt --body Szia --render LINES-V1",
+      "expect": "deny",
+      "rule": "RENDER"
+    },
+    {
+      "name": "deny send: --render with an empty value",
+      "cmd": "npx tsx scripts/graph-mail.ts send --to a@fireeng.hu --subject Teszt --body Szia --render ''",
+      "expect": "deny",
+      "rule": "RENDER"
+    },
+    {
+      "name": "deny send: --render with another version",
+      "cmd": "npx tsx scripts/graph-mail.ts send --to a@fireeng.hu --subject Teszt --body Szia --render lines-v2",
+      "expect": "deny",
+      "rule": "RENDER"
+    },
+    {
+      "name": "deny send: --render html",
+      "cmd": "npx tsx scripts/graph-mail.ts send --to a@fireeng.hu --subject Teszt --body Szia --render html",
+      "expect": "deny",
+      "rule": "RENDER"
+    },
+    {
+      "name": "deny send: --render with the glued =value form",
+      "cmd": "npx tsx scripts/graph-mail.ts send --to a@fireeng.hu --subject Teszt --body Szia --render=lines-v1",
+      "expect": "deny",
+      "rule": "RENDER"
+    },
+    {
+      "name": "deny send: --render twice",
+      "cmd": "npx tsx scripts/graph-mail.ts send --to a@fireeng.hu --subject Teszt --body Szia --render lines-v1 --render lines-v1",
+      "expect": "deny",
+      "rule": "RENDER"
+    },
+    {
+      "name": "deny send: --render and --html together (render first)",
+      "cmd": "npx tsx scripts/graph-mail.ts send --to a@fireeng.hu --subject Teszt --body Szia --render lines-v1 --html",
+      "expect": "deny",
+      "rule": "RENDER"
+    },
+    {
+      "name": "deny send: --render and --html together (html first)",
+      "cmd": "npx tsx scripts/graph-mail.ts send --to a@fireeng.hu --subject Teszt --body Szia --html --render lines-v1",
+      "expect": "deny",
+      "rule": "RENDER"
+    },
+    {
+      "name": "deny send: --render with no value at the end",
+      "cmd": "npx tsx scripts/graph-mail.ts send --to a@fireeng.hu --subject Teszt --body Szia --render",
+      "expect": "deny",
+      "rule": "RENDER"
+    },
+    {
+      "name": "deny send: --render value position holds a flag",
+      "cmd": "npx tsx scripts/graph-mail.ts send --to a@fireeng.hu --subject Teszt --body Szia --render --html",
+      "expect": "deny",
+      "rule": "RENDER"
+    },
+    {
+      "name": "deny send: --render text inside the body (regex and shlex read it differently)",
+      "cmd": "npx tsx scripts/graph-mail.ts send --to a@fireeng.hu --subject Teszt --body 'use --render now'",
+      "expect": "deny",
+      "rule": "RENDER"
+    },
+    {
+      "name": "deny send: --render text inside the body next to the real flag",
+      "cmd": "npx tsx scripts/graph-mail.ts send --to a@fireeng.hu --subject Teszt --body 'use --render lines-v1 now' --render lines-v1",
+      "expect": "deny",
+      "rule": "RENDER"
+    },
+    {
+      "name": "deny forward: --render is no forward flag",
+      "cmd": "npx tsx scripts/graph-mail.ts forward --id AAMkAGFmZXN0MDEyMzQ1Njc4OQ== --to kovacs@fireeng.hu --comment 'Szia' --orig-subject 'Targy' --render lines-v1",
+      "expect": "deny",
+      "rule": "RENDER"
     }
   ]
 }

@@ -1472,6 +1472,194 @@ res_p = _G.authorize(dict(penv), "peek", paths=paths_of(st), consumer="graph-mai
 check("R1-3 control: the same env in PEEK mode is the hook's standing allow", res_p["decision"] == "allow"
       and res_p["reason"] == "standing", res_p)
 
+# ============================================================================
+# Card ff0a0d2a (N2): the render mode of a graph-mail send (--render lines-v1, and the --html switch)
+# ============================================================================
+print("ff0a0d2a: render in build_env, the anchor, the approval path, the standing template route and the hook peek")
+RENDER_ODD = [("empty string", ""), ("None", None), ("LINES-V1", "LINES-V1"), ("html", "html"),
+              ("trailing blank", "lines-v1 "), ("lines-v2", "lines-v2"), ("--html-wrap", "--html-wrap"),
+              ("int 1", 1), ("True", True), ("list", ["lines-v1"]), ("dict", {"lines-v1": 1})]
+# the plain anchor golden: content_anchor is unchanged, a plain letter keeps this value byte for byte (E10)
+PLAIN_GOLDEN = "85f4ee62f2604974439c91eaf9092203e8b75b98400a752b1a46f2c8ceed11d1"
+RTEXT = "Teszt\n" + GM_TEXT_BODY
+rplain, rlines, rhtml = (req(to=(ADDR,), text=RTEXT), req(to=(ADDR,), text=RTEXT, render="lines-v1"),
+                         req(to=(ADDR,), text=RTEXT, render="--html"))
+
+# --- G1: build_env
+check("build_env: a plain request has no render key", "render" not in H.build_env(rplain)[0])
+check('build_env: render "lines-v1" goes into the envelope unchanged', H.build_env(rlines)[0].get("render") == "lines-v1")
+check('build_env: render "--html" goes into the envelope unchanged', H.build_env(rhtml)[0].get("render") == "--html")
+for label, bad in RENDER_ODD:
+    try:
+        H.build_env(req(to=(ADDR,), text=RTEXT, render=bad))
+        raised = False
+    except ValueError:
+        raised = True
+    check(f"build_env: render={label} is a ValueError", raised)
+    store = standing_store(addrs=[ADDR])
+    approve(store, anchor_for(rplain))
+    res = decide(store, req(to=(ADDR,), text=RTEXT, render=bad))
+    check(f"run: render={label} -> refuse bad_request, nothing consumed or traced",
+          res["decision"] == "refuse" and res["reason"] == "bad_request" and rows(store)[0][0] is None
+          and slog(store) == [], res)
+res = decide(make_store(), dict(req(kind="forward", to=(ADDR,), text="Szia!", comment_source="inline",
+                                    comment_sha256=hashlib.sha256(b"Szia!").hexdigest()), render="lines-v1"))
+check("run: render on a forward -> bad_request (the CLI never sends it there)",
+      res["decision"] == "refuse" and res["reason"] == "bad_request", res)
+
+# --- G5: the anchor carries the mode, and a plain anchor does not move
+a_plain, a_lines, a_html = anchor_for(rplain), anchor_for(rlines), anchor_for(rhtml)
+check("anchor: the plain letter's anchor is the golden", a_plain == PLAIN_GOLDEN, a_plain)
+check("anchor: plain, lines-v1 and --html are three different anchors", len({a_plain, a_lines, a_html}) == 3)
+check("anchor: render is part of the anchor but the text is the RAW subject+body (same text, other anchor)",
+      H.build_env(rplain)[0]["text"] == H.build_env(rlines)[0]["text"] == RTEXT)
+
+# --- E6 / E7: an approval for the other mode does not release the letter and is not spent
+for label, have, ask in (("E6 render letter, plain approval", a_plain, rlines),
+                         ("E6 --html letter, plain approval", a_plain, rhtml),
+                         ("E7 plain letter, lines-v1 approval", a_lines, rplain),
+                         ("E7 plain letter, --html approval", a_html, rplain),
+                         ("lines-v1 letter, --html approval", a_html, rlines),
+                         ("--html letter, lines-v1 approval", a_lines, rhtml)):
+    for md in ("consume", "peek"):
+        store = make_store()
+        approve(store, have)
+        res = decide(store, dict(ask, mode=md))
+        check(f"{label} ({md}) -> refuse none, approval not spent",
+              res["decision"] == "refuse" and res["reason"] == "none" and rows(store)[0][0] is None
+              and rows(store, "SELECT 1 FROM approval_events") == [], res)
+for label, ask, have in (("lines-v1", rlines, a_lines), ("--html", rhtml, a_html)):
+    store = make_store()
+    aid = approve(store, have)
+    res = decide(store, ask)
+    check(f"control: the {label} letter with its own approval -> allow 'approval', spent once",
+          res["decision"] == "allow" and res["reason"] == "approval" and res["approval_id"] == aid
+          and rows(store)[0][0] is not None, res)
+    res = decide(store, ask)
+    check(f"control: the {label} approval a second time -> consumed",
+          res["decision"] == "refuse" and res["reason"] == "consumed", res)
+
+# --- G4 through the authorizer: the standing template route
+JT = "Új ajánlatkérés: Minta Kft.\nSzia Andi!\n\nÚj ajánlatkérés érkezett.\nFeladat: tervezés\nTervfázisok: TDD\n\nBrainy"
+r_tpl = req(to=(JANI,), text=JT)
+store = standing_store(addrs=[JANI], templates=inc_templates)
+res = decide(store, dict(r_tpl, render="lines-v1"))
+check("E3 a template-fitting letter with render lines-v1 to a live standing recipient -> allow 'standing'",
+      res["decision"] == "allow" and res["reason"] == "standing" and res["standing"] == JANI
+      and any("sablon=t-ajanlat" in x for x in slog(store)), (res, slog(store)))
+store = standing_store(addrs=[JANI], templates=inc_templates)
+res = decide(store, dict(r_tpl, render="lines-v1", mode="peek"))
+check("E3 the same in peek: allow 'standing', nothing written",
+      res["decision"] == "allow" and res["reason"] == "standing" and slog(store) == [], res)
+for mode in ("consume", "peek"):
+    store = standing_store(addrs=[JANI], templates=inc_templates)
+    res = decide(store, dict(r_tpl, render="--html", mode=mode))
+    check(f"E5 a template-fitting letter with --html to a live standing recipient ({mode}) -> {MISMATCH}",
+          res["decision"] == "refuse" and res["reason"] == MISMATCH and res["standing"] is None
+          and res["anchor"] == anchor_for(dict(r_tpl, render="--html")) and slog(store) == [], res)
+    check(f"E5 ... and its detail names the HTML reason ({mode})", "HTML" in str(res["detail"]), res["detail"])
+store = standing_store(addrs=[JANI], templates=inc_templates)
+res = decide(store, dict(req(to=(JANI,), text=INC_SUBJECT + "\n" + INC_BODY), render="lines-v1"))
+check(f"E8 a free-form letter with render lines-v1 gains nothing -> {MISMATCH}",
+      res["decision"] == "refuse" and res["reason"] == MISMATCH and slog(store) == [], res)
+# the engine through standing_template_check, every odd render value (the authorizer already stops most
+# of them at build_env; the hook and any other caller reach the engine with the raw envelope)
+G = H._load_gate()
+P_T = paths_of(standing_store(addrs=[JANI], templates=inc_templates))
+t_env = {"to": [JANI], "cc": [], "bcc": [], "text": JT}
+check("engine: no render key -> the template", G.standing_template_check(t_env, JANI, P_T)[0] == "t-ajanlat")
+check('engine: render "lines-v1" -> the template', G.standing_template_check(dict(t_env, render="lines-v1"), JANI, P_T)[0] == "t-ajanlat")
+for label, bad in RENDER_ODD + [("--html", "--html")]:
+    check(f"engine: render={label} -> no template",
+          G.standing_template_check(dict(t_env, render=bad), JANI, P_T)[0] is None)
+# an approved per-letter anchor for a render letter still works on a standing recipient with a non-template text
+store = standing_store(addrs=[JANI], templates=inc_templates)
+free = req(to=(JANI,), text=INC_SUBJECT + "\n" + INC_BODY, render="lines-v1")
+aid = approve(store, anchor_for(free))
+res = decide(store, free)
+check("a non-template render letter with its own render-anchored approval -> allow 'approval' (button path)",
+      res["decision"] == "allow" and res["reason"] == "approval" and res["approval_id"] == aid, res)
+
+# --- G2 / G3 / E9 / R-HTML: the hook's peek reads the same envelope and anchor as the CLI
+print("ff0a0d2a: the hook's peek envelope == the CLI envelope (E9), and the --html gap is closed (R-HTML)")
+EXR = load(os.path.join(HOOKS, "email_extract.py"), "email_extract_ff0a0d2a")
+GMC = f"npx tsx {CLI} send --to {ADDR} --subject Teszt --body '{GM_TEXT_BODY}'"
+peek_cmds = {"plain": GMC, "lines-v1": GMC + " --render lines-v1", "--html": GMC + " --html",
+             "--html first": f"npx tsx {CLI} send --html --to {ADDR} --subject Teszt --body '{GM_TEXT_BODY}'",
+             "lines-v1 first": f"npx tsx {CLI} send --render lines-v1 --to {ADDR} --subject Teszt --body '{GM_TEXT_BODY}'"}
+peek_env = {k: EXR.collect_email_envelope("Bash", {"command": c}) for k, c in peek_cmds.items()}
+check("peek env: a plain command has no render key (byte-identical to before)", "render" not in peek_env["plain"])
+check('peek env: --render lines-v1 -> render "lines-v1"', peek_env["lines-v1"].get("render") == "lines-v1"
+      and peek_env["lines-v1 first"].get("render") == "lines-v1")
+check('peek env: --html -> render "--html", wherever the switch stands',
+      peek_env["--html"].get("render") == "--html" and peek_env["--html first"].get("render") == "--html")
+check("peek env: no html_sha256 and no attachments from the switch (it is no file flag)",
+      all("html_sha256" not in e and "attachments" not in e for e in peek_env.values()))
+check("peek env: the text is the RAW subject+body in every mode", all(e["text"] == RTEXT for e in peek_env.values()),
+      [e["text"] for e in peek_env.values()])
+check("E9 the peek anchor of the plain command == the CLI's request anchor == the golden",
+      G.content_anchor(peek_env["plain"]) == a_plain == PLAIN_GOLDEN)
+check("E9 the peek anchor of --render lines-v1 == the CLI's request anchor",
+      G.content_anchor(peek_env["lines-v1"]) == a_lines == G.content_anchor(peek_env["lines-v1 first"]))
+check("E9 the peek anchor of --html == the CLI's request anchor",
+      G.content_anchor(peek_env["--html"]) == a_html == G.content_anchor(peek_env["--html first"]))
+check("R-HTML (base gap): a --html send no longer shares the plain letter's anchor",
+      G.content_anchor(peek_env["--html"]) != G.content_anchor(peek_env["plain"]))
+# the grammar-level refusals leave no envelope
+for label, c in (("wrong case", GMC + " --render LINES-V1"), ("empty value", GMC + " --render ''"),
+                 ("--render=value", GMC + " --render=lines-v1"), ("twice", GMC + " --render lines-v1 --render lines-v1"),
+                 ("with --html", GMC + " --render lines-v1 --html"), ("html then render", GMC + " --html --render lines-v1"),
+                 ("render text in the body", f"npx tsx {CLI} send --to {ADDR} --subject Teszt --body 'use --render now'"),
+                 ("no value", GMC + " --render")):
+    e = EXR.collect_email_envelope("Bash", {"command": c})
+    kd, _f, _w = EXR.classify_graph_mail(c)
+    check(f"grammar: --render {label} -> deny, no envelope (unreadable)", kd == "deny" and e.get("unreadable_reason")
+          and "render" not in e, (kd, e))
+# other paths keep their envelope byte for byte: send.py-style Bash, MCP
+sp = EXR.collect_email_envelope("Bash", {"command": "python3 scripts/support-mail/send.py --to a@b.hu --subject S --body B --html"})
+check("a send.py-style command with --html: no render key from the extractor (sender_check owns it)", "render" not in sp, sp)
+mc = EXR.collect_email_envelope("mcp__server-gmail-autoauth-mcp__send_email",
+                                {"to": ["a@b.hu"], "subject": "S", "body": "B", "render": "lines-v1"})
+check("an MCP send never gets a render key from the extractor", "render" not in mc, mc)
+
+# G6: summarize names the render mode, and a plain letter's summary is exactly what it was
+_sum_plain = G.summarize({"to": [ADDR], "cc": [], "bcc": [], "text": RTEXT})
+check("summarize: a plain letter has no render part (unchanged text)",
+      _sum_plain.startswith(f"Cimzett: {ADDR} | CC: - | Szoveg eleje: ") and "Megjelenites" not in _sum_plain
+      and _sum_plain.count(" | ") == 2, _sum_plain)
+for _mode in ("lines-v1", "--html"):
+    _s = G.summarize({"to": [ADDR], "cc": [], "bcc": [], "text": RTEXT, "render": _mode})
+    check(f"summarize: render {_mode} is shown as ' | Megjelenites: {_mode}'", _s == _sum_plain + f" | Megjelenites: {_mode}", _s)
+
+# the real hook, as a subprocess, on a standing recipient and on an approved row (E5 in the hook, E9 end to end)
+store = standing_store()
+code, out, err = run_hook(store, bash(peek_cmds["plain"]))
+check("hook: the plain command to a live standing recipient with a fitting template -> allow", code == 0 and "a CLI irja" in out, (code, out, err[:200]))
+code, out, err = run_hook(store, bash(peek_cmds["lines-v1"]))
+check("hook: --render lines-v1 on the same -> allow (E3 in the hook)", code == 0 and "a CLI irja" in out, (code, out, err[:200]))
+for k in ("--html", "--html first"):
+    code, out, err = run_hook(store, bash(peek_cmds[k]))
+    check(f"hook: {k} to a live standing recipient with fitting text -> deny (E5 in the hook)",
+          code == 2 and anchor_of(err) == a_html, (code, out, err[:300]))
+    check(f"hook: ... the deny text shows the render mode ({k})", "Megjelenites: --html" in err, err[:400])
+for label, c in (("--render LINES-V1", peek_cmds["plain"] + " --render LINES-V1"),
+                 ("--render + --html", peek_cmds["plain"] + " --render lines-v1 --html")):
+    code, out, err = run_hook(store, bash(c))
+    check(f"hook: {label} -> deny at the grammar", code == 2 and "a CLI irja" not in out, (code, out, err[:200]))
+store = make_store()
+anchors_seen = {}
+for k in ("plain", "lines-v1", "--html"):
+    code, _o, err = run_hook(store, bash(peek_cmds[k]))
+    anchors_seen[k] = anchor_of(err)
+check("hook: three commands, three distinct denied anchors, each == the CLI-side anchor (E9 end to end)",
+      anchors_seen == {"plain": a_plain, "lines-v1": a_lines, "--html": a_html}, anchors_seen)
+for k, a in (("lines-v1", a_lines), ("--html", a_html), ("plain", a_plain)):
+    st = make_store()
+    approve(st, a)
+    verdicts = {kk: run_hook(st, bash(peek_cmds[kk]))[0] for kk in ("plain", "lines-v1", "--html")}
+    check(f"hook: an approval for the {k} anchor lets exactly the {k} command through",
+          verdicts == {kk: (0 if kk == k else 2) for kk in verdicts} and rows(st)[0][0] is None, verdicts)
+
 print(f"\n{passed} passed, {len(failed)} failed")
 if failed:
     print("FAILED: " + "; ".join(failed))

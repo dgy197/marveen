@@ -487,7 +487,11 @@ def _match(tset, env, addr, kind, bound_ids, now):
     text = env.get("text") if isinstance(env, dict) else None
     if not isinstance(text, str) or len(text) > MAX_TEXT:
         return None, "a szoveg hianyzik vagy a plafonnal hosszabb"
-    if env.get("html_sha256") or env.get("render"):
+    # Card ff0a0d2a: "lines-v1" (graph-mail.ts --render lines-v1) is the ONE render mode a template may
+    # carry: the CLI derives the HTML from the very text matched here, so the template still binds the
+    # words. Any other render value ("--html" included: its HTML is outside the matched text), a present
+    # but empty/non-str/odd key, or a html_sha256 refuses.
+    if env.get("html_sha256") or ("render" in env and not (type(env["render"]) is str and env["render"] == "lines-v1")):
         return None, "HTML torzs nem illeszkedhet sablonra"
     if any(_bad(c) and c != "\r" for c in text):
         return None, "tiltott vezerlo- vagy formatumkarakter a szovegben"
