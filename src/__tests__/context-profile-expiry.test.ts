@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -81,11 +81,61 @@ describe('DEEPEXPIRY24 unit', () => {
     expect(logLines().map(l => l.event)).toEqual(['set', 'kept'])
   })
 
-  it('extended: an owner PUT on a live record opens a new 8h window', () => {
+  it('no PUT extends a live window: an owner PUT on a live record keeps expiresAt (review E1)', () => {
     recordProfilePut('tuzvedelem', MELY, { owner: false, nowMs: T0 })
     recordProfilePut('tuzvedelem', MELY, { owner: true, nowMs: T0 + 3600_000 })
-    expect(sidecar().tuzvedelem.expiresAt).toBe(T0 + 3600_000 + DEEP_TTL_MS)
-    expect(logLines().map(l => l.event)).toEqual(['set', 'extended'])
+    expect(sidecar().tuzvedelem).toEqual({ since: T0, expiresAt: T0 + DEEP_TTL_MS, setBy: 'token' })
+    expect(logLines().map(l => l.event)).toEqual(['set', 'kept'])
+  })
+
+  it('a new window only after leaving DEEP: DEEP -> LIGHT -> DEEP opens a fresh, logged window', () => {
+    recordProfilePut('tuzvedelem', MELY, { owner: false, nowMs: T0 })
+    recordProfilePut('tuzvedelem', KONNYU, { owner: false, nowMs: T0 + 1000 })
+    recordProfilePut('tuzvedelem', MELY, { owner: true, nowMs: T0 + 2000 })
+    expect(sidecar().tuzvedelem).toEqual({ since: T0 + 2000, expiresAt: T0 + 2000 + DEEP_TTL_MS, setBy: 'owner' })
+    expect(logLines().map(l => l.event)).toEqual(['set', 'cleared', 'set'])
+  })
+
+  it('an implausible record (window over 8h, or started in the future) is expired by the sweep (review B1)', () => {
+    setCfg({ tuzvedelem: MELY, paragrafus: MELY })
+    writeFileSync(SIDECAR, JSON.stringify({
+      tuzvedelem: { since: T0, expiresAt: 1e300, setBy: 'token' },
+      paragrafus: { since: T0 + 10_000, expiresAt: T0 + 20_000, setBy: 'owner' },
+    }))
+    expireDeepProfiles(T0 + 1000)
+    for (const a of ['tuzvedelem', 'paragrafus']) {
+      const c = readContextGuardConfig(a)
+      expect([c.limitTokens, c.idleFlushTokens, c.idleMinutes]).toEqual(
+        [CONTEXT_PROFILES.konnyu.limitTokens, CONTEXT_PROFILES.konnyu.idleFlushTokens, CONTEXT_PROFILES.konnyu.idleMinutes])
+    }
+    expect(sidecar()).toEqual({})
+    const bad = { since: T0, expiresAt: T0 + DEEP_TTL_MS + 1, setBy: 'token' as const }
+    expect(decideOnPut(bad, MELY, false, T0 + 1).action).toBe('set')
+  })
+
+  it('fail closed: an adoption that cannot be persisted puts the agent back on LIGHT (review B2)', () => {
+    setCfg({ tuzvedelem: MELY })
+    rmSync(SIDECAR, { force: true })
+    mkdirSync(SIDECAR)
+    try {
+      expireDeepProfiles(T0)
+      expect(readContextGuardConfig('tuzvedelem').idleMinutes).toBe(CONTEXT_PROFILES.konnyu.idleMinutes)
+      expect(readContextGuardConfig('tuzvedelem').enabled).toBe(true)
+      expect(logLines().map(l => l.event)).toEqual(['adopted', 'adopt-reverted'])
+    } finally {
+      rmSync(SIDECAR, { recursive: true, force: true })
+    }
+  })
+
+  it('a sidecar write failure on a PUT is logged, not thrown (review E3)', () => {
+    rmSync(SIDECAR, { force: true })
+    mkdirSync(SIDECAR)
+    try {
+      expect(() => recordProfilePut('tuzvedelem', MELY, { owner: false, nowMs: T0 })).not.toThrow()
+      expect(logLines().map(l => l.event)).toEqual(['record-failed'])
+    } finally {
+      rmSync(SIDECAR, { recursive: true, force: true })
+    }
   })
 
   it('cleared: DEEP -> LIGHT before expiry removes the record', () => {
@@ -178,7 +228,7 @@ describe('DEEPEXPIRY24 unit', () => {
     recordProfilePut('tuzvedelem', MELY, { owner: true, nowMs: T0 + 2 })
     expireDeepProfiles(T0 + 2 + DEEP_TTL_MS)
     const lines = logLines()
-    expect(lines.map(l => l.event)).toEqual(['set', 'kept', 'extended', 'expired'])
+    expect(lines.map(l => l.event)).toEqual(['set', 'kept', 'kept', 'expired'])
     for (const l of lines) {
       expect(Object.keys(l).every(k => ['ts', 'event', 'agent', 'since', 'expiresAt', 'setBy'].includes(k))).toBe(true)
     }

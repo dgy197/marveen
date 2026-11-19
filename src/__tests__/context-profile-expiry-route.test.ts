@@ -115,7 +115,7 @@ describe('DEEPEXPIRY24 route', () => {
     expect(g.body.contextGuard.cooldownMinutes).toBe(30)
   })
 
-  it('AC3: a repeated token MELY PUT keeps expiresAt, an owner MELY PUT opens a new window', async () => {
+  it('AC3: no PUT on a live DEEP window moves expiresAt (token, owner, owner saving another field); a new window only via LIGHT', async () => {
     seed('paragrafus', CONTEXT_PROFILES.konnyu)
     await put('paragrafus', TOKEN, { ...CONTEXT_PROFILES.mely })
     const first = sidecar().paragrafus
@@ -123,9 +123,17 @@ describe('DEEPEXPIRY24 route', () => {
     await put('paragrafus', TOKEN, { ...CONTEXT_PROFILES.mely })
     expect(sidecar().paragrafus.expiresAt).toBe(first.expiresAt)
     await put('paragrafus', SESSION, { ...CONTEXT_PROFILES.mely })
-    const ext = sidecar().paragrafus
-    expect(ext.expiresAt).toBeGreaterThan(first.expiresAt)
-    expect(ext.setBy).toBe('owner')
+    expect(sidecar().paragrafus).toEqual(first)
+    // review E1: the dashboard saves the whole config; an unrelated owner save must not restart the window
+    expect((await put('paragrafus', SESSION, { cooldownMinutes: 45 })).status).toBe(200)
+    expect(sidecar().paragrafus).toEqual(first)
+    expect((await put('paragrafus', TOKEN, { ...CONTEXT_PROFILES.konnyu })).status).toBe(200)
+    expect(sidecar().paragrafus).toBeUndefined()
+    await new Promise(r => setTimeout(r, 5))
+    await put('paragrafus', SESSION, { ...CONTEXT_PROFILES.mely })
+    const fresh = sidecar().paragrafus
+    expect(fresh.expiresAt).toBeGreaterThan(first.expiresAt)
+    expect(fresh.setBy).toBe('owner')
   })
 
   it('AC4: a body with expiresAt or since is 400 and the sidecar bytes do not change', async () => {

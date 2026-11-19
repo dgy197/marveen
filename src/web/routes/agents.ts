@@ -2211,11 +2211,13 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       refuseOwner(res, `Changing ${tokenRefused.join(', ')} of an agent's context guard this way needs the dashboard login (an owner session); the access token can only turn the guard's switches on and restore the shipped defaults.`, { fields: tokenRefused })
       return true
     }
+    // DEEPEXPIRY24 (card 24cb66ca): `owner` comes only from mayActAsOwner and is evaluated BEFORE the save (a throw
+    // here is a 500 with nothing written); it is only recorded as setBy, no PUT extends a live DEEP window.
+    const cgOwner = mayActAsOwner(ctx.auth, req)
     setStoreWriteActor('dashboard')
     const saved = mergeContextGuardConfig(name, data)
-    // DEEPEXPIRY24 (card 24cb66ca): record/clear the DEEP-profile window AFTER the gate and the merge; `owner` comes
-    // only from mayActAsOwner, so the shared token can never extend a live window.
-    recordProfilePut(name, saved, { owner: mayActAsOwner(ctx.auth, req) })
+    // record/clear the DEEP-profile window AFTER the gate and the merge; never throws
+    recordProfilePut(name, saved, { owner: cgOwner })
     json(res, { ok: true, contextGuard: saved })
     return true
   }
