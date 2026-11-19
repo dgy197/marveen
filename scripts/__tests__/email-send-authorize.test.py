@@ -1580,6 +1580,46 @@ res = decide(store, free)
 check("a non-template render letter with its own render-anchored approval -> allow 'approval' (button path)",
       res["decision"] == "allow" and res["reason"] == "approval" and res["approval_id"] == aid, res)
 
+# R2: a KEFAG-like template and body (spec section 8, fictitious data, temp store only): "- " list lines,
+# a blank line, a fixed closing; the render mode gates the standing match both ways.
+KF_SUBJECT = "Új ajánlatkérés: Példa raktárcsarnok bővítés - Minta Kft."
+KF_BODY = ("Szia Andi!\n\nAjánlatkérés érkezett a decsigy@fireeng.hu címre (2026.11.18.), feladó: Minta Péter, "
+           "Minta Kft.\nÖsszefoglaló a levélből:\n"
+           "- Feladat: tűzvédelmi tervezés raktárcsarnok bővítéséhez\n- Tervfázisok: engedélyezési és kiviteli terv\n"
+           "- Funkció: raktár\n- Tervezési alapterület: kb. 2400 m2\n- Határidő: nem derül ki\n"
+           "- Ami a levélből nem világos: a tárolt anyagok mennyisége\n\n"
+           "Javasolt MiniCRM-adatlapnév (Ajánlat fül): Példa raktárcsarnok bővítés tervezése\nCsatolmány nincs.\n"
+           "Az összefoglaló kizárólag a levél szövegéből készült; ahol a levél nem mondja, ott \"nem derül ki\" áll.\n\n"
+           "Üdvözlettel,\nBrainy, Gyuri AI asszisztense")
+kf_templates = tfile(
+    t_kefag=tpl("send", [{"lit": "Szia Andi!\n\nAjánlatkérés érkezett a decsigy@fireeng.hu címre ("}, {"slot": "datum", "type": "datum"},
+                         {"lit": "), feladó: "}, {"slot": "felado", "type": "sor", "max": 100},
+                         {"lit": "\nÖsszefoglaló a levélből:\n- Feladat: "}, {"slot": "feladat", "type": "sor", "max": 100},
+                         {"lit": "\n- Tervfázisok: "}, {"slot": "fazis", "type": "sor", "max": 100},
+                         {"lit": "\n- Funkció: "}, {"slot": "funkcio", "type": "sor", "max": 100},
+                         {"lit": "\n- Tervezési alapterület: "}, {"slot": "terulet", "type": "sor", "max": 100},
+                         {"lit": "\n- Határidő: "}, {"slot": "hatarido", "type": "sor", "max": 100},
+                         {"lit": "\n- Ami a levélből nem világos: "}, {"slot": "nem_vilagos", "type": "sor", "max": 100},
+                         {"lit": "\n\nJavasolt MiniCRM-adatlapnév (Ajánlat fül): "}, {"slot": "adatlap", "type": "sor", "max": 100},
+                         {"lit": "\nCsatolmány nincs.\nAz összefoglaló kizárólag a levél szövegéből készült; ahol a levél nem mondja, "
+                                 "ott \"nem derül ki\" áll.\n\nÜdvözlettel,\nBrainy, Gyuri AI asszisztense"}],
+                subject=[{"lit": "Új ajánlatkérés: "}, {"slot": "nev", "type": "sor", "max": 100}], recipients=(JANI,)),
+)
+kf_env = {"to": [JANI], "cc": [], "bcc": [], "text": KF_SUBJECT + "\n" + KF_BODY}
+P_KF = paths_of(standing_store(addrs=[JANI], templates=kf_templates))
+check("R2 engine: the KEFAG-like letter fits its template without a render key (the fixture is sound)",
+      G.standing_template_check(kf_env, JANI, P_KF)[0] == "t-kefag", G.standing_template_check(kf_env, JANI, P_KF))
+r_kf = req(to=(JANI,), text=KF_SUBJECT + "\n" + KF_BODY)
+store = standing_store(addrs=[JANI], templates=kf_templates)
+res = decide(store, dict(r_kf, render="lines-v1"))
+check("R2 a KEFAG-like letter with '- ' list lines and render lines-v1 -> allow 'standing' (template t-kefag)",
+      res["decision"] == "allow" and res["reason"] == "standing" and res["standing"] == JANI
+      and any("sablon=t-kefag" in x for x in slog(store)), (res, slog(store)))
+store = standing_store(addrs=[JANI], templates=kf_templates)
+res = decide(store, dict(r_kf, render="--html"))
+check(f"R2 twin: the same text with render --html -> {MISMATCH}, nothing logged",
+      res["decision"] == "refuse" and res["reason"] == MISMATCH and res["standing"] is None and slog(store) == [], res)
+
 # --- G2 / G3 / E9 / R-HTML: the hook's peek reads the same envelope and anchor as the CLI
 print("ff0a0d2a: the hook's peek envelope == the CLI envelope (E9), and the --html gap is closed (R-HTML)")
 EXR = load(os.path.join(HOOKS, "email_extract.py"), "email_extract_ff0a0d2a")
@@ -1641,7 +1681,7 @@ for k in ("--html", "--html first"):
     code, out, err = run_hook(store, bash(peek_cmds[k]))
     check(f"hook: {k} to a live standing recipient with fitting text -> deny (E5 in the hook)",
           code == 2 and anchor_of(err) == a_html, (code, out, err[:300]))
-    check(f"hook: ... the deny text shows the render mode ({k})", "Megjelenites: --html" in err, err[:400])
+    check(f"hook: ... the deny text shows the render mode ({k})", err.count("Megjelenites: --html") == 1, err[:400])
 for label, c in (("--render LINES-V1", peek_cmds["plain"] + " --render LINES-V1"),
                  ("--render + --html", peek_cmds["plain"] + " --render lines-v1 --html")):
     code, out, err = run_hook(store, bash(c))

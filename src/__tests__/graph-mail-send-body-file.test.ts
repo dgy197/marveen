@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isOutboxCommentPath, parseSendArgv } from '../graph-forward-validate.js'
-import { makeCliRoot } from './graph-cli-root.js'
+import { makeCliRoot, stubRequests } from './graph-cli-root.js'
 import {
   ForwardCommentFileError,
   OUTBOX_ENV,
@@ -606,6 +606,23 @@ describe('graph-mail CLI, send --body-file (subprocess, stubbed fetch, fake cred
       const p = posted(r) as NonNullable<ReturnType<typeof posted>>
       expect(p.message.body).toEqual({ contentType: 'HTML', content: RENDER_HTML })
       expect(p.message.subject).toBe(SUBJECT)
+    })
+
+    it('R1: the CLI hands the render mode to the authorizer (envelope render: lines-v1, --html, or no key at all)', () => {
+      // The stub authorizer logs each request; ROOT is shared, so each run is found by a unique marker in text.
+      const sent = (marker: string, extra: string[]) => {
+        const r = runCli(['send', '--to', TO, '--subject', SUBJECT, '--body', marker, ...extra], newRoot())
+        expect(r.status, marker).toBe(0)
+        const hits = stubRequests(ROOT).filter((q) => typeof q.text === 'string' && q.text.includes(marker))
+        expect(hits, marker).toHaveLength(1)
+        return hits[0]
+      }
+      const lines = sent('R1-MARK-LINES', ['--render', 'lines-v1'])
+      expect(lines.render).toBe('lines-v1')
+      const html = sent('R1-MARK-HTML', ['--html'])
+      expect(html.render).toBe('--html')
+      const plain = sent('R1-MARK-PLAIN', [])
+      expect('render' in plain).toBe(false)
     })
 
     it('a file body: the HTML is made from the hash-checked bytes', () => {

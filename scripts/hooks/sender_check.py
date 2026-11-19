@@ -266,7 +266,7 @@ def check(letter):
         "\n".join(notes + [
             f"email_send level 2 (CHECK-BEFORE-SEND): {reason}.",
             f"Tartalom-horgony (sha256; a kuldo altal kezbesitett boritek): {anchor}",
-            f"{gate.summarize(env)}" + (f" | Megjelenites: {env['render']}" if env.get("render") else ""),
+            f"{gate.summarize(env)}",
             "Jovahagyas kerese: POST /api/approvals, category=\"email_send\", content_hash=a fenti "
             "horgony; a jovahagyas UTAN pontosan ugyanezt a kuldest futtasd ujra (a horgony csak "
             f"byte-azonos levelre egyezik, egyszer hasznalhato, {DEFAULT_WINDOW_S // 60} percig ervenyes).",
