@@ -111,6 +111,19 @@ describe('envelope builders', () => {
     const plain = buildSendEnvelope({ argv: ['--subject', 's', '--body', 'b'], to: 'a@b.hu', subject: 's', body: 'b' }, 'r')
     expect(plain.cc).toEqual([])
     expect('attachments' in plain).toBe(false)
+    expect('render' in plain).toBe(false)
+  })
+
+  it('send: the render key (card ff0a0d2a) is set only when given; text stays the raw text', () => {
+    const input = { argv: ['--subject', 's', '--body', 'a\n- b'], to: 'a@b.hu', subject: 's', body: 'a\n- b' }
+    const rendered = buildSendEnvelope({ ...input, render: 'lines-v1' }, 'r')
+    expect(rendered).toEqual({ kind: 'send', to: ['a@b.hu'], cc: [], bcc: [], text: 's\na\n- b', render: 'lines-v1', ref: 'r' })
+    const html = buildSendEnvelope({ ...input, render: '--html' }, 'r')
+    expect(html.render).toBe('--html')
+    expect(html.text).toBe('s\na\n- b')
+    const none = buildSendEnvelope({ ...input, render: undefined }, 'r')
+    expect('render' in none).toBe(false)
+    expect(Object.keys(none)).toEqual(Object.keys(buildSendEnvelope(input, 'r')))
   })
 
   it('forward: the real subject, the comment, inline and file provenance', () => {

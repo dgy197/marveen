@@ -56,6 +56,12 @@ export interface SendEnvelope {
   /** subject + body joined by LF in command-line flag order (send), or the comment (forward). */
   text: string
   attachments?: EnvelopeAttachment[] | ForwardEnvelopeAttachment[]
+  /**
+   * Card ff0a0d2a: how the CLI shows the text. `lines-v1` = rendered to HTML by src/mail-text-html.ts,
+   * `--html` = the body is sent as HTML as it stands. The key is ABSENT for a plain-text send, so a
+   * plain envelope (and its approval anchor) is byte-identical to before. `text` stays the raw text.
+   */
+  render?: 'lines-v1' | '--html'
   forward?: { message_id: string; subject: string }
   comment_source?: 'inline' | 'file'
   comment_sha256?: string
@@ -125,6 +131,8 @@ export interface SendEnvelopeInput {
   body: string
   /** Name, and the digest and size of the very bytes that will be attached. */
   attachments?: EnvelopeAttachment[]
+  /** Card ff0a0d2a: set only for a rendered (`lines-v1`) or `--html` send; leave undefined for plain text. */
+  render?: 'lines-v1' | '--html'
 }
 
 export function buildSendEnvelope(input: SendEnvelopeInput, ref: string = newRef('send')): SendEnvelope {
@@ -135,6 +143,7 @@ export function buildSendEnvelope(input: SendEnvelopeInput, ref: string = newRef
     bcc: [],
     text: sendText(input.argv, input.subject, input.body),
     ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+    ...(input.render ? { render: input.render } : {}),
     ref,
   }
 }

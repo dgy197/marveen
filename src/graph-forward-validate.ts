@@ -358,9 +358,11 @@ export type SendArgs = (SendInlineBody | SendFileBody) & {
   cc?: string
   attach?: string
   html: boolean
+  /** Card ff0a0d2a: `--render lines-v1` (the only mode); mutually exclusive with `--html`. */
+  render?: 'lines-v1'
 }
 
-type SendField = 'to' | 'subject' | 'body' | 'bodyFile' | 'bodySha256' | 'cc' | 'attach'
+type SendField = 'to' | 'subject' | 'body' | 'bodyFile' | 'bodySha256' | 'cc' | 'attach' | 'render'
 
 const SEND_VALUE_FLAGS = new Map<string, SendField>([
   ['--to', 'to'],
@@ -370,12 +372,14 @@ const SEND_VALUE_FLAGS = new Map<string, SendField>([
   ['--body-sha256', 'bodySha256'],
   ['--cc', 'cc'],
   ['--attach', 'attach'],
+  ['--render', 'render'],
 ])
 
 /**
  * The argv after the word `send` (card graph-forward r3, node W2): `--to` and
  * `--subject`, EXACTLY ONE body source, and optionally `--cc`, `--attach` and
- * `--html` (no value). The body source is either (a) `--body <text>` or (b)
+ * `--html` (no value), or `--render lines-v1` (card ff0a0d2a: exactly that value,
+ * case-sensitive, never together with `--html`). The body source is either (a) `--body <text>` or (b)
  * `--body-file <path>` together with `--body-sha256 <hex>`. The shape rules are
  * those of parseForwardArgv: every flag at most once, each as its own token
  * followed by its value, in any order; refused are a missing or repeated flag,
@@ -414,6 +418,13 @@ export function parseSendArgv(
     }
     seen.set(key, value)
     i += 2
+  }
+  if (seen.has('render')) {
+    const mode = seen.get('render') as string
+    if (mode !== 'lines-v1') {
+      return { ok: false, error: `--render must be exactly lines-v1, got ${tokenForError(mode)}` }
+    }
+    if (html) return { ok: false, error: '--render cannot be combined with --html' }
   }
   const absent = (
     [
@@ -470,6 +481,7 @@ export function parseSendArgv(
     to: seen.get('to') as string,
     subject: seen.get('subject') as string,
     html,
+    ...(seen.has('render') ? { render: 'lines-v1' as const } : {}),
     ...(seen.has('cc') ? { cc: seen.get('cc') as string } : {}),
     ...(seen.has('attach') ? { attach: seen.get('attach') as string } : {}),
   }

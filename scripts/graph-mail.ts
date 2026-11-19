@@ -5,8 +5,8 @@
 //   tsx scripts/graph-mail.ts verify
 //   tsx scripts/graph-mail.ts list [--unread] [--top N] [--since YYYY-MM-DD|ISO] [--folder inbox|sentitems]
 //   tsx scripts/graph-mail.ts show --id <message id>
-//   tsx scripts/graph-mail.ts send --to a@b.hu[,c@d.hu] --subject "..." --body "..." [--cc ...] [--html] [--attach FILE]...
-//   tsx scripts/graph-mail.ts send --to a@b.hu[,c@d.hu] --subject "..." --body-file <outbox>/<name> --body-sha256 <hex> [--cc ...] [--html] [--attach FILE]...
+//   tsx scripts/graph-mail.ts send --to a@b.hu[,c@d.hu] --subject "..." --body "..." [--cc ...] [--html | --render lines-v1] [--attach FILE]...
+//   tsx scripts/graph-mail.ts send --to a@b.hu[,c@d.hu] --subject "..." --body-file <outbox>/<name> --body-sha256 <hex> [--cc ...] [--html | --render lines-v1] [--attach FILE]...
 //   tsx scripts/graph-mail.ts forward --id <message id> --to <one @fireeng.hu address> --comment "..." --orig-subject "..."
 //   tsx scripts/graph-mail.ts forward --id <message id> --to <one @fireeng.hu address> --comment-file <outbox>/<name> --comment-sha256 <hex> --orig-subject "..."
 //
@@ -25,6 +25,16 @@
 //       body sent is the text decoded from the hashed bytes, unchanged (no
 //       trim). Every refusal (hash, symlink, outside the outbox, too big, BOM,
 //       CR, forbidden code point, blank) is exit 2 before any network call.
+//
+// `--render lines-v1` (card ff0a0d2a) turns the hash-checked body into HTML with the
+// deterministic renderer in src/mail-text-html.ts (a line is a paragraph, "- " lines
+// are a list, everything is escaped) and sends it as Graph HTML. The value must be
+// exactly `lines-v1`, the flag may not repeat, take the `=` form or stand next to
+// `--html`. The render runs right after the body is read: a render refusal (a CR in
+// the body, nothing to render) is exit 2 before the ledger, the token and the
+// authorizer. The envelope's `text` stays the RAW text; its new `render` key
+// ("lines-v1", or "--html" for a --html send) joins the approval anchor, so a plain
+// approval cannot send a rendered letter and the other way round.
 //
 // `forward` (card graph-forward, Brainy 2958) forwards one message with Graph's
 // own forward action: Graph quotes the original and carries its attachments.
@@ -148,6 +158,7 @@ import {
 } from '../src/graph-mail.js'
 import { parseForwardArgv, parseSendArgv, parseShowArgv, quoteForDisplay } from '../src/graph-forward-validate.js'
 import { readForwardCommentFile, readSendBodyFile, resolveOutboxRoot } from '../src/graph-forward-comment-file.js'
+import { renderLinesV1 } from '../src/mail-text-html.js'
 import { NO_TRUSTED_PYTHON_MESSAGE, resolveTrustedPython, trustedPythonEnv } from '../src/trusted-python.js'
 import {
   authorizeSend,
@@ -168,8 +179,8 @@ const USAGE = [
   'usage: graph-mail.ts <verify|list|show|send|forward> [options] (see file header)',
   '  list    [--unread] [--top N] [--since YYYY-MM-DD|ISO] [--folder inbox|sentitems]',
   '  show    --id <message id>',
-  '  send    --to a@b.hu[,c@d.hu] --subject "..." --body "..." [--cc ...] [--html] [--attach FILE]... (--attach repeatable, at most 3)',
-  '  send    --to a@b.hu[,c@d.hu] --subject "..." --body-file <outbox>/<name> --body-sha256 <hex> [--cc ...] [--html] [--attach FILE]... (--attach repeatable, at most 3)',
+  '  send    --to a@b.hu[,c@d.hu] --subject "..." --body "..." [--cc ...] [--html | --render lines-v1] [--attach FILE]... (--attach repeatable, at most 3)',
+  '  send    --to a@b.hu[,c@d.hu] --subject "..." --body-file <outbox>/<name> --body-sha256 <hex> [--cc ...] [--html | --render lines-v1] [--attach FILE]... (--attach repeatable, at most 3)',
   '          (<outbox> = <repo>/store/mail-outbox, <hex> = shasum -a 256; exactly one of --body / --body-file)',
   '  forward --id <message id> --to <one @fireeng.hu address> --comment "..." --orig-subject "<exact subject>"',
   '  forward --id <message id> --to <one @fireeng.hu address> --comment-file <outbox>/<name> --comment-sha256 <hex>',
@@ -724,6 +735,18 @@ async function send(argv: string[]): Promise<number> {
   } else {
     body = args.body
   }
+  // Card ff0a0d2a (C3): render the hash-checked body BEFORE anything is spent or sent. A render
+  // refusal is exit 2 ahead of the ledger, the token and the authorizer. Only this body, never
+  // outside HTML, can reach Graph as HTML (--html still sends the body as it stands).
+  let htmlBody: string | undefined
+  if (args.render) {
+    const rendered = renderLinesV1(body)
+    if (!rendered.ok) {
+      console.error(`send: --render ${args.render} refused: ${rendered.error}. Nothing was sent.`)
+      return 2
+    }
+    htmlBody = rendered.html
+  }
   // Card efa58ad2 (S1): every local, network-free precondition (the attachment
   // read, its size limit) runs BEFORE the authorizer, so a refusal here spends
   // no approval.
@@ -751,6 +774,7 @@ async function send(argv: string[]): Promise<number> {
     subject: args.subject,
     body,
     attachments: attachments.length ? attachments.map((a) => ({ name: a.name, sha256: a.sha256, size: a.size })) : undefined,
+    render: args.render ?? (args.html ? '--html' : undefined),
   })
   // Opt-in verified-recipient ledger, before anything is spent (see LEDGER_PY).
   ledgerCheckOrExit('send', {
@@ -780,9 +804,9 @@ async function send(argv: string[]): Promise<number> {
       attachments: attachments.length ? attachments.map((a) => ({ name: a.name, contentBytes: a.contentBytes })) : undefined,
       to: args.to.split(','),
       subject: args.subject,
-      body,
+      body: htmlBody ?? body,
       cc: args.cc?.split(','),
-      contentType: args.html ? 'HTML' : 'Text',
+      contentType: htmlBody !== undefined || args.html ? 'HTML' : 'Text',
     })
   } catch (err) {
     // The error class decides, not its text. No answer at all (abort, network

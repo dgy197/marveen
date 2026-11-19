@@ -310,6 +310,43 @@ describe('parseSendArgv (exactly one body source)', () => {
     expect(err([...base, '--body', '--body-file', FILE, '--body-sha256', BODY_SHA])).toMatch(/--body needs a value/)
   })
 
+  it('--render lines-v1 (card ff0a0d2a): accepted in any position, inline or file form; a plain send has no render key', () => {
+    expect(parse([...base, '--body', 'x', '--render', 'lines-v1'])).toEqual({
+      ok: true,
+      value: { to: TO, subject: SUBJECT, html: false, render: 'lines-v1', body: 'x' },
+    })
+    expect(parse(['--render', 'lines-v1', ...base, '--body', 'x', '--cc', 'c@example.invalid'])).toEqual({
+      ok: true,
+      value: { to: TO, subject: SUBJECT, html: false, render: 'lines-v1', cc: 'c@example.invalid', body: 'x' },
+    })
+    const file = parse([...base, '--body-file', FILE, '--body-sha256', BODY_SHA, '--render', 'lines-v1'])
+    expect(file).toEqual({
+      ok: true,
+      value: { to: TO, subject: SUBJECT, html: false, render: 'lines-v1', bodyFile: FILE, bodySha256: BODY_SHA },
+    })
+    const plain = parse([...base, '--body', 'x'])
+    expect(plain.ok && 'render' in plain.value).toBe(false)
+  })
+
+  it('--render refuses every value but exactly lines-v1', () => {
+    for (const bad of ['LINES-V1', 'Lines-V1', 'lines-v2', 'lines-v1 ', ' lines-v1', 'html', 'lines', 'lines-v1,lines-v1']) {
+      expect(err([...base, '--body', 'x', '--render', bad]), bad).toMatch(/--render must be exactly lines-v1/)
+    }
+    expect(err([...base, '--body', 'x', '--render', ''])).toMatch(/--render must be exactly lines-v1, got ""/)
+    // A value that starts with "--" is refused by the shared value rule, `--html` included.
+    expect(err([...base, '--body', 'x', '--render', '--html'])).toMatch(/--render needs a value, got "--html"/)
+    expect(err([...base, '--body', 'x', '--render', '--lines-v1'])).toMatch(/--render needs a value/)
+  })
+
+  it('--render refuses a missing value, a repeat, the --flag=value form, and --html in either order', () => {
+    expect(err([...base, '--body', 'x', '--render'])).toMatch(/--render needs a value/)
+    expect(err(['--render', ...base, '--body'])).toMatch(/--render needs a value, got "--to"/)
+    expect(err([...base, '--body', 'x', '--render', 'lines-v1', '--render', 'lines-v1'])).toMatch(/--render given more than once/)
+    expect(err([...base, '--body', 'x', '--render=lines-v1'])).toMatch(/unexpected argument/)
+    expect(err([...base, '--body', 'x', '--render', 'lines-v1', '--html'])).toMatch(/--render cannot be combined with --html/)
+    expect(err([...base, '--html', '--body', 'x', '--render', 'lines-v1'])).toMatch(/--render cannot be combined with --html/)
+  })
+
   it('the shared path vectors give the same verdict for --body-file as for --comment-file', () => {
     expect(CASES.comment_file_paths.length).toBeGreaterThanOrEqual(26)
     for (const c of CASES.comment_file_paths) {
@@ -538,6 +575,74 @@ describe('graph-mail CLI, send --body-file (subprocess, stubbed fetch, fake cred
       expect(ok.status).toBe(0)
       expect((posted(ok) as NonNullable<ReturnType<typeof posted>>).message.body.content).toBe('Szia!\n')
       expectRefused(runCli(fileArgs(path, sha('Szia!')), root))
+    })
+  })
+
+  describe('--render lines-v1 (card ff0a0d2a)', () => {
+    const RENDER_BODY = 'Szia Andi!\n\nÖsszefoglaló:\n- Feladat: <b>tervezés</b> & "több"\n- Funkció: raktár\nÜdvözlettel,\nBrainy'
+    const RENDER_HTML = [
+      '<p style="margin:0 0 12pt 0">Szia Andi!</p>',
+      '<p style="margin:0 0 12pt 0">Összefoglaló:</p>',
+      '<ul>',
+      '<li style="margin:0 0 6pt 0">Feladat: &lt;b&gt;tervezés&lt;/b&gt; &amp; &quot;több&quot;</li>',
+      '<li style="margin:0 0 6pt 0">Funkció: raktár</li>',
+      '</ul>',
+      '<p style="margin:0 0 12pt 0">Üdvözlettel,</p>',
+      '<p style="margin:0 0 12pt 0">Brainy</p>',
+    ].join('\n')
+
+    it('usage and header show the flag', () => {
+      const r = runCli([], newRoot())
+      expect(r.stderr).toContain('[--html | --render lines-v1]')
+      const head = readFileSync(CLI, 'utf-8').split('\nimport ')[0]
+      expect(head).toContain('[--html | --render lines-v1]')
+      expect(head).toContain('--render lines-v1')
+    })
+
+    it('an inline body: Graph gets contentType HTML with the rendered body, token -> sendMail', () => {
+      const r = runCli(['send', '--to', TO, '--subject', SUBJECT, '--body', RENDER_BODY, '--render', 'lines-v1'], newRoot())
+      expect(r.status).toBe(0)
+      expect(kinds(r)).toEqual(['token', 'sendmail'])
+      const p = posted(r) as NonNullable<ReturnType<typeof posted>>
+      expect(p.message.body).toEqual({ contentType: 'HTML', content: RENDER_HTML })
+      expect(p.message.subject).toBe(SUBJECT)
+    })
+
+    it('a file body: the HTML is made from the hash-checked bytes', () => {
+      const root = newRoot()
+      const path = put(root, 'r.txt', RENDER_BODY)
+      const r = runCli(fileArgs(path, sha(RENDER_BODY), ['--render', 'lines-v1']), root)
+      expect(r.status).toBe(0)
+      expect((posted(r) as NonNullable<ReturnType<typeof posted>>).message.body).toEqual({ contentType: 'HTML', content: RENDER_HTML })
+    })
+
+    it('a render error (CR, nothing to render) is exit 2 with no fetch at all, token included', () => {
+      const t = ['send', '--to', TO, '--subject', SUBJECT]
+      const cr = runCli([...t, '--body', 'a\rb', '--render', 'lines-v1'], newRoot())
+      expectRefused(cr)
+      expect(cr.stderr).toMatch(/--render lines-v1 refused: .*carriage return/)
+      for (const blank of ['', ' ', '\n\n', ' \t \n']) {
+        const r = runCli([...t, '--body', blank, '--render', 'lines-v1'], newRoot())
+        expectRefused(r)
+        expect(r.stderr, JSON.stringify(blank)).toMatch(/--render lines-v1 refused: .*nothing to render/)
+      }
+    })
+
+    it('a bad --render argument is exit 2 with no fetch: wrong value, with --html, twice, =form, no value', () => {
+      const t = ['send', '--to', TO, '--subject', SUBJECT, '--body', 'x']
+      for (const extra of [
+        ['--render', 'LINES-V1'],
+        ['--render', 'html'],
+        ['--render', '--html'],
+        ['--render', ''],
+        ['--render', 'lines-v1', '--html'],
+        ['--html', '--render', 'lines-v1'],
+        ['--render', 'lines-v1', '--render', 'lines-v1'],
+        ['--render=lines-v1'],
+        ['--render'],
+      ]) {
+        expectRefused(runCli([...t, ...extra], newRoot()))
+      }
     })
   })
 
