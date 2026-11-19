@@ -40,6 +40,9 @@ vi.mock('../web/context-guard-store.js', async (orig) => {
 
 const CG = join(SANDBOX, 'store', 'context-guard.json')
 const SIDECAR = join(SANDBOX, 'store', 'context-profile-expiry.json')
+// The 403 branch (refuseOwner) counts dashboard users, so the route needs a database: in-memory, as owner-gate-round3.
+const { initDatabase } = await import('../db.js')
+initDatabase(':memory:')
 const { tryHandleAgents } = await import('../web/routes/agents.js')
 const { CONTEXT_PROFILES } = await import('../context-guard-profiles.js')
 const { DEFAULT_CONTEXT_GUARD } = await import('../context-guard.js')
@@ -168,7 +171,8 @@ describe('DEEPEXPIRY24 route', () => {
 
   it('the record follows the stored (merged) config, not the raw body: a partial body without profile fields adds nothing', async () => {
     seed('tuzvedelem', CONTEXT_PROFILES.konnyu)
-    const r = await put('tuzvedelem', TOKEN, { cooldownMinutes: 30 })
+    // owner session: with the token a non-default cooldownMinutes is a direction-gate 403 (correctly), not the point here
+    const r = await put('tuzvedelem', SESSION, { cooldownMinutes: 30 })
     expect(r.status).toBe(200)
     expect(sidecar()).toEqual({})
     // a MELY config already stored, then a partial body: the merged config is still MELY, so a record exists
