@@ -169,6 +169,7 @@ import type { ContextGuardConfig } from '../../context-guard.js'
 import { DEFAULT_AUTO_RESTART, LEGACY_AUTO_RESTART_FIELDS } from '../../auto-restart.js'
 import { DEFAULT_CONTEXT_GUARD, contextGuardTokenRefusals } from '../../context-guard.js'
 import { contextGuardRefusalsAfterProfileException } from '../../context-guard-profiles.js'
+import { recordProfilePut } from '../context-profile-expiry.js'
 import { setStoreWriteActor } from '../../store-watcher.js'
 import { attemptChannelMcpReconnect } from '../channel-mcp-reconnect.js'
 import { getChannelHealth } from '../channel-health-monitor.js'
@@ -2212,6 +2213,9 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     }
     setStoreWriteActor('dashboard')
     const saved = mergeContextGuardConfig(name, data)
+    // DEEPEXPIRY24 (card 24cb66ca): record/clear the DEEP-profile window AFTER the gate and the merge; `owner` comes
+    // only from mayActAsOwner, so the shared token can never extend a live window.
+    recordProfilePut(name, saved, { owner: mayActAsOwner(ctx.auth, req) })
     json(res, { ok: true, contextGuard: saved })
     return true
   }

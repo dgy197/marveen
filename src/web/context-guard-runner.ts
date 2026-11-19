@@ -25,6 +25,7 @@ import { MAIN_CHANNELS_SESSION } from './main-agent.js'
 import { detectPaneState, hasBackgroundWork, paneShowsContextSaturation, paneShowsContextSaturationHardError } from '../pane-state.js'
 import { readContextTokensFromProjectDir, readActiveModelFromProjectDir, readTranscriptMtimeFromProjectDir, readTranscriptTailFromProjectDir } from './active-model.js'
 import { readContextGuardConfig } from './context-guard-store.js'
+import { expireDeepProfiles } from './context-profile-expiry.js'
 import { agentHeavyJobs, gateAlive, heavyJobPaths, liveHeavyJobDeps, sessionPanePids, type GatedJob } from './heavy-job-owner.js'
 import {
   aliveBeforeRestart,
@@ -1776,6 +1777,8 @@ export function startContextGuardRunner(): NodeJS.Timeout {
     tickRunning = true
     try {
       const now = Date.now()
+      // DEEPEXPIRY24: put expired DEEP profiles back on LIGHT before the per-agent checks; an error must not stop the sweep.
+      try { expireDeepProfiles(now) } catch (err) { logger.warn({ err }, 'context-guard: deep-profile expiry failed') }
       try {
         for (const name of guardSweepAgentNames()) {
           try { await checkAgent(name, now) } catch (err) { logger.debug({ err, agent: name }, 'context-guard: agent check error') }
