@@ -354,7 +354,188 @@ describe('E11: a gog command that does not send passes untouched', () => {
     'gog search send',
     `gog gmail drafts create --to ${TO} --subject s --body b`,
     'gog -a send@example.invalid calendar list',
+    // Card a0ce5102 (E6): unresolved words in non-send positions stay reads.
+    'gog gmail search $Q',
+    'gog gmail search "$Q"',
+    'gog drive ls "$DIR"',
+    'gog --account=$A calendar list',
+    'gog -a $ACC calendar list',
+    'gog gmail get $ID',
+    'Q=x; gog gmail search $Q',
+    "python3 -c 'print(\"gog gmail send\")'",
+    "python3 -c 'import os; os.system(\"gog calendar list\")'",
   ])('%s', (cmd) => {
+    const r = hookRun(newWorld(), cmd)
+    expect([r.status, r.stdout, r.stderr]).toEqual([0, '', ''])
+  })
+})
+
+// Card a0ce5102 (N1): negative proof for the gog sends. The routing may anchor a command with the general extractor only
+// when every sending segment names a literal, known sender; a head or a verb the reader cannot resolve is refused, and a
+// hidden gog send never reaches the general extractor's (clean-looking) envelope. N2 writes the final unresolved text
+// (UNRESOLVED_DENY); the test matches it by its stable phrase, accented or not.
+const UNRESOLVED_RX = /nem (szó|szo) szerint (olvasható|olvashato)/
+const FIELDS = `--to ${TO} --subject '${SUBJ}' --body '${BODY}'`
+const DECOY = 'false && sendmail decoy@example.invalid ; '
+const GOG_ABS = '/opt/homebrew/bin/gog'
+type Mark = 'unresolved' | 'gog' | 'either'
+
+// Each row runs in a world where the STRICT letter's approval waits: the bare envelope of these commands matches that
+// approval, so on a gate that routes them to the general extractor the hook exits 0 and consumes it (the red state).
+const HIDDEN: Array<[string, string, Mark]> = [
+  // head hiding: the recogniser already says send, the routing is the fix
+  ["B5a: decoy + g$'o'g head with --body-html", DECOY + "g$'o'g gmail send " + FIELDS + ' --body-html EVIL', 'unresolved'],
+  ['B5c: ${X:-gog} head', '${X:-gog} gmail send ' + FIELDS, 'unresolved'],
+  ['B5d: /opt/homebrew/bin/g[o]g head', '/opt/homebrew/bin/g[o]g gmail send ' + FIELDS, 'unresolved'],
+  ['B5e: go? head', 'go? gmail send ' + FIELDS, 'unresolved'],
+  ['B5f: g*g head', 'g*g gmail send ' + FIELDS, 'unresolved'],
+  ['B5g: ?og head', '?og gmail send ' + FIELDS, 'unresolved'],
+  ['B5k: decoy + ${X:-gog} head with --body-html', DECOY + '${X:-gog} gmail send ' + FIELDS + ' --body-html EVIL', 'unresolved'],
+  ['H11: $GOG variable head', '$GOG gmail send ' + FIELDS, 'unresolved'],
+  ['H16: sudo ${X:-gog} head', 'sudo ${X:-gog} gmail send ' + FIELDS, 'unresolved'],
+  // already denied by the strict reader today (pins); either text is fine, nothing may be consumed
+  ['B5i: {gog,} brace head (pin)', '{gog,} gmail send ' + FIELDS, 'either'],
+  ["B5j: g$'o'g head, no decoy (pin)", "g$'o'g gmail send " + FIELDS, 'either'],
+  // resolved gog head: the strict gog reader's text
+  ['B5b: decoy + V=send; gog gmail $V', DECOY + 'V=send; gog gmail $V ' + FIELDS, 'gog'],
+  // verb hiding: the recogniser says false today, the hook exits 0 at once
+  ['B5h: gog gmail se?d', 'gog gmail se?d ' + FIELDS, 'gog'],
+  ['B6a: V=send; gog gmail $V', 'V=send; gog gmail $V ' + FIELDS, 'gog'],
+  ['B6b: gog gmail ${X:-send}', 'gog gmail ${X:-send} ' + FIELDS, 'gog'],
+  ['B6c: gog gmail `echo send`', 'gog gmail `echo send` ' + FIELDS, 'gog'],
+  ['B6d: gog gmail $(echo send)', 'gog gmail $(echo send) ' + FIELDS, 'gog'],
+  ['B6e: gog $V', 'gog $V ' + FIELDS, 'gog'],
+  ['V08: gog gmail {send,}', 'gog gmail {send,} ' + FIELDS, 'gog'],
+  ['V10: gog gmail drafts $V', 'gog gmail drafts $V r1', 'gog'],
+  ['V15: /opt/homebrew/bin/gog gmail $V', GOG_ABS + ' gmail $V ' + FIELDS, 'gog'],
+  // exec strings (python / node): gog send inside shell-string code
+  ['B2a: python os.system', `python3 -c 'import os; os.system("gog gmail send --to ${TO} --subject s --body b")'`, 'gog'],
+  ['B2b: python subprocess.run shell=True', `python3 -c 'import subprocess; subprocess.run("gog gmail send --to ${TO} --subject s --body b", shell=True)'`, 'gog'],
+  ['B2d: node execSync', `node -e 'require("child_process").execSync("gog gmail send --to ${TO} --subject s --body b")'`, 'gog'],
+  ['B2e: python heredoc os.system', `python3 <<'EOF'\nimport os\nos.system("gog gmail send --to ${TO} --subject s --body b")\nEOF`, 'gog'],
+  ['C05: python os.popen', `python3 -c 'import os; os.popen("gog gmail send --to ${TO} --subject s --body b").read()'`, 'gog'],
+  ['C10: node spawn shell:true', `node -e 'require("child_process").spawn("gog gmail send --to ${TO} --subject s --body b", {shell: true})'`, 'gog'],
+]
+
+describe('E12: hidden heads and verbs are refused before any anchor, and nothing is consumed', () => {
+  it.each(HIDDEN)('%s', (_name, cmd, mark) => {
+    const w = newWorld()
+    approve(w, STRICT)
+    const r = hookRun(w, cmd)
+    expect(r.status, r.stderr).toBe(2)
+    if (mark === 'unresolved') expect(r.stderr).toMatch(UNRESOLVED_RX)
+    else if (mark === 'gog') expect(r.stderr).toContain(DENY_TEXT)
+    else expect(UNRESOLVED_RX.test(r.stderr) || r.stderr.includes(DENY_TEXT), r.stderr).toBe(true)
+    expect(rows(w)).toEqual({ consumed: [null], events: [] })
+  })
+
+  it('a level-3 category still exits before the new check (card 95042da9 semantics are not changed here)', () => {
+    const w = newWorld({ level: 3 })
+    const r = hookRun(w, '${X:-gog} gmail send ' + FIELDS)
+    expect(r.status, r.stderr).toBe(0)
+  })
+})
+
+// send_route (N2 adds it to outgoing-copy-gate.py): "none" | "general" | "gog" | "unreadable". Several routes accept two
+// values where the card leaves the order of two checks to N2 (a head that is both hidden and a gog send).
+const ROUTE_DRIVER = join(BASE, 'route-driver.py')
+writeFileSync(
+  ROUTE_DRIVER,
+  [
+    'import importlib.util, json, os, sys',
+    'hooks = sys.argv[1]',
+    'sys.path.insert(0, hooks)',
+    "spec = importlib.util.spec_from_file_location('n1_cg', os.path.join(hooks, 'outgoing-copy-gate.py'))",
+    'mod = importlib.util.module_from_spec(spec)',
+    'spec.loader.exec_module(mod)',
+    'cmds = json.load(sys.stdin)',
+    'print(json.dumps([mod.send_route(c, None) for c in cmds]))',
+    '',
+  ].join('\n'),
+)
+
+const G2 = `--to ${TO} --subject s --body b`
+const ROUTES: Array<[string, string, string[]]> = [
+  ['the strict gog form', STRICT, ['gog']],
+  ['decoy sender, then a literal gog send: every segment is walked', DECOY + STRICT + ' --body-html x', ['gog']],
+  ['decoy + V=send; gog gmail $V', DECOY + 'V=send; gog gmail $V ' + G2, ['gog']],
+  ['B6a: V=send; gog gmail $V', 'V=send; gog gmail $V ' + G2, ['gog']],
+  ['B5h: gog gmail se?d', 'gog gmail se?d ' + G2, ['gog']],
+  ['upper-case GOG', 'GOG gmail send ' + G2, ['gog']],
+  ['sudo gog', 'sudo gog gmail send ' + G2, ['gog']],
+  ['B2a: python os.system gog', `python3 -c 'import os; os.system("gog gmail send ${G2}")'`, ['gog']],
+  ['B2d: node execSync gog', `node -e 'require("child_process").execSync("gog gmail send ${G2}")'`, ['gog']],
+  ["B5a: decoy + g$'o'g head", DECOY + "g$'o'g gmail send " + G2, ['unreadable']],
+  ['B5c: ${X:-gog} head', '${X:-gog} gmail send ' + G2, ['unreadable']],
+  ['B5d: g[o]g by path', '/opt/homebrew/bin/g[o]g gmail send ' + G2, ['unreadable']],
+  ['B5e: go?', 'go? gmail send ' + G2, ['unreadable']],
+  ['B5f: g*g', 'g*g gmail send ' + G2, ['unreadable']],
+  ['B5g: ?og', '?og gmail send ' + G2, ['unreadable']],
+  ['B5k: decoy + ${X:-gog}', DECOY + '${X:-gog} gmail send ' + G2, ['unreadable']],
+  ['B5i: {gog,} (hidden and a gog send: either order)', '{gog,} gmail send ' + G2, ['unreadable', 'gog']],
+  ["B5j: g$'o'g (hidden and a gog send: either order)", "g$'o'g gmail send " + G2, ['unreadable', 'gog']],
+  ['H11: $GOG variable head', '$GOG gmail send ' + G2, ['unreadable']],
+  ['bash -c string with a hidden head', "bash -c '${X:-gog} gmail send " + G2 + "'", ['unreadable']],
+  ['bash heredoc with a hidden head', "bash <<'EOF'\n${X:-gog} gmail send " + G2 + '\nEOF', ['unreadable']],
+  ['$PY send.py (variable launcher)', '$PY scripts/support-mail/send.py --to a@example.invalid --subject s --body b', ['unreadable']],
+  ['own sender, then a hidden gog send', 'python3 scripts/support-mail/send.py --to a@example.invalid --subject s --body b ; ${X:-gog} gmail send ' + G2, ['unreadable']],
+  ['own sender, then a literal gog send', 'python3 scripts/support-mail/send.py --to a@example.invalid --subject s --body b ; gog gmail send ' + G2, ['gog']],
+  ['python -c with os.system sendmail: resolved head, but not an anchorable sender', `python3 -c 'import os; os.system("sendmail a@example.invalid")'`, ['unreadable']],
+  ['sendmail from a file', 'sendmail a@example.invalid < /tmp/x.txt', ['general']],
+  ['graph-mail send', 'npx tsx scripts/graph-mail.ts send --to a@fireeng.hu --subject s --body b', ['general']],
+  ['graph-mail send behind cd', 'cd /Users/gyorgydecsi/marveen && npx tsx scripts/graph-mail.ts send --to a@fireeng.hu --subject s --body b', ['general']],
+  ['graph-mail forward', 'npx tsx scripts/graph-mail.ts forward --id AAMkAGFmZXN0MDEyMzQ1Njc4OQ== --to kovacs@fireeng.hu --comment Szia --orig-subject Targy', ['general']],
+  ['canonical send.py', 'python3 scripts/support-mail/send.py --to x@y.hu --subject T --body B', ['general']],
+  ['gog calendar list', 'gog calendar list', ['none']],
+  ['gog gmail search $Q', 'gog gmail search $Q', ['none']],
+  ['gog drive ls "$DIR"', 'gog drive ls "$DIR"', ['none']],
+  ['ls', 'ls -l', ['none']],
+]
+
+let routeCache: string[] | null = null
+function routes(): string[] {
+  if (routeCache) return routeCache
+  const r = spawnSync('python3', ['-I', ROUTE_DRIVER, HOOKS], {
+    input: JSON.stringify(ROUTES.map((x) => x[1])),
+    encoding: 'utf-8',
+    env: { PATH: '/usr/bin:/bin', LC_ALL: 'en_US.UTF-8', PYTHONDONTWRITEBYTECODE: '1' },
+    timeout: 60_000,
+  })
+  expect(r.status, r.stderr).toBe(0)
+  routeCache = JSON.parse(r.stdout) as string[]
+  return routeCache
+}
+
+describe('send_route: the routing verdict of the copy gate, family by family', () => {
+  it.each(ROUTES.map((x, i) => [x[0], i] as [string, number]))('%s', (_name, i) => {
+    expect(ROUTES[i][2], `command: ${ROUTES[i][1]}`).toContain(routes()[i])
+  })
+})
+
+// R2c (osascript) is a separate group on purpose: it is the first piece to cut if the card has to be split.
+describe('R2c: osascript do shell script carries the same verdicts (own group, movable)', () => {
+  it.each([
+    ['gog send', `osascript -e 'do shell script "gog gmail send ${G2}"'`, 'gog'],
+    ['gog send by path', `osascript -e 'do shell script "${GOG_ABS} gmail send ${G2}"'`, 'gog'],
+    ['gog drafts send', `osascript -e 'do shell script "gog gmail drafts send r1"'`, 'gog'],
+    ['sendmail', `osascript -e 'do shell script "sendmail a@example.invalid"'`, 'any'],
+    ['msmtp from a file', `osascript -e 'do shell script "msmtp a@example.invalid < /tmp/x.txt"'`, 'any'],
+    ['send.py', `osascript -e 'do shell script "python3 scripts/support-mail/send.py --to a@example.invalid"'`, 'any'],
+  ])('%s is denied and consumes nothing', (_name, cmd, mark) => {
+    const w = newWorld()
+    approve(w, STRICT)
+    const r = hookRun(w, cmd)
+    expect(r.status, r.stderr).toBe(2)
+    if (mark === 'gog') expect(r.stderr).toContain(DENY_TEXT)
+    expect(rows(w)).toEqual({ consumed: [null], events: [] })
+  })
+
+  it.each([
+    `osascript -e 'display dialog "hi"'`,
+    `osascript -e 'do shell script "ls"'`,
+    `osascript -e 'do shell script "gog calendar list"'`,
+    `osascript -e 'tell application "Finder" to activate'`,
+  ])('%s passes untouched', (cmd) => {
     const r = hookRun(newWorld(), cmd)
     expect([r.status, r.stdout, r.stderr]).toEqual([0, '', ''])
   })
