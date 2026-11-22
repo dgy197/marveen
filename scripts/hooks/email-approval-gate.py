@@ -578,6 +578,22 @@ def _load_is_send_invocation():
              "eszkozokon fut.")
 
 
+def _load_gog_send_invocation():
+    """Import gog_send_invocation from outgoing-copy-gate.py, built like _load_is_send_invocation (card f2d5627b,
+    N2): the recogniser, not a text mention, decides whether a send goes to the strict gog reader. A load failure is
+    a deny that names the file."""
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "outgoing_copy_gate", os.path.join(_HERE, "outgoing-copy-gate.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.gog_send_invocation
+    except Exception as exc:  # noqa: BLE001 -- SyntaxError, missing file, anything: fail-closed
+        deny("A kapu fuggosege (scripts/hooks/outgoing-copy-gate.py) nem toltheto be "
+             f"({exc!r}) -- fail-closed: nem dontheto el, hogy egy Bash-hivas a gog-gal "
+             "kuld-e levelet, ezert tiltva, amig a modul nem javul.")
+
+
 def default_paths():
     """The gate's own file locations (store dir from the env override or the
     repo root). The CLI authorizer (email_send_authorize.py) never uses this:
@@ -2110,6 +2126,48 @@ def _classify_graph_mail_or_deny(cmd: str):
     return kind, fields
 
 
+# card f2d5627b (N2): the gog Gmail CLI. One strict form is anchorable (email_extract.classify_gog_mail); it takes
+# the normal level-2 path with a per-letter approval, never the standing route. Every other gog send is denied with
+# this text (Brainy's decision, msg 13048, kept byte-exact) and consumes nothing.
+GOG_DENY_TEXT = "szigorú alak: gog gmail send --to --subject --body (literál); minden más alak Gyuri kifejezett jóváhagyásával, a jóváhagyási kapun át nem megy. Céges levél a graph-mail úton."  # noqa: E501
+
+
+def _gog_deny(prefix: str, why: str):
+    from email_extract import GOG_FORM
+    deny(prefix + "gog-kuldes: " + str(why or "a parancs nem a szigoru alak") + ".\n"
+         + GOG_DENY_TEXT + "\nEngedett alak: " + GOG_FORM)
+
+
+def _classify_gog_mail_or_deny(cmd: str):
+    """(kind, fields, reason) of the strict gog reader: "send" or "deny" (never "none"). A load failure is a deny."""
+    try:
+        sys.path.insert(0, _HERE)
+        from email_extract import classify_gog_mail, GOG_FORM  # noqa: F401 -- GOG_FORM: _gog_deny needs it
+    except Exception as exc:  # noqa: BLE001 -- SyntaxError, an extractor without the gog reader, anything
+        deny(f"A kapu fuggosege (scripts/hooks/email_extract.py) nem toltheto be, vagy nem ismeri a gog "
+             f"szabalyait ({exc!r}) -- fail-closed: a parancs a gog-gal kuld, ezert a modul javitasaig tiltva.\n"
+             + GOG_DENY_TEXT)
+    kind, fields, reason = classify_gog_mail(cmd)
+    if kind != "send":
+        return "deny", None, reason
+    return kind, fields, reason
+
+
+def _gog_readings_agree(env: dict, fields: dict) -> bool:
+    """The strict reading and the general extractor (collect_email_envelope) must name the same letter: the anchor
+    is built from the extractor's envelope, so the copy gate and the approval read one byte sequence."""
+    if set(env) - {"to", "cc", "bcc", "text", "unreadable_reason", "attach_flag"}:
+        return False   # html_sha256, attachments, render, anything else: not part of the strict form
+    if env.get("unreadable_reason"):
+        return False
+    lists = {"to": [fields["to"]], "cc": [fields["cc"]] if fields.get("cc") is not None else [],
+             "bcc": [fields["bcc"]] if fields.get("bcc") is not None else []}
+    if any(env.get(k) != v for k, v in lists.items()):
+        return False
+    text = "\n".join(fields[f[2:]] for f in fields["order"] if f in ("--subject", "--body"))
+    return env.get("text") == text
+
+
 _FWD_ATT_SHOWN = 10
 _CONTROL_RUN = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
 
@@ -2234,6 +2292,7 @@ def main():
     cmd = ""
     forward_env = None
     graph_mail = False
+    gog_kind, gog_fields, gog_why = None, None, None
     if tool == "Bash":
         cmd = str(tool_input.get("command") or "")
         # r3: the whitelist FIRST. It denies what it cannot prove simple, lets a read
@@ -2253,6 +2312,10 @@ def main():
         elif gm_kind == "none" and not (_load_is_send_invocation()(cmd)
                                         or _load_script_run_sends()(cmd, payload.get("cwd"))):
             sys.exit(0)
+        # card f2d5627b (N2): a gog send, by the recogniser, goes to the strict gog reader and never to the
+        # general extractor alone. Its deny is issued after the level (below); the reading is decided here.
+        if gm_kind == "none" and _load_gog_send_invocation()(cmd):
+            gog_kind, gog_fields, gog_why = _classify_gog_mail_or_deny(cmd)
         if ledger_enabled():
             ledger_gate("bash", tool_input, cmd)
     else:
@@ -2341,6 +2404,10 @@ def main():
              "Az email_send autonomia-szint 1 (csak jelez): a kuldes tiltott.\n"
              "Jelezd a gazdanak inter-agent uzenettel vagy a dashboardon; a szint "
              "emelese a store/autonomy-config.json-ban a gazda dontese.")
+    if gog_kind is not None and (gog_kind != "send" or graph_mail):
+        # card f2d5627b (N2): not the strict form -- denied right after the level, before the own-sender pass,
+        # any envelope, the standing check or a consumption.
+        _gog_deny(prefix, gog_why)
     # A command that mentions graph-mail is NOT passed through or denied by the two
     # sender tests below: the hook only PEEKS at it (the early, readable refusal with
     # the anchor), and the CLI authorizes and consumes by itself. Skipping the tests
@@ -2388,6 +2455,9 @@ def main():
         # Card 8e800916 R2-2: the command names an attachment flag in ANY form (quoted, glued with =,
         # an abbreviation, upper case): then no template can match, whatever the extractor listed.
         env["attach_flag"] = bash_names_attach(cmd)
+    if gog_kind == "send" and not _gog_readings_agree(env, gog_fields):
+        _gog_deny(prefix, "a ketfele olvasat elter (a szigoru gog-olvasat es az altalanos kivonat nem ugyanazt a "
+                          "levelet latja: zaszlo-szoveg egy ertekben, osszefuzott idezet, vagy egy masik kuldo-alak)")
 
     # The decision itself (standing list, anchor, consumption) is authorize(): the
     # same function the Graph CLI's authorizer runs. A graph-mail command is only
@@ -2407,8 +2477,9 @@ def main():
         env["attachments_forward_peek"] = True
     # A call that names its original (a connector reply, reply_all or forward) is
     # never a standing-list send, whatever `to` says (PR #2098): decided on the call.
+    # card f2d5627b (N2, E10): a gog letter never goes the standing route, only with a per-letter approval.
     res = authorize(env, mode, level_info=(level, note), bare_recipients=graph_mail,
-                    no_standing=bool(tool_input.get("messageId")))
+                    no_standing=bool(tool_input.get("messageId")) or gog_kind == "send")
     reason, hit, anchor = res["reason"], res["standing"], res["anchor"]
     prefix = res["note"] or prefix
     detail = res["approval_id"] or res["detail"]

@@ -252,6 +252,22 @@ def _gog_later_send_word(rest, i) -> bool:
     return any(w.lower() in ("send", "post") for w in rest[i:])
 
 
+# card f2d5627b (N2): set by the gog rules above (a gog head that sends, gog argv in exec-capable code) during one
+# is_send_invocation walk; read by gog_send_invocation. Only a record: no verdict depends on it.
+_GOG_SEEN = [False]
+
+
+def gog_send_invocation(cmd: str) -> bool:
+    """Is a gog send among the reasons this command is a send? The approval gate routes such a command to its strict
+    gog reader (email_extract.classify_gog_mail) instead of the general extractor, by the RECOGNISER, not by a text
+    mention: a quote-split head (g''og, "g"og) is a gog send here too. Known limit: the walk stops at the first send
+    it finds, so a line where another sender fires before the gog head is not marked (it keeps the general path)."""
+    _GOG_SEEN[0] = False
+    sends = bool(is_send_invocation(cmd))
+    seen, _GOG_SEEN[0] = _GOG_SEEN[0], False
+    return sends and seen
+
+
 _SENDPY = re.compile(r"^send\.py$", re.I)
 # SUBAGENTMAILGATE1016: a version-suffixed interpreter (python3.12, python3.13t) is the same python.
 _PYTHON = re.compile(r"^python(3(\.\d+t?)?)?$", re.I)
@@ -527,6 +543,8 @@ def _code_string_sends(code: str, lang=None) -> bool:
 
 def _code_string_sends_raw(code: str, lang=None) -> bool:
     masked = _mask_prose_literals(code, lang)
+    if _CODE_EXECISH.search(masked) and _code_gog_sends(code):
+        _GOG_SEEN[0] = True   # card f2d5627b (N2): recorded before the early returns below; the verdict is unchanged
     if _CODE_SEND.search(masked) or _CODE_SEND_MODULE.search(masked) or _web_mail_sends(masked):
         return True
     if _string_code_sends(masked, code):
@@ -3425,6 +3443,7 @@ def _head_is_send(toks, depth: int, names=None) -> bool:
     if _MAIL_PROG.match(prog) and _mail_prog_sends(rest):
         return True
     if _GOG_PROG.match(prog) and _gog_sends(rest):   # card f2d5627b (N1)
+        _GOG_SEEN[0] = True   # N2: the record gog_send_invocation reads
         return True
     # CURLRCDEFAULT1116 (card c1a86f44): curl's default rc file applies unless -q / --disable is the first option
     crest = rest
@@ -3577,6 +3596,8 @@ def _heredoc_body_sends(body: str, lang=None) -> bool:
 
 def _heredoc_body_sends_raw(body: str, lang=None) -> bool:
     masked = _mask_prose_literals(body, lang)
+    if _CODE_EXECISH.search(masked) and _code_gog_sends(body):
+        _GOG_SEEN[0] = True   # card f2d5627b (N2): recorded before the early return below; the verdict is unchanged
     if _CODE_SEND.search(masked) or _CODE_SEND_MODULE.search(masked) or _string_code_sends(masked, body):
         return True
     return bool(_CODE_EXECISH.search(masked) and (_HEREDOC_SENDER_ARGV.search(body) or _code_gog_sends(body)))

@@ -3082,6 +3082,160 @@ def classify_graph_mail(cmd):
     return ("send", fields, None) if fields is not None else ("deny", None, reason)
 
 
+# --- card f2d5627b (N2): the gog Gmail CLI, a strict whitelist ------------------------------------------------
+# The approval gate routes a command here when the send recogniser (outgoing-copy-gate.gog_send_invocation) says it
+# sends through gog. Only ONE form is anchorable: one simple command, `gog [globals] (gmail|mail|email) send` or
+# `gog send`, the mail fields --to --subject --body (required) and --cc --bcc (optional), each once, literal values,
+# and only the harmless global options below. Everything else is "deny": a body file, an HTML body, an attachment,
+# a reply or thread, --from / --reply-to, tracking, dry-run, a draft send -- none of them is in the envelope the
+# anchor covers, so one approved letter could go out with other content.
+# Literal means literal to the SHELL, not only to shlex: outside quotes only _GOG_BARE_OK may stand (no glob, brace,
+# tilde, operator, redirection, comment or line break), `$` and backtick are refused everywhere, a backslash
+# everywhere except inside single quotes (inside double quotes the shell drops a backslash-newline, shlex keeps it),
+# and an unquoted `=` only right after an option name (`--to=x`; zsh expands a word that starts with `=`).
+_GOG_BARE_OK = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/@+=,:%-")
+_GOG_HEAD_RE = re.compile(r"(?:gog|/[A-Za-z0-9._/-]*/gog)\Z")
+_GOG_FIELDS = ("--to", "--cc", "--bcc", "--subject", "--body")
+_GOG_GLOBAL_VALUE = ("-a", "--account", "--client")
+_GOG_GLOBAL_SWITCH = ("--no-input", "-j", "--json", "-p", "--plain", "-v", "--verbose")
+_GOG_OPT_NAME = re.compile(r"--?[a-z][a-z-]*\Z")
+GOG_FORM = ("gog gmail send --to '<cim>' --subject '<targy>' --body '<szoveg>' [--cc '<cim>'] [--bcc '<cim>'] "
+            "(a gmail helyett mail vagy email is allhat, vagy csak gog send; globalis kapcsolo csak -a/--account, "
+            "--client, --no-input, -j/--json, -p/--plain, -v/--verbose)")
+
+
+def _gog_words(cmd: str):
+    """([(raw, value), ...], None) or (None, reason): the words exactly as the shell splits them, with `$`, backtick
+    and a backslash outside single quotes already refused (then a single-quoted part and a double-quoted part are
+    both literal, and this splitter is the shell's)."""
+    if "$" in cmd:
+        return None, "a parancsban $ all (valtozo vagy behelyettesites; idezojelben is tiltott)"
+    if "`" in cmd:
+        return None, "a parancsban backtick all (parancs-behelyettesites; idezojelben is tiltott)"
+    words, raw, val, q, started = [], [], [], None, False
+    for i, ch in enumerate(cmd):
+        if q == "'":
+            if ch == "'":
+                q = None
+            else:
+                val.append(ch)
+            raw.append(ch)
+            continue
+        if q == '"':
+            if ch == "\\":
+                return None, "forditott perjel a dupla idezojelben (a shell maskepp olvassa, mint a kapu)"
+            if ch == '"':
+                q = None
+            else:
+                val.append(ch)
+            raw.append(ch)
+            continue
+        if ch in " \t":
+            if started:
+                words.append(("".join(raw), "".join(val)))
+                raw, val, started = [], [], False
+            continue
+        if ch in "'\"":
+            q, started = ch, True
+            raw.append(ch)
+            continue
+        if ch not in _GOG_BARE_OK:
+            shown = "ujsor" if ch == "\n" else f"U+{ord(ch):04X}" if not ch.isprintable() or ord(ch) > 0x7e else repr(ch)
+            return None, (f"idezojelen kivul nem megengedett karakter ({shown}, a(z) {i + 1}. helyen): egyetlen "
+                          "egyszeru parancs kell, operator, atiranyitas, glob, kapcsos zarojel, tilde, megjegyzes "
+                          "es ujsor nelkul")
+        if ch == "=" and not _GOG_OPT_NAME.match("".join(raw)):
+            return None, "idezojelen kivuli = csak egy kapcsolo neve utan allhat (--to=cim)"
+        raw.append(ch)
+        val.append(ch)
+        started = True
+    if q:
+        return None, "lezaratlan idezojel"
+    if started:
+        words.append(("".join(raw), "".join(val)))
+    return words, None
+
+
+def classify_gog_mail(cmd):
+    """(kind, fields, reason). kind "send" with fields {"to", "cc", "bcc", "subject", "body", "order"} (cc/bcc None
+    when absent, order = the mail fields in command order), or "deny" with the reason. Never "none": the caller asks
+    only about a command the recogniser already called a gog send, and a command this reader cannot see as one is a
+    deny. Pure; never raises on a string."""
+    import shlex
+    cmd = cmd if isinstance(cmd, str) else ""
+    words, reason = _gog_words(cmd)
+    if reason:
+        return ("deny", None, reason)
+    try:
+        posix = shlex.split(cmd, posix=True)
+    except ValueError as exc:
+        return ("deny", None, f"a parancs nem bonthato szavakra ({exc})")
+    if posix != [v for _, v in words]:
+        return ("deny", None, "a parancs szavai ketfelekeppen olvashatok (shlex es a kapu bontasa elter)")
+    if not words or not _GOG_HEAD_RE.match(words[0][0]):
+        return ("deny", None, "a parancs elso szava nem pontosan gog (vagy /abszolut/ut/gog): futtasd elotag, "
+                              "burkolo (env, timeout, sudo, bash -c), ertekadas es idezojel nelkul")
+    fields, order, path = {}, [], []
+    i, n = 1, len(words)
+    while i < n:
+        raw, val = words[i]
+        if val.startswith("-"):
+            name, eq, inline = val.partition("=")
+            if not raw.startswith(name) or not _GOG_OPT_NAME.match(name):
+                return ("deny", None, f"a kapcsolo neve idezojelben vagy szokatlan alakban all ({val[:60]!r})")
+            if name in _GOG_GLOBAL_SWITCH:
+                if eq:
+                    return ("deny", None, f"a {name} kapcsolo nem kap erteket")
+                i += 1
+                continue
+            is_field = name in _GOG_FIELDS
+            if not is_field and name not in _GOG_GLOBAL_VALUE:
+                return ("deny", None, f"nem engedett kapcsolo: {name[:60]}")
+            if is_field and path[-1:] != ["send"]:
+                return ("deny", None, f"a {name} csak a send ige utan allhat")
+            if eq:
+                value = inline
+                i += 1
+            else:
+                if i + 1 >= n:
+                    return ("deny", None, f"a {name} utan nincs ertek")
+                value = words[i + 1][1]
+                if value.startswith("-"):
+                    return ("deny", None, f"a {name} erteke helyen kapcsolo all (-vel kezdodo ertek)")
+                i += 2
+            if not is_field:
+                continue
+            if name in fields:
+                return ("deny", None, f"a {name} tobbszor szerepel")
+            if not value:
+                return ("deny", None, f"ures a {name}")
+            fields[name] = value
+            order.append(name)
+            continue
+        if path[-1:] == ["send"]:
+            return ("deny", None, f"felesleges pozicionalis szo a send utan ({len(val)} karakter)")
+        if raw != val:
+            return ("deny", None, "a parancsut szava idezojelben all")
+        k = len(path)
+        if val.lower() in ("drafts", "draft") and k <= 1:
+            return ("deny", None, "piszkozat kuldese (drafts send|post) nem horgonyozhato: a hivas csak egy "
+                                  "piszkozat-azonositot visz, a cimzettet es a szoveget a kapu nem latja")
+        if val != val.lower():
+            return ("deny", None, f"a parancsut csak kisbetus lehet ({val[:30]!r})")
+        if val == "send" or (k == 0 and val in ("gmail", "mail", "email")):
+            path.append(val)
+            i += 1
+            continue
+        return ("deny", None, "a parancsut nem gog gmail send (vagy mail send, email send, gog send)")
+    if path[-1:] != ["send"]:
+        return ("deny", None, "hianyzik a send ige")
+    for name in ("--to", "--subject", "--body"):
+        if name not in fields:
+            return ("deny", None, f"hianyzik a {name}")
+    return ("send", {"to": fields["--to"], "cc": fields.get("--cc"), "bcc": fields.get("--bcc"),
+                     "subject": fields["--subject"], "body": fields["--body"], "order": order}, None)
+
+
 def _graph_send_text(fields):
     """(text, reason) of a classified send: subject and body in the order the flags stand
     in the command, joined by LF -- the same text the general branches built for an inline
