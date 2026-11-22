@@ -29,13 +29,13 @@
 // `..` on a missing tail too, in every case fold; normalizePathSegments; globMatchesName; expandBraces;
 // splitSegments). Nothing in those files changes.
 
-import { readFileSync, realpathSync } from 'node:fs'
+import { lstatSync, readFileSync, readlinkSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { commandIndex, functionDefs, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
 import {
-  expandBraces, globMatchesName, nameForms, normalizePathSegments, pathKey, shellSegments, splitSegments, underKey,
+  expandBraces, globMatchesName, nameForms, normalizePathSegments, shellSegments, splitSegments, underKey,
 } from '../self-pace-gate.mjs'
 
 // Both platforms on every host: a Linux path named on a Mac (or the reverse) is still nothing a sub-agent needs.
@@ -66,14 +66,94 @@ const MAX_LEAVES = 20000
 
 class BudgetExceeded extends Error {}
 
+// ---------------------------------------------------------------- per-call path memo (card c76a84ce)
+
+// pathKey() of self-pace-gate.mjs probes realpath + lstat once per level of a missing tail, and this gate calls it
+// once per word x cwd, so on macOS autofs (/home, ~7 ms per probe, ENOENT included) one quoted `cd /home/x/y` costs
+// seconds. memoPathKey(p, memo) returns EXACTLY nameForms(realDeep(p)) of self-pace-gate.mjs (realDeepMemo mirrors
+// it step by step) and only skips probes whose answer is already known in this call:
+//   - realpath successes and final results are cached per exact path string;
+//   - a path whose realpath AND lstat both threw is "missing". Soundness: lstat(A) failing means A, or a component
+//     above it, does not resolve, and ENOENT / ENOTDIR / EACCES / ELOOP / ENAMETOOLONG then hold for every path
+//     below A as well, so base would walk up through each of them without finding anything (it only follows a
+//     symlink found by lstat). The same exact path is skipped on any spelling; paths below a missing ancestor only
+//     when the path is normalized (cur === resolve(cur)), because `/a/missing/../b` is lexically below
+//     /a/missing and is not missing. The walk, its hop counter and its tail are unchanged, only the syscalls are
+//     skipped, so the hop cap and `return p` at the root behave as in base.
+// The memo lives in ctx (one per gateDecision call), so a tree that changes between calls is never read stale.
+export const __probeStats = { realpath: 0, lstat: 0, readlink: 0 } // tests only: syscalls issued by realDeepMemo
+export function __resetProbeStats() { __probeStats.realpath = 0; __probeStats.lstat = 0; __probeStats.readlink = 0 }
+
+export function newPathMemo() {
+  return { real: new Map(), missing: new Set(), deep: new Map() }
+}
+
+function knownMissing(cur, memo) {
+  if (memo.missing.has(cur)) return true
+  if (!memo.missing.size || cur !== resolve(cur)) return false
+  for (let d = dirname(cur); ; ) {
+    if (memo.missing.has(d)) return true
+    const up = dirname(d)
+    if (up === d) return false
+    d = up
+  }
+}
+
+function realDeepMemo(p, memo) {
+  const done = memo.deep.get(p)
+  if (done !== undefined) return done
+  const tail = []
+  let cur = p
+  for (let hops = 0; ; ) {
+    if (!knownMissing(cur, memo)) {
+      let real = memo.real.get(cur)
+      if (real === undefined) {
+        try {
+          __probeStats.realpath++
+          real = realpathSync.native(cur)
+          memo.real.set(cur, real)
+        } catch { /* not resolvable: look at the link itself */ }
+      }
+      if (real !== undefined) {
+        const out = tail.length ? join(real, ...tail.reverse()) : real
+        memo.deep.set(p, out)
+        return out
+      }
+      let st = null
+      if (hops < 40) {
+        try {
+          __probeStats.lstat++
+          st = lstatSync(cur)
+        } catch { memo.missing.add(cur) }
+      }
+      if (st && st.isSymbolicLink()) {
+        hops++
+        try {
+          __probeStats.readlink++
+          cur = resolve(dirname(cur), readlinkSync(cur))
+          continue
+        } catch { /* walk up */ }
+      }
+    }
+    const up = dirname(cur)
+    if (up === cur) { memo.deep.set(p, p); return p }
+    tail.push(basename(cur))
+    cur = up
+  }
+}
+
+export function memoPathKey(p, memo) {
+  return nameForms(realDeepMemo(p, memo))
+}
+
 // The run dirs as compared: every nameForms() of the literal AND of its real path (realDeep follows a symlinked
 // parent, so on macOS /var/run/... reads as /private/var/run/...). Computed per call so a test may pass its own.
-function runDirTable(runDirs) {
+function runDirTable(runDirs, memo) {
   const keys = []
   const spellings = new Set()
   for (const d of runDirs) {
     const lexical = nameForms(d)
-    const real = pathKey(d)
+    const real = memoPathKey(d, memo)
     keys.push(lexical, real)
     for (const f of [...lexical, ...real]) spellings.add(f.toLowerCase())
   }
@@ -306,7 +386,7 @@ function candidates(v, cwds) {
 function literalPathVerdict(p, table, ctx) {
   if (++ctx.budget.n > MAX_PATH_CHECKS) throw new BudgetExceeded('path checks')
   const lexical = nameForms(resolve(p))
-  const real = pathKey(p)
+  const real = memoPathKey(p, ctx.memo)
   if (keyUnderRun(lexical, table) || keyUnderRun(real, table)) return 'under'
   if (keyAncestorOfRun(lexical, table) || keyAncestorOfRun(real, table)) return 'ancestor'
   return null
@@ -335,7 +415,7 @@ function patternVerdict(v, table, ctx, raw = v) {
     if (first > 0) {
       if (++ctx.budget.n > MAX_PATH_CHECKS) throw new BudgetExceeded('path checks')
       const prefix = segs.slice(0, first).join('/') || '/'
-      for (const f of pathKey(prefix)) forms.push([...normalizePathSegments(f), ...segs.slice(first)])
+      for (const f of memoPathKey(prefix, ctx.memo)) forms.push([...normalizePathSegments(f), ...segs.slice(first)])
     }
     for (const g of forms) {
       for (const rs of table.segs) {
@@ -655,10 +735,11 @@ export function gateDecision(toolName, toolInput, opts = {}) {
 const SUPPORT_BUDGET_RX = /\.marveen|support-access/i
 
 function decideFor(toolName, toolInput, opts, protectedPaths, budgetRx) {
-  const table = runDirTable(protectedPaths)
+  const memo = newPathMemo()
+  const table = runDirTable(protectedPaths, memo)
   const cwd = typeof opts.cwd === 'string' && isAbsolute(opts.cwd) ? opts.cwd : null
   const cdpaths = new Set(String(process.env.CDPATH ?? '').split(':').filter((d) => isAbsolute(d)))
-  const ctx = { cwds: new Set(cwd ? [cwd] : []), budget: { n: 0 }, assigns: new Map(), arrays: new Map(), cdpaths }
+  const ctx = { cwds: new Set(cwd ? [cwd] : []), budget: { n: 0 }, memo, assigns: new Map(), arrays: new Map(), cdpaths }
   const name = String(toolName ?? '')
   const input = toolInput && typeof toolInput === 'object' ? toolInput : {}
   try {
