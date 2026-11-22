@@ -323,10 +323,21 @@ const CODE_EXECISH = /\bsubprocess\b|os\.system|\bpopen\b|child_process|\bexec[A
 const CODE_RUNS_STRING = /\bexec\s*\(|\beval\s*\(|\bcompile\s*\(|\bFunction\s*\(|\brunpy\b/i
 const CODE_SENDER_LIT = /sendmail|msmtp|swaks|send\.py/i
 // card f2d5627b (N1): the gog CLI as a QUOTED argv item (bare or by path) AND a quoted `send` / `post` item in the
-// same code, behind an exec-capable call. Narrow on purpose. Mirrors _code_gog_sends in hooks/outgoing-copy-gate.py.
+// same code, behind an exec-capable call. Mirrors _code_gog_sends in hooks/outgoing-copy-gate.py. Card a0ce5102 (R2b):
+// a shell-string gog send (`os.system("gog gmail send ...")`, an exec string) counts too, read like the python
+// twin's _gog_word_then_send: quotes and backslashes removed, a gog word (bare or by path) and a later send/post word.
 const CODE_GOG_ARGV = /['"](?:[^'"\s]*\/)?gog['"]/i
 const CODE_GOG_VERB = /['"](?:send|post)['"]/i
-const codeGogSends = (code) => CODE_GOG_ARGV.test(code) && CODE_GOG_VERB.test(code)
+const GOG_WORD = /(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_.~-]*\/)*gog(?![A-Za-z0-9_.-])/gi
+const GOG_SEND_WORD = /(?<![A-Za-z0-9_.-])(?:send|post)(?![A-Za-z0-9_.-])/i
+function gogWordThenSend(code) {
+  const flat = code.replace(/['"\\]/g, '')
+  for (const m of flat.matchAll(GOG_WORD)) {
+    if (GOG_SEND_WORD.test(flat.slice(m.index + m[0].length))) return true
+  }
+  return false
+}
+const codeGogSends = (code) => (CODE_GOG_ARGV.test(code) && CODE_GOG_VERB.test(code)) || gogWordThenSend(code)
 // Issue #1853 (stylnet): the support-mail sender LOADED AS A MODULE (`import send`,
 // `from send import main`, runpy, __import__/import_module, a spec built from send.py).
 // Case-sensitive on purpose; `send` must be the whole module name. Mirrors

@@ -449,14 +449,16 @@ def _string_code_sends(masked: str, raw: str) -> bool:
     return bool(_CODE_RUNS_STRING.search(masked) and (_CODE_SEND.search(raw) or _CODE_SEND_MODULE.search(raw)))
 _CODE_SENDER_LIT = re.compile(r"sendmail|msmtp|swaks|send\.py", re.I)
 # card f2d5627b (N1): the gog CLI as a QUOTED argv item (bare or by path) AND a quoted `send` / `post` item in the
-# same code, behind an exec-capable call: `subprocess.run(['gog', 'gmail', 'send', ...])`. Narrow on purpose
-# (a shell string `os.system("gog gmail send")` is not read). Mirrored in email-send-gate.mjs (codeGogSends).
+# same code, behind an exec-capable call: `subprocess.run(['gog', 'gmail', 'send', ...])`. Since card a0ce5102 (R2b)
+# a shell string (`os.system("gog gmail send")`) is read as well. Mirrored in email-send-gate.mjs (codeGogSends).
 _CODE_GOG_ARGV = re.compile(r"""['"](?:[^'"\s]*/)?gog['"]""", re.I)
 _CODE_GOG_VERB = re.compile(r"""['"](?:send|post)['"]""", re.I)
 
 
 def _code_gog_sends(code: str) -> bool:
-    return bool(_CODE_GOG_ARGV.search(code) and _CODE_GOG_VERB.search(code))
+    # card a0ce5102 (R2b): a shell-string gog send in the code (`os.system("gog gmail send ...")`, an exec string)
+    # counts too: the flattened gog-word-then-send reading of the approval gate (B1), behind the same exec call.
+    return bool(_CODE_GOG_ARGV.search(code) and _CODE_GOG_VERB.search(code)) or _gog_word_then_send(code)
 
 
 # MAILGATESCRIPT1027: a Microsoft Graph send endpoint (sendMail, or send/reply/replyAll/forward of a message)
