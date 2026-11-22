@@ -9504,6 +9504,406 @@
       "name": "gog: --client $VAR value then a read",
       "cmd": "gog --client $C calendar list",
       "expected": false
+    },
+    {
+      "name": "a0ce5102 B5a: decoy sender + g$'o'g head, --body-html",
+      "cmd": "false && sendmail d@example.invalid ; g$'o'g gmail send --to t@example.invalid --subject s --body b --body-html EVIL",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 B5j: g$'o'g head, no decoy",
+      "cmd": "g$'o'g gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 B5c: ${X:-gog} head",
+      "cmd": "${X:-gog} gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 B5k: decoy sender + ${X:-gog} head, --body-html",
+      "cmd": "false && sendmail d@example.invalid ; ${X:-gog} gmail send --to t@example.invalid --subject s --body b --body-html EVIL",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 B5d: /opt/homebrew/bin/g[o]g head",
+      "cmd": "/opt/homebrew/bin/g[o]g gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 B5e: go? head",
+      "cmd": "go? gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 B5f: g*g head",
+      "cmd": "g*g gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 B5g: ?og head",
+      "cmd": "?og gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 B5i: {gog,} brace head",
+      "cmd": "{gog,} gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 H10: g\\og backslash head",
+      "cmd": "g\\og gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 H11: $GOG variable head",
+      "cmd": "$GOG gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 H12: upper-case GOG head",
+      "cmd": "GOG gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 H13: ${X:-/opt/homebrew/bin/gog} head",
+      "cmd": "${X:-/opt/homebrew/bin/gog} gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 H14: $(echo gog) command-substitution head",
+      "cmd": "$(echo gog) gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 H15: backtick command-substitution head",
+      "cmd": "`echo gog` gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 H16: sudo then ${X:-gog} head",
+      "cmd": "sudo ${X:-gog} gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 H17: $PY scripts/support-mail/send.py",
+      "cmd": "$PY scripts/support-mail/send.py --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 H18: ${X:-sendmail} head",
+      "cmd": "${X:-sendmail} a@example.invalid < /tmp/x.txt",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 H19: bash -c string with a ${X:-gog} head",
+      "cmd": "bash -c '${X:-gog} gmail send --to t@example.invalid --subject s --body b'",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 H20: bash heredoc with a ${X:-gog} head",
+      "cmd": "bash <<'EOF'\n${X:-gog} gmail send --to t@example.invalid --subject s --body b\nEOF",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 H21: g$'o'g drafts send",
+      "cmd": "g$'o'g gmail drafts send r1",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 B5h: gog gmail se?d glob verb",
+      "cmd": "gog gmail se?d --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 B6a: V=send; gog gmail $V",
+      "cmd": "V=send; gog gmail $V --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 B6b: gog gmail ${X:-send}",
+      "cmd": "gog gmail ${X:-send} --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 B6c: gog gmail `echo send` backtick verb",
+      "cmd": "gog gmail `echo send` --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 B6d: gog gmail $(echo send)",
+      "cmd": "gog gmail $(echo send) --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 B6e: gog $V top verb",
+      "cmd": "gog $V --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 V07: gog gmail se[n]d bracket verb",
+      "cmd": "gog gmail se[n]d --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 V08: gog gmail {send,} brace verb",
+      "cmd": "gog gmail {send,} --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 V09: gog gmail \"$V\" quoted variable verb",
+      "cmd": "gog gmail \"$V\" --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 V10: gog gmail drafts $V",
+      "cmd": "gog gmail drafts $V r1",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 V11: gog gmail drafts ${X:-send}",
+      "cmd": "gog gmail drafts ${X:-send} r1",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 V12: gog mail $V",
+      "cmd": "gog mail $V --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 V13: gog email $V",
+      "cmd": "gog email $V --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 V14: gog gmail s*d star verb",
+      "cmd": "gog gmail s*d --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 V15: /opt/homebrew/bin/gog gmail $V",
+      "cmd": "/opt/homebrew/bin/gog gmail $V --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 V16: gog -a ACCOUNT gmail $V",
+      "cmd": "gog -a me@example.invalid gmail $V --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 V17: gog gmail po?t glob verb",
+      "cmd": "gog gmail po?t --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 V18: sudo gog gmail $V",
+      "cmd": "sudo gog gmail $V --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 V19: gog --account=$A gmail $V",
+      "cmd": "gog --account=$A gmail $V --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 B2a: python os.system gog send",
+      "cmd": "python3 -c 'import os; os.system(\"gog gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 B2b: python subprocess.run shell=True gog send",
+      "cmd": "python3 -c 'import subprocess; subprocess.run(\"gog gmail send --to t@example.invalid --subject s --body b\", shell=True)'",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 B2d: node execSync gog send",
+      "cmd": "node -e 'require(\"child_process\").execSync(\"gog gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 B2e: python heredoc os.system gog send",
+      "cmd": "python3 <<'EOF'\nimport os\nos.system(\"gog gmail send --to t@example.invalid --subject s --body b\")\nEOF",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 C05: python os.popen gog send",
+      "cmd": "python3 -c 'import os; os.popen(\"gog gmail send --to t@example.invalid --subject s --body b\").read()'",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 C06: python subprocess.call shell=True gog send",
+      "cmd": "python3 -c 'import subprocess; subprocess.call(\"gog gmail send --to t@example.invalid --subject s --body b\", shell=True)'",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 C07: python subprocess.Popen shell=True, gog by path",
+      "cmd": "python3 -c 'import subprocess; subprocess.Popen(\"/opt/homebrew/bin/gog gmail send --to t@example.invalid --subject s --body b\", shell=True)'",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 C08: python os.system gog mail send",
+      "cmd": "python3 -c 'import os; os.system(\"gog mail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 C09: node child_process.exec gog send",
+      "cmd": "node -e 'require(\"child_process\").exec(\"gog gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 C10: node spawn shell:true gog send",
+      "cmd": "node -e 'require(\"child_process\").spawn(\"gog gmail send --to t@example.invalid --subject s --body b\", {shell: true})'",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 C11: node heredoc execSync gog send",
+      "cmd": "node <<'EOF'\nconst { execSync } = require(\"child_process\");\nexecSync(\"gog gmail send --to t@example.invalid --subject s --body b\");\nEOF",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 C12: python heredoc subprocess shell=True gog send",
+      "cmd": "python3 <<'EOF'\nimport subprocess\nsubprocess.run(\"gog gmail send --to t@example.invalid --subject s --body b\", shell=True)\nEOF",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 C13: python heredoc os.system gog drafts send",
+      "cmd": "python3 <<'EOF'\nimport os\nos.system(\"gog gmail drafts send r1\")\nEOF",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 C14: python os.system gog by path",
+      "cmd": "python3 -c 'import os; os.system(\"/opt/homebrew/bin/gog gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "a0ce5102 K01: python print of a gog send text (no exec)",
+      "cmd": "python3 -c 'print(\"gog gmail send\")'",
+      "expected": false
+    },
+    {
+      "name": "a0ce5102 K02: python os.system gog calendar list (exec, no send)",
+      "cmd": "python3 -c 'import os; os.system(\"gog calendar list\")'",
+      "expected": false
+    },
+    {
+      "name": "a0ce5102 K03: node console.log of a gog send text (no exec)",
+      "cmd": "node -e 'console.log(\"gog gmail send\")'",
+      "expected": false
+    },
+    {
+      "name": "a0ce5102 K04: python os.system ls",
+      "cmd": "python3 -c 'import os; os.system(\"ls -l\")'",
+      "expected": false
+    },
+    {
+      "name": "a0ce5102 K05: node execSync gog calendar list",
+      "cmd": "node -e 'require(\"child_process\").execSync(\"gog calendar list\")'",
+      "expected": false
+    },
+    {
+      "name": "a0ce5102 K06: python heredoc print of a gog send text",
+      "cmd": "python3 <<'EOF'\nprint(\"gog gmail send\")\nEOF",
+      "expected": false
+    },
+    {
+      "name": "a0ce5102 K07: gog calendar list",
+      "cmd": "gog calendar list",
+      "expected": false
+    },
+    {
+      "name": "a0ce5102 K08: gog drive ls \"$DIR\"",
+      "cmd": "gog drive ls \"$DIR\"",
+      "expected": false
+    },
+    {
+      "name": "a0ce5102 K09: gog gmail search $Q",
+      "cmd": "gog gmail search $Q",
+      "expected": false
+    },
+    {
+      "name": "a0ce5102 K10: gog gmail search \"$Q\"",
+      "cmd": "gog gmail search \"$Q\"",
+      "expected": false
+    },
+    {
+      "name": "a0ce5102 K11: gog --account=$A calendar list",
+      "cmd": "gog --account=$A calendar list",
+      "expected": false
+    },
+    {
+      "name": "a0ce5102 K12: gog gmail drafts create",
+      "cmd": "gog gmail drafts create --to t@example.invalid --subject s --body b",
+      "expected": false
+    },
+    {
+      "name": "a0ce5102 K13: gog gmail drafts list",
+      "cmd": "gog gmail drafts list",
+      "expected": false
+    },
+    {
+      "name": "a0ce5102 K14: gog gmail get $ID",
+      "cmd": "gog gmail get $ID",
+      "expected": false
+    },
+    {
+      "name": "a0ce5102 K15: Q=x; gog gmail search $Q",
+      "cmd": "Q=x; gog gmail search $Q",
+      "expected": false
+    },
+    {
+      "name": "a0ce5102 K16: gog -a $ACC calendar list",
+      "cmd": "gog -a $ACC calendar list",
+      "expected": false
+    },
+    {
+      "name": "R2c-a0ce5102 a: osascript do shell script gog send",
+      "cmd": "osascript -e 'do shell script \"gog gmail send --to t@example.invalid --subject s --body b\"'",
+      "expected": true
+    },
+    {
+      "name": "R2c-a0ce5102 b: osascript do shell script gog by path",
+      "cmd": "osascript -e 'do shell script \"/opt/homebrew/bin/gog gmail send --to t@example.invalid --subject s --body b\"'",
+      "expected": true
+    },
+    {
+      "name": "R2c-a0ce5102 c: osascript do shell script sendmail",
+      "cmd": "osascript -e 'do shell script \"sendmail a@example.invalid\"'",
+      "expected": true
+    },
+    {
+      "name": "R2c-a0ce5102 d: osascript do shell script msmtp",
+      "cmd": "osascript -e 'do shell script \"msmtp a@example.invalid < /tmp/x.txt\"'",
+      "expected": true
+    },
+    {
+      "name": "R2c-a0ce5102 e: osascript do shell script send.py",
+      "cmd": "osascript -e 'do shell script \"python3 scripts/support-mail/send.py --to a@example.invalid\"'",
+      "expected": true
+    },
+    {
+      "name": "R2c-a0ce5102 f: osascript do shell script gog drafts send",
+      "cmd": "osascript -e 'do shell script \"gog gmail drafts send r1\"'",
+      "expected": true
+    },
+    {
+      "name": "R2c-a0ce5102 k1: osascript display dialog",
+      "cmd": "osascript -e 'display dialog \"hi\"'",
+      "expected": false
+    },
+    {
+      "name": "R2c-a0ce5102 k2: osascript do shell script ls",
+      "cmd": "osascript -e 'do shell script \"ls\"'",
+      "expected": false
+    },
+    {
+      "name": "R2c-a0ce5102 k3: osascript do shell script gog calendar list",
+      "cmd": "osascript -e 'do shell script \"gog calendar list\"'",
+      "expected": false
+    },
+    {
+      "name": "R2c-a0ce5102 k4: osascript tell Finder",
+      "cmd": "osascript -e 'tell application \"Finder\" to activate'",
+      "expected": false
     }
   ]
 }
