@@ -504,6 +504,8 @@ A `memoryIsolation` mező (opcionális, alapértelmezés: kikapcsolva) az ágens
 
 Mikor kapcsold be: több-felhasználós (több megbízós) telepítésen, ágensenként, hogy az egyes megbízók memóriái ne szivárogjanak át egymáshoz. Egy-felhasználós telepítésen hagyd kikapcsolva: ott a közös MEMORY.md a flotta-szabályok szándékolt terítő-csatornája. Életbe lépés: az ágens következő (újra)indítása. Visszavonás: a mező törlése és az `agents/<név>/.git` stub eltávolítása. A fő ágensre nem alkalmazható (a dashboard el is rejti ott a kapcsolót).
 
+Az `advisorModel` mező (opcionális; `fable`, `opus` vagy `sonnet`, üres érték törli) a Claude Code advisor-modelljét állítja az ágensnek, a `PUT /api/agents/<név>`-en át. A dashboard az ágens következő indításakor írja be az izolált `.claude-config/settings.json`-ba, ezért változáskor a válaszban `restartRequired: true` jön. Csak izolált configú ügynöknél hat: ha az indítás nem az izolált `.claude-config`-ot használja (például explicit `claudeConfigDir` vagy plan-mappa esetén), a mező hatástalan, és ezt ma semmi nem jelzi. A fő ágensre nem alkalmazható.
+
 ---
 
 ## Linux OAuth-token race + CLAUDE_CREDENTIALS_GUARD

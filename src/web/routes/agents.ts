@@ -3355,8 +3355,13 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     if (data.customProvider !== undefined) {
       writeAgentCustomProvider(name, data.customProvider || null)
     }
+    // The new value only reaches the agent when provisioning restamps its isolated settings, i.e. on the next start;
+    // say so when it changed.
+    let advisorRestartRequired = false
     if (data.advisorModel !== undefined) {
-      writeAgentAdvisorModel(name, isAdvisorModel(data.advisorModel) ? data.advisorModel : null)
+      const nextAdvisor = isAdvisorModel(data.advisorModel) ? data.advisorModel : null
+      advisorRestartRequired = readAgentAdvisorModel(name) !== nextAdvisor
+      writeAgentAdvisorModel(name, nextAdvisor)
     }
     if (data.authMode !== undefined) {
       writeAgentAuthMode(name, data.authMode)
@@ -3387,7 +3392,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       }
       writeAgentClaudePlan(name, planId)
     }
-    json(res, { ok: true })
+    json(res, advisorRestartRequired ? { ok: true, restartRequired: true } : { ok: true })
     return true
   }
 

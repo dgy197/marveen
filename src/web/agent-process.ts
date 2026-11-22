@@ -1729,6 +1729,9 @@ function provisionIsolatedConfigDir(
     // Card dccc28b7: for a sub-agent the dashboard owns `advisorModel`. After the target-only merge, so the agent's
     // own older copy (or a value the shared file carries) cannot outlive the config: set from agent-config.json when
     // configured, removed when not. The main agent is out of scope (its user settings stay its own).
+    // Known gap (independent review, dccc28b7): this stamp lives only in the isolated provisioning. A launch path that
+    // never provisions an isolated .claude-config (e.g. an explicit claudeConfigDir or plan dir, or no fleet token and
+    // no channel) leaves the field silently without effect; an effective/stamped signal in GET/PUT is a separate card.
     if (name !== MAIN_AGENT_ID) {
       const advisor = readAgentAdvisorModel(name)
       if (advisor) settings.advisorModel = advisor
