@@ -2412,7 +2412,7 @@ def main():
     # sender tests below: the hook only PEEKS at it (the early, readable refusal with
     # the anchor), and the CLI authorizes and consumes by itself. Skipping the tests
     # for graph-mail only adds the peek; it never lets a send through unchecked.
-    if tool == "Bash" and not graph_mail and canonical_sender_send(cmd, payload.get("cwd")):
+    if tool == "Bash" and not graph_mail and gog_kind is None and canonical_sender_send(cmd, payload.get("cwd")):
         # This project's own sender, called literally: it enforces level 2
         # itself (sender_check.py) on the envelope it delivers, standing list
         # included, and consumes the approval there. Not consuming here keeps
