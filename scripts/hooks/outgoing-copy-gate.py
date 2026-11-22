@@ -179,8 +179,9 @@ def _mail_prog_sends(rest) -> bool:
 #      `--enable-commands send calendar list` and `-a send@x.hu calendar list` stay reads.
 #   2. The path decides EARLY: the first word that cannot continue a send path ends it as "not a send"
 #      (`calendar`, `drive`, `ls`, `search send`, `gmail search send`, `gmail get send`, `drafts get send`).
-#   3. A path that cannot be read yet (an unknown option, a shell variable or substitution in path position) is
-#      undecidable: a later `send` / `post` word then counts as a send (fail-closed).
+#   3. An unknown option in path position is undecidable: a later `send` / `post` word then counts as a send. A
+#      shell variable, substitution, glob or brace in path position (`gog gmail $V`, `se?d`, `{send,}`) is a send by
+#      itself (card a0ce5102, R2a, fail-closed): the word may expand to the verb.
 #   4. Help: after a send verb, only help and value-less global options (at least one help) is no send; `--dry-run`
 #      still sends. A help flag BEFORE the verb does not exempt (`gog --help gmail send --to x` stays a send).
 #   5. A redirection word in path position (`gog 2>/dev/null gmail send`) is stepped over, not read as a path word.
@@ -191,6 +192,7 @@ _GOG_PLAIN_OPTS = frozenset((
     "-y", "--force", "--no-input", "-v", "--verbose", "--version",
 ))
 _GOG_HELP_OPTS = frozenset(("-h", "--help"))
+_GOG_HIDDEN_PATH_WORD = re.compile(r"[$`?*\[{]")
 
 
 def _gog_sends(rest) -> bool:
@@ -217,8 +219,8 @@ def _gog_sends(rest) -> bool:
                 i += 1
                 continue
             return _gog_later_send_word(rest, i)
-        if "$" in w or "`" in w:   # a variable / substitution in PATH position (an option value is skipped above)
-            return _gog_later_send_word(rest, i)
+        if _GOG_HIDDEN_PATH_WORD.search(w):   # card a0ce5102 (R2a): a variable, substitution, glob or brace in PATH
+            return True                       # position (an option value is skipped above) may be the verb: a send
         lw = w.lower()
         path.append(lw)
         k = len(path)

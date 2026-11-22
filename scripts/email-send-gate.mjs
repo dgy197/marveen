@@ -160,6 +160,7 @@ const GOG_PLAIN_OPTS = new Set([
   '-y', '--force', '--no-input', '-v', '--verbose', '--version',
 ])
 const GOG_HELP_OPTS = new Set(['-h', '--help'])
+const GOG_HIDDEN_PATH_WORD = /[$`?*[{]/
 function gogLaterSendWord(rest, i) {
   for (let k = i; k < rest.length; k++) {
     const lw = rest[k].toLowerCase()
@@ -183,7 +184,7 @@ function gogSends(rest) {
       if (w.startsWith('-a') && !w.startsWith('--') && w.length > 2) { i += 1; continue }
       return gogLaterSendWord(rest, i)
     }
-    if (w.includes('$') || w.includes('`')) return gogLaterSendWord(rest, i) // a variable / substitution in PATH position
+    if (GOG_HIDDEN_PATH_WORD.test(w)) return true // card a0ce5102 (R2a): a variable, substitution, glob or brace in PATH position may be the verb
     const lw = w.toLowerCase()
     path.push(lw)
     const k = path.length
