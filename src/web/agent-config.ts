@@ -204,6 +204,37 @@ export function writeAgentModel(name: string, model: string): void {
   atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
 }
 
+// Card dccc28b7: the Claude Code advisor model (the `advisorModel` user setting, which `/advisor <model>` writes).
+// Kept in agent-config.json and stamped into the agent's isolated .claude-config/settings.json on every start
+// (provisionIsolatedConfigDir), because that file is rewritten by the dashboard and only the dashboard may write it.
+// A closed list: the value lands in a settings file Claude Code reads, and anything else is a 400, never stored.
+export const ADVISOR_MODELS = ['fable', 'opus', 'sonnet'] as const
+export type AdvisorModel = typeof ADVISOR_MODELS[number]
+
+export function isAdvisorModel(value: unknown): value is AdvisorModel {
+  return typeof value === 'string' && (ADVISOR_MODELS as readonly string[]).includes(value)
+}
+
+/** The configured advisor model, or null when none (or a hand-edited value outside the list) is set. */
+export function readAgentAdvisorModel(name: string): AdvisorModel | null {
+  try {
+    const config = JSON.parse(readFileOr(join(agentDir(name), 'agent-config.json'), '{}')) as Record<string, unknown>
+    return isAdvisorModel(config.advisorModel) ? config.advisorModel : null
+  } catch {
+    return null
+  }
+}
+
+/** null REMOVES the key (same rule as writeAgentModelProfile: absent and null are not two ways of saying one thing). */
+export function writeAgentAdvisorModel(name: string, value: AdvisorModel | null): void {
+  if (value !== null && !isAdvisorModel(value)) throw new Error(`Invalid advisorModel: ${String(value)}`)
+  const configPath = join(agentDir(name), 'agent-config.json')
+  const config = readJsonObjectForWrite(configPath)
+  if (value === null) delete config.advisorModel
+  else config.advisorModel = value
+  atomicWriteFileSync(configPath, JSON.stringify(config, null, 2))
+}
+
 export function readAgentDisplayName(name: string): string {
   const configPath = join(agentDir(name), 'agent-config.json')
   try {

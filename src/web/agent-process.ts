@@ -42,7 +42,7 @@ import { scheduleRecoveryBrief, cancelRecoveryBrief } from './restart-recovery-b
 import { requeueAbandonedAndNotify } from './requeue-notice.js'
 import { beginRestart, endRestart } from './restart-lock.js'
 import { cancelRestartWake, scheduleRestartWake, type RestartWakeRequest } from './restart-wake.js'
-import { agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentStateObserver, readAgentWorksourceChannel, readAgentCustomProvider, readAgentExtraChannels, readAgentGromzo, readAgentSenderRoleGatePolicy, readFileOr, readJsonObjectForWrite } from './agent-config.js'
+import { agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentStateObserver, readAgentWorksourceChannel, readAgentCustomProvider, readAgentExtraChannels, readAgentGromzo, readAgentSenderRoleGatePolicy, readFileOr, readJsonObjectForWrite, readAgentAdvisorModel } from './agent-config.js'
 import { buildExtraChannelLaunch, enableExtraPlugins, gromzoTokenFile, mxdAgentSockUsable } from './agent-extra-channels.js'
 import { filterMainGromzoIds, mainGromzoPrimaryReady, MAIN_GROMZO_PLUGIN_ID } from './main-gromzo-launch.js'
 import { ensureGromzoMarketplace } from './gromzo-marketplace.js'
@@ -1725,6 +1725,14 @@ function provisionIsolatedConfigDir(
         recordGuardEvent({ source: 'isolated-provisioning', where: ownSettingsPath, names: stripped, agent: name })
         logger.warn({ name, path: ownSettingsPath, keys: stripped }, 'isolated-config: forbid policy, auth keys NOT copied into this first-party agent')
       }
+    }
+    // Card dccc28b7: for a sub-agent the dashboard owns `advisorModel`. After the target-only merge, so the agent's
+    // own older copy (or a value the shared file carries) cannot outlive the config: set from agent-config.json when
+    // configured, removed when not. The main agent is out of scope (its user settings stay its own).
+    if (name !== MAIN_AGENT_ID) {
+      const advisor = readAgentAdvisorModel(name)
+      if (advisor) settings.advisorModel = advisor
+      else delete settings.advisorModel
     }
     // Atomic: the file's CONTENT now depends on reading its own previous
     // content back. A torn write would fail the parse on the next start, the

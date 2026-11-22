@@ -44,6 +44,10 @@ import {
   resolveAgentModelDetailed,
   readModelProfileMap,
   writeAgentModelProfile,
+  writeAgentAdvisorModel,
+  readAgentAdvisorModel,
+  isAdvisorModel,
+  ADVISOR_MODELS,
   writeAgentModel,
   readAgentDisplayName,
   readAgentTagline,
@@ -702,6 +706,8 @@ export interface AgentSummary {
   modelProfile: string | null
   modelSource: 'explicit_model' | 'model_profile' | 'default'
   modelProfileError: string | null
+  /** Card dccc28b7: the Claude Code advisor model stamped into the isolated config on start, or null. */
+  advisorModel: string | null
   activeModel: string | null
   runningSince: number | null
   authMode: AuthMode
@@ -872,6 +878,7 @@ function getAgentSummary(name: string): AgentSummary {
     modelProfile: typeof agentModelConfig.modelProfile === 'string' ? agentModelConfig.modelProfile : null,
     modelSource: modelResolution.source,
     modelProfileError: modelResolution.error ?? null,
+    advisorModel: readAgentAdvisorModel(name),
     activeModel: running ? readActiveModelFromProjectDir(transcript.workingDir, runningSince ?? undefined, transcript.configDir) : null,
     runningSince,
     authMode: readAgentAuthMode(name),
@@ -3226,6 +3233,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       authMode?: AuthMode; apiKey?: string; claudePlan?: string; memoryIsolation?: boolean
       modelProfile?: string | null
       customProvider?: string | null
+      advisorModel?: string | null
     }
 
     // Unknown fields are rejected rather than silently dropped -- see
@@ -3248,6 +3256,13 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     // Clearing it (null or '') stays allowed, and a body without the field is not checked.
     if (typeof data.customProvider === 'string' && data.customProvider.trim() && !loadCustomProvider(data.customProvider.trim())) {
       json(res, { error: `Unknown custom provider: ${data.customProvider.trim()}` }, 400)
+      return true
+    }
+
+    // Card dccc28b7: a closed list, checked before the first write; null or '' clears it. (The main agent never gets
+    // here: its configuration is read-only through this endpoint, refused above.)
+    if (data.advisorModel !== undefined && data.advisorModel !== null && data.advisorModel !== '' && !isAdvisorModel(data.advisorModel)) {
+      json(res, { error: `advisorModel must be one of ${ADVISOR_MODELS.join('|')} (or empty to clear)` }, 400)
       return true
     }
 
@@ -3339,6 +3354,9 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     }
     if (data.customProvider !== undefined) {
       writeAgentCustomProvider(name, data.customProvider || null)
+    }
+    if (data.advisorModel !== undefined) {
+      writeAgentAdvisorModel(name, isAdvisorModel(data.advisorModel) ? data.advisorModel : null)
     }
     if (data.authMode !== undefined) {
       writeAgentAuthMode(name, data.authMode)

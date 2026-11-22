@@ -15,9 +15,11 @@
 export const AGENT_PUT_WRITABLE_FIELDS = [
   'claudeMd', 'soulMd', 'mcpJson', 'model',
   'authMode', 'apiKey', 'claudePlan', 'memoryIsolation',
-  'modelProfile', 'customProvider',
+  'modelProfile', 'customProvider', 'advisorModel',
 ] as const
 
+// advisorModel (card dccc28b7) is token-writable like model: a closed list of model names, it changes neither a target
+// nor an instruction, and model itself is already token-writable.
 // APIAGENTWRITE1104: the fields that change what an agent is told (CLAUDE.md, SOUL.md), what it runs (.mcp.json: a
 // server there is a command started at the next launch), where its prompt goes (customProvider), which login or key it
 // runs under (authMode, apiKey, claudePlan) or its memory boundary (memoryIsolation). They need the owner, not the
