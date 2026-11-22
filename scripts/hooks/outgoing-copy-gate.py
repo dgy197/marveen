@@ -193,8 +193,6 @@ def _gog_sends(rest) -> bool:
             i += rw
             continue
         w = rest[i]
-        if "$" in w or "`" in w:
-            return _gog_later_send_word(rest, i)
         if w.startswith("-"):
             if w in _GOG_VALUE_OPTS:
                 i += 2
@@ -208,6 +206,8 @@ def _gog_sends(rest) -> bool:
             if w.startswith("-a") and not w.startswith("--") and len(w) > 2:
                 i += 1
                 continue
+            return _gog_later_send_word(rest, i)
+        if "$" in w or "`" in w:   # a variable / substitution in PATH position (an option value is skipped above)
             return _gog_later_send_word(rest, i)
         lw = w.lower()
         path.append(lw)

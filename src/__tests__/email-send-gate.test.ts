@@ -669,6 +669,29 @@ describe('a recipient-ledger module that does not load (HOOKDEPLOAD1008)', () =>
   })
 })
 
+// card f2d5627b (N1): the gog Gmail CLI is a Bash-borne send for the sub-agent hard-gate too. The recognition verdicts
+// live in send-invocation-cases.json (conformance test); this pins that the hook ITSELF denies the send shape and
+// leaves a gog read alone, run as a real process like the dependency tests above.
+describe('gog command-line sends are denied by the hook, gog reads are not (card f2d5627b)', () => {
+  const GATE = join(__dirname, '..', '..', 'scripts', 'email-send-gate.mjs')
+  const runBash = (command: string) => {
+    const r = spawnSync(process.execPath, [GATE], {
+      input: JSON.stringify({ tool_name: 'Bash', tool_input: { command } }), encoding: 'utf-8', timeout: 15_000,
+    })
+    return { status: r.status, stdout: r.stdout }
+  }
+
+  it('a gog gmail send is denied', () => {
+    const r = runBash('gog gmail send --to a@example.invalid --subject s --body b')
+    expect(r.status).toBe(0)
+    expect(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision).toBe('deny')
+  })
+
+  it('a gog calendar read passes with no output', () => {
+    expect(runBash('gog calendar list')).toEqual({ status: 0, stdout: '' })
+  })
+})
+
 // MS365MAIL1024: the Microsoft Graph MCP server names its tools with hyphens
 // (send-mail, create-draft-email, ...), so no matcher or classifier shaped on
 // underscores ever saw them, and its letter sits Graph-shaped under `body`

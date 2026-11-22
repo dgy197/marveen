@@ -176,7 +176,6 @@ function gogSends(rest) {
     const rw = redirWidth(rest, i)
     if (rw) { i += rw; continue }
     const w = rest[i]
-    if (w.includes('$') || w.includes('`')) return gogLaterSendWord(rest, i)
     if (w.startsWith('-')) {
       if (GOG_VALUE_OPTS.has(w)) { i += 2; continue }
       if (GOG_PLAIN_OPTS.has(w)) { i += 1; continue }
@@ -184,6 +183,7 @@ function gogSends(rest) {
       if (w.startsWith('-a') && !w.startsWith('--') && w.length > 2) { i += 1; continue }
       return gogLaterSendWord(rest, i)
     }
+    if (w.includes('$') || w.includes('`')) return gogLaterSendWord(rest, i) // a variable / substitution in PATH position
     const lw = w.toLowerCase()
     path.push(lw)
     const k = path.length

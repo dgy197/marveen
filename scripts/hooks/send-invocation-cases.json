@@ -9474,6 +9474,36 @@
       "name": "gog: which gog",
       "cmd": "which gog",
       "expected": false
+    },
+    {
+      "name": "gog: --account=$VAR is an option value, path still decides: send",
+      "cmd": "gog --account=$A gmail send --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "gog: glued -a$VAR is an option value, path still decides: send",
+      "cmd": "gog -a$A gmail send --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "gog: sudo prefix",
+      "cmd": "sudo gog gmail send --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "gog: time prefix",
+      "cmd": "time gog gmail send --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "gog: --account=$VAR is an option value, path still decides: search",
+      "cmd": "gog --account=$A gmail search send",
+      "expected": false
+    },
+    {
+      "name": "gog: --client $VAR value then a read",
+      "cmd": "gog --client $C calendar list",
+      "expected": false
     }
   ]
 }
