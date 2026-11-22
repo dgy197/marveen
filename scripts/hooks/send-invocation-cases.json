@@ -9119,6 +9119,361 @@
       "name": "JSCDSEND1104: control, gtimeout in front of a non-sender",
       "cmd": "gtimeout 10 ls",
       "expected": false
+    },
+    {
+      "name": "gog: gmail send, plain",
+      "cmd": "gog gmail send --to a@example.invalid --subject x --body y",
+      "expected": true
+    },
+    {
+      "name": "gog: mail alias send",
+      "cmd": "gog mail send --to a@example.invalid --subject x --body y",
+      "expected": true
+    },
+    {
+      "name": "gog: email alias send",
+      "cmd": "gog email send --to a@example.invalid --subject x --body y",
+      "expected": true
+    },
+    {
+      "name": "gog: top-level send alias",
+      "cmd": "gog send --to a@example.invalid --subject x --body y",
+      "expected": true
+    },
+    {
+      "name": "gog: absolute path program",
+      "cmd": "/opt/homebrew/bin/gog gmail send --to a@example.invalid --subject x --body y",
+      "expected": true
+    },
+    {
+      "name": "gog: env prefix",
+      "cmd": "env A=1 gog gmail send --to a@example.invalid --subject x --body y",
+      "expected": true
+    },
+    {
+      "name": "gog: command prefix",
+      "cmd": "command gog gmail send --to a@example.invalid --subject x --body y",
+      "expected": true
+    },
+    {
+      "name": "gog: timeout prefix",
+      "cmd": "timeout 30 gog gmail send --to a@example.invalid --subject x --body y",
+      "expected": true
+    },
+    {
+      "name": "gog: global options before the path (-a, --client)",
+      "cmd": "gog -a x@example.invalid --client brainy gmail send --to a@example.invalid --subject x --body y",
+      "expected": true
+    },
+    {
+      "name": "gog: global --account=V and --json between path words",
+      "cmd": "gog --account=x@example.invalid gmail --json send --to a@example.invalid --subject x --body y",
+      "expected": true
+    },
+    {
+      "name": "gog: glued -aV global option",
+      "cmd": "gog -ax@example.invalid gmail send --to a@example.invalid --subject x --body y",
+      "expected": true
+    },
+    {
+      "name": "gog: upper-case program and path",
+      "cmd": "GOG GMAIL SEND --to a@example.invalid --subject x --body y",
+      "expected": true
+    },
+    {
+      "name": "gog: mixed-case verb",
+      "cmd": "gog Gmail Send --to a@example.invalid --subject x --body y",
+      "expected": true
+    },
+    {
+      "name": "gog: drafts send",
+      "cmd": "gog gmail drafts send r1",
+      "expected": true
+    },
+    {
+      "name": "gog: draft post (singular, post)",
+      "cmd": "gog gmail draft post r1",
+      "expected": true
+    },
+    {
+      "name": "gog: mail drafts post",
+      "cmd": "gog mail drafts post r1",
+      "expected": true
+    },
+    {
+      "name": "gog: 2026-11-20 shape (body-file + body-html + client/account after the verb)",
+      "cmd": "gog gmail send --client brainy --account x@example.invalid --to a@example.invalid --subject s --body-file /tmp/b.txt --body-html '<p>x</p>'",
+      "expected": true
+    },
+    {
+      "name": "gog: reply-to-message-id and reply-all",
+      "cmd": "gog gmail send --reply-to-message-id m1 --reply-all --body y",
+      "expected": true
+    },
+    {
+      "name": "gog: thread-id",
+      "cmd": "gog gmail send --thread-id t1 --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "gog: --dry-run still counts as a send",
+      "cmd": "gog gmail send --dry-run --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "gog: -n dry-run after the global option",
+      "cmd": "gog -n gmail send --to a@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "gog: send with only a non-help global after it",
+      "cmd": "gog gmail send --json",
+      "expected": true
+    },
+    {
+      "name": "gog: bash -c wrapper",
+      "cmd": "bash -c 'gog gmail send --to a@example.invalid'",
+      "expected": true
+    },
+    {
+      "name": "gog: after && in a chain",
+      "cmd": "echo x && gog send --to a@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "gog: inside if/then",
+      "cmd": "if true; then gog send --to a@example.invalid; fi",
+      "expected": true
+    },
+    {
+      "name": "gog: shell heredoc body",
+      "cmd": "bash <<'EOF'\ngog gmail send --to a@example.invalid --subject s --body b\nEOF",
+      "expected": true
+    },
+    {
+      "name": "gog: unknown global option before the path, send later (undecidable)",
+      "cmd": "gog -x gmail send --to a@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "gog: shell variable in path position, send later (undecidable)",
+      "cmd": "gog $S send --to a@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "gog: shell variable as the group, send later",
+      "cmd": "gog gmail $S send --to a@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "gog: python heredoc argv list",
+      "cmd": "python3 <<'EOF'\nimport subprocess\nsubprocess.run(['gog', 'gmail', 'send', '--to', 'a@example.invalid'])\nEOF",
+      "expected": true
+    },
+    {
+      "name": "gog: python heredoc argv list by absolute path",
+      "cmd": "python3 <<'EOF'\nimport subprocess\nsubprocess.run([\"/opt/homebrew/bin/gog\", \"send\", \"--to\", \"a@example.invalid\"])\nEOF",
+      "expected": true
+    },
+    {
+      "name": "gog: python -c argv list",
+      "cmd": "python3 -c \"import subprocess; subprocess.run(['gog','gmail','send','--to','a@example.invalid'])\"",
+      "expected": true
+    },
+    {
+      "name": "gog: node -e argv list",
+      "cmd": "node -e \"require('child_process').execFileSync('gog',['gmail','send','--to','a@example.invalid'])\"",
+      "expected": true
+    },
+    {
+      "name": "gog: redirection word in front of the path",
+      "cmd": "gog 2>/dev/null gmail send --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "gog: help flag BEFORE the verb does not exempt",
+      "cmd": "gog --help gmail send --to a@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "gog: quote-split program word g''og",
+      "cmd": "g''og gmail send --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "gog: quote-split program word \"g\"og",
+      "cmd": "\"g\"og gmail send --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "gog: backslash-split program word g\\og",
+      "cmd": "g\\og gmail send --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "gog: calendar list",
+      "cmd": "gog calendar list",
+      "expected": false
+    },
+    {
+      "name": "gog: cal events list",
+      "cmd": "gog cal events list",
+      "expected": false
+    },
+    {
+      "name": "gog: drive ls",
+      "cmd": "gog drive ls",
+      "expected": false
+    },
+    {
+      "name": "gog: top-level ls",
+      "cmd": "gog ls",
+      "expected": false
+    },
+    {
+      "name": "gog: top-level search for the word send (Drive search)",
+      "cmd": "gog search send",
+      "expected": false
+    },
+    {
+      "name": "gog: gmail search for the word send",
+      "cmd": "gog gmail search send",
+      "expected": false
+    },
+    {
+      "name": "gog: gmail search with a quoted query",
+      "cmd": "gog gmail search 'subject:send'",
+      "expected": false
+    },
+    {
+      "name": "gog: gmail get with send as the id",
+      "cmd": "gog gmail get send",
+      "expected": false
+    },
+    {
+      "name": "gog: gmail thread get",
+      "cmd": "gog gmail thread get t1",
+      "expected": false
+    },
+    {
+      "name": "gog: drafts list",
+      "cmd": "gog gmail drafts list",
+      "expected": false
+    },
+    {
+      "name": "gog: drafts get with send as the id",
+      "cmd": "gog gmail drafts get send",
+      "expected": false
+    },
+    {
+      "name": "gog: drafts create is a draft, not a send",
+      "cmd": "gog gmail drafts create --to a@example.invalid --subject s --body b",
+      "expected": false
+    },
+    {
+      "name": "gog: drafts update",
+      "cmd": "gog gmail drafts update r1 --body b",
+      "expected": false
+    },
+    {
+      "name": "gog: send --help",
+      "cmd": "gog gmail send --help",
+      "expected": false
+    },
+    {
+      "name": "gog: top-level send -h",
+      "cmd": "gog send -h",
+      "expected": false
+    },
+    {
+      "name": "gog: drafts send --help",
+      "cmd": "gog gmail drafts send --help",
+      "expected": false
+    },
+    {
+      "name": "gog: help plus value-less globals after the verb",
+      "cmd": "gog gmail send --json --help",
+      "expected": false
+    },
+    {
+      "name": "gog: help with a stderr redirection",
+      "cmd": "gog gmail send --help 2>&1",
+      "expected": false
+    },
+    {
+      "name": "gog: --version",
+      "cmd": "gog --version",
+      "expected": false
+    },
+    {
+      "name": "gog: --enable-commands value is data",
+      "cmd": "gog --enable-commands send calendar list",
+      "expected": false
+    },
+    {
+      "name": "gog: -a value is data",
+      "cmd": "gog -a send@example.invalid calendar list",
+      "expected": false
+    },
+    {
+      "name": "gog: --account=V with send inside, drive",
+      "cmd": "gog --account=send@example.invalid drive ls",
+      "expected": false
+    },
+    {
+      "name": "gog: echo of the words",
+      "cmd": "echo gog gmail send",
+      "expected": false
+    },
+    {
+      "name": "gog: grep for the phrase",
+      "cmd": "grep 'gog gmail send' f.txt",
+      "expected": false
+    },
+    {
+      "name": "gog: data heredoc mentioning gog send",
+      "cmd": "cat <<'EOF'\ngog gmail send --to a@example.invalid\nEOF",
+      "expected": false
+    },
+    {
+      "name": "gog: gmail track setup",
+      "cmd": "gog gmail track setup",
+      "expected": false
+    },
+    {
+      "name": "gog: gmail search --max 10 send",
+      "cmd": "gog gmail search --max 10 send",
+      "expected": false
+    },
+    {
+      "name": "gog: early close: calendar then unknown option then send",
+      "cmd": "gog calendar list --x send",
+      "expected": false
+    },
+    {
+      "name": "gog: gmail labels list",
+      "cmd": "gog gmail labels list",
+      "expected": false
+    },
+    {
+      "name": "gog: gmail settings (not in scope)",
+      "cmd": "gog gmail settings filters list",
+      "expected": false
+    },
+    {
+      "name": "gog: python heredoc with gog but no send item",
+      "cmd": "python3 <<'EOF'\nimport subprocess\nsubprocess.run(['gog', 'calendar', 'list'])\nEOF",
+      "expected": false
+    },
+    {
+      "name": "gog: python heredoc with a send item but no gog",
+      "cmd": "python3 <<'EOF'\nimport subprocess\nsubprocess.run(['git', 'send'])\nEOF",
+      "expected": false
+    },
+    {
+      "name": "gog: which gog",
+      "cmd": "which gog",
+      "expected": false
     }
   ]
 }

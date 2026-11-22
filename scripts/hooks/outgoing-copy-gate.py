@@ -158,6 +158,100 @@ def _mail_prog_sends(rest) -> bool:
             continue
         return True
     return False
+
+
+# card f2d5627b (N1): the `gog` Gmail CLI sends mail from the command line (`gog gmail send`, the top-level alias
+# `gog send`, `gog gmail drafts send|post <id>`), and it also reads calendars, Drive and mail, so it is NOT a
+# _SENDER_PROG: the verdict reads the command path, like _mail_prog_sends reads the arguments. Mirrored in
+# email-send-gate.mjs (GOG_PROG / gogSends); the shared send-invocation-cases.json binds the two (`gog:` cases).
+#   1. Global options may stand in front of / between the path words. Value-taking ones (`-a --account --client
+#      --color --enable-commands --select`) swallow the next word (`--x=V` and a glued `-aV` are one word), so
+#      `--enable-commands send calendar list` and `-a send@x.hu calendar list` stay reads.
+#   2. The path decides EARLY: the first word that cannot continue a send path ends it as "not a send"
+#      (`calendar`, `drive`, `ls`, `search send`, `gmail search send`, `gmail get send`, `drafts get send`).
+#   3. A path that cannot be read yet (an unknown option, a shell variable or substitution in path position) is
+#      undecidable: a later `send` / `post` word then counts as a send (fail-closed).
+#   4. Help: after a send verb, only help and value-less global options (at least one help) is no send; `--dry-run`
+#      still sends. A help flag BEFORE the verb does not exempt (`gog --help gmail send --to x` stays a send).
+#   5. A redirection word in path position (`gog 2>/dev/null gmail send`) is stepped over, not read as a path word.
+_GOG_PROG = re.compile(r"^gog$", re.I)
+_GOG_VALUE_OPTS = frozenset(("-a", "--account", "--client", "--color", "--enable-commands", "--select"))
+_GOG_PLAIN_OPTS = frozenset((
+    "-h", "--help", "-j", "--json", "-p", "--plain", "--results-only", "-n", "--dry-run",
+    "-y", "--force", "--no-input", "-v", "--verbose", "--version",
+))
+_GOG_HELP_OPTS = frozenset(("-h", "--help"))
+
+
+def _gog_sends(rest) -> bool:
+    path = []
+    verb_at = -1
+    i, n = 0, len(rest)
+    while i < n:
+        rw = _redir_width(rest, i)
+        if rw:
+            i += rw
+            continue
+        w = rest[i]
+        if "$" in w or "`" in w:
+            return _gog_later_send_word(rest, i)
+        if w.startswith("-"):
+            if w in _GOG_VALUE_OPTS:
+                i += 2
+                continue
+            if w in _GOG_PLAIN_OPTS:
+                i += 1
+                continue
+            if w.startswith("--") and "=" in w and w.split("=", 1)[0] in _GOG_VALUE_OPTS:
+                i += 1
+                continue
+            if w.startswith("-a") and not w.startswith("--") and len(w) > 2:
+                i += 1
+                continue
+            return _gog_later_send_word(rest, i)
+        lw = w.lower()
+        path.append(lw)
+        k = len(path)
+        if k == 1:
+            if lw == "send":
+                verb_at = i
+                break
+            if lw not in ("gmail", "mail", "email"):
+                return False
+        elif k == 2:
+            if lw == "send":
+                verb_at = i
+                break
+            if lw not in ("drafts", "draft"):
+                return False
+        else:
+            if lw in ("send", "post"):
+                verb_at = i
+                break
+            return False
+        i += 1
+    if verb_at < 0:
+        return False
+    helped = False
+    j = verb_at + 1
+    while j < n:
+        rw = _redir_width(rest, j)
+        if rw:
+            j += rw
+            continue
+        w = rest[j]
+        if w in _GOG_HELP_OPTS:
+            helped = True
+        elif w not in _GOG_PLAIN_OPTS:
+            return True
+        j += 1
+    return not helped
+
+
+def _gog_later_send_word(rest, i) -> bool:
+    return any(w.lower() in ("send", "post") for w in rest[i:])
+
+
 _SENDPY = re.compile(r"^send\.py$", re.I)
 # SUBAGENTMAILGATE1016: a version-suffixed interpreter (python3.12, python3.13t) is the same python.
 _PYTHON = re.compile(r"^python(3(\.\d+t?)?)?$", re.I)
@@ -233,6 +327,15 @@ _CODE_RUNS_STRING = re.compile(r"\bexec\s*\(|\beval\s*\(|\bcompile\s*\(|\bFuncti
 def _string_code_sends(masked: str, raw: str) -> bool:
     return bool(_CODE_RUNS_STRING.search(masked) and (_CODE_SEND.search(raw) or _CODE_SEND_MODULE.search(raw)))
 _CODE_SENDER_LIT = re.compile(r"sendmail|msmtp|swaks|send\.py", re.I)
+# card f2d5627b (N1): the gog CLI as a QUOTED argv item (bare or by path) AND a quoted `send` / `post` item in the
+# same code, behind an exec-capable call: `subprocess.run(['gog', 'gmail', 'send', ...])`. Narrow on purpose
+# (a shell string `os.system("gog gmail send")` is not read). Mirrored in email-send-gate.mjs (codeGogSends).
+_CODE_GOG_ARGV = re.compile(r"""['"](?:[^'"\s]*/)?gog['"]""", re.I)
+_CODE_GOG_VERB = re.compile(r"""['"](?:send|post)['"]""", re.I)
+
+
+def _code_gog_sends(code: str) -> bool:
+    return bool(_CODE_GOG_ARGV.search(code) and _CODE_GOG_VERB.search(code))
 
 
 # MAILGATESCRIPT1027: a Microsoft Graph send endpoint (sendMail, or send/reply/replyAll/forward of a message)
@@ -428,7 +531,7 @@ def _code_string_sends_raw(code: str, lang=None) -> bool:
         return True
     if _string_code_sends(masked, code):
         return True
-    return bool(_CODE_EXECISH.search(masked) and _CODE_SENDER_LIT.search(code))
+    return bool(_CODE_EXECISH.search(masked) and (_CODE_SENDER_LIT.search(code) or _code_gog_sends(code)))
 # Token-ELEJERE horgonyzott cel-minta: egy URL-argumentum vagy csupasz
 # domain/utvonal illik ra; egy JSON-payload ('{...api.resend.com...}') nem.
 _RESEND_TARGET = re.compile(r"^(https?://)?([^/@\s]*\.)?api\.resend\.com(/|$|\s|$)", re.I)
@@ -3321,6 +3424,8 @@ def _head_is_send(toks, depth: int, names=None) -> bool:
         return True
     if _MAIL_PROG.match(prog) and _mail_prog_sends(rest):
         return True
+    if _GOG_PROG.match(prog) and _gog_sends(rest):   # card f2d5627b (N1)
+        return True
     # CURLRCDEFAULT1116 (card c1a86f44): curl's default rc file applies unless -q / --disable is the first option
     crest = rest
     if prog.lower() == "curl":
@@ -3474,7 +3579,7 @@ def _heredoc_body_sends_raw(body: str, lang=None) -> bool:
     masked = _mask_prose_literals(body, lang)
     if _CODE_SEND.search(masked) or _CODE_SEND_MODULE.search(masked) or _string_code_sends(masked, body):
         return True
-    return bool(_CODE_EXECISH.search(masked) and _HEREDOC_SENDER_ARGV.search(body))
+    return bool(_CODE_EXECISH.search(masked) and (_HEREDOC_SENDER_ARGV.search(body) or _code_gog_sends(body)))
 
 
 def _lang_of(prog: str):

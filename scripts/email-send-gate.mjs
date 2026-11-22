@@ -148,6 +148,70 @@ function mailProgSends(rest) {
   }
   return false
 }
+
+// card f2d5627b (N1): the `gog` Gmail CLI sends mail from the command line (`gog gmail send`, the top-level alias
+// `gog send`, `gog gmail drafts send|post <id>`) and also reads calendars, Drive and mail, so the verdict reads
+// the command path. Mirrors _GOG_PROG / _gog_sends in hooks/outgoing-copy-gate.py (the python twin, which holds
+// the full rationale); the shared send-invocation-cases.json binds the two (`gog:` cases).
+const GOG_PROG = /^gog$/i
+const GOG_VALUE_OPTS = new Set(['-a', '--account', '--client', '--color', '--enable-commands', '--select'])
+const GOG_PLAIN_OPTS = new Set([
+  '-h', '--help', '-j', '--json', '-p', '--plain', '--results-only', '-n', '--dry-run',
+  '-y', '--force', '--no-input', '-v', '--verbose', '--version',
+])
+const GOG_HELP_OPTS = new Set(['-h', '--help'])
+function gogLaterSendWord(rest, i) {
+  for (let k = i; k < rest.length; k++) {
+    const lw = rest[k].toLowerCase()
+    if (lw === 'send' || lw === 'post') return true
+  }
+  return false
+}
+function gogSends(rest) {
+  const path = []
+  let verbAt = -1
+  const n = rest.length
+  let i = 0
+  while (i < n) {
+    const rw = redirWidth(rest, i)
+    if (rw) { i += rw; continue }
+    const w = rest[i]
+    if (w.includes('$') || w.includes('`')) return gogLaterSendWord(rest, i)
+    if (w.startsWith('-')) {
+      if (GOG_VALUE_OPTS.has(w)) { i += 2; continue }
+      if (GOG_PLAIN_OPTS.has(w)) { i += 1; continue }
+      if (w.startsWith('--') && w.includes('=') && GOG_VALUE_OPTS.has(w.split('=', 1)[0])) { i += 1; continue }
+      if (w.startsWith('-a') && !w.startsWith('--') && w.length > 2) { i += 1; continue }
+      return gogLaterSendWord(rest, i)
+    }
+    const lw = w.toLowerCase()
+    path.push(lw)
+    const k = path.length
+    if (k === 1) {
+      if (lw === 'send') { verbAt = i; break }
+      if (lw !== 'gmail' && lw !== 'mail' && lw !== 'email') return false
+    } else if (k === 2) {
+      if (lw === 'send') { verbAt = i; break }
+      if (lw !== 'drafts' && lw !== 'draft') return false
+    } else {
+      if (lw === 'send' || lw === 'post') { verbAt = i; break }
+      return false
+    }
+    i += 1
+  }
+  if (verbAt < 0) return false
+  let helped = false
+  let j = verbAt + 1
+  while (j < n) {
+    const rw = redirWidth(rest, j)
+    if (rw) { j += rw; continue }
+    const w = rest[j]
+    if (GOG_HELP_OPTS.has(w)) helped = true
+    else if (!GOG_PLAIN_OPTS.has(w)) return true
+    j += 1
+  }
+  return !helped
+}
 const SENDPY = /^send\.py$/i
 // SUBAGENTMAILGATE1016: a version-suffixed interpreter (python3.12, python3.13, and
 // the free-threaded python3.13t) is the same python; the old /^python3?$/ let it
@@ -257,6 +321,11 @@ const CODE_EXECISH = /\bsubprocess\b|os\.system|\bpopen\b|child_process|\bexec[A
 // from the masked scan; when such a runner is in the code, the send markers are also read on the raw text.
 const CODE_RUNS_STRING = /\bexec\s*\(|\beval\s*\(|\bcompile\s*\(|\bFunction\s*\(|\brunpy\b/i
 const CODE_SENDER_LIT = /sendmail|msmtp|swaks|send\.py/i
+// card f2d5627b (N1): the gog CLI as a QUOTED argv item (bare or by path) AND a quoted `send` / `post` item in the
+// same code, behind an exec-capable call. Narrow on purpose. Mirrors _code_gog_sends in hooks/outgoing-copy-gate.py.
+const CODE_GOG_ARGV = /['"](?:[^'"\s]*\/)?gog['"]/i
+const CODE_GOG_VERB = /['"](?:send|post)['"]/i
+const codeGogSends = (code) => CODE_GOG_ARGV.test(code) && CODE_GOG_VERB.test(code)
 // Issue #1853 (stylnet): the support-mail sender LOADED AS A MODULE (`import send`,
 // `from send import main`, runpy, __import__/import_module, a spec built from send.py).
 // Case-sensitive on purpose; `send` must be the whole module name. Mirrors
@@ -526,7 +595,7 @@ const codeStringSends = (code, lang = null) => {
 const codeStringSendsRaw = (code, lang = null) => {
   const masked = maskProseLiterals(code, lang)
   return CODE_SEND.test(masked) || CODE_SEND_MODULE.test(masked) || webMailSends(masked) ||
-    stringCodeSends(masked, code) || (CODE_EXECISH.test(masked) && CODE_SENDER_LIT.test(code))
+    stringCodeSends(masked, code) || (CODE_EXECISH.test(masked) && (CODE_SENDER_LIT.test(code) || codeGogSends(code)))
 }
 
 // Index of the quote that closes the ANSI-C string opened by `$'` at i, or -1.
@@ -2882,6 +2951,7 @@ function headIsSend(toks, depth, names = null) {
   const rest = sliceTok(toks, 1) // sliceTok: the quoted-operator flag goes with the words (GLUEDREDIR1108)
   if (SENDER_PROG.test(prog)) return true
   if (MAIL_PROG.test(prog) && mailProgSends(rest)) return true
+  if (GOG_PROG.test(prog) && gogSends(rest)) return true // card f2d5627b (N1)
   // CURLRCDEFAULT1116 (card c1a86f44): curl's default rc file applies unless -q / --disable is the first option
   let crest = rest
   if (prog.toLowerCase() === 'curl') {
@@ -3018,7 +3088,7 @@ const heredocBodySends = (body, lang = null) => {
 const heredocBodySendsRaw = (body, lang = null) => {
   const masked = maskProseLiterals(body, lang)
   return CODE_SEND.test(masked) || CODE_SEND_MODULE.test(masked) || stringCodeSends(masked, body) ||
-    (CODE_EXECISH.test(masked) && HEREDOC_SENDER_ARGV.test(body))
+    (CODE_EXECISH.test(masked) && (HEREDOC_SENDER_ARGV.test(body) || codeGogSends(body)))
 }
 // CCDA9C57 (N4b, root cause H1): the shell is a WHOLE word -- `\b` took a path component such as
 // `scripts/hooks/bash-egress-parser.mjs` on the opener line for a shell and judged a JS body as a script.
