@@ -486,14 +486,17 @@ _CODE_GOG_VERB = re.compile(r"""['"](?:send|post)['"]""", re.I)
 # limit above _CODE_SEND). Mirrored in email-send-gate.mjs (codeHiddenGog).
 # Linear by construction (a regex that finds a shape INSIDE a word backtracks cubically on a run of backticks or `$(`):
 # a word is found once (non-overlapping), then tested with bounded checks; the rest is matched from the word's end.
-_HID_SHAPE = re.compile(r"\$[A-Za-z_{(]|`|%[sr(]|\{[A-Za-z0-9_]*\}|\{[^\s'\"{}]*,[^\s'\"{}]*\}")
+# The {a,b} part takes no comma before its first comma: one way to split, so no backtracking on "({,,,," (fa01a108 L2).
+_HID_SHAPE = re.compile(r"\$[A-Za-z_{(]|`|%[sr(]|\{[A-Za-z0-9_]*\}|\{[^\s'\"{},]*,[^\s'\"{}]*\}")
 _HID_CP = "`;&|("
 _HID_GLOB_FULL = re.compile(r"[A-Za-z0-9_.~/\[\]?*-]+")
 _HID_GLOB_HAS = re.compile(r"[?*]|\[[A-Za-z0-9]+\]")
 _HID_GLOB_CLASS = re.compile(r"\[[A-Za-z0-9]+\]")
 _HID_ALNUM = re.compile(r"[A-Za-z0-9]")
-_CODE_HID_START = re.compile(r"(?:^|['\"`;&|(\n])[ \t]*([^\s'\"]+)")
-_CODE_HID_REST = re.compile(r"(?:[ \t]+[^\s'\";&|({},=]+)*[ \t]+(?<![A-Za-z0-9_.-])(?:send|post|gmail)(?![A-Za-z0-9_.-])", re.I)
+# A word: a whole $(...) or `...` span (as the old shape regex read it), else a run up to a blank or quote. The rest takes
+# plain words only (no backtick: a run of "`$a " must not rescan the tail once per word, fa01a108 L2).
+_CODE_HID_START = re.compile(r"(?:^|['\"`;&|(\n])[ \t]*(\$\([^()'\"\n]*\)[^\s'\"]*|`[^`'\"\n]*`[^\s'\"]*|[^\s'\"]+)")
+_CODE_HID_REST = re.compile(r"(?:[ \t]+[^\s'\"`;&|({},=]+)*[ \t]+(?<![A-Za-z0-9_.-])(?:send|post|gmail)(?![A-Za-z0-9_.-])", re.I)
 _GOG_HID_VERB = re.compile(r"(?:[ \t]+(?:(?:-a|--account|--client)[ \t]+\S+|-\S*|gmail))*[ \t]+([^\s'\"]+)", re.I)
 
 
@@ -511,9 +514,21 @@ def _hid_word(w: str) -> bool:
 
 
 def _code_hid_head(code: str) -> bool:
-    for m in _CODE_HID_START.finditer(code):
-        if _hid_word(m.group(1)) and _CODE_HID_REST.match(code, m.end()):
+    # A word may swallow a command-position character ("true;" before " ${X:-gog} ... send"): the next search starts at
+    # the word's last such character, so it anchors the following word (fa01a108 L1). A leading newline stands in for
+    # the string start (the same anchor), so every match consumes a prefix character before its word and the start
+    # strictly increases; with a bare ^ a code opening with "(" re-found the same word forever (fa01a108 L3).
+    code = "\n" + code
+    pos = 0
+    while True:
+        m = _CODE_HID_START.search(code, pos)
+        if not m:
+            return False
+        w = m.group(1)
+        if _hid_word(w) and _CODE_HID_REST.match(code, m.end()):
             return True
+        cut = max(w.rfind(c) for c in _HID_CP)
+        pos = m.start(1) + cut if cut >= 0 else m.end()
     return False
 _CODE_ID = r"[A-Za-z_][A-Za-z0-9_.\[\]]*"
 _CODE_HID_ARGV = re.compile(

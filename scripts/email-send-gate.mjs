@@ -342,14 +342,17 @@ function gogWordThenSend(code) {
 // variable is not read; naive forms only).
 // Linear by construction, as the twin: a word is found once (non-overlapping), tested with bounded checks, and the
 // rest is matched from the word's end (a shape-inside-a-word regex backtracks cubically on a run of backticks or `$(`).
-const HID_SHAPE = /\$[A-Za-z_{(]|\x60|%[sr(]|\{[A-Za-z0-9_]*\}|\{[^\s'"{}]*,[^\s'"{}]*\}/
+// The {a,b} part takes no comma before its first comma: one way to split, no backtracking on "({,,,," (fa01a108 L2).
+const HID_SHAPE = /\$[A-Za-z_{(]|\x60|%[sr(]|\{[A-Za-z0-9_]*\}|\{[^\s'"{},]*,[^\s'"{}]*\}/
 const HID_CP = '\x60;&|('
 const HID_GLOB_FULL = /^[A-Za-z0-9_.~/\[\]?*-]+$/
 const HID_GLOB_HAS = /[?*]|\[[A-Za-z0-9]+\]/
 const HID_GLOB_CLASS = /\[[A-Za-z0-9]+\]/g
 const HID_ALNUM = /[A-Za-z0-9]/
-const CODE_HID_START = /(?:^|['"\x60;&|(\n])[ \t]*([^\s'"]+)/g
-const CODE_HID_REST = /(?:[ \t]+[^\s'";&|({},=]+)*[ \t]+(?<![A-Za-z0-9_.-])(?:send|post|gmail)(?![A-Za-z0-9_.-])/iy
+// A word: a whole $(...) or `...` span, else a run up to a blank or quote; the rest takes plain words only (no
+// backtick), as the twin (fa01a108 L2).
+const CODE_HID_START = /(?:^|['"\x60;&|(\n])[ \t]*(\$\([^()'"\n]*\)[^\s'"]*|\x60[^\x60'"\n]*\x60[^\s'"]*|[^\s'"]+)/g
+const CODE_HID_REST = /(?:[ \t]+[^\s'"\x60;&|({},=]+)*[ \t]+(?<![A-Za-z0-9_.-])(?:send|post|gmail)(?![A-Za-z0-9_.-])/iy
 const GOG_HID_VERB = /(?:[ \t]+(?:(?:-a|--account|--client)[ \t]+\S+|-\S*|gmail))*[ \t]+([^\s'"]+)/iy
 const hidGlob = (w) => HID_GLOB_FULL.test(w) && HID_GLOB_HAS.test(w) && HID_ALNUM.test(w.replace(HID_GLOB_CLASS, ''))
 function hidWord(w) {
@@ -358,9 +361,18 @@ function hidWord(w) {
   return hidGlob(w) || (cut >= 0 && hidGlob(w.slice(cut + 1)))
 }
 function codeHidHead(code) {
-  for (const m of code.matchAll(CODE_HID_START)) {
-    CODE_HID_REST.lastIndex = m.index + m[0].length
-    if (hidWord(m[1]) && CODE_HID_REST.test(code)) return true
+  // As the twin: the next search starts at the word's last command-position character, so a swallowed ";" or "&&"
+  // still anchors the following word (fa01a108 L1). A leading newline stands in for the string start, so every match
+  // consumes a prefix character and the start strictly increases (a code opening with "(" looped, fa01a108 L3).
+  code = '\n' + code
+  CODE_HID_START.lastIndex = 0
+  for (let m; (m = CODE_HID_START.exec(code)); ) {
+    const w = m[1]
+    const end = m.index + m[0].length
+    CODE_HID_REST.lastIndex = end
+    if (hidWord(w) && CODE_HID_REST.test(code)) return true
+    const cut = Math.max(...[...HID_CP].map((c) => w.lastIndexOf(c)))
+    CODE_HID_START.lastIndex = cut >= 0 ? end - w.length + cut : end
   }
   return false
 }
