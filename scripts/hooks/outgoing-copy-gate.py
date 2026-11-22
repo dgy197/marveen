@@ -474,10 +474,62 @@ _CODE_GOG_ARGV = re.compile(r"""['"](?:[^'"\s]*/)?gog['"]""", re.I)
 _CODE_GOG_VERB = re.compile(r"""['"](?:send|post)['"]""", re.I)
 
 
+# card fa01a108 (N1): a gog send whose program word or verb is hidden by shell expansion inside exec-capable code.
+#   H1 hidden head: a command position (start, newline, quote, backtick, ; & | ( ) then a hidden word (`$G`,
+#      `${X:-gog}`, `$(echo gog)`, a backtick word, `%s`, `{}`, `{a,b}`, a glob like `g?g` / `g[o]g`), plain words,
+#      then a send / post / gmail word: `os.system("${X:-gog} gmail send ...")`, f"{G} send", "%s send" % G.
+#   H2 hidden verb: a literal gog word (quotes removed), only flags / gmail / --account X, then a hidden word:
+#      `gog gmail se?d`, `gog $V`. A plain word (`calendar`, `search`) ends it, so `gog gmail search $Q` is no send.
+#   H3 argv list: `[G, "gmail", "send"]` (identifier head) or `["gog", "gmail", V]` (identifier verb).
+# RESIDUAL (named): Python / JS string assembly is not read: `"g"+"og"`, adjacent literals, `\x67`, chr(), a head
+# built in a variable and concatenated, `os.system(cmd)`. The gate catches the naive forms only (see the stated
+# limit above _CODE_SEND). Mirrored in email-send-gate.mjs (codeHiddenGog).
+_HQ = r"[^\s'\"]"
+_HID_SHAPE = (
+    r"(?:\$[A-Za-z_{(]|`|%[sr(]|\{[A-Za-z0-9_]*\}"
+    r"|\{[^\s'\"{}]*,[^\s'\"{}]*\})"
+)
+_HID_GLOB = (
+    r"(?=[A-Za-z0-9_.~/\[\]?*-]+(?![^\s'\"]))"
+    r"(?=" + _HQ + r"*(?:[?*]|\[[A-Za-z0-9]+\]))"
+    r"(?=(?:[?*~./_-]|\[[A-Za-z0-9]+\])*[A-Za-z0-9])" + _HQ + "+"
+)
+_HID_WORD = (
+    "(?:" + _HQ + "*" + _HID_SHAPE + _HQ + "*"
+    r"|\$\([^()'\"\n]*\)" + _HQ + "*"
+    r"|`[^`'\"\n]*`" + _HQ + "*"
+    "|" + _HID_GLOB + ")"
+)
+_HID_VERB = r"(?<![A-Za-z0-9_.-])(?:send|post|gmail)(?![A-Za-z0-9_.-])"
+_CODE_HID_HEAD = re.compile(
+    r"(?:^|['\"`;&|(\n])[ \t]*" + _HID_WORD + r"(?:[ \t]+[^\s'\"`;&|(){},=]+)*[ \t]+" + _HID_VERB, re.I
+)
+_GOG_HID_VERB = re.compile(
+    r"(?:[ \t]+(?:(?:-a|--account|--client)[ \t]+\S+|-\S*|gmail))*[ \t]+" + _HID_WORD, re.I
+)
+_CODE_ID = r"[A-Za-z_][A-Za-z0-9_.\[\]]*"
+_CODE_HID_ARGV = re.compile(
+    r"\[\s*" + _CODE_ID + r"\s*,\s*['\"](?:gmail|send|post)['\"]"
+    r"|['\"](?:[^'\"\s]*/)?gog['\"]\s*,\s*(?:['\"](?:gmail|-[^'\"]*)['\"]\s*,\s*)*" + _CODE_ID + r"\s*[,\]]",
+    re.I,
+)
+
+
+def _code_hidden_gog(code: str) -> bool:
+    if _CODE_HID_HEAD.search(code) or _CODE_HID_ARGV.search(code):
+        return True
+    flat = code.replace("'", "").replace('"', "").replace("\\", "")
+    return any(_GOG_HID_VERB.match(flat, m.end()) for m in _GOG_WORD.finditer(flat))
+
+
 def _code_gog_sends(code: str) -> bool:
     # card a0ce5102 (R2b): a shell-string gog send in the code (`os.system("gog gmail send ...")`, an exec string)
     # counts too: the flattened gog-word-then-send reading of the approval gate (B1), behind the same exec call.
-    return bool(_CODE_GOG_ARGV.search(code) and _CODE_GOG_VERB.search(code)) or _gog_word_then_send(code)
+    return (
+        bool(_CODE_GOG_ARGV.search(code) and _CODE_GOG_VERB.search(code))
+        or _gog_word_then_send(code)
+        or _code_hidden_gog(code)
+    )
 
 
 # MAILGATESCRIPT1027: a Microsoft Graph send endpoint (sendMail, or send/reply/replyAll/forward of a message)

@@ -337,7 +337,44 @@ function gogWordThenSend(code) {
   }
   return false
 }
-const codeGogSends = (code) => (CODE_GOG_ARGV.test(code) && CODE_GOG_VERB.test(code)) || gogWordThenSend(code)
+// card fa01a108 (N1): a gog send whose program word or verb is hidden by shell expansion inside exec-capable code.
+// Twin of _code_hidden_gog in hooks/outgoing-copy-gate.py (read its comment block: H1 hidden head, H2 hidden verb,
+// H3 argv list, and the named RESIDUAL: string assembly such as "g"+"og", \x67, chr() or a head built in a
+// variable is not read; naive forms only).
+const HQ = String.raw`[^\s'"]`
+const HID_SHAPE = String.raw`(?:\$[A-Za-z_{(]|\x60|%[sr(]|\{[A-Za-z0-9_]*\}|\{[^\s'"{}]*,[^\s'"{}]*\})`
+const HID_GLOB =
+  String.raw`(?=[A-Za-z0-9_.~/\[\]?*-]+(?![^\s'"]))` +
+  String.raw`(?=${HQ}*(?:[?*]|\[[A-Za-z0-9]+\]))` +
+  String.raw`(?=(?:[?*~./_-]|\[[A-Za-z0-9]+\])*[A-Za-z0-9])${HQ}+`
+const HID_WORD =
+  `(?:${HQ}*${HID_SHAPE}${HQ}*` + String.raw`|\$\([^()'"\n]*\)${HQ}*` + String.raw`|\x60[^\x60'"\n]*\x60${HQ}*` + `|${HID_GLOB})`
+const HID_VERB = String.raw`(?<![A-Za-z0-9_.-])(?:send|post|gmail)(?![A-Za-z0-9_.-])`
+const CODE_HID_HEAD = new RegExp(
+  String.raw`(?:^|['"\x60;&|(\n])[ \t]*` + HID_WORD + String.raw`(?:[ \t]+[^\s'"\x60;&|(){},=]+)*[ \t]+` + HID_VERB,
+  'i',
+)
+const GOG_HID_VERB = new RegExp(
+  String.raw`(?:[ \t]+(?:(?:-a|--account|--client)[ \t]+\S+|-\S*|gmail))*[ \t]+` + HID_WORD,
+  'iy',
+)
+const CODE_ID = String.raw`[A-Za-z_][A-Za-z0-9_.\[\]]*`
+const CODE_HID_ARGV = new RegExp(
+  String.raw`\[\s*${CODE_ID}\s*,\s*['"](?:gmail|send|post)['"]` +
+    String.raw`|['"](?:[^'"\s]*/)?gog['"]\s*,\s*(?:['"](?:gmail|-[^'"]*)['"]\s*,\s*)*${CODE_ID}\s*[,\]]`,
+  'i',
+)
+function codeHiddenGog(code) {
+  if (CODE_HID_HEAD.test(code) || CODE_HID_ARGV.test(code)) return true
+  const flat = code.replace(/['"\\]/g, '')
+  for (const m of flat.matchAll(GOG_WORD)) {
+    GOG_HID_VERB.lastIndex = m.index + m[0].length
+    if (GOG_HID_VERB.test(flat)) return true
+  }
+  return false
+}
+const codeGogSends = (code) =>
+  (CODE_GOG_ARGV.test(code) && CODE_GOG_VERB.test(code)) || gogWordThenSend(code) || codeHiddenGog(code)
 // Issue #1853 (stylnet): the support-mail sender LOADED AS A MODULE (`import send`,
 // `from send import main`, runpy, __import__/import_module, a spec built from send.py).
 // Case-sensitive on purpose; `send` must be the whole module name. Mirrors
