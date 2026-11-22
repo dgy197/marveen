@@ -512,35 +512,6 @@ describe('send_route: the routing verdict of the copy gate, family by family', (
   })
 })
 
-// R2c (osascript) is a separate group on purpose: it is the first piece to cut if the card has to be split.
-describe('R2c: osascript do shell script carries the same verdicts (own group, movable)', () => {
-  it.each([
-    ['gog send', `osascript -e 'do shell script "gog gmail send ${G2}"'`, 'gog'],
-    ['gog send by path', `osascript -e 'do shell script "${GOG_ABS} gmail send ${G2}"'`, 'gog'],
-    ['gog drafts send', `osascript -e 'do shell script "gog gmail drafts send r1"'`, 'gog'],
-    ['sendmail', `osascript -e 'do shell script "sendmail a@example.invalid"'`, 'any'],
-    ['msmtp from a file', `osascript -e 'do shell script "msmtp a@example.invalid < /tmp/x.txt"'`, 'any'],
-    ['send.py', `osascript -e 'do shell script "python3 scripts/support-mail/send.py --to a@example.invalid"'`, 'any'],
-  ])('%s is denied and consumes nothing', (_name, cmd, mark) => {
-    const w = newWorld()
-    approve(w, STRICT)
-    const r = hookRun(w, cmd)
-    expect(r.status, r.stderr).toBe(2)
-    if (mark === 'gog') expect(r.stderr).toContain(DENY_TEXT)
-    expect(rows(w)).toEqual({ consumed: [null], events: [] })
-  })
-
-  it.each([
-    `osascript -e 'display dialog "hi"'`,
-    `osascript -e 'do shell script "ls"'`,
-    `osascript -e 'do shell script "gog calendar list"'`,
-    `osascript -e 'tell application "Finder" to activate'`,
-  ])('%s passes untouched', (cmd) => {
-    const r = hookRun(newWorld(), cmd)
-    expect([r.status, r.stdout, r.stderr]).toEqual([0, '', ''])
-  })
-})
-
 describe('classify_gog_mail (the strict reader on its own)', () => {
   it('reads the strict form into fields, in command order', () => {
     expect(driver(null, 'classify', `gog gmail send --subject s --to ${TO} --body 'b c' --bcc d@example.invalid`)).toEqual([

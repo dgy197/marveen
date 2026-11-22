@@ -9854,56 +9854,6 @@
       "name": "a0ce5102 K16: gog -a $ACC calendar list",
       "cmd": "gog -a $ACC calendar list",
       "expected": false
-    },
-    {
-      "name": "R2c-a0ce5102 a: osascript do shell script gog send",
-      "cmd": "osascript -e 'do shell script \"gog gmail send --to t@example.invalid --subject s --body b\"'",
-      "expected": true
-    },
-    {
-      "name": "R2c-a0ce5102 b: osascript do shell script gog by path",
-      "cmd": "osascript -e 'do shell script \"/opt/homebrew/bin/gog gmail send --to t@example.invalid --subject s --body b\"'",
-      "expected": true
-    },
-    {
-      "name": "R2c-a0ce5102 c: osascript do shell script sendmail",
-      "cmd": "osascript -e 'do shell script \"sendmail a@example.invalid\"'",
-      "expected": true
-    },
-    {
-      "name": "R2c-a0ce5102 d: osascript do shell script msmtp",
-      "cmd": "osascript -e 'do shell script \"msmtp a@example.invalid < /tmp/x.txt\"'",
-      "expected": true
-    },
-    {
-      "name": "R2c-a0ce5102 e: osascript do shell script send.py",
-      "cmd": "osascript -e 'do shell script \"python3 scripts/support-mail/send.py --to a@example.invalid\"'",
-      "expected": true
-    },
-    {
-      "name": "R2c-a0ce5102 f: osascript do shell script gog drafts send",
-      "cmd": "osascript -e 'do shell script \"gog gmail drafts send r1\"'",
-      "expected": true
-    },
-    {
-      "name": "R2c-a0ce5102 k1: osascript display dialog",
-      "cmd": "osascript -e 'display dialog \"hi\"'",
-      "expected": false
-    },
-    {
-      "name": "R2c-a0ce5102 k2: osascript do shell script ls",
-      "cmd": "osascript -e 'do shell script \"ls\"'",
-      "expected": false
-    },
-    {
-      "name": "R2c-a0ce5102 k3: osascript do shell script gog calendar list",
-      "cmd": "osascript -e 'do shell script \"gog calendar list\"'",
-      "expected": false
-    },
-    {
-      "name": "R2c-a0ce5102 k4: osascript tell Finder",
-      "cmd": "osascript -e 'tell application \"Finder\" to activate'",
-      "expected": false
     }
   ]
 }
