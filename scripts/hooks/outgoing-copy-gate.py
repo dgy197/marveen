@@ -510,7 +510,7 @@ _GOG_HID_VERB = re.compile(
 _CODE_ID = r"[A-Za-z_][A-Za-z0-9_.\[\]]*"
 _CODE_HID_ARGV = re.compile(
     r"\[\s*" + _CODE_ID + r"\s*,\s*['\"](?:gmail|send|post)['\"]"
-    r"|['\"](?:[^'\"\s]*/)?gog['\"]\s*,\s*(?:['\"](?:gmail|-[^'\"]*)['\"]\s*,\s*)*" + _CODE_ID + r"\s*[,\]]",
+    r"|\[\s*['\"](?:[^'\"\s]*/)?gog['\"]\s*,\s*(?:['\"](?:gmail|-[^'\"]*)['\"]\s*,\s*)*" + _CODE_ID + r"\s*[,\]]",
     re.I,
 )
 

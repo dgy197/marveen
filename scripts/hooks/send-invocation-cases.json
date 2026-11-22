@@ -10014,6 +10014,11 @@
       "name": "fa01a108 FP6: print star-args and post",
       "cmd": "python3 -c 'import os; print(*[1], \"post\"); os.system(\"ls\")'",
       "expected": false
+    },
+    {
+      "name": "fa01a108 FP guard: a quoted GOG word printed with a variable is no argv list (hazmester-6166 shape)",
+      "cmd": "python3 - <<'EOF'\nimport subprocess\nrc = subprocess.run([\"gog\", \"calendar\", \"list\"]).returncode\nprint(\"GOG\", rc)\nEOF",
+      "expected": false
     }
   ]
 }

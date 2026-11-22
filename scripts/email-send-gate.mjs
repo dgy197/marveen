@@ -361,7 +361,7 @@ const GOG_HID_VERB = new RegExp(
 const CODE_ID = String.raw`[A-Za-z_][A-Za-z0-9_.\[\]]*`
 const CODE_HID_ARGV = new RegExp(
   String.raw`\[\s*${CODE_ID}\s*,\s*['"](?:gmail|send|post)['"]` +
-    String.raw`|['"](?:[^'"\s]*/)?gog['"]\s*,\s*(?:['"](?:gmail|-[^'"]*)['"]\s*,\s*)*${CODE_ID}\s*[,\]]`,
+    String.raw`|\[\s*['"](?:[^'"\s]*/)?gog['"]\s*,\s*(?:['"](?:gmail|-[^'"]*)['"]\s*,\s*)*${CODE_ID}\s*[,\]]`,
   'i',
 )
 function codeHiddenGog(code) {
