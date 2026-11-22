@@ -581,17 +581,16 @@ def _load_is_send_invocation():
 def _load_send_route():
     """Import send_route from outgoing-copy-gate.py, built like _load_is_send_invocation (card a0ce5102, R1; it
     replaces card f2d5627b's gog_send_invocation loader): the route of a send is decided by negative proof ("general",
-    "gog" or "unreadable"). A load failure is a deny that names the file."""
+    "gog" or "unreadable"). A load failure answers "unreadable" for every command (fail-closed; denied after the
+    level like any unreadable send). The module itself not loading is already denied by _load_is_send_invocation."""
     try:
         spec = importlib.util.spec_from_file_location(
             "outgoing_copy_gate", os.path.join(_HERE, "outgoing-copy-gate.py"))
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         return mod.send_route
-    except Exception as exc:  # noqa: BLE001 -- SyntaxError, missing file, a module without send_route: fail-closed
-        deny("A kapu fuggosege (scripts/hooks/outgoing-copy-gate.py) nem toltheto be "
-             f"({exc!r}) -- fail-closed: nem dontheto el, hogy egy Bash-kuldes melyik olvasohoz tartozik, "
-             "ezert tiltva, amig a modul nem javul.")
+    except Exception:  # noqa: BLE001 -- SyntaxError, missing file, a module without send_route: fail-closed
+        return lambda _cmd, _cwd: "unreadable"
 
 
 def default_paths():

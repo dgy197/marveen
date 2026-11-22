@@ -320,11 +320,25 @@ def _anchorable_head(h) -> bool:
     return bool(_GRAPHMAIL_RUNNER.match(prog)) and any(_GRAPHMAIL.match(_basename(t)) for t in words)
 
 
+_SHELL_C_FLAG = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
+
+
 def _route_walk(cmd: str, depth: int, acc: dict) -> None:
-    """Fills acc (unresolved / gog / other / sender) over every segment of both readings and of the flat reading;
-    a shell's -c string is walked one level deeper. Raises on what it cannot read (the caller fails closed)."""
+    """Fills acc (unresolved / gog / other / sender) over every segment of both readings and of the flat reading.
+    One level deeper: a shell's -c string, a double-quoted substitution, a heredoc body whose opening line names a
+    shell. A $ / backtick head counts in ANY segment (a decoy sender must not make the rest look anchorable); a glob,
+    brace or backslash head only in a sending one (`[ -f x ]` is a test). Raises on what it cannot read."""
     if depth >= _HEAD_DEPTH:
         raise ValueError("depth")
+    for q in _quoted_substitutions(cmd):
+        _route_walk(q, depth + 1, acc)
+    for m in _heredoc_matches(cmd):
+        opener = cmd[cmd.rfind("\n", 0, m.start()) + 1:m.start()] + m.group(1)
+        words, body = re.split(r"[\s|;&()]+", opener), cmd[m.end(1) + 1:m.end() - len(m.group(2))]
+        if any(_WRAPPER_SHELL.match(_basename(w)) or w == "eval" for w in words):
+            _route_walk(body, depth + 1, acc)
+        elif any(_PYTHON.match(_basename(w)) or _NODEISH.match(_basename(w)) for w in words) and _CODE_EXECISH.search(body):
+            acc["other"] = True   # a code body that starts processes, as for a -c / -e string below
     bare = _strip_heredoc_bodies(cmd)
     texts = [cmd] + ([flatten_substitutions(bare)] if flatten_substitutions(bare) != bare else [])
     for text in texts:
@@ -338,21 +352,26 @@ def _route_walk(cmd: str, depth: int, acc: dict) -> None:
                 raise ValueError("raw view")
             for toks, rtoks in zip(segs, rsegs):
                 sends = _segment_is_send(toks, depth)
-                if sends and any(rh and _UNRESOLVED_WORD.search(rh[0]) for rh in _command_heads(_fold_subst_values(rtoks))):
-                    acc["unresolved"] = True
+                for rh in _command_heads(_fold_subst_values(rtoks)):
+                    if rh and (re.search(r"[$`]", rh[0]) or (sends and _UNRESOLVED_WORD.search(rh[0]))):
+                        acc["unresolved"] = True
                 for h in _command_heads(_fold_subst_values(toks)):
                     if h is None:
                         raise ValueError("depth")
                     if not h:
                         continue
-                    if _WRAPPER_SHELL.match(_basename(h[0])) and "-c" in h[1:-1]:
-                        _route_walk(h[h.index("-c", 1) + 1], depth + 1, acc)
+                    prog = _basename(h[0])
+                    cflag = [k for k in range(1, len(h) - 1) if _SHELL_C_FLAG.match(h[k])][:1]
+                    if _WRAPPER_SHELL.match(prog) and cflag:
+                        _route_walk(h[cflag[0] + 1], depth + 1, acc)
                     if _UNRESOLVED_WORD.search(h[0]):
-                        acc["unresolved"] = acc["unresolved"] or sends
-                    elif _GOG_PROG.match(_basename(h[0])):
+                        acc["unresolved"] = acc["unresolved"] or sends or bool(re.search(r"[$`]", h[0]))
+                    elif _GOG_PROG.match(prog):
                         acc["gog"] = True
                     elif sends:
                         acc["sender" if _anchorable_head(h) else "other"] = True
+                    elif (_PYTHON.match(prog) or _NODEISH.match(prog)) and any(_CODE_EXECISH.search(t) for t in h[1:]):
+                        acc["other"] = True   # code that starts processes: what it runs is out of sight here
 
 
 def send_route(cmd: str, cwd=None) -> str:
