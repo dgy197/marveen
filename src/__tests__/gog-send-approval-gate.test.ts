@@ -259,7 +259,15 @@ const NON_STRICT: Array<[string, string]> = [
   ['-a ACCOUNT (default account only, Brainy 13105)', `gog -a me@example.invalid gmail send --to ${TO} --subject s --body b`],
   ['--account=ACCOUNT after send', `${STRICT} --account=me@example.invalid`],
   ['--client NAME', `gog --client work gmail send --to ${TO} --subject s --body b`],
-  ['a glued -aVALUE',`gog -aacc@example.invalid gmail send --to ${TO} --subject s --body b`],
+  ['B1: a decoy sender before the gog head', `false && sendmail decoy@example.invalid ; ${STRICT} --body-html x`],
+  ['B1: a decoy sender, then gog with another account', `true || msmtp d@example.invalid ; gog -a o@example.invalid gmail send --to ${TO} --subject s --body b`],
+  ['B1: a decoy sender, then a quote-split gog head', `false && sendmail d@example.invalid ; g''og gmail send --to ${TO} --subject s --body b --from x@example.invalid`],
+  ['B3: LF in --subject', `gog gmail send --to ${TO} --subject 'A\nB' --body C`],
+  ['B3: CR in --to', `gog gmail send --to '${TO}\r' --subject s --body b`],
+  ['B3: LF in --cc', `${STRICT} --cc 'c@example.invalid\nBcc: e@example.invalid'`],
+  ['B3: U+2028 in --subject', `gog gmail send --to ${TO} --subject 'A\u2028B' --body C`],
+  ['B3: NEL in --bcc', `${STRICT} --bcc 'b@example.invalid\u0085'`],
+  ['a glued -aVALUE', `gog -aacc@example.invalid gmail send --to ${TO} --subject s --body b`],
   ['--enable-commands', `gog --enable-commands send gmail send --to ${TO} --subject s --body b`],
   ['$V in single quotes', `gog gmail send --to ${TO} --subject s --body '$V'`],
   ['"$HOME" in double quotes', `gog gmail send --to ${TO} --subject s --body "a $HOME b"`],
@@ -359,6 +367,11 @@ describe('classify_gog_mail (the strict reader on its own)', () => {
       { to: TO, cc: null, bcc: 'd@example.invalid', subject: 's', body: 'b c', order: ['--subject', '--to', '--body', '--bcc'] },
       null,
     ])
+  })
+
+  it('B3: the old colliding pair no longer shares an anchor (a line break only in --body)', () => {
+    expect(driver(null, 'classify', `gog gmail send --to ${TO} --subject 'A\nB' --body C`)[0]).toBe('deny')
+    expect(driver(null, 'classify', `gog gmail send --to ${TO} --subject A --body 'B\nC'`)[0]).toBe('send')
   })
 
   it.each([

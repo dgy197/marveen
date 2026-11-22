@@ -3211,6 +3211,11 @@ def classify_gog_mail(cmd):
                 return ("deny", None, f"a {name} tobbszor szerepel")
             if not value:
                 return ("deny", None, f"ures a {name}")
+            # B3 (BE r1): a single-line field never holds a line break (the 4407c5bb header rule, same class as
+            # header_injection_reason); otherwise `--subject 'A<LF>B' --body C` and `--subject A --body 'B<LF>C'`
+            # would share one anchor. Only --body may be multi-line.
+            if name != "--body" and _HDR_LB.search(value):
+                return ("deny", None, f"a {name} erteke sortorest vagy vezerlo karaktert tartalmaz (egysoros mezo)")
             fields[name] = value
             order.append(name)
             continue

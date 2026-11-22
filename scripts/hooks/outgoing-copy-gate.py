@@ -270,12 +270,32 @@ _GOG_SEEN = [False]
 def gog_send_invocation(cmd: str) -> bool:
     """Is a gog send among the reasons this command is a send? The approval gate routes such a command to its strict
     gog reader (email_extract.classify_gog_mail) instead of the general extractor, by the RECOGNISER, not by a text
-    mention: a quote-split head (g''og, "g"og) is a gog send here too. Known limit: the walk stops at the first send
-    it finds, so a line where another sender fires before the gog head is not marked (it keeps the general path)."""
+    mention: a quote-split head (g''og, "g"og) is a gog send here too.
+    B1 (BE r1): the walk stops at the first send it finds, so a decoy sender before the gog head
+    (`false && sendmail x ; gog gmail send ... --body-html y`) left the gog segment unmarked and the general extractor
+    anchored a letter that is not the one gog sends. So a send line that, with quotes and backslashes removed, holds a
+    gog word followed later by a send/post word is marked too; the strict reader then refuses its operators.
+    Fail-closed on purpose: another sender whose text merely mentions `gog ... send` is refused as well."""
     _GOG_SEEN[0] = False
     sends = bool(is_send_invocation(cmd))
     seen, _GOG_SEEN[0] = _GOG_SEEN[0], False
-    return sends and seen
+    return sends and (seen or _gog_word_then_send(cmd))
+
+
+_GOG_WORD = re.compile(r"(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_.~-]*/)*gog(?![A-Za-z0-9_.-])", re.I)
+_GOG_SEND_WORD = re.compile(r"(?<![A-Za-z0-9_.-])(?:send|post)(?![A-Za-z0-9_.-])", re.I)
+
+
+def _gog_word_then_send(cmd: str) -> bool:
+    """B1: a gog word (bare or with a path, any case) and a later send/post word, read with quotes and backslashes
+    removed (so g''og, "g"og, g\\og count). Text only; never raises on a string."""
+    if not isinstance(cmd, str):
+        return False
+    flat = cmd.replace("'", "").replace('"', "").replace("\\", "")
+    for m in _GOG_WORD.finditer(flat):
+        if _GOG_SEND_WORD.search(flat, m.end()):
+            return True
+    return False
 
 
 _SENDPY = re.compile(r"^send\.py$", re.I)
