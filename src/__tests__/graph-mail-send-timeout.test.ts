@@ -279,4 +279,65 @@ describe('sendMail timeout and error classes (stubbed fetch, fake timers)', () =
     expect(gm.SEND_WITH_ATTACHMENTS_TIMEOUT_MS).toBe(75_000)
     expect(gm.SEND_WITH_ATTACHMENTS_TIMEOUT_MS + 20_000 + 10_000).toBeLessThan(120_000)
   })
+
+  // Card 4f77e698 (4b18e4b4 follow-up B1): the error body is read under its own limit, because
+  // withTimeout's timer stops once the headers are in.
+  it('ERROR_BODY_TIMEOUT_MS fits the Bash budget next to the attachment send and the token request', async () => {
+    await freshModule()
+    expect(gm.ERROR_BODY_TIMEOUT_MS).toBe(5_000)
+    expect(gm.SEND_WITH_ATTACHMENTS_TIMEOUT_MS + gm.ERROR_BODY_TIMEOUT_MS + 20_000 + 10_000).toBeLessThan(120_000)
+  })
+
+  it('5xx whose body never ends -> GraphRequestError 503 unknown at 5 s, the body read is cancelled', async () => {
+    await freshModule()
+    let cancelled = false
+    const stalled = () =>
+      new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(new TextEncoder().encode(`{"error":{"code":"ServiceUnavailable","message":"${MARKER}`))
+        },
+        cancel() {
+          cancelled = true
+        },
+      })
+    stubFetch({ send: () => Promise.resolve(new Response(stalled(), { status: 503 })) })
+    const run = startSend(PLAIN)
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(run.settled()).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    const out = run.settled()
+    expect(out?.ok).toBe(false)
+    const err = (out as { err: unknown }).err as InstanceType<typeof gm.GraphRequestError>
+    expect(err).toBeInstanceOf(gm.GraphRequestError)
+    expect(err.status).toBe(503)
+    expect(err.code).toBe('unknown')
+    expect(err.message).not.toContain(MARKER)
+    expect(cancelled).toBe(true)
+    expect(sendPosts).toBe(1)
+  })
+
+  it('5xx body that arrives in pieces within the limit still yields its error.code', async () => {
+    await freshModule()
+    const parts = ['{"error":{"code":"Service', 'Unavailable","message":"x"}}']
+    const slow = () =>
+      new ReadableStream<Uint8Array>({
+        async pull(c) {
+          const p = parts.shift()
+          if (p === undefined) {
+            c.close()
+            return
+          }
+          await new Promise((r) => setTimeout(r, 2_000))
+          c.enqueue(new TextEncoder().encode(p))
+        },
+      })
+    stubFetch({ send: () => Promise.resolve(new Response(slow(), { status: 503 })) })
+    const run = startSend(PLAIN)
+    await vi.advanceTimersByTimeAsync(4_100)
+    const out = run.settled()
+    expect(out?.ok).toBe(false)
+    const err = (out as { err: unknown }).err as InstanceType<typeof gm.GraphRequestError>
+    expect(err.status).toBe(503)
+    expect(err.code).toBe('ServiceUnavailable')
+  })
 })

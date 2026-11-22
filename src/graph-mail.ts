@@ -536,12 +536,58 @@ export class SendOutcomeUnknownError extends Error {
  * details, and an error line ends up in terminals, logs and agent transcripts.
  */
 async function graphErrorCode(res: Response): Promise<string> {
+  const text = await readErrorBody(res)
+  if (text === null) return 'unknown'
   try {
-    const code = (JSON.parse(await res.text()) as { error?: { code?: unknown } })?.error?.code
+    const code = (JSON.parse(text) as { error?: { code?: unknown } })?.error?.code
     return typeof code === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(code) ? code : 'unknown'
   } catch {
     return 'unknown'
   }
+}
+
+/**
+ * Time and size limit on reading an error answer's body (card 4f77e698, follow-up B1 of 4b18e4b4).
+ * withTimeout's timer stops once the headers are in, so a 5xx whose body stalls used to hang the CLI
+ * after the approval was already spent, with nothing printed. Sized with the 120 s Bash budget in mind:
+ * SEND_WITH_ATTACHMENTS_TIMEOUT_MS + this + the token request (20 s) + margin stays below it.
+ */
+export const ERROR_BODY_TIMEOUT_MS = 5_000
+const ERROR_BODY_MAX_BYTES = 64 * 1024
+
+/** The body as text, or null when it did not arrive within ERROR_BODY_TIMEOUT_MS (the read is then cancelled). */
+async function readErrorBody(res: Response): Promise<string | null> {
+  const reader = res.body?.getReader()
+  if (!reader) return ''
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => resolve('timeout'), ERROR_BODY_TIMEOUT_MS)
+  })
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    for (;;) {
+      const next = reader.read()
+      next.catch(() => undefined) // a read that loses the race must not become an unhandled rejection
+      const step = await Promise.race([next, deadline])
+      if (step === 'timeout') {
+        reader.cancel().catch(() => undefined)
+        return null
+      }
+      if (step.done) break
+      chunks.push(step.value)
+      total += step.value.byteLength
+      if (total >= ERROR_BODY_MAX_BYTES) {
+        reader.cancel().catch(() => undefined) // an error code sits in the first bytes; more is not read
+        break
+      }
+    }
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+  return Buffer.concat(chunks).toString('utf-8')
 }
 
 /** Fields getMessage may $select: a fixed set, so the query string is never built from caller text. */
