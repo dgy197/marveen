@@ -332,32 +332,38 @@ const GOG_WORD = /(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_.~-]*\/)*gog(?![A-Za-z0-9_.-]
 const GOG_SEND_WORD = /(?<![A-Za-z0-9_.-])(?:send|post)(?![A-Za-z0-9_.-])/i
 function gogWordThenSend(code) {
   const flat = code.replace(/['"\\]/g, '')
-  for (const m of flat.matchAll(GOG_WORD)) {
-    if (GOG_SEND_WORD.test(flat.slice(m.index + m[0].length))) return true
-  }
-  return false
+  // The first gog word has the smallest end: one scan, not one per gog word (card fa01a108: 14 s on 100 KB).
+  const m = flat.match(new RegExp(GOG_WORD.source, 'i'))
+  return !!m && GOG_SEND_WORD.test(flat.slice(m.index + m[0].length))
 }
 // card fa01a108 (N1): a gog send whose program word or verb is hidden by shell expansion inside exec-capable code.
 // Twin of _code_hidden_gog in hooks/outgoing-copy-gate.py (read its comment block: H1 hidden head, H2 hidden verb,
 // H3 argv list, and the named RESIDUAL: string assembly such as "g"+"og", \x67, chr() or a head built in a
 // variable is not read; naive forms only).
-const HQ = String.raw`[^\s'"]`
-const HID_SHAPE = String.raw`(?:\$[A-Za-z_{(]|\x60|%[sr(]|\{[A-Za-z0-9_]*\}|\{[^\s'"{}]*,[^\s'"{}]*\})`
-const HID_GLOB =
-  String.raw`(?=[A-Za-z0-9_.~/\[\]?*-]+(?![^\s'"]))` +
-  String.raw`(?=${HQ}*(?:[?*]|\[[A-Za-z0-9]+\]))` +
-  String.raw`(?=(?:[?*~./_-]|\[[A-Za-z0-9]+\])*[A-Za-z0-9])${HQ}+`
-const HID_WORD =
-  `(?:${HQ}*${HID_SHAPE}${HQ}*` + String.raw`|\$\([^()'"\n]*\)${HQ}*` + String.raw`|\x60[^\x60'"\n]*\x60${HQ}*` + `|${HID_GLOB})`
-const HID_VERB = String.raw`(?<![A-Za-z0-9_.-])(?:send|post|gmail)(?![A-Za-z0-9_.-])`
-const CODE_HID_HEAD = new RegExp(
-  String.raw`(?:^|['"\x60;&|(\n])[ \t]*` + HID_WORD + String.raw`(?:[ \t]+[^\s'"\x60;&|(){},=]+)*[ \t]+` + HID_VERB,
-  'i',
-)
-const GOG_HID_VERB = new RegExp(
-  String.raw`(?:[ \t]+(?:(?:-a|--account|--client)[ \t]+\S+|-\S*|gmail))*[ \t]+` + HID_WORD,
-  'iy',
-)
+// Linear by construction, as the twin: a word is found once (non-overlapping), tested with bounded checks, and the
+// rest is matched from the word's end (a shape-inside-a-word regex backtracks cubically on a run of backticks or `$(`).
+const HID_SHAPE = /\$[A-Za-z_{(]|\x60|%[sr(]|\{[A-Za-z0-9_]*\}|\{[^\s'"{}]*,[^\s'"{}]*\}/
+const HID_CP = '\x60;&|('
+const HID_GLOB_FULL = /^[A-Za-z0-9_.~/\[\]?*-]+$/
+const HID_GLOB_HAS = /[?*]|\[[A-Za-z0-9]+\]/
+const HID_GLOB_CLASS = /\[[A-Za-z0-9]+\]/g
+const HID_ALNUM = /[A-Za-z0-9]/
+const CODE_HID_START = /(?:^|['"\x60;&|(\n])[ \t]*([^\s'"]+)/g
+const CODE_HID_REST = /(?:[ \t]+[^\s'";&|({},=]+)*[ \t]+(?<![A-Za-z0-9_.-])(?:send|post|gmail)(?![A-Za-z0-9_.-])/iy
+const GOG_HID_VERB = /(?:[ \t]+(?:(?:-a|--account|--client)[ \t]+\S+|-\S*|gmail))*[ \t]+([^\s'"]+)/iy
+const hidGlob = (w) => HID_GLOB_FULL.test(w) && HID_GLOB_HAS.test(w) && HID_ALNUM.test(w.replace(HID_GLOB_CLASS, ''))
+function hidWord(w) {
+  if (HID_SHAPE.test(w)) return true
+  const cut = Math.max(...[...HID_CP].map((c) => w.lastIndexOf(c)))
+  return hidGlob(w) || (cut >= 0 && hidGlob(w.slice(cut + 1)))
+}
+function codeHidHead(code) {
+  for (const m of code.matchAll(CODE_HID_START)) {
+    CODE_HID_REST.lastIndex = m.index + m[0].length
+    if (hidWord(m[1]) && CODE_HID_REST.test(code)) return true
+  }
+  return false
+}
 const CODE_ID = String.raw`[A-Za-z_][A-Za-z0-9_.\[\]]*`
 const CODE_HID_ARGV = new RegExp(
   String.raw`\[\s*${CODE_ID}\s*,\s*['"](?:gmail|send|post)['"]` +
@@ -365,11 +371,12 @@ const CODE_HID_ARGV = new RegExp(
   'i',
 )
 function codeHiddenGog(code) {
-  if (CODE_HID_HEAD.test(code) || CODE_HID_ARGV.test(code)) return true
+  if (codeHidHead(code) || CODE_HID_ARGV.test(code)) return true
   const flat = code.replace(/['"\\]/g, '')
   for (const m of flat.matchAll(GOG_WORD)) {
     GOG_HID_VERB.lastIndex = m.index + m[0].length
-    if (GOG_HID_VERB.test(flat)) return true
+    const v = GOG_HID_VERB.exec(flat)
+    if (v && hidWord(v[1])) return true
   }
   return false
 }

@@ -296,10 +296,10 @@ def _gog_word_then_send(cmd: str) -> bool:
     if not isinstance(cmd, str):
         return False
     flat = cmd.replace("'", "").replace('"', "").replace("\\", "")
-    for m in _GOG_WORD.finditer(flat):
-        if _GOG_SEND_WORD.search(flat, m.end()):
-            return True
-    return False
+    # The first gog word has the smallest end, so a later send word exists for some gog word iff one follows the
+    # first: one scan, not one per gog word (card fa01a108: 25k gog words in 100 KB took 14 s).
+    m = _GOG_WORD.search(flat)
+    return bool(m and _GOG_SEND_WORD.search(flat, m.end()))
 
 
 # card a0ce5102 (R1): the routing of a send by NEGATIVE proof. The general extractor anchors flag text whatever program
@@ -484,29 +484,37 @@ _CODE_GOG_VERB = re.compile(r"""['"](?:send|post)['"]""", re.I)
 # RESIDUAL (named): Python / JS string assembly is not read: `"g"+"og"`, adjacent literals, `\x67`, chr(), a head
 # built in a variable and concatenated, `os.system(cmd)`. The gate catches the naive forms only (see the stated
 # limit above _CODE_SEND). Mirrored in email-send-gate.mjs (codeHiddenGog).
-_HQ = r"[^\s'\"]"
-_HID_SHAPE = (
-    r"(?:\$[A-Za-z_{(]|`|%[sr(]|\{[A-Za-z0-9_]*\}"
-    r"|\{[^\s'\"{}]*,[^\s'\"{}]*\})"
-)
-_HID_GLOB = (
-    r"(?=[A-Za-z0-9_.~/\[\]?*-]+(?![^\s'\"]))"
-    r"(?=" + _HQ + r"*(?:[?*]|\[[A-Za-z0-9]+\]))"
-    r"(?=(?:[?*~./_-]|\[[A-Za-z0-9]+\])*[A-Za-z0-9])" + _HQ + "+"
-)
-_HID_WORD = (
-    "(?:" + _HQ + "*" + _HID_SHAPE + _HQ + "*"
-    r"|\$\([^()'\"\n]*\)" + _HQ + "*"
-    r"|`[^`'\"\n]*`" + _HQ + "*"
-    "|" + _HID_GLOB + ")"
-)
-_HID_VERB = r"(?<![A-Za-z0-9_.-])(?:send|post|gmail)(?![A-Za-z0-9_.-])"
-_CODE_HID_HEAD = re.compile(
-    r"(?:^|['\"`;&|(\n])[ \t]*" + _HID_WORD + r"(?:[ \t]+[^\s'\"`;&|(){},=]+)*[ \t]+" + _HID_VERB, re.I
-)
-_GOG_HID_VERB = re.compile(
-    r"(?:[ \t]+(?:(?:-a|--account|--client)[ \t]+\S+|-\S*|gmail))*[ \t]+" + _HID_WORD, re.I
-)
+# Linear by construction (a regex that finds a shape INSIDE a word backtracks cubically on a run of backticks or `$(`):
+# a word is found once (non-overlapping), then tested with bounded checks; the rest is matched from the word's end.
+_HID_SHAPE = re.compile(r"\$[A-Za-z_{(]|`|%[sr(]|\{[A-Za-z0-9_]*\}|\{[^\s'\"{}]*,[^\s'\"{}]*\}")
+_HID_CP = "`;&|("
+_HID_GLOB_FULL = re.compile(r"[A-Za-z0-9_.~/\[\]?*-]+")
+_HID_GLOB_HAS = re.compile(r"[?*]|\[[A-Za-z0-9]+\]")
+_HID_GLOB_CLASS = re.compile(r"\[[A-Za-z0-9]+\]")
+_HID_ALNUM = re.compile(r"[A-Za-z0-9]")
+_CODE_HID_START = re.compile(r"(?:^|['\"`;&|(\n])[ \t]*([^\s'\"]+)")
+_CODE_HID_REST = re.compile(r"(?:[ \t]+[^\s'\";&|({},=]+)*[ \t]+(?<![A-Za-z0-9_.-])(?:send|post|gmail)(?![A-Za-z0-9_.-])", re.I)
+_GOG_HID_VERB = re.compile(r"(?:[ \t]+(?:(?:-a|--account|--client)[ \t]+\S+|-\S*|gmail))*[ \t]+([^\s'\"]+)", re.I)
+
+
+def _hid_glob(w: str) -> bool:
+    return bool(_HID_GLOB_FULL.fullmatch(w) and _HID_GLOB_HAS.search(w) and _HID_ALNUM.search(_HID_GLOB_CLASS.sub("", w)))
+
+
+def _hid_word(w: str) -> bool:
+    """A word hidden by shell expansion: a shape anywhere in it, or a glob (the whole word, or the part after its last
+    command-position character, as in `os.system(sys.argv[1]`)."""
+    if _HID_SHAPE.search(w):
+        return True
+    cut = max(w.rfind(c) for c in _HID_CP)
+    return _hid_glob(w) or (cut >= 0 and _hid_glob(w[cut + 1:]))
+
+
+def _code_hid_head(code: str) -> bool:
+    for m in _CODE_HID_START.finditer(code):
+        if _hid_word(m.group(1)) and _CODE_HID_REST.match(code, m.end()):
+            return True
+    return False
 _CODE_ID = r"[A-Za-z_][A-Za-z0-9_.\[\]]*"
 _CODE_HID_ARGV = re.compile(
     r"\[\s*" + _CODE_ID + r"\s*,\s*['\"](?:gmail|send|post)['\"]"
@@ -516,10 +524,14 @@ _CODE_HID_ARGV = re.compile(
 
 
 def _code_hidden_gog(code: str) -> bool:
-    if _CODE_HID_HEAD.search(code) or _CODE_HID_ARGV.search(code):
+    if _code_hid_head(code) or _CODE_HID_ARGV.search(code):
         return True
     flat = code.replace("'", "").replace('"', "").replace("\\", "")
-    return any(_GOG_HID_VERB.match(flat, m.end()) for m in _GOG_WORD.finditer(flat))
+    for m in _GOG_WORD.finditer(flat):
+        v = _GOG_HID_VERB.match(flat, m.end())
+        if v and _hid_word(v.group(1)):
+            return True
+    return False
 
 
 def _code_gog_sends(code: str) -> bool:
