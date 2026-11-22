@@ -578,20 +578,20 @@ def _load_is_send_invocation():
              "eszkozokon fut.")
 
 
-def _load_gog_send_invocation():
-    """Import gog_send_invocation from outgoing-copy-gate.py, built like _load_is_send_invocation (card f2d5627b,
-    N2): the recogniser, not a text mention, decides whether a send goes to the strict gog reader. A load failure is
-    a deny that names the file."""
+def _load_send_route():
+    """Import send_route from outgoing-copy-gate.py, built like _load_is_send_invocation (card a0ce5102, R1; it
+    replaces card f2d5627b's gog_send_invocation loader): the route of a send is decided by negative proof ("general",
+    "gog" or "unreadable"). A load failure is a deny that names the file."""
     try:
         spec = importlib.util.spec_from_file_location(
             "outgoing_copy_gate", os.path.join(_HERE, "outgoing-copy-gate.py"))
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        return mod.gog_send_invocation
-    except Exception as exc:  # noqa: BLE001 -- SyntaxError, missing file, anything: fail-closed
+        return mod.send_route
+    except Exception as exc:  # noqa: BLE001 -- SyntaxError, missing file, a module without send_route: fail-closed
         deny("A kapu fuggosege (scripts/hooks/outgoing-copy-gate.py) nem toltheto be "
-             f"({exc!r}) -- fail-closed: nem dontheto el, hogy egy Bash-hivas a gog-gal "
-             "kuld-e levelet, ezert tiltva, amig a modul nem javul.")
+             f"({exc!r}) -- fail-closed: nem dontheto el, hogy egy Bash-kuldes melyik olvasohoz tartozik, "
+             "ezert tiltva, amig a modul nem javul.")
 
 
 def default_paths():
@@ -2132,6 +2132,11 @@ def _classify_graph_mail_or_deny(cmd: str):
 GOG_DENY_TEXT = "szigorú alak: gog gmail send --to --subject --body (literál); minden más alak Gyuri kifejezett jóváhagyásával, a jóváhagyási kapun át nem megy. Céges levél a graph-mail úton."  # noqa: E501
 
 
+# card a0ce5102 (R1): a send whose program word or verb the reader cannot resolve, or whose sender is not one the
+# general extractor may anchor (send_route "unreadable"). Text pending Brainy's approval (K5).
+UNRESOLVED_DENY = "email_send level 2: a küldő parancs feje vagy igéje nem szó szerint olvasható (változó, behelyettesítés, glob, kapcsos zárójel vagy $'..' a parancsszóban), vagy nem a kapu által ismert küldő (pl. python3 -c, bash -c, egy szkript), ezért a kapu fail-closed elutasítja, és jóváhagyást nem használ fel. Küldd szó szerinti paranccsal: a küldő program és az ige betűre kiírva, egyetlen parancsban (gog gmail send --to --subject --body, vagy céges levél a graph-mail úton)."  # noqa: E501
+
+
 def _gog_deny(prefix: str, why: str):
     from email_extract import GOG_FORM
     deny(prefix + "gog-kuldes: " + str(why or "a parancs nem a szigoru alak") + ".\n"
@@ -2293,6 +2298,7 @@ def main():
     forward_env = None
     graph_mail = False
     gog_kind, gog_fields, gog_why = None, None, None
+    unresolved = False
     if tool == "Bash":
         cmd = str(tool_input.get("command") or "")
         # r3: the whitelist FIRST. It denies what it cannot prove simple, lets a read
@@ -2314,8 +2320,15 @@ def main():
             sys.exit(0)
         # card f2d5627b (N2): a gog send, by the recogniser, goes to the strict gog reader and never to the
         # general extractor alone. Its deny is issued after the level (below); the reading is decided here.
-        if gm_kind == "none" and _load_gog_send_invocation()(cmd):
-            gog_kind, gog_fields, gog_why = _classify_gog_mail_or_deny(cmd)
+        # card a0ce5102 (R1): the route is decided by negative proof (send_route): the general extractor only for a
+        # command whose every sending segment names a literal, known sender; a head or verb the reader cannot
+        # resolve is refused ("unreadable", after the level, before any pass, anchor, standing or consumption).
+        if gm_kind == "none":
+            route = _load_send_route()(cmd, payload.get("cwd"))
+            if route == "gog":
+                gog_kind, gog_fields, gog_why = _classify_gog_mail_or_deny(cmd)
+            elif route != "general":
+                unresolved = True
         if ledger_enabled():
             ledger_gate("bash", tool_input, cmd)
     else:
@@ -2408,6 +2421,10 @@ def main():
         # card f2d5627b (N2): not the strict form -- denied right after the level, before the own-sender pass,
         # any envelope, the standing check or a consumption.
         _gog_deny(prefix, gog_why)
+    if unresolved:
+        # card a0ce5102 (R1): the same place as the gog deny: before the own-sender pass, any envelope, the standing
+        # check or a consumption.
+        deny(prefix + UNRESOLVED_DENY)
     # A command that mentions graph-mail is NOT passed through or denied by the two
     # sender tests below: the hook only PEEKS at it (the early, readable refusal with
     # the anchor), and the CLI authorizes and consumes by itself. Skipping the tests

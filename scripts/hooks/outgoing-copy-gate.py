@@ -275,7 +275,9 @@ def gog_send_invocation(cmd: str) -> bool:
     (`false && sendmail x ; gog gmail send ... --body-html y`) left the gog segment unmarked and the general extractor
     anchored a letter that is not the one gog sends. So a send line that, with quotes and backslashes removed, holds a
     gog word followed later by a send/post word is marked too; the strict reader then refuses its operators.
-    Fail-closed on purpose: another sender whose text merely mentions `gog ... send` is refused as well."""
+    Fail-closed on purpose: another sender whose text merely mentions `gog ... send` is refused as well.
+    Known limit, closed by card a0ce5102 (R1): a gog head this reader cannot resolve (`${X:-gog}`, `g[o]g`) is no gog
+    word here; send_route below refuses it instead, and the approval gate routes by send_route, not by this alone."""
     _GOG_SEEN[0] = False
     sends = bool(is_send_invocation(cmd))
     seen, _GOG_SEEN[0] = _GOG_SEEN[0], False
@@ -296,6 +298,77 @@ def _gog_word_then_send(cmd: str) -> bool:
         if _GOG_SEND_WORD.search(flat, m.end()):
             return True
     return False
+
+
+# card a0ce5102 (R1): the routing of a send by NEGATIVE proof. The general extractor anchors flag text whatever program
+# runs, so it may anchor a command only when every sending segment names a literal sender from today's tables (K1: no
+# new names here). A program word the reader cannot resolve ($, backtick, glob, brace, backslash left in the word) in a
+# sending segment is "unreadable"; a resolved gog head anywhere, or a gog send by the recogniser, is "gog" (the strict
+# reader); any other resolved sending head (python3 -c, bash -c, curl, a script runner) is "unreadable" too.
+_UNRESOLVED_WORD = re.compile(r"[$`?*\[{\\]")
+
+
+def _anchorable_head(h) -> bool:
+    prog = _basename(h[0])
+    if _SENDER_PROG.match(prog) or _MAIL_PROG.match(prog) or _SENDPY.match(prog) or _GRAPHMAIL.match(prog):
+        return True
+    words = [t for t in h[1:] if not t.startswith("-")]
+    if _PYTHON.match(prog):   # the first program word, never a -c / -m string
+        return bool(words) and not any(t in ("-c", "-m") for t in h[1:h.index(words[0])]) and bool(_SENDPY.match(_basename(words[0])))
+    return bool(_GRAPHMAIL_RUNNER.match(prog)) and any(_GRAPHMAIL.match(_basename(t)) for t in words)
+
+
+def _route_walk(cmd: str, depth: int, acc: dict) -> None:
+    """Fills acc (unresolved / gog / other / sender) over every segment of both readings and of the flat reading;
+    a shell's -c string is walked one level deeper. Raises on what it cannot read (the caller fails closed)."""
+    if depth >= _HEAD_DEPTH:
+        raise ValueError("depth")
+    bare = _strip_heredoc_bodies(cmd)
+    texts = [cmd] + ([flatten_substitutions(bare)] if flatten_substitutions(bare) != bare else [])
+    for text in texts:
+        # The segmenter decodes $'..' / $".." (g$'o'g reads `gog`); the raw view keeps a `$` in such a word, so a
+        # head spelled that way is unresolved. Same quoting, so the same segments; a different count fails closed.
+        raw = text.replace("$'", "\\$'").replace('$"', '\\$"')
+        for comments in (True, False):
+            segs = _segments_tokens(text, comments)
+            rsegs = _segments_tokens(raw, comments) if raw != text else segs
+            if len(rsegs) != len(segs):
+                raise ValueError("raw view")
+            for toks, rtoks in zip(segs, rsegs):
+                sends = _segment_is_send(toks, depth)
+                if sends and any(rh and _UNRESOLVED_WORD.search(rh[0]) for rh in _command_heads(_fold_subst_values(rtoks))):
+                    acc["unresolved"] = True
+                for h in _command_heads(_fold_subst_values(toks)):
+                    if h is None:
+                        raise ValueError("depth")
+                    if not h:
+                        continue
+                    if _WRAPPER_SHELL.match(_basename(h[0])) and "-c" in h[1:-1]:
+                        _route_walk(h[h.index("-c", 1) + 1], depth + 1, acc)
+                    if _UNRESOLVED_WORD.search(h[0]):
+                        acc["unresolved"] = acc["unresolved"] or sends
+                    elif _GOG_PROG.match(_basename(h[0])):
+                        acc["gog"] = True
+                    elif sends:
+                        acc["sender" if _anchorable_head(h) else "other"] = True
+
+
+def send_route(cmd: str, cwd=None) -> str:
+    """"none" (no send), "general" (the general extractor may anchor), "gog" (the strict gog reader) or "unreadable"
+    (refused). See the block above; any error is "unreadable" (fail-closed). Python only: the JS twin never anchors."""
+    try:
+        gog = gog_send_invocation(cmd)
+        if not gog and not is_send_invocation(cmd) and not script_run_sends(cmd, cwd):
+            return "none"
+        acc = {"unresolved": False, "gog": False, "other": False, "sender": False}
+        _route_walk(cmd, 0, acc)
+    except Exception:  # noqa: BLE001 -- a parse error, the depth bound, anything: fail-closed
+        return "unreadable"
+    if acc["unresolved"]:
+        return "unreadable"
+    if gog or acc["gog"]:
+        return "gog"
+    return "unreadable" if acc["other"] or not acc["sender"] else "general"
 
 
 _SENDPY = re.compile(r"^send\.py$", re.I)
