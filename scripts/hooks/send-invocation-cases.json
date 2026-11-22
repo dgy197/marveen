@@ -10119,6 +10119,126 @@
       "name": "card 95f8cf68 M2: no send: Bun.$ with ls",
       "cmd": "bun -e 'await Bun.$`ls -la`'",
       "expected": false
+    },
+    {
+      "name": "card 86bd9a81 M1: send: a exec prefix",
+      "cmd": "python3 -c 'import os; os.system(\"exec ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "card 86bd9a81 M1: send: a env prefix",
+      "cmd": "python3 -c 'import os; os.system(\"env ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "card 86bd9a81 M1: send: a env -i prefix",
+      "cmd": "python3 -c 'import os; os.system(\"env -i ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "card 86bd9a81 M1: send: a command prefix",
+      "cmd": "python3 -c 'import os; os.system(\"command ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "card 86bd9a81 M1: send: a nohup prefix",
+      "cmd": "python3 -c 'import os; os.system(\"nohup ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "card 86bd9a81 M1: send: a then prefix",
+      "cmd": "python3 -c 'import os; os.system(\"if true; then ${X:-gog} gmail send --to t@example.invalid --subject s --body b; fi\")'",
+      "expected": true
+    },
+    {
+      "name": "card 86bd9a81 M1: send: a brace prefix",
+      "cmd": "python3 -c 'import os; os.system(\"{ ${X:-gog} gmail send --to t@example.invalid --subject s --body b; }\")'",
+      "expected": true
+    },
+    {
+      "name": "card 86bd9a81 M1: send: a assignment prefix",
+      "cmd": "python3 -c 'import os; os.system(\"A=1 ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "card 86bd9a81 M1: send: a redirection prefix",
+      "cmd": "python3 -c 'import os; os.system(\"</dev/null ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "card 86bd9a81 M1: send: a two prefixes",
+      "cmd": "python3 -c 'import os; os.system(\"env A=1 nohup ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "card 86bd9a81 M1: send: a quoted head",
+      "cmd": "python3 -c 'import os; os.system(\"\\\"${X:-gog}\\\" gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "card 86bd9a81 M1: send: a exec + quoted head",
+      "cmd": "python3 -c 'import os; os.system(\"exec \\\"${X:-gog}\\\" gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "card 86bd9a81 M1: send: b heredoc quoted subcommand",
+      "cmd": "python3 <<'EOF'\nimport os\nos.system('${X:-gog} \"gmail\" \"send\" --to t@example.invalid --subject s --body b')\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 86bd9a81 M1: send: b quoted send only",
+      "cmd": "python3 -c \"import os; os.system('${X:-gog} gmail \\\"send\\\" --to t@example.invalid --subject s --body b')\"",
+      "expected": true
+    },
+    {
+      "name": "card 86bd9a81 M1: send: c = flag",
+      "cmd": "python3 -c 'import os; os.system(\"${X:-gog} --account=me gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "card 86bd9a81 M1: send: c = flag after exec",
+      "cmd": "python3 -c 'import os; os.system(\"exec ${X:-gog} --account=me gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "card 86bd9a81 M1: no send: exec hidden head, calendar",
+      "cmd": "python3 -c 'import os; os.system(\"exec ${X:-gog} calendar list\")'",
+      "expected": false
+    },
+    {
+      "name": "card 86bd9a81 M1: no send: env with a plain tool",
+      "cmd": "python3 -c 'import os; os.system(\"env $HOME/bin/tool --list\")'",
+      "expected": false
+    },
+    {
+      "name": "card 86bd9a81 M1: no send: assignment, hidden status",
+      "cmd": "python3 -c 'import os; os.system(\"A=1 ${CMD} status\")'",
+      "expected": false
+    },
+    {
+      "name": "card 86bd9a81 M1: no send: nohup hidden sleep",
+      "cmd": "python3 -c 'import os; os.system(\"nohup $X sleep 1\")'",
+      "expected": false
+    },
+    {
+      "name": "card 86bd9a81 M1: no send: = flag, calendar",
+      "cmd": "python3 -c 'import os; os.system(\"${X:-gog} --account=me calendar list\")'",
+      "expected": false
+    },
+    {
+      "name": "card 86bd9a81 M1: no send: quoted head, drive",
+      "cmd": "python3 -c 'import os; os.system(\"\\\"${X:-gog}\\\" drive ls\")'",
+      "expected": false
+    },
+    {
+      "name": "card 86bd9a81 M1 guard (quoted-word run, was exponential): send: hidden head, 2 KB of quoted words, then send",
+      "cmd": "python3 -c 'import os; os.system(\"${X:-gog} \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" send --to t@example.invalid\")'",
+      "expected": true
+    },
+    {
+      "name": "card 86bd9a81 M1 guard (quoted-word run, was exponential): no send: hidden head, 2 KB of quoted words, then a colon",
+      "cmd": "python3 -c 'import os; os.system(\"${X:-gog} \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" :\")'",
+      "expected": false
     }
   ]
 }

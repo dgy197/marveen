@@ -356,7 +356,20 @@ const HID_ALNUM = /[A-Za-z0-9]/
 // A word: a whole $(...) or `...` span, else a run up to a blank or quote; the rest takes plain words only (no
 // backtick), as the twin (fa01a108 L2).
 const CODE_HID_START = /(?:^|['"\x60;&|(\n])[ \t]*(\$\([^()'"\n]*\)[^\s'"]*|\x60[^\x60'"\n]*\x60[^\s'"]*|[^\s'"]+)/g
-const CODE_HID_REST = /(?:[ \t]+[^\s'"\x60;&|({},=]+)*[ \t]+(?<![A-Za-z0-9_.-])(?:send|post|gmail)(?![A-Za-z0-9_.-])/iy
+// card 86bd9a81 (M1), as the twin: an opening closing-quote, quoted words, `=` in a flag word; a superset of the old
+// rest with one reading per string.
+const CODE_HID_REST = new RegExp(
+  String.raw`(?:\\?["'])?` +
+    String.raw`(?:[ \t]+(?:-[^\s'"\x60;&|({},]*|(?:\\?["'])?[^\s'"\x60;&|({},=-][^\s'"\x60;&|({},=]*["']?))*` +
+    String.raw`[ \t]+(?:\\?["'])?(?:send|post|gmail)(?![A-Za-z0-9_.-])`,
+  'iy',
+)
+// card 86bd9a81 (M1): words that may stand before the command word, and one step of the walk over them (as the twin).
+const HID_PREFIX = new RegExp(
+  String.raw`^(?:exec|env|command|nohup|then|do|else|time|nice|sudo|builtin|xargs|\{|!` +
+    String.raw`|[A-Za-z_][A-Za-z0-9_]*=[^\s'"\x60;&|()]*|[0-9]*[<>][<>&]?[^\s'"\x60;&|()]*|-[^\s'"\x60;&|()]*)$`,
+)
+const HID_WALK = /[ \t]+(?:\\?["'])?([^\s'"]+)/y
 const GOG_HID_VERB = /(?:[ \t]+(?:(?:-a|--account|--client)[ \t]+\S+|-\S*|gmail))*[ \t]+([^\s'"]+)/iy
 const hidGlob = (w) => HID_GLOB_FULL.test(w) && HID_GLOB_HAS.test(w) && HID_ALNUM.test(w.replace(HID_GLOB_CLASS, ''))
 function hidWord(w) {
@@ -368,13 +381,28 @@ function codeHidHead(code) {
   // As the twin: the next search starts at the word's last command-position character, so a swallowed ";" or "&&"
   // still anchors the following word (fa01a108 L1). A leading newline stands in for the string start, so every match
   // consumes a prefix character and the start strictly increases (a code opening with "(" looped, fa01a108 L3).
+  // card 86bd9a81 (M1), as the twin: a walk over prefix words reads the next word as the head; each walk position is
+  // visited once (seen), so the work stays linear.
   code = '\n' + code
+  const seen = new Set()
   CODE_HID_START.lastIndex = 0
   for (let m; (m = CODE_HID_START.exec(code)); ) {
     const w = m[1]
     const end = m.index + m[0].length
     CODE_HID_REST.lastIndex = end
     if (hidWord(w) && CODE_HID_REST.test(code)) return true
+    let cur = w
+    let p = end
+    while (HID_PREFIX.test(cur) && !seen.has(p)) {
+      seen.add(p)
+      HID_WALK.lastIndex = p
+      const n = HID_WALK.exec(code)
+      if (!n) break
+      cur = n[1]
+      p = n.index + n[0].length
+      CODE_HID_REST.lastIndex = p
+      if (hidWord(cur) && CODE_HID_REST.test(code)) return true
+    }
     const cut = Math.max(...[...HID_CP].map((c) => w.lastIndexOf(c)))
     CODE_HID_START.lastIndex = cut >= 0 ? end - w.length + cut : end
   }

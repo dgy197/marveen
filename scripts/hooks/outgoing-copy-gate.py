@@ -505,7 +505,25 @@ _HID_ALNUM = re.compile(r"[A-Za-z0-9]")
 # A word: a whole $(...) or `...` span (as the old shape regex read it), else a run up to a blank or quote. The rest takes
 # plain words only (no backtick: a run of "`$a " must not rescan the tail once per word, fa01a108 L2).
 _CODE_HID_START = re.compile(r"(?:^|['\"`;&|(\n])[ \t]*(\$\([^()'\"\n]*\)[^\s'\"]*|`[^`'\"\n]*`[^\s'\"]*|[^\s'\"]+)")
-_CODE_HID_REST = re.compile(r"(?:[ \t]+[^\s'\"`;&|({},=]+)*[ \t]+(?<![A-Za-z0-9_.-])(?:send|post|gmail)(?![A-Za-z0-9_.-])", re.I)
+# card 86bd9a81 (M1): the rest may open with the closing quote of a quoted head (`"\\"${X:-gog}\\" gmail send"`), a word may
+# be quoted (`"gmail" "send"`), and a flag word may hold `=` (`--account=me`). A superset of the old rest. One way to read
+# every string: a flag word starts with "-", a plain word does not; a word's closing quote group is the quote alone (a
+# backslash before it stays in the word), so `w\\"` has one reading. With an optional backslash there, a run of
+# `\\"w\\" \\"w\\" ...` backtracked exponentially (measured: over 15 s at 2 KB before this rule).
+_CODE_HID_REST = re.compile(
+    r"(?:\\?[\"'])?"
+    r"(?:[ \t]+(?:-[^\s'\"`;&|({},]*|(?:\\?[\"'])?[^\s'\"`;&|({},=-][^\s'\"`;&|({},=]*[\"']?))*"
+    r"[ \t]+(?:\\?[\"'])?(?:send|post|gmail)(?![A-Za-z0-9_.-])",
+    re.I,
+)
+# card 86bd9a81 (M1): words that may stand before the command word (exec, env, command, nohup, then, a brace, an
+# assignment, a redirection, an option of those), and one step of the walk over them (an optional opening quote is
+# taken, so `exec \\"${X:-gog}\\" gmail send` reads the head).
+_HID_PREFIX = re.compile(
+    r"(?:exec|env|command|nohup|then|do|else|time|nice|sudo|builtin|xargs|\{|!"
+    r"|[A-Za-z_][A-Za-z0-9_]*=[^\s'\"`;&|()]*|[0-9]*[<>][<>&]?[^\s'\"`;&|()]*|-[^\s'\"`;&|()]*)"
+)
+_HID_WALK = re.compile(r"[ \t]+(?:\\?[\"'])?([^\s'\"]+)")
 _GOG_HID_VERB = re.compile(r"(?:[ \t]+(?:(?:-a|--account|--client)[ \t]+\S+|-\S*|gmail))*[ \t]+([^\s'\"]+)", re.I)
 
 
@@ -527,8 +545,11 @@ def _code_hid_head(code: str) -> bool:
     # the word's last such character, so it anchors the following word (fa01a108 L1). A leading newline stands in for
     # the string start (the same anchor), so every match consumes a prefix character before its word and the start
     # strictly increases; with a bare ^ a code opening with "(" re-found the same word forever (fa01a108 L3).
+    # card 86bd9a81 (M1): after a word that may stand before the command word, the walk reads the next word as the
+    # head. A walk position is visited once (seen), so overlapping starts do not re-walk: linear in the code length.
     code = "\n" + code
     pos = 0
+    seen = set()
     while True:
         m = _CODE_HID_START.search(code, pos)
         if not m:
@@ -536,6 +557,15 @@ def _code_hid_head(code: str) -> bool:
         w = m.group(1)
         if _hid_word(w) and _CODE_HID_REST.match(code, m.end()):
             return True
+        cur, p = w, m.end()
+        while _HID_PREFIX.fullmatch(cur) and p not in seen:
+            seen.add(p)
+            n = _HID_WALK.match(code, p)
+            if not n:
+                break
+            cur, p = n.group(1), n.end()
+            if _hid_word(cur) and _CODE_HID_REST.match(code, p):
+                return True
         cut = max(w.rfind(c) for c in _HID_CP)
         pos = m.start(1) + cut if cut >= 0 else m.end()
     return False
