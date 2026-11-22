@@ -10059,6 +10059,66 @@
       "name": "fa01a108 L3 (endless loop on a code opening with a command-position character): no send: node code starting with ( and a plain word",
       "cmd": "node -e '( require(\"child_process\").execSync(\"ls -la\") )'",
       "expected": false
+    },
+    {
+      "name": "card 95f8cf68 M2: send: asyncio.create_subprocess_shell with a gog send string",
+      "cmd": "python3 -c 'import asyncio; asyncio.run(asyncio.create_subprocess_shell(\"gog gmail send --to t@example.invalid --subject s --body b\"))'",
+      "expected": true
+    },
+    {
+      "name": "card 95f8cf68 M2: send: asyncio.create_subprocess_exec with a gog argv",
+      "cmd": "python3 -c 'import asyncio; asyncio.run(asyncio.create_subprocess_exec(\"gog\",\"gmail\",\"send\",\"--to\",\"t@example.invalid\"))'",
+      "expected": true
+    },
+    {
+      "name": "card 95f8cf68 M2: send: os.posix_spawn with a gog argv",
+      "cmd": "python3 -c 'import os; os.posix_spawn(\"/usr/local/bin/gog\", [\"gog\",\"gmail\",\"send\",\"--to\",\"t@example.invalid\"], {})'",
+      "expected": true
+    },
+    {
+      "name": "card 95f8cf68 M2: send: os.posix_spawnp with a gog argv",
+      "cmd": "python3 -c 'import os; os.posix_spawnp(\"gog\", [\"gog\",\"gmail\",\"send\",\"--to\",\"t@example.invalid\"], {})'",
+      "expected": true
+    },
+    {
+      "name": "card 95f8cf68 M2: send: Deno.Command with gog and a send argv (code string read via node -e; `deno eval` code is not read, reported)",
+      "cmd": "node -e 'new Deno.Command(\"gog\", {args: [\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]}).outputSync()'",
+      "expected": true
+    },
+    {
+      "name": "card 95f8cf68 M2: send: Deno.run with a gog send cmd list (code string read via node -e; `deno eval` code is not read, reported)",
+      "cmd": "node -e 'Deno.run({cmd: [\"gog\",\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]})'",
+      "expected": true
+    },
+    {
+      "name": "card 95f8cf68 M2: send: Bun.$ template with a gog send",
+      "cmd": "bun -e 'await Bun.$`gog gmail send --to t@example.invalid --subject s --body b`'",
+      "expected": true
+    },
+    {
+      "name": "card 95f8cf68 M2: send: Bun . $ with spaces, from node",
+      "cmd": "node -e 'await Bun . $`gog gmail send --to t@example.invalid --subject s --body b`'",
+      "expected": true
+    },
+    {
+      "name": "card 95f8cf68 M2: no send: asyncio.create_subprocess_exec of ls",
+      "cmd": "python3 -c 'import asyncio; asyncio.run(asyncio.create_subprocess_exec(\"ls\"))'",
+      "expected": false
+    },
+    {
+      "name": "card 95f8cf68 M2: no send: Deno.Command of ls (code string read via node -e; `deno eval` code is not read, reported)",
+      "cmd": "node -e 'new Deno.Command(\"ls\").outputSync()'",
+      "expected": false
+    },
+    {
+      "name": "card 95f8cf68 M2: no send: create_subprocess_shell with a gog search",
+      "cmd": "python3 -c 'import asyncio; asyncio.run(asyncio.create_subprocess_shell(\"gog gmail search x\"))'",
+      "expected": false
+    },
+    {
+      "name": "card 95f8cf68 M2: no send: Bun.$ with ls",
+      "cmd": "bun -e 'await Bun.$`ls -la`'",
+      "expected": false
     }
   ]
 }
