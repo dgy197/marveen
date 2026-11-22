@@ -316,9 +316,10 @@ const CODE_SEND = /\bsmtplib\b|SMTP\s*\(|\bsendMail\s*\(|\bforwardMail\s*\(|\bse
 // Naive-shape exec heuristic (msg 14298): process-spawn AND a known mailer
 // name together in one interpreter code string. Covers the accidental shapes;
 // see the STATED LIMIT in the header for what it deliberately does not claim.
-// card 95f8cf68 (M2): also asyncio create_subprocess_shell/_exec, os.posix_spawn(p), Deno.Command / Deno.run, Bun.$
+// card 95f8cf68 (M2): also asyncio create_subprocess_* and loop.subprocess_*, os.posix_spawn(p), Deno.Command /
+// Deno.run and Bun.$ (also ?. and [".."], destructured from Deno / Bun), and a bun import
 // (twin of _CODE_EXECISH in hooks/outgoing-copy-gate.py).
-const CODE_EXECISH = /\bsubprocess\b|os\.system|\bpopen\b|child_process|\bexec[A-Za-z]*\s*\(|\bspawn[A-Za-z]*\s*\(|\beval\s*\(|\bcompile\s*\(|\bFunction\s*\(|\bcreate_subprocess_(?:shell|exec)\b|\bposix_spawnp?\b|\bDeno\s*\.\s*(?:Command|run)\b|\bBun\s*\.\s*\$/i
+const CODE_EXECISH = /\bsubprocess\b|os\.system|\bpopen\b|child_process|\bexec[A-Za-z]*\s*\(|\bspawn[A-Za-z]*\s*\(|\beval\s*\(|\bcompile\s*\(|\bFunction\s*\(|subprocess_(?:shell|exec)\b|\bposix_spawnp?\b|\bDeno\s*(?:\??\.|\[\s*['"])\s*(?:Command|run)\b|\bBun\s*(?:\??\.|\[\s*['"])\s*\$|\}\s*=\s*(?:Deno|Bun)\b|from\s*['"]bun['"]|require\s*\(\s*['"]bun['"]\s*\)/i
 // card bb81ffdf (BE2-B1): code that runs a STRING as code (twin of _CODE_RUNS_STRING in outgoing-copy-gate.py).
 // The prose masker blanks string literals with whitespace, so exec("import smtplib\n...") would hide the send
 // from the masked scan; when such a runner is in the code, the send markers are also read on the raw text.

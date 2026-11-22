@@ -504,6 +504,10 @@ const ROUTES: Array<[string, string, string[]]> = [
   ['N1a: python -c ${X:-gog} head in exec code', `python3 -c 'import os; os.system("\${X:-gog} gmail send ${G2}")'`, ['gog', 'unreadable']],
   ['N1b: python -c g?g head in exec code', `python3 -c 'import os; os.system("g?g gmail send ${G2}")'`, ['gog', 'unreadable']],
   ['N1c: node execSync ${X:-gog} send in exec code', `node -e 'require("child_process").execSync("\${X:-gog} send ${G2}")'`, ['gog', 'unreadable']],
+  // card 95f8cf68 (M2): an own sender beside code that starts processes under a new name is not anchorable
+  ['M2: own sender + create_subprocess_exec(*argv)', "python3 scripts/support-mail/send.py --to x@y.hu --subject T --body B ; " + "python3 -c 'import asyncio, sys; asyncio.run(asyncio.create_subprocess_exec(*sys.argv[1:]))' x", ['unreadable']],
+  ['M2: own sender + heredoc loop.subprocess_shell', "python3 scripts/support-mail/send.py --to x@y.hu --subject T --body B ; " + "python3 <<'EOF'\nimport asyncio, os\nl = asyncio.new_event_loop(); l.run_until_complete(l.subprocess_shell(asyncio.SubprocessProtocol, os.environ['C']))\nEOF", ['unreadable']],
+  ['M2: own sender + node Deno?.Command', "python3 scripts/support-mail/send.py --to x@y.hu --subject T --body B ; " + "node -e 'new Deno?.Command(process.argv[1]).outputSync()' x", ['unreadable']],
   ['gog calendar list', 'gog calendar list', ['none']],
   ['gog gmail search $Q', 'gog gmail search $Q', ['none']],
   ['gog drive ls "$DIR"', 'gog drive ls "$DIR"', ['none']],

@@ -456,8 +456,9 @@ _CODE_SEND_MODULE = re.compile(
 _CODE_EXECISH = re.compile(
     r"\bsubprocess\b|os\.system|\bpopen\b|child_process|\bexec[A-Za-z]*\s*\(|\bspawn[A-Za-z]*\s*\("
     r"|\beval\s*\(|\bcompile\s*\(|\bFunction\s*\("
-    # card 95f8cf68 (M2): the underscore names (\b does not split create_subprocess_ / posix_spawn), Deno, Bun.$
-    r"|\bcreate_subprocess_(?:shell|exec)\b|\bposix_spawnp?\b|\bDeno\s*\.\s*(?:Command|run)\b|\bBun\s*\.\s*\$",
+    # card 95f8cf68 (M2): the underscore names (\b does not split create_subprocess_ / loop.subprocess_ /
+    # posix_spawn), Deno and Bun.$ also as ?. and [".."], destructured from Deno / Bun, and a bun import
+    r"|subprocess_(?:shell|exec)\b|\bposix_spawnp?\b|\bDeno\s*(?:\??\.|\[\s*['\"])\s*(?:Command|run)\b|\bBun\s*(?:\??\.|\[\s*['\"])\s*\$|\}\s*=\s*(?:Deno|Bun)\b|from\s*['\"]bun['\"]|require\s*\(\s*['\"]bun['\"]\s*\)",
     re.I,
 )
 # card bb81ffdf (BE2-B1): code that runs a STRING as code. The prose masker blanks string literals with

@@ -10239,6 +10239,106 @@
       "name": "card 86bd9a81 M1 guard (quoted-word run, was exponential): no send: hidden head, 2 KB of quoted words, then a colon",
       "cmd": "python3 -c 'import os; os.system(\"${X:-gog} \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" \\\"w\\\" :\")'",
       "expected": false
+    },
+    {
+      "name": "card 95f8cf68 M2 addendum: send: bun import $ template",
+      "cmd": "bun -e 'import { $ } from \"bun\"; await $`gog gmail send --to t@example.invalid --subject s --body b`'",
+      "expected": true
+    },
+    {
+      "name": "card 95f8cf68 M2 addendum: send: bun require $ template",
+      "cmd": "node -e 'const { $ } = require(\"bun\"); await $`gog gmail send --to t@example.invalid --subject s --body b`'",
+      "expected": true
+    },
+    {
+      "name": "card 95f8cf68 M2 addendum: send: const { $ } = Bun",
+      "cmd": "node -e 'const { $ } = Bun; await $`gog gmail send --to t@example.invalid --subject s --body b`'",
+      "expected": true
+    },
+    {
+      "name": "card 95f8cf68 M2 addendum: send: Bun[\"$\"]",
+      "cmd": "bun -e 'await Bun[\"$\"]`gog gmail send --to t@example.invalid --subject s --body b`'",
+      "expected": true
+    },
+    {
+      "name": "card 95f8cf68 M2 addendum: send: Bun?.$",
+      "cmd": "bun -e 'await Bun?.$`gog gmail send --to t@example.invalid --subject s --body b`'",
+      "expected": true
+    },
+    {
+      "name": "card 95f8cf68 M2 addendum: send: Deno?.Command",
+      "cmd": "node -e 'new Deno?.Command(\"gog\", {args: [\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]}).outputSync()'",
+      "expected": true
+    },
+    {
+      "name": "card 95f8cf68 M2 addendum: send: Deno[\"Command\"]",
+      "cmd": "node -e 'new Deno[\"Command\"](\"gog\", {args: [\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]}).outputSync()'",
+      "expected": true
+    },
+    {
+      "name": "card 95f8cf68 M2 addendum: send: const {Command} = Deno",
+      "cmd": "node -e 'const {Command} = Deno; new Command(\"gog\", {args: [\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]}).outputSync()'",
+      "expected": true
+    },
+    {
+      "name": "card 95f8cf68 M2 addendum: send: loop.subprocess_shell",
+      "cmd": "python3 -c 'import asyncio; l = asyncio.new_event_loop(); l.run_until_complete(l.subprocess_shell(asyncio.SubprocessProtocol, \"gog gmail send --to t@example.invalid --subject s --body b\"))'",
+      "expected": true
+    },
+    {
+      "name": "card 95f8cf68 M2 addendum: send: loop.subprocess_exec",
+      "cmd": "python3 -c 'import asyncio; l = asyncio.new_event_loop(); l.run_until_complete(l.subprocess_exec(asyncio.SubprocessProtocol, \\\"gog\\\",\\\"gmail\\\",\\\"send\\\",\\\"--to\\\",\\\"t@example.invalid\\\"))'",
+      "expected": true
+    },
+    {
+      "name": "card 95f8cf68 M2 addendum: send: heredoc python create_subprocess_shell",
+      "cmd": "python3 <<'EOF'\nimport asyncio\nasyncio.run(asyncio.create_subprocess_shell(\"gog gmail send --to t@example.invalid --subject s --body b\"))\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 95f8cf68 M2 addendum: send: heredoc node Bun.$",
+      "cmd": "node <<'EOF'\nawait Bun.$`gog gmail send --to t@example.invalid --subject s --body b`\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 95f8cf68 M2 addendum: send: aliased os posix_spawn",
+      "cmd": "python3 -c 'import os as o; o.posix_spawn(\"/usr/local/bin/gog\", [\\\"gog\\\",\\\"gmail\\\",\\\"send\\\",\\\"--to\\\",\\\"t@example.invalid\\\"], {})'",
+      "expected": true
+    },
+    {
+      "name": "card 95f8cf68 M2 addendum: send: getattr posix_spawn",
+      "cmd": "python3 -c 'import os; getattr(os, \"posix_spawn\")(\"/usr/local/bin/gog\", [\\\"gog\\\",\\\"gmail\\\",\\\"send\\\",\\\"--to\\\",\\\"t@example.invalid\\\"], {})'",
+      "expected": true
+    },
+    {
+      "name": "card 95f8cf68 M2 addendum: send: Bun.spawn argv",
+      "cmd": "bun -e 'Bun.spawn([\"gog\",\"gmail\",\"send\",\"--to\",\"t@example.invalid\"])'",
+      "expected": true
+    },
+    {
+      "name": "card 95f8cf68 M2 addendum: send: Bun newline .$",
+      "cmd": "bun -e 'await Bun\n.$`gog gmail send --to t@example.invalid --subject s --body b`'",
+      "expected": true
+    },
+    {
+      "name": "card 95f8cf68 M2 addendum: no send: bun import $ ls",
+      "cmd": "bun -e 'import { $ } from \"bun\"; await $`ls -la`'",
+      "expected": false
+    },
+    {
+      "name": "card 95f8cf68 M2 addendum: no send: loop.subprocess_exec ls",
+      "cmd": "python3 -c 'import asyncio; l = asyncio.new_event_loop(); l.run_until_complete(l.subprocess_exec(asyncio.SubprocessProtocol, \"ls\"))'",
+      "expected": false
+    },
+    {
+      "name": "card 95f8cf68 M2 addendum: no send: Deno?.Command ls",
+      "cmd": "node -e 'new Deno?.Command(\"ls\").outputSync()'",
+      "expected": false
+    },
+    {
+      "name": "card 95f8cf68 M2 addendum: no send: heredoc python asyncio ls",
+      "cmd": "python3 <<'EOF'\nimport asyncio\nasyncio.run(asyncio.create_subprocess_exec(\"ls\"))\nEOF",
+      "expected": false
     }
   ]
 }
