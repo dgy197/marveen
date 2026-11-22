@@ -9854,6 +9854,166 @@
       "name": "a0ce5102 K16: gog -a $ACC calendar list",
       "cmd": "gog -a $ACC calendar list",
       "expected": false
+    },
+    {
+      "name": "fa01a108 Goal1: python -c ${X:-gog} head",
+      "cmd": "python3 -c 'import os; os.system(\"${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "fa01a108 Goal2: python -c g?g head",
+      "cmd": "python3 -c 'import os; os.system(\"g?g gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "fa01a108 Goal3: python -c $G send",
+      "cmd": "python3 -c 'import os; os.system(\"$G send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "fa01a108 Goal4: python -c gog gmail se?d",
+      "cmd": "python3 -c 'import os; os.system(\"gog gmail se?d --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "fa01a108 Goal5: python -c gog gmail $V",
+      "cmd": "python3 -c 'import os; os.system(\"gog gmail $V --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "fa01a108 Goal6: python -c gog $V",
+      "cmd": "python3 -c 'import os; os.system(\"gog $V --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "fa01a108 Goal7: python -c f-string {G} send",
+      "cmd": "python3 -c 'import os; G=1; os.system(f\"{G} send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "fa01a108 Goal8: python -c percent-s send",
+      "cmd": "python3 -c 'import os; G=1; os.system(\"%s send --to t@example.invalid --subject s --body b\" % G)'",
+      "expected": true
+    },
+    {
+      "name": "fa01a108 Goal9: python heredoc ${X:-gog}",
+      "cmd": "python3 - <<'EOF'\nimport os\nos.system(\"${X:-gog} gmail send --to t@example.invalid --subject s --body b\")\nEOF",
+      "expected": true
+    },
+    {
+      "name": "fa01a108 Goal10: node execSync ${X:-gog} send",
+      "cmd": "node -e 'require(\"child_process\").execSync(\"${X:-gog} send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "fa01a108 Goal11: node execSync template literal ${G} send",
+      "cmd": "node -e 'require(\"child_process\").execSync(`${G} send --to t@example.invalid --subject s --body b`)'",
+      "expected": true
+    },
+    {
+      "name": "fa01a108 Goal12: written then run (cat > x.py, python3 x.py)",
+      "cmd": "cat > /tmp/x.py <<'EOF'\nimport os\nos.system(\"${X:-gog} gmail send --to t@example.invalid --subject s --body b\")\nEOF\npython3 /tmp/x.py",
+      "expected": true
+    },
+    {
+      "name": "fa01a108 Goal13: piped heredoc (cat <<EOF | python3 -)",
+      "cmd": "cat <<'EOF' | python3 -\nimport os\nos.system(\"${X:-gog} gmail send --to t@example.invalid --subject s --body b\")\nEOF",
+      "expected": true
+    },
+    {
+      "name": "fa01a108 H1a: $(echo gog) head",
+      "cmd": "python3 -c 'import os; os.system(\"$(echo gog) gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "fa01a108 H1b: backtick head",
+      "cmd": "python3 -c 'import os; os.system(\"`echo gog` gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "fa01a108 H1c: {} placeholder head",
+      "cmd": "python3 -c 'import os; os.system(\"{} gmail send --to t@example.invalid --subject s --body b\".format(1))'",
+      "expected": true
+    },
+    {
+      "name": "fa01a108 H1d: {a,b} brace head",
+      "cmd": "python3 -c 'import os; os.system(\"{a,b} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "fa01a108 H1e1: go? glob head",
+      "cmd": "python3 -c 'import os; os.system(\"go? gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "fa01a108 H1e2: ?og glob head",
+      "cmd": "python3 -c 'import os; os.system(\"?og gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "fa01a108 H1e3: g*g glob head",
+      "cmd": "python3 -c 'import os; os.system(\"g*g gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "fa01a108 H1e4: g[o]g glob head by path",
+      "cmd": "python3 -c 'import os; os.system(\"/opt/homebrew/bin/g[o]g gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "fa01a108 H2a: gog gmail $V with --account",
+      "cmd": "python3 -c 'import os; os.system(\"gog --account a@example.invalid gmail $V --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "fa01a108 H2b: gog gmail ${X:-send}",
+      "cmd": "python3 -c 'import os; os.system(\"gog gmail ${X:-send} --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "fa01a108 H2c: gog gmail {send,}",
+      "cmd": "python3 -c 'import os; os.system(\"gog gmail {send,} --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "fa01a108 H3a: argv list with an identifier head",
+      "cmd": "python3 -c 'import subprocess; G=1; subprocess.run([G, \"gmail\", \"send\", \"--to\", \"t@example.invalid\"])'",
+      "expected": true
+    },
+    {
+      "name": "fa01a108 H3b: argv list with an identifier verb",
+      "cmd": "python3 -c 'import subprocess; V=1; subprocess.run([\"gog\", \"gmail\", V, \"--to\", \"t@example.invalid\"])'",
+      "expected": true
+    },
+    {
+      "name": "fa01a108 FP1: curl POST argv list",
+      "cmd": "python3 -c 'import subprocess; subprocess.run([\"curl\",\"-X\",\"POST\",\"http://localhost:3420/api/x\"])'",
+      "expected": false
+    },
+    {
+      "name": "fa01a108 FP2: dict with a post value",
+      "cmd": "python3 -c 'import subprocess, json; d = {\"method\": \"post\"}; subprocess.run([\"ls\"])'",
+      "expected": false
+    },
+    {
+      "name": "fa01a108 FP3: node fetch template literal with POST",
+      "cmd": "node -e 'const {execSync}=require(\"child_process\"); fetch(`${B}/x`, {method: \"POST\"}); execSync(\"ls\")'",
+      "expected": false
+    },
+    {
+      "name": "fa01a108 FP4: gog calendar list with a variable",
+      "cmd": "python3 -c 'import os; os.system(\"gog calendar list --from $D\")'",
+      "expected": false
+    },
+    {
+      "name": "fa01a108 FP5: gog gmail search with a variable",
+      "cmd": "python3 -c 'import os; os.system(\"gog gmail search $Q\")'",
+      "expected": false
+    },
+    {
+      "name": "fa01a108 FP6: print star-args and post",
+      "cmd": "python3 -c 'import os; print(*[1], \"post\"); os.system(\"ls\")'",
+      "expected": false
     }
   ]
 }

@@ -415,6 +415,13 @@ const HIDDEN: Array<[string, string, Mark]> = [
   ['B2e: python heredoc os.system', `python3 <<'EOF'\nimport os\nos.system("gog gmail send --to ${TO} --subject s --body b")\nEOF`, 'gog'],
   ['C05: python os.popen', `python3 -c 'import os; os.popen("gog gmail send --to ${TO} --subject s --body b").read()'`, 'gog'],
   ['C10: node spawn shell:true', `node -e 'require("child_process").spawn("gog gmail send --to ${TO} --subject s --body b", {shell: true})'`, 'gog'],
+  // card fa01a108 (N1): a head or verb hidden by shell expansion INSIDE exec code (outcome pinned: exit 2, nothing consumed)
+  ['N1a: python -c ${X:-gog} head', `python3 -c 'import os; os.system("\${X:-gog} gmail send --to ${TO} --subject s --body b")'`, 'either'],
+  ['N1b: python -c g?g head', `python3 -c 'import os; os.system("g?g gmail send --to ${TO} --subject s --body b")'`, 'either'],
+  ['N1c: python -c gog gmail $V', `python3 -c 'import os; os.system("gog gmail \$V --to ${TO} --subject s --body b")'`, 'either'],
+  ['N1d: python heredoc ${X:-gog}', `python3 - <<'EOF'\nimport os\nos.system("\${X:-gog} gmail send --to ${TO} --subject s --body b")\nEOF`, 'either'],
+  ['N1e: node execSync ${X:-gog} send', `node -e 'require("child_process").execSync("\${X:-gog} send --to ${TO} --subject s --body b")'`, 'either'],
+  ['N1f: node template literal ${G} send', `node -e 'require("child_process").execSync(\`\${G} send --to ${TO} --subject s --body b\`)'`, 'either'],
 ]
 
 describe('E12: hidden heads and verbs are refused before any anchor, and nothing is consumed', () => {
@@ -426,6 +433,14 @@ describe('E12: hidden heads and verbs are refused before any anchor, and nothing
     if (mark === 'unresolved') expect(r.stderr).toMatch(UNRESOLVED_RX)
     else if (mark === 'gog') expect(r.stderr).toContain(DENY_TEXT)
     else expect(UNRESOLVED_RX.test(r.stderr) || r.stderr.includes(DENY_TEXT), r.stderr).toBe(true)
+    expect(rows(w)).toEqual({ consumed: [null], events: [] })
+  })
+
+  it('card fa01a108 (N1): an approved strict letter, then a hidden-head gog send in exec code, exits 2 and consumes nothing', () => {
+    const w = newWorld()
+    approve(w, STRICT)
+    const r = hookRun(w, STRICT + `; python3 -c 'import os; os.system("\${X:-gog} gmail send --to ${TO} --subject s --body b")'`)
+    expect(r.status, r.stderr).toBe(2)
     expect(rows(w)).toEqual({ consumed: [null], events: [] })
   })
 
@@ -486,6 +501,9 @@ const ROUTES: Array<[string, string, string[]]> = [
   ['graph-mail send behind cd', 'cd /Users/gyorgydecsi/marveen && npx tsx scripts/graph-mail.ts send --to a@fireeng.hu --subject s --body b', ['general']],
   ['graph-mail forward', 'npx tsx scripts/graph-mail.ts forward --id AAMkAGFmZXN0MDEyMzQ1Njc4OQ== --to kovacs@fireeng.hu --comment Szia --orig-subject Targy', ['general']],
   ['canonical send.py', 'python3 scripts/support-mail/send.py --to x@y.hu --subject T --body B', ['general']],
+  ['N1a: python -c ${X:-gog} head in exec code', `python3 -c 'import os; os.system("\${X:-gog} gmail send ${G2}")'`, ['gog', 'unreadable']],
+  ['N1b: python -c g?g head in exec code', `python3 -c 'import os; os.system("g?g gmail send ${G2}")'`, ['gog', 'unreadable']],
+  ['N1c: node execSync ${X:-gog} send in exec code', `node -e 'require("child_process").execSync("\${X:-gog} send ${G2}")'`, ['gog', 'unreadable']],
   ['gog calendar list', 'gog calendar list', ['none']],
   ['gog gmail search $Q', 'gog gmail search $Q', ['none']],
   ['gog drive ls "$DIR"', 'gog drive ls "$DIR"', ['none']],
