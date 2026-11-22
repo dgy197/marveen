@@ -481,9 +481,16 @@ _CODE_GOG_VERB = re.compile(r"""['"](?:send|post)['"]""", re.I)
 #   H2 hidden verb: a literal gog word (quotes removed), only flags / gmail / --account X, then a hidden word:
 #      `gog gmail se?d`, `gog $V`. A plain word (`calendar`, `search`) ends it, so `gog gmail search $Q` is no send.
 #   H3 argv list: `[G, "gmail", "send"]` (identifier head) or `["gog", "gmail", V]` (identifier verb).
-# RESIDUAL (named): Python / JS string assembly is not read: `"g"+"og"`, adjacent literals, `\x67`, chr(), a head
-# built in a variable and concatenated, `os.system(cmd)`. The gate catches the naive forms only (see the stated
-# limit above _CODE_SEND). Mirrored in email-send-gate.mjs (codeHiddenGog).
+# RESIDUAL (named), two gaps, both twins, not regressions (BE on 7bf78d91, found by code reading):
+#   M1 (open, card 86bd9a81): H1 reads a hidden head only directly after a command-position mark, and the rest
+#      after the hidden word takes plain words only (a quote or `=` ends it). So these are NOT a send:
+#      a prefix word before the hidden head (`exec ${X:-gog} gmail send`, likewise after env, command, nohup,
+#      then, `{`, `A=1`, `</dev/null`); a quoted head (`"\"${X:-gog}\" gmail send"`); a quoted subcommand
+#      (`${X:-gog} "gmail" "send"`); an `=` flag before the verb (`${X:-gog} --account=me gmail send`).
+#   String assembly: Python / JS string building is not read: `"g"+"og"`, adjacent literals, `\x67`, chr(), a head
+#      built in a variable and concatenated, `os.system(cmd)`. The gate catches the naive forms only (see the
+#      stated limit above _CODE_SEND).
+# Mirrored in email-send-gate.mjs (codeHiddenGog).
 # Linear by construction (a regex that finds a shape INSIDE a word backtracks cubically on a run of backticks or `$(`):
 # a word is found once (non-overlapping), then tested with bounded checks; the rest is matched from the word's end.
 # The {a,b} part takes no comma before its first comma: one way to split, so no backtracking on "({,,,," (fa01a108 L2).

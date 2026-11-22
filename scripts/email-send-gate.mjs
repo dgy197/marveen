@@ -338,8 +338,10 @@ function gogWordThenSend(code) {
 }
 // card fa01a108 (N1): a gog send whose program word or verb is hidden by shell expansion inside exec-capable code.
 // Twin of _code_hidden_gog in hooks/outgoing-copy-gate.py (read its comment block: H1 hidden head, H2 hidden verb,
-// H3 argv list, and the named RESIDUAL: string assembly such as "g"+"og", \x67, chr() or a head built in a
-// variable is not read; naive forms only).
+// H3 argv list, and the named RESIDUAL with its two gaps: M1, open, card 86bd9a81: a hidden head after a prefix word
+// such as exec / env / command / nohup / then / { / A=1 / </dev/null, a quoted head, a quoted subcommand or an `=`
+// flag before the verb is no send; and string assembly such as "g"+"og", \x67, chr() or a head built in a variable
+// is not read; naive forms only).
 // Linear by construction, as the twin: a word is found once (non-overlapping), tested with bounded checks, and the
 // rest is matched from the word's end (a shape-inside-a-word regex backtracks cubically on a run of backticks or `$(`).
 // The {a,b} part takes no comma before its first comma: one way to split, no backtracking on "({,,,," (fa01a108 L2).
