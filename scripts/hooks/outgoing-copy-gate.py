@@ -496,9 +496,11 @@ _CODE_GOG_VERB = re.compile(r"""['"](?:send|post)['"]""", re.I)
 #      built in a variable and concatenated, `os.system(cmd)`. The gate catches the naive forms only (see the
 #      stated limit above _CODE_SEND).
 # Mirrored in email-send-gate.mjs (codeHiddenGog).
-# Linear by construction (a regex that finds a shape INSIDE a word backtracks cubically on a run of backticks or `$(`):
-# a word is found once (non-overlapping), then tested with bounded checks; the rest is matched from the word's end.
-# The {a,b} part takes no comma before its first comma: one way to split, so no backtracking on "({,,,," (fa01a108 L2).
+# Linear (a regex that finds a shape INSIDE a word backtracks cubically on a run of backticks or `$(`): a word is found
+# once (non-overlapping), then tested with bounded checks; the rest is walked word by word from the word's end, and the
+# walk's answer is kept per position, so the rest is read once per call, not once per start (card 86bd9a81 F1: matching
+# the rest from every start was quadratic, over 20 s at 32 KB). The {a,b} part takes no comma before its first comma: one
+# way to split, so no backtracking on "({,,,," (fa01a108 L2).
 _HID_SHAPE = re.compile(r"\$[A-Za-z_{(]|`|%[sr(]|\{[A-Za-z0-9_]*\}|\{[^\s'\"{},]*,[^\s'\"{}]*\}")
 _HID_CP = "`;&|("
 _HID_GLOB_FULL = re.compile(r"[A-Za-z0-9_.~/\[\]?*-]+")
@@ -513,12 +515,43 @@ _CODE_HID_START = re.compile(r"(?:^|['\"`;&|(\n])[ \t]*(\$\([^()'\"\n]*\)[^\s'\"
 # every string: a flag word starts with "-", a plain word does not; a word's closing quote group is the quote alone (a
 # backslash before it stays in the word), so `w\\"` has one reading. With an optional backslash there, a run of
 # `\\"w\\" \\"w\\" ...` backtracked exponentially (measured: over 15 s at 2 KB before this rule).
-_CODE_HID_REST = re.compile(
-    r"(?:\\?[\"'])?"
-    r"(?:[ \t]+(?:-[^\s'\"`;&|({},]*|(?:\\?[\"'])?[^\s'\"`;&|({},=-][^\s'\"`;&|({},=]*[\"']?))*"
-    r"[ \t]+(?:\\?[\"'])?(?:send|post|gmail)(?![A-Za-z0-9_.-])",
-    re.I,
+# card 86bd9a81 (F1): the rest is OPEN? STEP* END, read in pieces: OPEN the optional opening quote, STEP one blank-led
+# word, END the blank-led send / post / gmail word. A word has one reading, so a STEP from a position has one end, and
+# the answer at a position holds for every start that reaches it (memoised in _code_hid_head).
+_CODE_HID_REST_OPEN = re.compile(r"\\?[\"']")
+_CODE_HID_REST_STEP = re.compile(
+    r"[ \t]+(?:-[^\s'\"`;&|({},]*|(?:\\?[\"'])?[^\s'\"`;&|({},=-][^\s'\"`;&|({},=]*[\"']?)"
 )
+_CODE_HID_REST_END = re.compile(r"[ \t]+(?:\\?[\"'])?(?:send|post|gmail)(?![A-Za-z0-9_.-])", re.I)
+
+
+def _code_hid_rest(code: str, p: int, memo: dict) -> bool:
+    """Whether OPEN? STEP* END matches `code` at p (the old one-regex rest). Iterative, so a long chain of words does not
+    hit the recursion limit; every position on the walked chain gets the chain's answer."""
+
+    def walk(q: int) -> bool:
+        path = []
+        while True:
+            if q in memo:
+                res = memo[q]
+                break
+            path.append(q)
+            if _CODE_HID_REST_END.match(code, q):
+                res = True
+                break
+            s = _CODE_HID_REST_STEP.match(code, q)
+            if not s:
+                res = False
+                break
+            q = s.end()
+        for x in path:
+            memo[x] = res
+        return res
+
+    if walk(p):
+        return True
+    o = _CODE_HID_REST_OPEN.match(code, p)
+    return bool(o) and walk(o.end())
 # card 86bd9a81 (M1): words that may stand before the command word (exec, env, command, nohup, then, a brace, an
 # assignment, a redirection, an option of those), and one step of the walk over them (an optional opening quote is
 # taken, so `exec \\"${X:-gog}\\" gmail send` reads the head).
@@ -549,16 +582,18 @@ def _code_hid_head(code: str) -> bool:
     # the string start (the same anchor), so every match consumes a prefix character before its word and the start
     # strictly increases; with a bare ^ a code opening with "(" re-found the same word forever (fa01a108 L3).
     # card 86bd9a81 (M1): after a word that may stand before the command word, the walk reads the next word as the
-    # head. A walk position is visited once (seen), so overlapping starts do not re-walk: linear in the code length.
+    # head. A walk position is visited once (seen), so overlapping starts do not re-walk. card 86bd9a81 (F1): the rest
+    # test shares one memo per call (_code_hid_rest), so a start that reaches a walked position costs O(1) there.
     code = "\n" + code
     pos = 0
     seen = set()
+    memo: dict = {}
     while True:
         m = _CODE_HID_START.search(code, pos)
         if not m:
             return False
         w = m.group(1)
-        if _hid_word(w) and _CODE_HID_REST.match(code, m.end()):
+        if _hid_word(w) and _code_hid_rest(code, m.end(), memo):
             return True
         cur, p = w, m.end()
         while _HID_PREFIX.fullmatch(cur) and p not in seen:
@@ -567,7 +602,7 @@ def _code_hid_head(code: str) -> bool:
             if not n:
                 break
             cur, p = n.group(1), n.end()
-            if _hid_word(cur) and _CODE_HID_REST.match(code, p):
+            if _hid_word(cur) and _code_hid_rest(code, p, memo):
                 return True
         cut = max(w.rfind(c) for c in _HID_CP)
         pos = m.start(1) + cut if cut >= 0 else m.end()

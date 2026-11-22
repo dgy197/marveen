@@ -345,8 +345,9 @@ function gogWordThenSend(code) {
 // such as exec / env / command / nohup / then / { / A=1 / </dev/null, a quoted head, a quoted subcommand or an `=`
 // flag before the verb is no send; and string assembly such as "g"+"og", \x67, chr() or a head built in a variable
 // is not read; naive forms only).
-// Linear by construction, as the twin: a word is found once (non-overlapping), tested with bounded checks, and the
-// rest is matched from the word's end (a shape-inside-a-word regex backtracks cubically on a run of backticks or `$(`).
+// Linear, as the twin: a word is found once (non-overlapping), tested with bounded checks, and the rest is walked word
+// by word from the word's end with the answer kept per position (a shape-inside-a-word regex backtracks cubically on a
+// run of backticks or `$(`; card 86bd9a81 F1: matching the rest from every start was quadratic).
 // The {a,b} part takes no comma before its first comma: one way to split, no backtracking on "({,,,," (fa01a108 L2).
 const HID_SHAPE = /\$[A-Za-z_{(]|\x60|%[sr(]|\{[A-Za-z0-9_]*\}|\{[^\s'"{},]*,[^\s'"{}]*\}/
 const HID_CP = '\x60;&|('
@@ -359,12 +360,44 @@ const HID_ALNUM = /[A-Za-z0-9]/
 const CODE_HID_START = /(?:^|['"\x60;&|(\n])[ \t]*(\$\([^()'"\n]*\)[^\s'"]*|\x60[^\x60'"\n]*\x60[^\s'"]*|[^\s'"]+)/g
 // card 86bd9a81 (M1), as the twin: an opening closing-quote, quoted words, `=` in a flag word; a superset of the old
 // rest with one reading per string.
-const CODE_HID_REST = new RegExp(
-  String.raw`(?:\\?["'])?` +
-    String.raw`(?:[ \t]+(?:-[^\s'"\x60;&|({},]*|(?:\\?["'])?[^\s'"\x60;&|({},=-][^\s'"\x60;&|({},=]*["']?))*` +
-    String.raw`[ \t]+(?:\\?["'])?(?:send|post|gmail)(?![A-Za-z0-9_.-])`,
-  'iy',
+// card 86bd9a81 (F1), as the twin: the rest is OPEN? STEP* END, read in pieces and memoised per position.
+const CODE_HID_REST_OPEN = /\\?["']/y
+const CODE_HID_REST_STEP = new RegExp(
+  String.raw`[ \t]+(?:-[^\s'"\x60;&|({},]*|(?:\\?["'])?[^\s'"\x60;&|({},=-][^\s'"\x60;&|({},=]*["']?)`,
+  'y',
 )
+const CODE_HID_REST_END = /[ \t]+(?:\\?["'])?(?:send|post|gmail)(?![A-Za-z0-9_.-])/iy
+// Whether OPEN? STEP* END matches `code` at p (the old one-regex rest). Iterative; every position on the walked chain
+// gets the chain's answer.
+function codeHidRest(code, p, memo) {
+  const walk = (q) => {
+    const path = []
+    let res
+    for (;;) {
+      if (memo.has(q)) {
+        res = memo.get(q)
+        break
+      }
+      path.push(q)
+      CODE_HID_REST_END.lastIndex = q
+      if (CODE_HID_REST_END.test(code)) {
+        res = true
+        break
+      }
+      CODE_HID_REST_STEP.lastIndex = q
+      if (!CODE_HID_REST_STEP.test(code)) {
+        res = false
+        break
+      }
+      q = CODE_HID_REST_STEP.lastIndex
+    }
+    for (const x of path) memo.set(x, res)
+    return res
+  }
+  if (walk(p)) return true
+  CODE_HID_REST_OPEN.lastIndex = p
+  return CODE_HID_REST_OPEN.test(code) && walk(CODE_HID_REST_OPEN.lastIndex)
+}
 // card 86bd9a81 (M1): words that may stand before the command word, and one step of the walk over them (as the twin).
 const HID_PREFIX = new RegExp(
   String.raw`^(?:exec|env|command|nohup|then|do|else|time|nice|sudo|builtin|xargs|\{|!` +
@@ -383,15 +416,16 @@ function codeHidHead(code) {
   // still anchors the following word (fa01a108 L1). A leading newline stands in for the string start, so every match
   // consumes a prefix character and the start strictly increases (a code opening with "(" looped, fa01a108 L3).
   // card 86bd9a81 (M1), as the twin: a walk over prefix words reads the next word as the head; each walk position is
-  // visited once (seen), so the work stays linear.
+  // visited once (seen), so overlapping starts do not re-walk. card 86bd9a81 (F1): the rest test shares one memo per
+  // call (codeHidRest), so a start that reaches a walked position costs O(1) there.
   code = '\n' + code
   const seen = new Set()
+  const memo = new Map()
   CODE_HID_START.lastIndex = 0
   for (let m; (m = CODE_HID_START.exec(code)); ) {
     const w = m[1]
     const end = m.index + m[0].length
-    CODE_HID_REST.lastIndex = end
-    if (hidWord(w) && CODE_HID_REST.test(code)) return true
+    if (hidWord(w) && codeHidRest(code, end, memo)) return true
     let cur = w
     let p = end
     while (HID_PREFIX.test(cur) && !seen.has(p)) {
@@ -401,8 +435,7 @@ function codeHidHead(code) {
       if (!n) break
       cur = n[1]
       p = n.index + n[0].length
-      CODE_HID_REST.lastIndex = p
-      if (hidWord(cur) && CODE_HID_REST.test(code)) return true
+      if (hidWord(cur) && codeHidRest(code, p, memo)) return true
     }
     const cut = Math.max(...[...HID_CP].map((c) => w.lastIndexOf(c)))
     CODE_HID_START.lastIndex = cut >= 0 ? end - w.length + cut : end
