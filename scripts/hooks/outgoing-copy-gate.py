@@ -64,7 +64,17 @@ import unicodedata
 #     ELOSZOR -- email_extract.classify_graph_mail --, ez a lista csak az olyan
 #     parancsra fut, amely nem emliti a graph-mail-t);
 #   - curl/wget, amelynek IDEZETLEN URL-tokenje az api.resend.com-ra mutat
-#     (a -d payloadban idezett elofordulas nem szamit -- az tartalom).
+#     (a -d payloadban idezett elofordulas nem szamit -- az tartalom);
+#   - (kartya f2d5627b) a gog CLI levelkuldese: `gog [globalis kapcsolok]
+#     (gmail|mail|email) send` vagy `gog send`, a globalis kapcsolok erteket
+#     atugorva (gog_send_invocation). A jovahagyas-kapu ezt egyetlen szigoru
+#     alakban horgonyozza (email_extract.classify_gog_mail: --to --subject
+#     --body, opcionalisan --cc --bcc, alapfiok, -a/--account es --client
+#     nelkul), minden mas gog-kuldest tilt.
+#   Amit ez a felismeres NEM lat (maradek, a szabaly tartja, nem a gep):
+#   szkriptfajlba zart kuldes, settings- vagy chat-uton meno uzenet, naptar-
+#   meghivo (gog calendar), es a gog-piszkozat letrehozasa (drafts create: nem
+#   kuldes; a drafts send|post viszont kuldes, es a jovahagyas-kapu tiltja).
 # MASODIK KOR (Marveen adverzarialis merese, msg 14282): az elso valtozat a
 # quoted stringeket VAKON vagta ki, ezert ket hamis negativot nyitott -- az
 # IDEZOJELES URL a curl sajat argumentum-helyen (a curl SZOKASOS irasmodja!)

@@ -219,7 +219,7 @@ describe('E7: the strict gog form takes the level-2 path', () => {
   it('the top-level alias and the allowed global options read the same strict way', () => {
     for (const cmd of [
       `gog send --to ${TO} --subject s --body b`,
-      `gog -a me@example.invalid --no-input gmail send -j --to=${TO} --subject s --body b --cc c@example.invalid`,
+      `gog --no-input gmail send -j --to=${TO} --subject s --body b --cc c@example.invalid`,
       `/opt/tools/bin/gog email send --to ${TO} --subject s --body b -p -v`,
     ]) {
       const w = newWorld()
@@ -256,7 +256,10 @@ const NON_STRICT: Array<[string, string]> = [
   ['a second --to', `${STRICT} --to c@example.invalid`],
   ['an empty --cc', `${STRICT} --cc ''`],
   ['a positional word', `${STRICT} extra`],
-  ['a glued -aVALUE', `gog -aacc@example.invalid gmail send --to ${TO} --subject s --body b`],
+  ['-a ACCOUNT (default account only, Brainy 13105)', `gog -a me@example.invalid gmail send --to ${TO} --subject s --body b`],
+  ['--account=ACCOUNT after send', `${STRICT} --account=me@example.invalid`],
+  ['--client NAME', `gog --client work gmail send --to ${TO} --subject s --body b`],
+  ['a glued -aVALUE',`gog -aacc@example.invalid gmail send --to ${TO} --subject s --body b`],
   ['--enable-commands', `gog --enable-commands send gmail send --to ${TO} --subject s --body b`],
   ['$V in single quotes', `gog gmail send --to ${TO} --subject s --body '$V'`],
   ['"$HOME" in double quotes', `gog gmail send --to ${TO} --subject s --body "a $HOME b"`],

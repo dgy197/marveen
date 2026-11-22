@@ -3096,12 +3096,14 @@ def classify_graph_mail(cmd):
 _GOG_BARE_OK = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/@+=,:%-")
 _GOG_HEAD_RE = re.compile(r"(?:gog|/[A-Za-z0-9._/-]*/gog)\Z")
 _GOG_FIELDS = ("--to", "--cc", "--bcc", "--subject", "--body")
-_GOG_GLOBAL_VALUE = ("-a", "--account", "--client")
+# The account and the OAuth client are not part of the anchored envelope, so the strict form sends from the default
+# account only (Brainy 13105): -a/--account and --client are denied by name. Anchoring the account is a separate card.
+_GOG_ACCOUNT_OPTS = ("-a", "--account", "--client")
 _GOG_GLOBAL_SWITCH = ("--no-input", "-j", "--json", "-p", "--plain", "-v", "--verbose")
 _GOG_OPT_NAME = re.compile(r"--?[a-z][a-z-]*\Z")
 GOG_FORM = ("gog gmail send --to '<cim>' --subject '<targy>' --body '<szoveg>' [--cc '<cim>'] [--bcc '<cim>'] "
-            "(a gmail helyett mail vagy email is allhat, vagy csak gog send; globalis kapcsolo csak -a/--account, "
-            "--client, --no-input, -j/--json, -p/--plain, -v/--verbose)")
+            "(a gmail helyett mail vagy email is allhat, vagy csak gog send; csak az alapfiokrol, -a/--account es "
+            "--client nelkul; globalis kapcsolo csak --no-input, -j/--json, -p/--plain, -v/--verbose)")
 
 
 def _gog_words(cmd: str):
@@ -3188,10 +3190,12 @@ def classify_gog_mail(cmd):
                     return ("deny", None, f"a {name} kapcsolo nem kap erteket")
                 i += 1
                 continue
-            is_field = name in _GOG_FIELDS
-            if not is_field and name not in _GOG_GLOBAL_VALUE:
+            if name in _GOG_ACCOUNT_OPTS:
+                return ("deny", None, f"a {name} nem engedett: a szigoru alak csak az alapfiokrol kuld (a fiok "
+                                      "nincs a horgonyban)")
+            if name not in _GOG_FIELDS:
                 return ("deny", None, f"nem engedett kapcsolo: {name[:60]}")
-            if is_field and path[-1:] != ["send"]:
+            if path[-1:] != ["send"]:
                 return ("deny", None, f"a {name} csak a send ige utan allhat")
             if eq:
                 value = inline
@@ -3203,8 +3207,6 @@ def classify_gog_mail(cmd):
                 if value.startswith("-"):
                     return ("deny", None, f"a {name} erteke helyen kapcsolo all (-vel kezdodo ertek)")
                 i += 2
-            if not is_field:
-                continue
             if name in fields:
                 return ("deny", None, f"a {name} tobbszor szerepel")
             if not value:
