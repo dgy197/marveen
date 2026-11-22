@@ -458,7 +458,9 @@ _CODE_EXECISH = re.compile(
     r"|\beval\s*\(|\bcompile\s*\(|\bFunction\s*\("
     # card 95f8cf68 (M2): the underscore names (\b does not split create_subprocess_ / loop.subprocess_ /
     # posix_spawn), Deno and Bun.$ also as ?. and [".."], destructured from Deno / Bun, and a bun import
-    r"|subprocess_(?:shell|exec)\b|\bposix_spawnp?\b|\bDeno\s*(?:\??\.|\[\s*['\"])\s*(?:Command|run)\b|\bBun\s*(?:\??\.|\[\s*['\"])\s*\$|\}\s*=\s*(?:Deno|Bun)\b|from\s*['\"]bun['\"]|require\s*\(\s*['\"]bun['\"]\s*\)",
+    r"|subprocess_(?:shell|exec)\b|\bposix_spawnp?\b|\bDeno\s*(?:\??\.|\[\s*['\"])\s*(?:Command|run)\b|\bBun\s*(?:\??\.|\[\s*['\"])\s*\$|\}\s*=\s*(?:Deno|Bun)\b|from\s*['\"]bun['\"]|require\s*\(\s*['\"]bun['\"]\s*\)"
+    # card 1db8bc72 (M3): system( (from os import system, os . system), fork_exec, process from-imports
+    r"|\bsystem\s*\(|\bfork_exec\b|\bfrom\s+(?:os|posix|subprocess|pty|_posixsubprocess)\s+import\b",
     re.I,
 )
 # card bb81ffdf (BE2-B1): code that runs a STRING as code. The prose masker blanks string literals with
@@ -779,8 +781,17 @@ def _nfkc_variant(text: str, lang):
     return n if n != text else None
 
 
+def _bom_variant(text: str):
+    # card 1db8bc72 (M3): JS reads U+FEFF as a blank (`Bun<BOM>.$`, `c.exec<BOM>(`) and so does the JS twin's \s; a
+    # Python \s does not, so the body is judged once more with the BOM as a blank (twin parity, fail-closed).
+    return text.replace("\ufeff", " ") if "\ufeff" in text else None
+
+
 def _code_string_sends(code: str, lang=None) -> bool:
     if _code_string_sends_raw(code, lang):
+        return True
+    b = _bom_variant(code)
+    if b is not None and _code_string_sends_raw(b, lang):
         return True
     n = _nfkc_variant(code, lang)
     return n is not None and _code_string_sends_raw(n, lang)
@@ -1971,6 +1982,26 @@ _HEADS_BUDGET = 128  # _command_heads calls for one segment: more is an unreadab
 _heads_state = [0, 0]   # [nesting level, calls since the outermost call began]
 
 
+def _deno_eval_head(h):
+    """card 1db8bc72 (M3): `deno eval [options] CODE` runs CODE as `deno -e CODE` would; the gate read `eval` as a script
+    name and never saw the code. Every non-option word after eval is read as a code string (an option value too:
+    fail-closed). Also when one option with a separate value stands before eval (`deno --config x eval CODE`)."""
+    if not h or _basename(str(h[0])).lower() != "deno":
+        return h
+    plain = [i for i in range(1, len(h)) if not str(h[i]).startswith("-")]
+    if not plain:
+        return h
+    k = plain[0] if str(h[plain[0]]) == "eval" else (
+        plain[1] if len(plain) > 1 and str(h[plain[1]]) == "eval" and "=" not in str(h[plain[0] - 1]) else None)
+    if k is None:
+        return h
+    out = [h[0]]
+    for w in h[k + 1:]:
+        if not str(w).startswith("-"):
+            out += ["-e", w]
+    return out
+
+
 def _command_heads(toks, _d: int = 0):
     """_command_heads_walk under a call budget: the depth bound limits the nesting, not the fan-out, so a
     wrapper chain with a redirection in every value slot could make millions of calls. Past the budget every
@@ -1981,7 +2012,7 @@ def _command_heads(toks, _d: int = 0):
     st[0] += 1
     st[1] += 1
     try:
-        return [None] if st[1] > _HEADS_BUDGET else _command_heads_walk(toks, _d)
+        return [None] if st[1] > _HEADS_BUDGET else [_deno_eval_head(h) for h in _command_heads_walk(toks, _d)]
     finally:
         st[0] -= 1
 
@@ -3834,6 +3865,9 @@ _HEREDOC_SENDER_ARGV = re.compile(r"""['"](?:[^'"\s]*/)?(?:sendmail|msmtp|swaks|
 
 def _heredoc_body_sends(body: str, lang=None) -> bool:
     if _heredoc_body_sends_raw(body, lang):   # NFKCPYIDENT1116 (card 9b8e0141)
+        return True
+    b = _bom_variant(body)   # card 1db8bc72 (M3)
+    if b is not None and _heredoc_body_sends_raw(b, lang):
         return True
     n = _nfkc_variant(body, lang)
     return n is not None and _heredoc_body_sends_raw(n, lang)

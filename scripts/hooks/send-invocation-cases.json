@@ -10339,6 +10339,96 @@
       "name": "card 95f8cf68 M2 addendum: no send: heredoc python asyncio ls",
       "cmd": "python3 <<'EOF'\nimport asyncio\nasyncio.run(asyncio.create_subprocess_exec(\"ls\"))\nEOF",
       "expected": false
+    },
+    {
+      "name": "card 1db8bc72 M3: send: deno eval execSync",
+      "cmd": "deno eval 'require(\"child_process\").execSync(\"gog gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "card 1db8bc72 M3: send: deno eval Deno.Command",
+      "cmd": "deno eval 'new Deno.Command(\"gog\", {args: [\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]}).outputSync()'",
+      "expected": true
+    },
+    {
+      "name": "card 1db8bc72 M3: send: deno eval --ext=ts",
+      "cmd": "deno eval --ext=ts 'new Deno.Command(\"sh\", {args: [\"-c\", \"gog gmail send --to t@example.invalid --subject s --body b\"]}).outputSync()'",
+      "expected": true
+    },
+    {
+      "name": "card 1db8bc72 M3: send: deno eval -p",
+      "cmd": "deno eval -p 'require(\"child_process\").execSync(\"gog gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "card 1db8bc72 M3: send: deno eval, path head",
+      "cmd": "/opt/homebrew/bin/deno eval 'require(\"child_process\").execSync(\"gog gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "card 1db8bc72 M3: send: from os import system",
+      "cmd": "python3 -c 'from os import system; system(\"gog gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "card 1db8bc72 M3: send: from os import system as s",
+      "cmd": "python3 -c 'from os import system as s; s(\"gog gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "card 1db8bc72 M3: send: os . system",
+      "cmd": "python3 -c 'import os; os . system(\"gog gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "card 1db8bc72 M3: send: _posixsubprocess.fork_exec",
+      "cmd": "python3 -c 'import _posixsubprocess as p; p.fork_exec([\\\"gog\\\",\\\"gmail\\\",\\\"send\\\",\\\"--to\\\",\\\"t@example.invalid\\\"], [b\"/usr/local/bin/gog\"], True, (), None, None, -1, -1, -1, -1, -1, -1, -1, -1, False, False, None, None, None, -1, None)'",
+      "expected": true
+    },
+    {
+      "name": "card 1db8bc72 M3: send: BOM Bun.$",
+      "cmd": "bun -e 'await Bun\ufeff.$`gog gmail send --to t@example.invalid --subject s --body b`'",
+      "expected": true
+    },
+    {
+      "name": "card 1db8bc72 M3: send: BOM c.exec(",
+      "cmd": "node -e 'const c = require(\"child_process\"); c.exec\ufeff(\"gog gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "card 1db8bc72 M3: no send: deno eval console.log",
+      "cmd": "deno eval 'console.log(1)'",
+      "expected": false
+    },
+    {
+      "name": "card 1db8bc72 M3: no send: deno eval execSync ls",
+      "cmd": "deno eval 'require(\"child_process\").execSync(\"ls\")'",
+      "expected": false
+    },
+    {
+      "name": "card 1db8bc72 M3: no send: deno run file",
+      "cmd": "deno run -A x.ts",
+      "expected": false
+    },
+    {
+      "name": "card 1db8bc72 M3: no send: from os import path",
+      "cmd": "python3 -c 'from os import path; print(path.sep)'",
+      "expected": false
+    },
+    {
+      "name": "card 1db8bc72 M3: no send: from os import system, ls",
+      "cmd": "python3 -c 'from os import system; system(\"ls\")'",
+      "expected": false
+    },
+    {
+      "name": "card 1db8bc72 M3: no send: BOM Bun.$ ls",
+      "cmd": "bun -e 'await Bun\ufeff.$`ls -la`'",
+      "expected": false
+    },
+    {
+      "name": "card 1db8bc72 M3: no send: deno eval prints gog words",
+      "cmd": "deno eval 'console.log(\"gog gmail search x\")'",
+      "expected": false
     }
   ]
 }
