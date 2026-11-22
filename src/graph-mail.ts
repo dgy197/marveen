@@ -557,7 +557,12 @@ const ERROR_BODY_MAX_BYTES = 64 * 1024
 
 /** The body as text, or null when it did not arrive within ERROR_BODY_TIMEOUT_MS (the read is then cancelled). */
 async function readErrorBody(res: Response): Promise<string | null> {
-  const reader = res.body?.getReader()
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+  try {
+    reader = res.body?.getReader() // a locked or used body throws here: still a GraphRequestError, code unknown
+  } catch {
+    return null
+  }
   if (!reader) return ''
   let timer: ReturnType<typeof setTimeout> | undefined
   const deadline = new Promise<'timeout'>((resolve) => {
