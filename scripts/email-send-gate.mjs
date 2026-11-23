@@ -178,7 +178,9 @@ function gogSends(rest) {
     if (rw) { i += rw; continue }
     const w = rest[i]
     if (w.startsWith('-')) {
-      if (GOG_VALUE_OPTS.has(w)) { i += 2; continue }
+      // card 1f664dd1 (M7): the shell removes a redirection between the option and its value, so the value gog gets
+      // is the next word that is no redirection (`-a 2>/dev/null me gmail send`), as afterRedirs reads it for wrappers
+      if (GOG_VALUE_OPTS.has(w)) { i = afterRedirs(rest, i + 1) + 1; continue }
       if (GOG_PLAIN_OPTS.has(w)) { i += 1; continue }
       if (w.startsWith('--') && w.includes('=') && GOG_VALUE_OPTS.has(w.split('=', 1)[0])) { i += 1; continue }
       if (w.startsWith('-a') && !w.startsWith('--') && w.length > 2) { i += 1; continue }
@@ -269,7 +271,7 @@ function gogAnyPositionSends(toks) {
       if (rw) { i += rw; continue }
       const w = toks[i]
       if (w.startsWith('-')) {
-        if (GOG_VALUE_OPTS.has(w)) { i += 2; continue }
+        if (GOG_VALUE_OPTS.has(w)) { i = afterRedirs(toks, i + 1) + 1; continue } // card 1f664dd1 (M7), as gogSends
         if (GOG_PLAIN_OPTS.has(w)) { i += 1; continue }
         if (w.startsWith('--') && w.includes('=') && GOG_VALUE_OPTS.has(w.split('=', 1)[0])) { i += 1; continue }
         if (w.startsWith('-a') && !w.startsWith('--') && w.length > 2) { i += 1; continue }

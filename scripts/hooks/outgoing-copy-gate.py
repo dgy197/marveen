@@ -207,7 +207,9 @@ def _gog_sends(rest) -> bool:
         w = rest[i]
         if w.startswith("-"):
             if w in _GOG_VALUE_OPTS:
-                i += 2
+                # card 1f664dd1 (M7): the shell removes a redirection between the option and its value, so the value
+                # gog gets is the next word that is no redirection (`-a 2>/dev/null me gmail send`), as _after_redirs
+                i = _after_redirs(rest, i + 1) + 1
                 continue
             if w in _GOG_PLAIN_OPTS:
                 i += 1
@@ -326,7 +328,7 @@ def _gog_any_position_sends(toks) -> bool:
             w = toks[i]
             if w.startswith("-"):
                 if w in _GOG_VALUE_OPTS:
-                    i += 2
+                    i = _after_redirs(toks, i + 1) + 1   # card 1f664dd1 (M7), as _gog_sends
                     continue
                 if w in _GOG_PLAIN_OPTS:
                     i += 1

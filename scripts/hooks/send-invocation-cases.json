@@ -10829,6 +10829,211 @@
       "name": "32c01e2d BE 2 control: deno fmt with a $ only in an option value stays no send",
       "cmd": "deno fmt --config=$C x.ts",
       "expected": false
+    },
+    {
+      "name": "1f664dd1 M7 (VP01): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "gog -a 2>/dev/null me@example.invalid gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VP02): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "gog -a >/dev/null me@example.invalid gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VP03): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "gog -a > /dev/null me@example.invalid gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VP04): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "gog --account 2>&1 me@example.invalid gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VP05): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "gog --client 2>/dev/null c1 send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VP06): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "gog -a </dev/null me@example.invalid send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VP07): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "gog -a 2>/dev/null me@example.invalid gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VP08): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "gog --select 2>/dev/null x gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VP09): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "gog --json -a 2>/dev/null me@example.invalid gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VW01): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "arch -arm64 gog -a 2>/dev/null me@example.invalid gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VW02): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "arch -arm64 gog -a >/dev/null me@example.invalid gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VW03): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "arch -arm64 gog -a > /dev/null me@example.invalid gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VW04): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "arch -arm64 gog --account 2>&1 me@example.invalid gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VW05): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "arch -arm64 gog --client 2>/dev/null c1 send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VW06): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "arch -arm64 gog -a </dev/null me@example.invalid send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VW07): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "arch -arm64 gog -a 2>/dev/null me@example.invalid gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VW08): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "arch -arm64 gog --select 2>/dev/null x gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VW09): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "arch -arm64 gog --json -a 2>/dev/null me@example.invalid gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VK01): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "nice gog -a 2>/dev/null me@example.invalid gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VK02): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "nice gog -a >/dev/null me@example.invalid gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VK03): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "nice gog -a > /dev/null me@example.invalid gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VK04): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "nice gog --account 2>&1 me@example.invalid gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VK05): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "nice gog --client 2>/dev/null c1 send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VK06): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "nice gog -a </dev/null me@example.invalid send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VK07): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "nice gog -a 2>/dev/null me@example.invalid gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VK08): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "nice gog --select 2>/dev/null x gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VK09): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "nice gog --json -a 2>/dev/null me@example.invalid gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VS01): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "sudo -u x gog -a 2>/dev/null me@example.invalid gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VS02): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "sudo -u x gog -a >/dev/null me@example.invalid gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VS03): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "sudo -u x gog -a > /dev/null me@example.invalid gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VS04): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "sudo -u x gog --account 2>&1 me@example.invalid gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VS05): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "sudo -u x gog --client 2>/dev/null c1 send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VS06): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "sudo -u x gog -a </dev/null me@example.invalid send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VS07): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "sudo -u x gog -a 2>/dev/null me@example.invalid gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VS08): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "sudo -u x gog --select 2>/dev/null x gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VS09): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "sudo -u x gog --json -a 2>/dev/null me@example.invalid gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VX01): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "true; gog -a 2>/dev/null me@example.invalid gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VX02): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "x=$(gog -a 2>/dev/null me@example.invalid gmail send --to t@example.invalid --subject s --body b)",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VX03): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "bash -c 'gog -a 2>/dev/null me@example.invalid gmail send --to t@example.invalid --subject s --body b'",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 (VX04): a redirection between a gog value option and its value is stepped over, a send",
+      "cmd": "gog -a me@example.invalid 2>/dev/null gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7 control: -a with a redirection, then a read path, stays no send",
+      "cmd": "gog -a 2>/dev/null me@example.invalid gmail search x",
+      "expected": false
     }
   ]
 }
