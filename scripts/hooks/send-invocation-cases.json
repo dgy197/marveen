@@ -6571,9 +6571,9 @@
       "expected": false
     },
     {
-      "name": "c1585240 slice 3 M3.10: a tab splits on both: y is the program, not the sender",
+      "name": "c1585240 slice 3 M3.10: a tab splits on both: y is the program, not the sender (card 1334a061 M6: y is an unknown program and sendmail -t after it is a send, fail-closed; was false)",
       "cmd": "env -S $'a=b\\ty sendmail -t'",
-      "expected": false
+      "expected": true
     },
     {
       "name": "c1585240 slice 3 M1.1: octal 563 wraps to 0x73: the word decodes to sendmail",
@@ -11678,6 +11678,161 @@
     {
       "name": "71750834 M9 (BE V31): a hidden program and a hidden argument behind an unknown wrapper, a send",
       "cmd": "arch -arm64 g?g $V",
+      "expected": true
+    },
+    {
+      "name": "1334a061 M6 (N00): which sendmail",
+      "cmd": "which sendmail",
+      "expected": false
+    },
+    {
+      "name": "1334a061 M6 (N01): man swaks",
+      "cmd": "man swaks",
+      "expected": false
+    },
+    {
+      "name": "1334a061 M6 (N02): brew info msmtp",
+      "cmd": "brew info msmtp",
+      "expected": false
+    },
+    {
+      "name": "1334a061 M6 (N03): echo sendmail",
+      "cmd": "echo sendmail is missing",
+      "expected": false
+    },
+    {
+      "name": "1334a061 M6 (N04): grep mail x",
+      "cmd": "grep -n mail notes.txt",
+      "expected": false
+    },
+    {
+      "name": "1334a061 M6 (N05): make mail",
+      "cmd": "make mail",
+      "expected": false
+    },
+    {
+      "name": "1334a061 M6 (N06): git commit -m mail",
+      "cmd": "git commit -m mail",
+      "expected": false
+    },
+    {
+      "name": "1334a061 M6 (N07): cat mail.txt",
+      "cmd": "cat mail.txt",
+      "expected": false
+    },
+    {
+      "name": "1334a061 M6 (N08): type msmtp",
+      "cmd": "type msmtp",
+      "expected": false
+    },
+    {
+      "name": "1334a061 M6 (N09): tmux new -s mail",
+      "cmd": "tmux new -s mail",
+      "expected": false
+    },
+    {
+      "name": "1334a061 M6 (N10): arch -arm64 ls mail",
+      "cmd": "arch -arm64 ls mail",
+      "expected": false
+    },
+    {
+      "name": "1334a061 M6 (N12): arch sendmail x@y",
+      "cmd": "arch -arm64 sendmail t@example.invalid < m.txt",
+      "expected": true
+    },
+    {
+      "name": "1334a061 M6 (N13): op run -- mail -s s x@y",
+      "cmd": "op run -- mail -s s t@example.invalid < m.txt",
+      "expected": true
+    },
+    {
+      "name": "1334a061 M6 (N14): strace -f swaks --to",
+      "cmd": "strace -f swaks --to t@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "1334a061 M6 (N15): arch /usr/sbin/sendmail -t",
+      "cmd": "arch /usr/sbin/sendmail -t < m.txt",
+      "expected": true
+    },
+    {
+      "name": "1334a061 M6 (S): sendmail behind arch -arm64 is a send",
+      "cmd": "arch -arm64 sendmail t@example.invalid < m.txt",
+      "expected": true
+    },
+    {
+      "name": "1334a061 M6 (S): msmtp behind arch -arm64 is a send",
+      "cmd": "arch -arm64 msmtp t@example.invalid < m.txt",
+      "expected": true
+    },
+    {
+      "name": "1334a061 M6 (S): swaks behind arch -arm64 is a send",
+      "cmd": "arch -arm64 swaks --to t@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "1334a061 M6 (S): mail -s behind arch -arm64 is a send",
+      "cmd": "arch -arm64 mail -s s t@example.invalid < m.txt",
+      "expected": true
+    },
+    {
+      "name": "1334a061 M6 (S): sendmail behind taskset 1 is a send",
+      "cmd": "taskset 1 sendmail t@example.invalid < m.txt",
+      "expected": true
+    },
+    {
+      "name": "1334a061 M6 (S): msmtp behind taskset 1 is a send",
+      "cmd": "taskset 1 msmtp t@example.invalid < m.txt",
+      "expected": true
+    },
+    {
+      "name": "1334a061 M6 (S): swaks behind taskset 1 is a send",
+      "cmd": "taskset 1 swaks --to t@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "1334a061 M6 (S): mail -s behind taskset 1 is a send",
+      "cmd": "taskset 1 mail -s s t@example.invalid < m.txt",
+      "expected": true
+    },
+    {
+      "name": "1334a061 M6 (S): sendmail behind sandbox-exec -n no-network is a send",
+      "cmd": "sandbox-exec -n no-network sendmail t@example.invalid < m.txt",
+      "expected": true
+    },
+    {
+      "name": "1334a061 M6 (S): msmtp behind sandbox-exec -n no-network is a send",
+      "cmd": "sandbox-exec -n no-network msmtp t@example.invalid < m.txt",
+      "expected": true
+    },
+    {
+      "name": "1334a061 M6 (S): swaks behind sandbox-exec -n no-network is a send",
+      "cmd": "sandbox-exec -n no-network swaks --to t@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "1334a061 M6 (S): mail -s behind sandbox-exec -n no-network is a send",
+      "cmd": "sandbox-exec -n no-network mail -s s t@example.invalid < m.txt",
+      "expected": true
+    },
+    {
+      "name": "1334a061 M6 (S): sendmail behind op run -- is a send",
+      "cmd": "op run -- sendmail t@example.invalid < m.txt",
+      "expected": true
+    },
+    {
+      "name": "1334a061 M6 (S): msmtp behind op run -- is a send",
+      "cmd": "op run -- msmtp t@example.invalid < m.txt",
+      "expected": true
+    },
+    {
+      "name": "1334a061 M6 (S): swaks behind op run -- is a send",
+      "cmd": "op run -- swaks --to t@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "1334a061 M6 (S): mail -s behind op run -- is a send",
+      "cmd": "op run -- mail -s s t@example.invalid < m.txt",
       "expected": true
     }
   ]

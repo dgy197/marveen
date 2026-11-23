@@ -3079,6 +3079,51 @@ def _varargs_hidden_sends(toks) -> bool:
     return q < len(toks) and bool(_VARARGS_PURE.match(toks[q]))
 
 
+# card 1334a061 (M6): a sender behind a program the head walk does not know as a wrapper (`arch -arm64 sendmail x@y`,
+# `taskset 1 msmtp x@y`, `strace -f swaks --to x`, `op run -- mail -s s x@y`) was no send, the twin of the gog rule of
+# M5: a sendmail / msmtp / swaks word at any later position of a head is a send, and a mail / mailx / s-nail word when
+# the words after it read as a send by _mail_prog_sends. Not when the head program is a known data or lookup program
+# (_VARARGS_DATA_PROGS, the PYTHON / NODEISH patterns, which, man, brew ...): `which sendmail`, `man swaks`, `grep mail`
+# stay reads. Linear: the _mail_prog_sends answer for every start is one right-to-left pass. Mirrored in the JS twin.
+_SENDER_LOOKUP_PROGS = frozenset("which man brew type whereis apropos info tldr port apt apt-get dnf yum pip pip3 npm hash command in eval parallel".split())
+
+
+def _sender_any_position_sends(toks) -> bool:
+    n = len(toks)
+    if n < 2:
+        return False
+    hb = _basename(toks[0])
+    if (toks[0].startswith(("-", "#")) or re.search(r"[$`<>\\\x00-\x1f]", toks[0]) or hb in _VARARGS_DATA_PROGS or hb in _SENDER_LOOKUP_PROGS
+            or _PYTHON.match(hb) or _NODEISH.match(hb)):
+        return False
+    mp = None
+    for g in range(1, n):
+        b = _basename(toks[g])
+        if _SENDER_PROG.match(b):
+            # send evidence right after it: an address, an option (-t, --to ...) or a stdin redirection (prose: none)
+            nx = toks[g + 1] if g + 1 < n else ""
+            if "@" in nx or nx.startswith("-") or re.match(r"[0-9]*<", nx):
+                return True
+            continue
+        if not _MAIL_PROG.match(b):
+            continue
+        if mp is None:
+            mp = [False] * (n + 2)
+            for i in range(n - 1, -1, -1):
+                t = toks[i]
+                if "@" in t:
+                    mp[i] = True
+                elif t in ("-f", "-u"):
+                    mp[i] = mp[min(i + 2, n)]
+                elif t.startswith("-"):
+                    mp[i] = bool(_MAIL_SEND_OPT.match(t)) or mp[i + 1]
+                else:
+                    mp[i] = False   # a plain word is no send evidence here (prose: `mail kapu`)
+        if mp[g + 1]:
+            return True
+    return False
+
+
 def _segment_is_send(toks, depth: int, names=None, prev=None, structural: bool = False) -> bool:
     cont = isinstance(toks, _Seg)   # CCDA9C57 (N4b, S): a continuation is no command start: R1/R2 skip it
     if any("\0" in t for t in toks):   # the NUL marker kept by _nul_segments: eval / source / . read the text themselves
@@ -3951,6 +3996,8 @@ def _head_is_send(toks, depth: int, names=None) -> bool:
         return True
     if _GOG_PROG.match(prog) and _gog_sends(rest):   # card f2d5627b (N1)
         _GOG_SEEN[0] = True   # N2: the record gog_send_invocation reads
+        return True
+    if _sender_any_position_sends(toks):   # card 1334a061 (M6): sendmail / msmtp / swaks / mail at a later word
         return True
     if _gog_any_position_sends(toks):   # card daaae666 (M5): a gog send at any later word of the head
         _GOG_SEEN[0] = True

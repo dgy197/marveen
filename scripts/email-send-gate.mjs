@@ -2925,6 +2925,44 @@ function varargsHiddenSends(toks) {
   return q < toks.length && VARARGS_PURE.test(toks[q])
 }
 
+// card 1334a061 (M6): a sender behind a program the head walk does not know as a wrapper (`arch -arm64 sendmail x@y`,
+// `taskset 1 msmtp x@y`, `strace -f swaks --to x`, `op run -- mail -s s x@y`) was no send, the twin of the gog rule of
+// M5: a sendmail / msmtp / swaks word at any later position of a head is a send, and a mail / mailx / s-nail word when
+// the words after it read as a send by mailProgSends. Not when the head program is a known data or lookup program
+// (VARARGS_DATA_PROGS, the PYTHON / NODEISH patterns, which, man, brew ...): `which sendmail`, `man swaks`, `grep mail`
+// stay reads. Linear: the mailProgSends answer for every start is one right-to-left pass.
+const SENDER_LOOKUP_PROGS = new Set('which man brew type whereis apropos info tldr port apt apt-get dnf yum pip pip3 npm hash command in eval parallel'.split(' '))
+function senderAnyPositionSends(toks) {
+  const n = toks.length
+  if (n < 2) return false
+  const hb = basename(toks[0])
+  if (toks[0].startsWith('-') || toks[0].startsWith('#') || /[$`<>\\\x00-\x1f]/.test(toks[0]) || VARARGS_DATA_PROGS.has(hb) || SENDER_LOOKUP_PROGS.has(hb) ||
+      PYTHON.test(hb) || NODEISH.test(hb)) return false
+  let mp = null
+  for (let g = 1; g < n; g++) {
+    const b = basename(toks[g])
+    if (SENDER_PROG.test(b)) {
+      // send evidence right after it: an address, an option (-t, --to ...) or a stdin redirection (prose `sendmail kapu` is none)
+      const nx = g + 1 < n ? toks[g + 1] : ''
+      if (nx.includes('@') || nx.startsWith('-') || /^[0-9]*</.test(nx)) return true
+      continue
+    }
+    if (!MAIL_PROG.test(b)) continue
+    if (mp === null) {
+      mp = new Array(n + 2).fill(false)
+      for (let i = n - 1; i >= 0; i--) {
+        const t = toks[i]
+        if (t.includes('@')) mp[i] = true
+        else if (t === '-f' || t === '-u') mp[i] = mp[Math.min(i + 2, n)]
+        else if (t.startsWith('-')) mp[i] = MAIL_SEND_OPT.test(t) || mp[i + 1]
+        else mp[i] = false // a plain word is no send evidence here (prose: `mail kapu`)
+      }
+    }
+    if (mp[g + 1]) return true
+  }
+  return false
+}
+
 function segmentIsSend(toksIn, depth, names = null, prev = null, structural = false) {
   const cont = toksIn.cont === true // CCDA9C57 (N4b, S): a continuation is no command start: R1/R2 skip it
   if (toksIn.some((t) => t.includes('\0'))) return true // the NUL marker kept by nulSegments: eval / source / . read the text themselves
@@ -3287,6 +3325,7 @@ function headIsSend(toks, depth, names = null) {
   if (MAIL_PROG.test(prog) && mailProgSends(rest)) return true
   if (GOG_PROG.test(prog) && gogSends(rest)) return true // card f2d5627b (N1)
   if (gogAnyPositionSends(toks)) return true // card daaae666 (M5): a gog send at any later word of the head
+  if (senderAnyPositionSends(toks)) return true // card 1334a061 (M6): sendmail / msmtp / swaks / mail at a later word
   // CURLRCDEFAULT1116 (card c1a86f44): curl's default rc file applies unless -q / --disable is the first option
   let crest = rest
   if (prog.toLowerCase() === 'curl') {
