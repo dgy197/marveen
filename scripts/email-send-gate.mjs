@@ -174,6 +174,9 @@ function gogLaterSendWord(rest, i) {
 // both: linear, no recursion, no memo. A value option takes its value BOTH ways, a union (fail-closed): the next word
 // (the redirection itself, which zsh `12>x` and bash 3.2 `{fd}>x` pass as an argument) OR the next word that is no
 // redirection (what the shell gives gog for `-a 2>/dev/null me`). The rest is the grammar of the old walk, unchanged.
+// card 1f664dd1 (M7b): an fd prefix that a shell may pass as a word (zsh: a multi-digit fd, `12> /dev/null`; bash 3.2:
+// `{fd}> /dev/null`): the value of a value option can be that prefix, the operator and its target being the redirection
+const GOG_FD_PREFIX = /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})[<>]/
 function gogPathTable(toks) {
   // card a1b53633 (M8): a third index, st, the STRICT reading after a hidden start word: there a hidden path word or an
   // unknown option is no send, and the bare `send` alias needs one more non-plain word (`echo $X send`, `cp *.txt send`,
@@ -216,7 +219,11 @@ function gogPathTable(toks) {
         let r
         if (rw) r = Wt[wi(i + rw, k, st)]
         else if (w.startsWith('-')) {
-          if (GOG_VALUE_OPTS.has(w)) r = Wt[wi(i + 2, k, st)] || Wt[wi(AR[i + 1] + 1, k, st)]
+          if (GOG_VALUE_OPTS.has(w)) {
+            r = Wt[wi(i + 2, k, st)] || Wt[wi(AR[i + 1] + 1, k, st)]
+            // M7b: the third reading -- the value is the fd prefix of the operator at i+1, the redirection ends after its target
+            if (!r && i + 1 < n && RW[i + 1] && GOG_FD_PREFIX.test(toks[i + 1])) r = Wt[wi(i + 1 + RW[i + 1], k, st)]
+          }
           else if (GOG_PLAIN_OPTS.has(w)) r = Wt[wi(i + 1, k, st)]
           else if (w.startsWith('--') && w.includes('=') && GOG_VALUE_OPTS.has(w.split('=', 1)[0])) r = Wt[wi(i + 1, k, st)]
           else if (w.startsWith('-a') && !w.startsWith('--') && w.length > 2) r = Wt[wi(i + 1, k, st)]

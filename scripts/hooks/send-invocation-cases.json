@@ -11249,6 +11249,51 @@
       "name": "a1b53633 BE 72f599a5 (B07): arch $B/gog send (bare), a gog-named hidden word keeps the normal reading, a send",
       "cmd": "arch -arm64 $B/gog send",
       "expected": true
+    },
+    {
+      "name": "1f664dd1 M7b (F0012>/T0/-a/top): an fd-prefixed operator with a spaced target after a value option, the prefix is the value, a send",
+      "cmd": "gog -a 12> /dev/null gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7b (F0112>>/T0/-a/top): an fd-prefixed operator with a spaced target after a value option, the prefix is the value, a send",
+      "cmd": "gog -a 12>> /dev/null gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7b (F0212>|/T0/-a/top): an fd-prefixed operator with a spaced target after a value option, the prefix is the value, a send",
+      "cmd": "gog -a 12>| /dev/null gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7b (F0412<>/T0/-a/top): an fd-prefixed operator with a spaced target after a value option, the prefix is the value, a send",
+      "cmd": "gog -a 12<> /dev/null gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7b (F0512</T0/-a/top): an fd-prefixed operator with a spaced target after a value option, the prefix is the value, a send",
+      "cmd": "gog -a 12< /dev/null gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7b (F0612<<</T0/-a/top): an fd-prefixed operator with a spaced target after a value option, the prefix is the value, a send",
+      "cmd": "gog -a 12<<< me gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7b (F0899999999999>/T0/-a/top): an fd-prefixed operator with a spaced target after a value option, the prefix is the value, a send",
+      "cmd": "gog -a 99999999999> /dev/null gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7b (F09{fd}>/T0/-a/top): an fd-prefixed operator with a spaced target after a value option, the prefix is the value, a send",
+      "cmd": "gog -a {fd}> /dev/null gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7b control: -a 12> /dev/null, then a read path, stays no send",
+      "cmd": "gog -a 12> /dev/null gmail search x",
+      "expected": false
     }
   ]
 }

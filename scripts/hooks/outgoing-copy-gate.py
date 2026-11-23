@@ -202,6 +202,11 @@ _GOG_HIDDEN_PATH_WORD = re.compile(r"[$`?*\[{]")
 # (the redirection itself, which zsh `12>x` and bash 3.2 `{fd}>x` pass as an argument) OR the next word that is no
 # redirection (what the shell gives gog for `-a 2>/dev/null me`). The rest is the grammar of the old walk, unchanged.
 # Mirrored in email-send-gate.mjs (gogPathTable).
+# card 1f664dd1 (M7b): an fd prefix that a shell may pass as a word (zsh: a multi-digit fd, `12> /dev/null`; bash 3.2:
+# `{fd}> /dev/null`): the value of a value option can be that prefix, the operator and its target being the redirection
+_GOG_FD_PREFIX = re.compile(r"^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})[<>]")
+
+
 def _gog_path_table(toks):
     # card a1b53633 (M8): a third index, st, the STRICT reading after a hidden start word: there a hidden path word or
     # an unknown option is no send, and the bare `send` alias needs one more non-plain word (`echo $X send`, `cp *.txt
@@ -242,6 +247,10 @@ def _gog_path_table(toks):
                 elif w.startswith("-"):
                     if w in _GOG_VALUE_OPTS:
                         r = w_t[i + 2][k][st] or w_t[ar[i + 1] + 1][k][st]
+                        # M7b: the third reading -- the value is the fd prefix of the operator at i+1, the redirection
+                        # ends after its target
+                        if not r and i + 1 < n and rws[i + 1] and _GOG_FD_PREFIX.match(toks[i + 1]):
+                            r = w_t[i + 1 + rws[i + 1]][k][st]
                     elif w in _GOG_PLAIN_OPTS:
                         r = w_t[i + 1][k][st]
                     elif w.startswith("--") and "=" in w and w.split("=", 1)[0] in _GOG_VALUE_OPTS:
