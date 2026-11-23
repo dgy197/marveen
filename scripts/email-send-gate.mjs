@@ -186,6 +186,8 @@ const GOG_STRICT_EITHER_OPTS = new Set(['--tsv', '--pick', '--project'])
 // BE e16a28d2: the `--flag=value` form of a value-less flag (`--yes=true`), strict reading only
 const GOG_STRICT_BOOL_EQ = new Set([...[...GOG_PLAIN_OPTS].filter((o) => o.startsWith('--')), ...GOG_STRICT_PLAIN_OPTS, ...GOG_STRICT_EITHER_OPTS])
 const GOG_REPLY_ALL = /^--reply-all(?:=|$)/
+// card c811d144 (M11): the recipient flags of the any-position recipient branch, any case
+const GOG_REC_FLAG = /^--(?:to|t|cc|bcc|to-[a-z0-9-]+|reply-all)(?:=|$)/i
 // card 554c99d6 (M12): `>&` / `<&` (fd prefix allowed) with a SPACED target (`>& /dev/null`, `<& 0`) is one
 // redirection of two words to the shell; REDIR_HEAD reads it as `>` glued to the target `&` (one word), so the target
 // was taken as a path word. Read both ways in the gog table (a union).
@@ -195,6 +197,7 @@ function gogPathTable(toks) {
   // card a1b53633 (M8): a third index, st, the STRICT reading after a hidden start word: there a hidden path word or an
   // unknown option is no send, and the bare `send` alias needs one more non-plain word (`echo $X send`, `cp *.txt send`,
   // `ls HANDOFF*.md store/HANDOFF*` stay reads); `gmail send` and the drafts verbs keep the normal tail.
+  // card c811d144: a documented limit (Brainy 13525): `arch $G send` with no argument stays no send, nothing to send.
   const n = toks.length
   const later = new Array(n + 2).fill(false)
   for (let k = n - 1; k >= 0; k--) {
@@ -289,9 +292,13 @@ function gogAnyPositionSends(toks) {
   let table = null
   let rec = null
   let recDone = GOG_PROG.test(basename(toks[0] ?? ''))
-  // M10: the value is read both ways (the next word, or the next word that is no redirection: `--to 2>/dev/null t@x`),
-  // and --reply-all is a recipient by itself (gog: --to is "required unless --reply-all is used")
-  const addrish = (v) => v.includes('@') || GOG_HIDDEN_PATH_WORD.test(v)
+  // card c811d144 (M11): the recipient flags after a hidden word are the wide set (any case, --cc / --bcc / --to-<x>,
+  // --reply-all). A flag counts when its value -- read both ways, the next word or the next word that is no redirection
+  // (M10) -- is an address (also `%40`) or hidden, or EMPTY, or when the line is not clean for the fleet exception
+  // (lineExemptOk: an address, a `~` word or --cc / --bcc anywhere on the line). A plain value on a clean line stays a
+  // non-recipient: `poetry run python report.py "$OUT" --to 2026-10-20` (a pinned MAILGATEUV1020 control) and
+  // `gog calendar ... --to <date>` are reads.
+  const addrish = (v) => v.includes('@') || /%40/i.test(v) || GOG_HIDDEN_PATH_WORD.test(v)
   let NR = null
   const nrAt = (j) => {
     if (NR === null) {
@@ -304,10 +311,11 @@ function gogAnyPositionSends(toks) {
   }
   const recVal = (k) => {
     const t = tok(toks[k])
-    if (GOG_REPLY_ALL.test(t)) return true
-    if (t.includes('=')) return addrish(t.slice(t.indexOf('=') + 1))
-    const j = nrAt(k + 1) // BE e16a28d2: precomputed, an afterRedirs per --to was quadratic (`--to >` x N)
-    return (k + 1 < n && addrish(tok(toks[k + 1]))) || (j < n && addrish(tok(toks[j])))
+    if (GOG_REPLY_ALL.test(t) || !lineExemptOk) return true
+    if (t.includes('=')) { const v = t.slice(t.indexOf('=') + 1); return v === '' || addrish(v) }
+    const j = nrAt(k + 1)
+    if (j >= n) return true // an empty value: the flag is the last word
+    return (k + 1 < n && addrish(tok(toks[k + 1]))) || addrish(tok(toks[j]))
   }
   // M10: from position 0 for a hidden head too (`$G gmail send --reply-all ...`, `nice $G ...`): the strict reading and
   // the recipient branch; a literal gog head is judged by headIsSend's own gogSends
@@ -321,11 +329,19 @@ function gogAnyPositionSends(toks) {
     if ((named && table[((g + 1) * 3) * 2]) || (hid && table[((g + 1) * 3) * 2 + 1])) return true
     if (hid && !recDone) {
       if (rec === null) {
-        rec = new Array(n + 1).fill(false)
-        for (let k = n - 1; k >= 0; k--) rec[k] = rec[k + 1] || ((recipientFlag(toks[k]) || GOG_REPLY_ALL.test(tok(toks[k]))) && recVal(k))
+        // [narrow, wide] suffix arrays: position 0 keeps the program-position flag set (a pinned FLEETTOFLAG1025
+        // control: `$X --cc a@x --body B` is no send), a later hidden word gets the wide one
+        const nw = new Array(n + 1).fill(false)
+        const wd = new Array(n + 1).fill(false)
+        for (let k = n - 1; k >= 0; k--) {
+          const t = tok(toks[k])
+          nw[k] = nw[k + 1] || ((recipientFlag(toks[k]) || GOG_REPLY_ALL.test(t)) && recVal(k))
+          wd[k] = wd[k + 1] || (GOG_REC_FLAG.test(t) && recVal(k))
+        }
+        rec = [nw, wd]
       }
-      if (rec[g + 1]) {
-        recDone = true
+      if (rec[g === 0 ? 0 : 1][g + 1]) {
+        if (g > 0) recDone = true
         if (!fleetToExempt(sliceTok(toks, g + 1))) return true
       }
     }

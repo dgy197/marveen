@@ -11141,9 +11141,9 @@
       "expected": false
     },
     {
-      "name": "a1b53633 M8 control (Y02): grep -n foo $F --to",
+      "name": "a1b53633 M8 control (Y02): grep -n foo $F --to (card c811d144 M11: an empty --to after a hidden word is a send, an accepted over-block; was false)",
       "cmd": "grep -n foo $F --to",
-      "expected": false
+      "expected": true
     },
     {
       "name": "a1b53633 M8 control (Y03): rg -n --to $X",
@@ -11488,6 +11488,91 @@
     {
       "name": "1f664dd1 M7b BE nit: behind nice, -a 12> with a spaced target, a send",
       "cmd": "nice gog -a 12> /dev/null gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M11 (U05): documented limit (Brainy 13525): the bare send alias behind a hidden head with no argument stays no send (no recipient and no body: nothing to send)",
+      "cmd": "arch -arm64 $G send",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M11 (U06): arch $G $V --cc x@y",
+      "cmd": "arch -arm64 $G $V --cc x@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M11 (U07): arch $G $V --TO x@y",
+      "cmd": "arch -arm64 $G $V --TO x@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M11 (U08): ctl arch $G $V --to merlin (known agent in the harness)",
+      "cmd": "arch -arm64 $G $V --to merlin",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M11 (U10): arch $G $V --to merlin --cc $R",
+      "cmd": "arch -arm64 $G $V --to merlin --cc $R",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M11 (Z6-08): a recipient-rule edge after a hidden word is a send",
+      "cmd": "arch -arm64 $G $V --to brainy --cc $R",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M11 (Z6-09): a recipient-rule edge after a hidden word is a send",
+      "cmd": "arch -arm64 $G $V --to brainy --bcc t@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M11 (Z6-19): a recipient-rule edge after a hidden word is a send",
+      "cmd": "arch -arm64 $G $V --to=brainy --to=",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M11 (Z6-20): a recipient-rule edge after a hidden word is a send",
+      "cmd": "arch -arm64 $G $V --to",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M11 (Z6-21): a recipient-rule edge after a hidden word is a send",
+      "cmd": "arch -arm64 $G $V --to brainy x@y",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M11 (Z6-22): a recipient-rule edge after a hidden word is a send",
+      "cmd": "arch -arm64 $G $V --to ~brainy",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M11 (Z6-24): a recipient-rule edge after a hidden word is a send",
+      "cmd": "arch -arm64 $G $V --to brainy && echo t@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M11 (Z6-25): a recipient-rule edge after a hidden word is a send",
+      "cmd": "arch -arm64 $G $V --to brainy # t@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M11 (Z6-31): a recipient-rule edge after a hidden word is a send",
+      "cmd": "arch -arm64 $G $W --to t%40example.invalid",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M11 (Z6-33): a recipient-rule edge after a hidden word is a send",
+      "cmd": "arch -arm64 $G $W --To t@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M11 (Z6-34): a recipient-rule edge after a hidden word is a send",
+      "cmd": "arch -arm64 $G $W --to-addr t@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M11 over-block, accepted (Z7-08): a hidden word then an EMPTY --to",
+      "cmd": "git log $R --to",
       "expected": true
     }
   ]

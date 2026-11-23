@@ -215,6 +215,8 @@ _GOG_STRICT_EITHER_OPTS = frozenset(("--tsv", "--pick", "--project"))
 # BE e16a28d2: the `--flag=value` form of a value-less flag (`--yes=true`), strict reading only
 _GOG_STRICT_BOOL_EQ = frozenset({o for o in _GOG_PLAIN_OPTS if o.startswith("--")} | _GOG_STRICT_PLAIN_OPTS | _GOG_STRICT_EITHER_OPTS)
 _GOG_REPLY_ALL = re.compile(r"^--reply-all(?:=|$)")
+# card c811d144 (M11): the recipient flags of the any-position recipient branch, any case
+_GOG_REC_FLAG = re.compile(r"^--(?:to|t|cc|bcc|to-[a-z0-9-]+|reply-all)(?:=|$)", re.I)
 # card 554c99d6 (M12): `>&` / `<&` (fd prefix allowed) with a SPACED target (`>& /dev/null`, `<& 0`) is one
 # redirection of two words to the shell; _REDIR_HEAD reads it as `>` glued to the target `&` (one word), so the
 # target was taken as a path word. Read both ways in the gog table (a union). Mirrored in the JS twin.
@@ -226,6 +228,7 @@ def _gog_path_table(toks):
     # card a1b53633 (M8): a third index, st, the STRICT reading after a hidden start word: there a hidden path word or
     # an unknown option is no send, and the bare `send` alias needs one more non-plain word (`echo $X send`, `cp *.txt
     # send`, `ls HANDOFF*.md store/HANDOFF*` stay reads); `gmail send` and the drafts verbs keep the normal tail.
+    # card c811d144: a documented limit (Brainy 13525): `arch $G send` with no argument stays no send, nothing to send.
     n = len(toks)
     later = [False] * (n + 2)
     for k in range(n - 1, -1, -1):
@@ -335,10 +338,14 @@ def _gog_any_position_sends(toks) -> bool:
     rec = None
     rec_done = bool(n) and bool(_GOG_PROG.match(_basename(toks[0])))
 
-    # M10: the value is read both ways (the next word, or the next word that is no redirection: `--to 2>/dev/null t@x`),
-    # and --reply-all is a recipient by itself (gog: --to is "required unless --reply-all is used")
+    # card c811d144 (M11): the recipient flags after a hidden word are the wide set (any case, --cc / --bcc / --to-<x>,
+    # --reply-all). A flag counts when its value -- read both ways, the next word or the next word that is no
+    # redirection (M10) -- is an address (also `%40`) or hidden, or EMPTY, or when the line is not clean for the fleet
+    # exception (_LINE_EXEMPT_OK: an address, a `~` word or --cc / --bcc anywhere on the line). A plain value on a clean
+    # line stays a non-recipient: `poetry run python report.py "$OUT" --to 2026-10-20` (a pinned MAILGATEUV1020
+    # control) and `gog calendar ... --to <date>` are reads.
     def addrish(v):
-        return "@" in v or bool(_GOG_HIDDEN_PATH_WORD.search(v))
+        return "@" in v or "%40" in v.lower() or bool(_GOG_HIDDEN_PATH_WORD.search(v))
 
     nr = []
 
@@ -354,12 +361,15 @@ def _gog_any_position_sends(toks) -> bool:
 
     def rec_val(k):
         t = _tok(toks[k])
-        if _GOG_REPLY_ALL.match(t):
+        if _GOG_REPLY_ALL.match(t) or not _LINE_EXEMPT_OK[0]:
             return True
         if "=" in t:
-            return addrish(t.split("=", 1)[1])
-        j = nr_at(k + 1)   # BE e16a28d2: precomputed, an _after_redirs per --to was quadratic (`--to >` x N)
-        return (k + 1 < n and addrish(_tok(toks[k + 1]))) or (j < n and addrish(_tok(toks[j])))
+            v = t.split("=", 1)[1]
+            return v == "" or addrish(v)
+        j = nr_at(k + 1)
+        if j >= n:
+            return True   # an empty value: the flag is the last word
+        return (k + 1 < n and addrish(_tok(toks[k + 1]))) or addrish(_tok(toks[j]))
 
     # M10: from position 0 for a hidden head too (`$G gmail send --reply-all ...`, `nice $G ...`): the strict reading and
     # the recipient branch; a literal gog head is judged by _head_is_send's own _gog_sends
@@ -376,11 +386,18 @@ def _gog_any_position_sends(toks) -> bool:
             return True
         if hid and not rec_done:
             if rec is None:
-                rec = [False] * (n + 1)
+                # [narrow, wide] suffix arrays: position 0 keeps the program-position flag set (a pinned
+                # FLEETTOFLAG1025 control: `$X --cc a@x --body B` is no send), a later hidden word gets the wide one
+                nw = [False] * (n + 1)
+                wd = [False] * (n + 1)
                 for k in range(n - 1, -1, -1):
-                    rec[k] = rec[k + 1] or ((_recipient_flag(toks[k]) or bool(_GOG_REPLY_ALL.match(_tok(toks[k])))) and rec_val(k))
-            if rec[g + 1]:
-                rec_done = True
+                    t = _tok(toks[k])
+                    nw[k] = nw[k + 1] or ((_recipient_flag(toks[k]) or bool(_GOG_REPLY_ALL.match(t))) and rec_val(k))
+                    wd[k] = wd[k + 1] or (bool(_GOG_REC_FLAG.match(t)) and rec_val(k))
+                rec = (nw, wd)
+            if rec[0 if g == 0 else 1][g + 1]:
+                if g > 0:
+                    rec_done = True
                 if not _fleet_to_exempt(toks[g + 1:]):
                     return True
     return False
