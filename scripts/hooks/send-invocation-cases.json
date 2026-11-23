@@ -12229,6 +12229,66 @@
       "name": "6a527354 M4b BE-925b673b (S): control: ugrep -c at the head is a count",
       "cmd": "ugrep -c sendmail f",
       "expected": false
+    },
+    {
+      "name": "554c99d6 M12b (S): an either option and a bare dup behind a hidden head is a send",
+      "cmd": "$G --pick >& x me gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "554c99d6 M12b (S): --project and a bare dup behind arch and a hidden head is a send",
+      "cmd": "arch -arm64 $G --project >& x me gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "554c99d6 M12b (S): a value option and an fd-prefixed operator as the target is a send",
+      "cmd": "gog -a > 12> x me gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "554c99d6 M12b (S): a value option, 2> and an fd-prefixed target is a send",
+      "cmd": "gog --account 2> 12> x me gmail send --to t@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "554c99d6 M12b (S): a value option, < and an fd-prefixed < target is a send",
+      "cmd": "gog -a < 12< x me gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "554c99d6 M12b (S): a value option and a {fd}> target is a send",
+      "cmd": "gog -a > {fd}> x me gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "554c99d6 M12b (S): a value option, a dup, then an fd-prefixed target is a send",
+      "cmd": "gog -a >& x > 12> y me gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "554c99d6 M12b (S): an fd-prefixed dup as the target before the path is a send",
+      "cmd": "gog > 12>& x gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "554c99d6 M12b (S): an fd-prefixed dup as the target inside the path is a send",
+      "cmd": "gog gmail > 12>& x drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "554c99d6 M12b (S): an fd-prefixed dup as the target of a value is a send",
+      "cmd": "gog -a > 12>& x me gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "554c99d6 M12b (S): control: fd-prefixed target with a read verb is no send",
+      "cmd": "gog -a > 12> x me gmail search foo",
+      "expected": false
+    },
+    {
+      "name": "554c99d6 M12b (S): control: a bare dup behind --pick with a read verb is no send",
+      "cmd": "$G --pick >& x me gmail search foo",
+      "expected": false
     }
   ]
 }
