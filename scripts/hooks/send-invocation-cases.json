@@ -11294,6 +11294,91 @@
       "name": "1f664dd1 M7b control: -a 12> /dev/null, then a read path, stays no send",
       "cmd": "gog -a 12> /dev/null gmail search x",
       "expected": false
+    },
+    {
+      "name": "ead3e80b M10 (Q00): Q00, a send",
+      "cmd": "$G gmail send --reply-all --thread-id T --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "ead3e80b M10 (Q01): Q01, a send",
+      "cmd": "nice $G gmail send --reply-all --thread-id T --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "ead3e80b M10 (Q02): Q02, a send",
+      "cmd": "env $G send --reply-all --reply-to-message-id M --body b",
+      "expected": true
+    },
+    {
+      "name": "ead3e80b M10 (Q05): Q05, a send",
+      "cmd": "arch -arm64 $G --yes gmail send --to 2>/dev/null t@example.invalid --body b",
+      "expected": true
+    },
+    {
+      "name": "ead3e80b M10 (Q11): Q11, a send",
+      "cmd": "$G --yes gmail send --reply-all --thread-id T --body b",
+      "expected": true
+    },
+    {
+      "name": "ead3e80b M10 (Z2-00): env g?g -j, a send",
+      "cmd": "env g?g -j gmail send --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "ead3e80b M10 (Z2-01): nice g?g -j, a send",
+      "cmd": "nice g?g -j gmail send --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "ead3e80b M10 (Z2-02): sudo g?g -j, a send",
+      "cmd": "sudo g?g -j gmail send --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "ead3e80b M10 (Z2-15): caffeinate -i g?g -j, a send",
+      "cmd": "caffeinate -i g?g -j gmail send --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "ead3e80b M10 (Z2-21): ionice -c3 g?g -j, a send",
+      "cmd": "ionice -c3 g?g -j gmail send --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "ead3e80b M10 (Z2-22): chrt 1 g?g -j, a send",
+      "cmd": "chrt 1 g?g -j gmail send --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "ead3e80b M10 (Z4-18): nice $G -a {fd}>x me gmail send --subject s, a send",
+      "cmd": "nice $G -a {fd}>x me gmail send --subject s",
+      "expected": true
+    },
+    {
+      "name": "ead3e80b M10 (Z5-00): $G --yes reply-all, a send",
+      "cmd": "arch -arm64 $G --yes gmail send --reply-all --thread-id T --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "ead3e80b M10 (Z5-00): $G --yes send reply-all, a send",
+      "cmd": "arch -arm64 $G --yes send --reply-all --reply-to-message-id M --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "ead3e80b M10 (Z5-01): $G --assume-yes reply-all, a send",
+      "cmd": "arch -arm64 $G --assume-yes gmail send --reply-all --thread-id T --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "ead3e80b M10 (Z5-01): $G --assume-yes send reply-all, a send",
+      "cmd": "arch -arm64 $G --assume-yes send --reply-all --reply-to-message-id M --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "ead3e80b M10 (Z5-02): $G --acct me reply-all, a send",
+      "cmd": "arch -arm64 $G --acct me gmail send --reply-all --thread-id T --subject s --body b",
+      "expected": true
     }
   ]
 }

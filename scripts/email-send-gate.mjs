@@ -176,6 +176,12 @@ function gogLaterSendWord(rest, i) {
 // redirection (what the shell gives gog for `-a 2>/dev/null me`). The rest is the grammar of the old walk, unchanged.
 // card 1f664dd1 (M7b): an fd prefix that a shell may pass as a word (zsh: a multi-digit fd, `12> /dev/null`; bash 3.2:
 // `{fd}> /dev/null`): the value of a value option can be that prefix, the operator and its target being the redirection
+// card ead3e80b (M10): gog v0.11.0 also takes hidden alias flags (measured by the BE with strings and `gog <flag> --version`).
+// Known in the STRICT reading only, where an unknown option is no send; the normal reading keeps its fail-closed
+// "unknown option, then a later send word" rule, so adding them cannot turn a DENY into an ALLOW.
+const GOG_STRICT_PLAIN_OPTS = new Set(['--yes', '--assume-yes', '--dryrun', '--noop', '--preview', '--non-interactive', '--noninteractive', '--machine'])
+const GOG_STRICT_VALUE_OPTS = new Set(['--acct'])
+const GOG_REPLY_ALL = /^--reply-all(?:=|$)/
 const GOG_FD_PREFIX = /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})[<>]/
 function gogPathTable(toks) {
   // card a1b53633 (M8): a third index, st, the STRICT reading after a hidden start word: there a hidden path word or an
@@ -219,13 +225,13 @@ function gogPathTable(toks) {
         let r
         if (rw) r = Wt[wi(i + rw, k, st)]
         else if (w.startsWith('-')) {
-          if (GOG_VALUE_OPTS.has(w)) {
+          if (GOG_VALUE_OPTS.has(w) || (st && GOG_STRICT_VALUE_OPTS.has(w))) {
             r = Wt[wi(i + 2, k, st)] || Wt[wi(AR[i + 1] + 1, k, st)]
             // M7b: the third reading -- the value is the fd prefix of the operator at i+1, the redirection ends after its target
             if (!r && i + 1 < n && RW[i + 1] && GOG_FD_PREFIX.test(toks[i + 1])) r = Wt[wi(i + 1 + RW[i + 1], k, st)]
           }
-          else if (GOG_PLAIN_OPTS.has(w)) r = Wt[wi(i + 1, k, st)]
-          else if (w.startsWith('--') && w.includes('=') && GOG_VALUE_OPTS.has(w.split('=', 1)[0])) r = Wt[wi(i + 1, k, st)]
+          else if (GOG_PLAIN_OPTS.has(w) || (st && GOG_STRICT_PLAIN_OPTS.has(w))) r = Wt[wi(i + 1, k, st)]
+          else if (w.startsWith('--') && w.includes('=') && (GOG_VALUE_OPTS.has(w.split('=', 1)[0]) || (st && GOG_STRICT_VALUE_OPTS.has(w.split('=', 1)[0])))) r = Wt[wi(i + 1, k, st)]
           else if (w.startsWith('-a') && !w.startsWith('--') && w.length > 2) r = Wt[wi(i + 1, k, st)]
           else r = st ? false : later[i]
         } else if (GOG_HIDDEN_PATH_WORD.test(w)) r = !st // card a0ce5102 (R2a); strict: no send
@@ -260,14 +266,21 @@ function gogAnyPositionSends(toks) {
   let table = null
   let rec = null
   let recDone = GOG_PROG.test(basename(toks[0] ?? ''))
+  // M10: the value is read both ways (the next word, or the next word that is no redirection: `--to 2>/dev/null t@x`),
+  // and --reply-all is a recipient by itself (gog: --to is "required unless --reply-all is used")
+  const addrish = (v) => v.includes('@') || GOG_HIDDEN_PATH_WORD.test(v)
   const recVal = (k) => {
     const t = tok(toks[k])
-    const v = t.includes('=') ? t.slice(t.indexOf('=') + 1) : (k + 1 < n ? tok(toks[k + 1]) : '')
-    return v.includes('@') || GOG_HIDDEN_PATH_WORD.test(v)
+    if (GOG_REPLY_ALL.test(t)) return true
+    if (t.includes('=')) return addrish(t.slice(t.indexOf('=') + 1))
+    const j = afterRedirs(toks, k + 1)
+    return (k + 1 < n && addrish(tok(toks[k + 1]))) || (j < n && addrish(tok(toks[j])))
   }
-  for (let g = 1; g < n; g++) {
+  // M10: from position 0 for a hidden head too (`$G gmail send --reply-all ...`, `nice $G ...`): the strict reading and
+  // the recipient branch; a literal gog head is judged by headIsSend's own gogSends
+  for (let g = 0; g < n; g++) {
     const hid = GOG_HIDDEN_PATH_WORD.test(toks[g])
-    const named = GOG_PROG.test(basename(toks[g]))
+    const named = g > 0 && GOG_PROG.test(basename(toks[g]))
     if (!hid && !named) continue
     if (table === null) table = gogPathTable(toks)
     // BE 72f599a5: a word that is gog by name AND hidden (`$HOME/bin/gog`, `/opt/*/bin/gog`) keeps the normal reading;
@@ -276,7 +289,7 @@ function gogAnyPositionSends(toks) {
     if (hid && !recDone) {
       if (rec === null) {
         rec = new Array(n + 1).fill(false)
-        for (let k = n - 1; k >= 0; k--) rec[k] = rec[k + 1] || (recipientFlag(toks[k]) && recVal(k))
+        for (let k = n - 1; k >= 0; k--) rec[k] = rec[k + 1] || ((recipientFlag(toks[k]) || GOG_REPLY_ALL.test(tok(toks[k]))) && recVal(k))
       }
       if (rec[g + 1]) {
         recDone = true

@@ -204,6 +204,13 @@ _GOG_HIDDEN_PATH_WORD = re.compile(r"[$`?*\[{]")
 # Mirrored in email-send-gate.mjs (gogPathTable).
 # card 1f664dd1 (M7b): an fd prefix that a shell may pass as a word (zsh: a multi-digit fd, `12> /dev/null`; bash 3.2:
 # `{fd}> /dev/null`): the value of a value option can be that prefix, the operator and its target being the redirection
+# card ead3e80b (M10): gog v0.11.0 also takes hidden alias flags (measured by the BE with strings and `gog <flag> --version`).
+# Known in the STRICT reading only, where an unknown option is no send; the normal reading keeps its fail-closed
+# "unknown option, then a later send word" rule, so adding them cannot turn a DENY into an ALLOW. Mirrored in the JS twin.
+_GOG_STRICT_PLAIN_OPTS = frozenset(("--yes", "--assume-yes", "--dryrun", "--noop", "--preview", "--non-interactive",
+                                    "--noninteractive", "--machine"))
+_GOG_STRICT_VALUE_OPTS = frozenset(("--acct",))
+_GOG_REPLY_ALL = re.compile(r"^--reply-all(?:=|$)")
 _GOG_FD_PREFIX = re.compile(r"^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})[<>]")
 
 
@@ -245,15 +252,16 @@ def _gog_path_table(toks):
                 if rw:
                     r = w_t[i + rw][k][st]
                 elif w.startswith("-"):
-                    if w in _GOG_VALUE_OPTS:
+                    if w in _GOG_VALUE_OPTS or (st and w in _GOG_STRICT_VALUE_OPTS):
                         r = w_t[i + 2][k][st] or w_t[ar[i + 1] + 1][k][st]
                         # M7b: the third reading -- the value is the fd prefix of the operator at i+1, the redirection
                         # ends after its target
                         if not r and i + 1 < n and rws[i + 1] and _GOG_FD_PREFIX.match(toks[i + 1]):
                             r = w_t[i + 1 + rws[i + 1]][k][st]
-                    elif w in _GOG_PLAIN_OPTS:
+                    elif w in _GOG_PLAIN_OPTS or (st and w in _GOG_STRICT_PLAIN_OPTS):
                         r = w_t[i + 1][k][st]
-                    elif w.startswith("--") and "=" in w and w.split("=", 1)[0] in _GOG_VALUE_OPTS:
+                    elif w.startswith("--") and "=" in w and (w.split("=", 1)[0] in _GOG_VALUE_OPTS
+                                                              or (st and w.split("=", 1)[0] in _GOG_STRICT_VALUE_OPTS)):
                         r = w_t[i + 1][k][st]
                     elif w.startswith("-a") and not w.startswith("--") and len(w) > 2:
                         r = w_t[i + 1][k][st]
@@ -300,14 +308,25 @@ def _gog_any_position_sends(toks) -> bool:
     rec = None
     rec_done = bool(n) and bool(_GOG_PROG.match(_basename(toks[0])))
 
-    def rec_val(k):
-        t = _tok(toks[k])
-        v = t.split("=", 1)[1] if "=" in t else (_tok(toks[k + 1]) if k + 1 < n else "")
+    # M10: the value is read both ways (the next word, or the next word that is no redirection: `--to 2>/dev/null t@x`),
+    # and --reply-all is a recipient by itself (gog: --to is "required unless --reply-all is used")
+    def addrish(v):
         return "@" in v or bool(_GOG_HIDDEN_PATH_WORD.search(v))
 
-    for g in range(1, n):
+    def rec_val(k):
+        t = _tok(toks[k])
+        if _GOG_REPLY_ALL.match(t):
+            return True
+        if "=" in t:
+            return addrish(t.split("=", 1)[1])
+        j = _after_redirs(toks, k + 1)
+        return (k + 1 < n and addrish(_tok(toks[k + 1]))) or (j < n and addrish(_tok(toks[j])))
+
+    # M10: from position 0 for a hidden head too (`$G gmail send --reply-all ...`, `nice $G ...`): the strict reading and
+    # the recipient branch; a literal gog head is judged by _head_is_send's own _gog_sends
+    for g in range(0, n):
         hid = bool(_GOG_HIDDEN_PATH_WORD.search(toks[g]))
-        named = bool(_GOG_PROG.match(_basename(toks[g])))
+        named = g > 0 and bool(_GOG_PROG.match(_basename(toks[g])))
         if not hid and not named:
             continue
         if table is None:
@@ -320,7 +339,7 @@ def _gog_any_position_sends(toks) -> bool:
             if rec is None:
                 rec = [False] * (n + 1)
                 for k in range(n - 1, -1, -1):
-                    rec[k] = rec[k + 1] or (_recipient_flag(toks[k]) and rec_val(k))
+                    rec[k] = rec[k + 1] or ((_recipient_flag(toks[k]) or bool(_GOG_REPLY_ALL.match(_tok(toks[k])))) and rec_val(k))
             if rec[g + 1]:
                 rec_done = True
                 if not _fleet_to_exempt(toks[g + 1:]):
