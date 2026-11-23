@@ -12329,6 +12329,21 @@
       "name": "c811d144 M11b (S): --recipient after a hidden word is a send",
       "cmd": "arch -arm64 $G foo --recipient $R",
       "expected": true
+    },
+    {
+      "name": "c811d144 M11b (S): a non-lowercase --reply-all before --to is a send, not --to's flag",
+      "cmd": "arch -arm64 $G foo --Reply-All --to merlin",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M11b (S): a non-lowercase --reply-all at position 0 before another word is a send",
+      "cmd": "$G gmail foo --Reply-All --body hi",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M11b (S): a known --to beside any other --to-<x> flag keeps the line a send (accepted overblock)",
+      "cmd": "$F message post --from merlin --to diszpecser --to-thread 42 --content-stdin < x.txt",
+      "expected": true
     }
   ]
 }

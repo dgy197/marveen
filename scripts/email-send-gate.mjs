@@ -185,7 +185,8 @@ const GOG_STRICT_VALUE_OPTS = new Set(['--acct'])
 const GOG_STRICT_EITHER_OPTS = new Set(['--tsv', '--pick', '--project'])
 // BE e16a28d2: the `--flag=value` form of a value-less flag (`--yes=true`), strict reading only
 const GOG_STRICT_BOOL_EQ = new Set([...[...GOG_PLAIN_OPTS].filter((o) => o.startsWith('--')), ...GOG_STRICT_PLAIN_OPTS, ...GOG_STRICT_EITHER_OPTS])
-const GOG_REPLY_ALL = /^--reply-all(?:=|$)/
+// card c811d144 (M11b, BE-289406b0 B1): any case, like GOG_REC_FLAG, or `--Reply-All --to x` takes `--to` as its value
+const GOG_REPLY_ALL = /^--reply-all(?:=|$)/i
 // card c811d144 (M11): the recipient flags of the any-position recipient branch, any case
 const GOG_REC_FLAG = /^--(?:to|t|cc|bcc|to[-_][a-z0-9_-]+|recipients?|reply-all)(?:=|$)/i // card c811d144 M11b: --to_addr, --recipient
 // card 554c99d6 (M12): `>&` / `<&` (fd prefix allowed) with a SPACED target (`>& /dev/null`, `<& 0`) is one

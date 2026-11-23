@@ -214,9 +214,11 @@ _GOG_STRICT_VALUE_OPTS = frozenset(("--acct",))
 _GOG_STRICT_EITHER_OPTS = frozenset(("--tsv", "--pick", "--project"))
 # BE e16a28d2: the `--flag=value` form of a value-less flag (`--yes=true`), strict reading only
 _GOG_STRICT_BOOL_EQ = frozenset({o for o in _GOG_PLAIN_OPTS if o.startswith("--")} | _GOG_STRICT_PLAIN_OPTS | _GOG_STRICT_EITHER_OPTS)
-_GOG_REPLY_ALL = re.compile(r"^--reply-all(?:=|$)")
+# card c811d144 (M11b, BE-289406b0 B1): any case, like _GOG_REC_FLAG, or `--Reply-All --to x` takes `--to` as its
+# value; re.ASCII: no Unicode case folding (`--recıpient`, `--to-ſ`), the same as the JS twin's /i without u
+_GOG_REPLY_ALL = re.compile(r"^--reply-all(?:=|$)", re.I | re.ASCII)
 # card c811d144 (M11): the recipient flags of the any-position recipient branch, any case
-_GOG_REC_FLAG = re.compile(r"^--(?:to|t|cc|bcc|to[-_][a-z0-9_-]+|recipients?|reply-all)(?:=|$)", re.I)  # card c811d144 M11b
+_GOG_REC_FLAG = re.compile(r"^--(?:to|t|cc|bcc|to[-_][a-z0-9_-]+|recipients?|reply-all)(?:=|$)", re.I | re.ASCII)  # card c811d144 M11b
 # card 554c99d6 (M12): `>&` / `<&` (fd prefix allowed) with a SPACED target (`>& /dev/null`, `<& 0`) is one
 # redirection of two words to the shell; _REDIR_HEAD reads it as `>` glued to the target `&` (one word), so the
 # target was taken as a path word. Read both ways in the gog table (a union). Mirrored in the JS twin.
