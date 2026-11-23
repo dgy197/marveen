@@ -297,8 +297,8 @@ def _gog_path_table(toks):
                         r = w_t[i + 1][k][st]
                     else:
                         r = False if st else later[i]
-                elif _GOG_HIDDEN_PATH_WORD.search(w):   # card a0ce5102 (R2a); strict: no send
-                    r = not st
+                elif _GOG_HIDDEN_PATH_WORD.search(w):   # card a0ce5102 (R2a); strict: no send, except after a literal
+                    r = (not st) or k >= 1             # path word (card 71750834: `$G gmail $V`)
                 elif k == 0:
                     r = t_t[i + 1][0][st] if lw == "send" else (w_t[i + 1][1][st] if lw in ("gmail", "mail", "email") else False)
                 elif k == 1:
@@ -3042,6 +3042,43 @@ def _xargs_curl_sends(h, toks, prev, depth: int, names=None) -> bool:
     return _curl_resend_verdict(_basename(h[0]), h[1:]) != "read" if opaque else _head_is_send(list(h) + " ".join(words).split(), depth, names)
 
 
+# card 71750834 (M9, BE-72f599a5 R6): a hidden program and a hidden argument behind an UNKNOWN wrapper (`arch $G $V`,
+# `nice $G $V`, `arch $G "${A[@]}"`, `arch $G $@`): the value of the argument may be the whole send path, and the
+# program the sender. A segment whose head is NOT a known data program (_VARARGS_DATA_PROGS) and not itself a pure
+# expansion (a hidden program IN program position stays the MAILGATEVARARGS1020 documented limit), whose first operand
+# after the head's options is a pure expansion, and whose next word (gog plain options stepped over) is one too, is a
+# send (fail-closed). The BE measured it on the fleet corpus: 2 of 14 523 ALLOW rows flip. Mirrored in the JS twin.
+_VARARGS_PURE = re.compile(r"^(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^}]*\}|\$\(.*\)|`.*`|\$[@*]|\$\{[A-Za-z_]\w*\[[@*]\]\})\Z", re.S)
+_VARARGS_DATA_PROGS = frozenset("python python3 node deno bun diff comm cmp cp mv rm ln ls cat head tail wc grep egrep rg sed awk sort uniq cut tr echo printf test [ shasum sha256sum md5 stat file du df find xargs tee jq git diff3 patch tar zip unzip pdftotext pdfinfo tesseract ffmpeg ffprobe magick convert sips open curl wget rsync scp ssh mkdir rmdir touch chmod chown realpath readlink basename dirname do then else done for while if bash sh zsh dash ksh until case select elif time [[".split())
+
+
+def _varargs_hidden_sends(toks) -> bool:
+    k = 0
+    while k < len(toks) and _ENV_ASSIGN.match(toks[k]):
+        k += 1
+    if len(toks) - k < 3:
+        return False
+    head = toks[k]
+    hb = _basename(head)
+    if head.startswith(("#", "-")) or hb in _VARARGS_DATA_PROGS or _PYTHON.match(hb) or _NODEISH.match(hb) or _VARARGS_PURE.match(head):
+        return False
+    j = k + 1
+    while j < len(toks) and toks[j].startswith("-") and len(toks[j]) > 1:
+        j += 1
+    if j >= len(toks) or not (_VARARGS_PURE.match(toks[j])
+                              or (re.search(r"[?*\[{]", toks[j]) and not re.search(r"[\s$`]", toks[j]))):   # any hidden, one word
+        return False
+    q = j + 1
+    while True:   # gog plain options, and gog value options with their value (`arch $G -a me $V`), stepped over
+        if q < len(toks) and toks[q] in _GOG_PLAIN_OPTS:
+            q += 1
+        elif q + 1 < len(toks) and toks[q] in _GOG_VALUE_OPTS:
+            q += 2
+        else:
+            break
+    return q < len(toks) and bool(_VARARGS_PURE.match(toks[q]))
+
+
 def _segment_is_send(toks, depth: int, names=None, prev=None, structural: bool = False) -> bool:
     cont = isinstance(toks, _Seg)   # CCDA9C57 (N4b, S): a continuation is no command start: R1/R2 skip it
     if any("\0" in t for t in toks):   # the NUL marker kept by _nul_segments: eval / source / . read the text themselves
@@ -3049,6 +3086,8 @@ def _segment_is_send(toks, depth: int, names=None, prev=None, structural: bool =
     stdin =prev is not None or any("<<<" in t for t in toks)   # a pipe into this segment, or a here-string in it
     has_stdin = stdin or structural or _STDIN_INHERITED[0] or any(_plain_tok(t) and _STDIN_ANY_REDIRECT.match(t) for t in toks)
     if _xargs_command_from_stdin(toks):   # HIGH-2
+        return True
+    if not cont and _varargs_hidden_sends(toks):   # card 71750834 (M9)
         return True
     # s5a-r2: a segment whose first word starts with `#` is a comment line (`#!/usr/bin/env bash` in a here-doc body):
     # the env wrapper must not turn its `bash` into a stdin-reading head

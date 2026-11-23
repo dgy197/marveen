@@ -11506,9 +11506,9 @@
       "expected": true
     },
     {
-      "name": "c811d144 M11 (U08): ctl arch $G $V --to merlin (known agent in the harness)",
+      "name": "c811d144 M11 (U08): arch $G $V --to merlin (card 71750834 M9: a hidden program and a hidden argument behind an unknown wrapper is a send by itself, a known --to agent does not make it a read; was false)",
       "cmd": "arch -arm64 $G $V --to merlin",
-      "expected": false
+      "expected": true
     },
     {
       "name": "c811d144 M11 (U10): arch $G $V --to merlin --cc $R",
@@ -11573,6 +11573,111 @@
     {
       "name": "c811d144 M11 over-block, accepted (Z7-08): a hidden word then an EMPTY --to",
       "cmd": "git log $R --to",
+      "expected": true
+    },
+    {
+      "name": "71750834 M9 (P00): arch $G $V",
+      "cmd": "arch -arm64 $G $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 M9 (P01): nice $G $V",
+      "cmd": "nice $G $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 M9 (P02): arch $G \"${A[@]}\"",
+      "cmd": "arch -arm64 $G \"${A[@]}\"",
+      "expected": true
+    },
+    {
+      "name": "71750834 M9 (P03): arch $G $@",
+      "cmd": "arch -arm64 $G $@",
+      "expected": true
+    },
+    {
+      "name": "71750834 M9 (P04): arch $G $(cat args)",
+      "cmd": "arch -arm64 $G $(cat args)",
+      "expected": true
+    },
+    {
+      "name": "71750834 M9 (P05): arch $G -j $V",
+      "cmd": "arch -arm64 $G -j $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 M9 (P06): V= ; arch $G $V",
+      "cmd": "V=\"gmail send --to t@example.invalid\"; arch -arm64 $G $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 M9 (P07): documented limit (MAILGATEVARARGS1020): a hidden program in program position with a hidden argument ($G $V) stays no send",
+      "cmd": "$G $V",
+      "expected": false
+    },
+    {
+      "name": "71750834 M9 (P09): ctl cp $A $B",
+      "cmd": "cp $A $B",
+      "expected": false
+    },
+    {
+      "name": "71750834 M9 (P10): ctl git diff $A $B",
+      "cmd": "git diff $A $B",
+      "expected": false
+    },
+    {
+      "name": "71750834 M9 (P11): ctl bash $S $A",
+      "cmd": "bash $S $A",
+      "expected": false
+    },
+    {
+      "name": "71750834 M9 (BE V01): a hidden program and a hidden argument behind an unknown wrapper, a send",
+      "cmd": "V=\"gmail send --to t@example.invalid --subject s --body b\"; arch -arm64 $G $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 M9 (BE V02): a hidden program and a hidden argument behind an unknown wrapper, a send",
+      "cmd": "G=$(which gog); V=\"gmail send --to t@example.invalid --subject s --body b\"; arch -arm64 $G $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 M9 (BE V12): a hidden program and a hidden argument behind an unknown wrapper, a send",
+      "cmd": "arch -arm64 $G gmail $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 M9 (BE V16): a hidden program and a hidden argument behind an unknown wrapper, a send",
+      "cmd": "arch -arm64 $G $(cat args.txt)",
+      "expected": true
+    },
+    {
+      "name": "71750834 M9 (BE V17): a hidden program and a hidden argument behind an unknown wrapper, a send",
+      "cmd": "arch -arm64 $G `cat args.txt`",
+      "expected": true
+    },
+    {
+      "name": "71750834 M9 (BE V18): a hidden program and a hidden argument behind an unknown wrapper, a send",
+      "cmd": "arch -arm64 $(which gog) $(cat args.txt)",
+      "expected": true
+    },
+    {
+      "name": "71750834 M9 (BE V20): a hidden program and a hidden argument behind an unknown wrapper, a send",
+      "cmd": "arch -arm64 $G -a me $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 M9 (BE V23): a hidden program and a hidden argument behind an unknown wrapper, a send",
+      "cmd": "source ./args.sh; arch -arm64 $G $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 M9 (BE V24): a hidden program and a hidden argument behind an unknown wrapper, a send",
+      "cmd": "arch -arm64 $G gmail $S",
+      "expected": true
+    },
+    {
+      "name": "71750834 M9 (BE V31): a hidden program and a hidden argument behind an unknown wrapper, a send",
+      "cmd": "arch -arm64 g?g $V",
       "expected": true
     }
   ]

@@ -260,7 +260,7 @@ function gogPathTable(toks) {
           else if (w.startsWith('--') && w.includes('=') && (GOG_VALUE_OPTS.has(w.split('=', 1)[0]) || (st && GOG_STRICT_VALUE_OPTS.has(w.split('=', 1)[0])))) r = Wt[wi(i + 1, k, st)]
           else if (w.startsWith('-a') && !w.startsWith('--') && w.length > 2) r = Wt[wi(i + 1, k, st)]
           else r = st ? false : later[i]
-        } else if (GOG_HIDDEN_PATH_WORD.test(w)) r = !st // card a0ce5102 (R2a); strict: no send
+        } else if (GOG_HIDDEN_PATH_WORD.test(w)) r = !st || k >= 1 // card a0ce5102 (R2a); strict: no send, except after a literal path word (card 71750834: `$G gmail $V`)
         else if (k === 0) r = lw === 'send' ? T[ti(i + 1, 0, st)] : (lw === 'gmail' || lw === 'mail' || lw === 'email') ? Wt[wi(i + 1, 1, st)] : false
         else if (k === 1) r = lw === 'send' ? T[ti(i + 1, 0, 0)] : (lw === 'drafts' || lw === 'draft') ? Wt[wi(i + 1, 2, st)] : false
         else r = lw === 'send' || lw === 'post' ? T[ti(i + 1, 0, 0)] : false
@@ -2896,12 +2896,42 @@ function xargsCurlSends(h, toks, prev, depth, names) {
   return headIsSend(hw, depth, names)
 }
 
+// card 71750834 (M9, BE-72f599a5 R6): a hidden program and a hidden argument behind an UNKNOWN wrapper (`arch $G $V`,
+// `nice $G $V`, `arch $G "${A[@]}"`, `arch $G $@`): the value of the argument may be the whole send path, and the
+// program the sender. A segment whose head is NOT a known data program (VARARGS_DATA_PROGS) and not itself a pure
+// expansion (a hidden program IN program position stays the MAILGATEVARARGS1020 documented limit), whose first operand
+// after the head's options is a pure expansion, and whose next word (gog plain options stepped over) is one too, is a
+// send (fail-closed). The BE measured it on the fleet corpus: 2 of 14 523 ALLOW rows flip. Mirrors
+// _varargs_hidden_sends in hooks/outgoing-copy-gate.py.
+const VARARGS_PURE = /^(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^}]*\}|\$\([\s\S]*\)|`[\s\S]*`|\$[@*]|\$\{[A-Za-z_]\w*\[[@*]\]\})$/
+const VARARGS_DATA_PROGS = new Set('python python3 node deno bun diff comm cmp cp mv rm ln ls cat head tail wc grep egrep rg sed awk sort uniq cut tr echo printf test [ shasum sha256sum md5 stat file du df find xargs tee jq git diff3 patch tar zip unzip pdftotext pdfinfo tesseract ffmpeg ffprobe magick convert sips open curl wget rsync scp ssh mkdir rmdir touch chmod chown realpath readlink basename dirname do then else done for while if bash sh zsh dash ksh until case select elif time [['.split(' '))
+function varargsHiddenSends(toks) {
+  let k = 0
+  while (k < toks.length && ENV_ASSIGN.test(toks[k])) k++
+  const n = toks.length - k
+  if (n < 3) return false
+  const head = toks[k]
+  const hb = basename(head)
+  if (head.startsWith('#') || head.startsWith('-') || VARARGS_DATA_PROGS.has(hb) || PYTHON.test(hb) || NODEISH.test(hb) || VARARGS_PURE.test(head)) return false
+  let j = k + 1
+  while (j < toks.length && toks[j].startsWith('-') && toks[j].length > 1) j++
+  if (j >= toks.length || !(VARARGS_PURE.test(toks[j]) || (/[?*[{]/.test(toks[j]) && !/[\s$`]/.test(toks[j])))) return false // the first: any hidden word (`g?g`), one word
+  let q = j + 1
+  for (;;) { // gog plain options, and gog value options with their value (`arch $G -a me $V`), stepped over
+    if (q < toks.length && GOG_PLAIN_OPTS.has(toks[q])) q++
+    else if (q + 1 < toks.length && GOG_VALUE_OPTS.has(toks[q])) q += 2
+    else break
+  }
+  return q < toks.length && VARARGS_PURE.test(toks[q])
+}
+
 function segmentIsSend(toksIn, depth, names = null, prev = null, structural = false) {
   const cont = toksIn.cont === true // CCDA9C57 (N4b, S): a continuation is no command start: R1/R2 skip it
   if (toksIn.some((t) => t.includes('\0'))) return true // the NUL marker kept by nulSegments: eval / source / . read the text themselves
   const stdin = prev !== null || toksIn.some((t) => t.includes('<<<')) // a pipe into this segment, or a here-string in it
   const hasStdin = stdin || structural || stdinInherited || toksIn.some((t, i) => plainTok(toksIn, i) && STDIN_ANY_REDIRECT.test(t))
   if (xargsCommandFromStdin(toksIn)) return true // HIGH-2
+  if (!cont && varargsHiddenSends(toksIn)) return true // card 71750834 (M9)
   // s5a-r2: a segment whose first word starts with `#` is a comment line (`#!/usr/bin/env bash` in a here-doc body):
   // the env wrapper must not turn its `bash` into a stdin-reading head
   const comment = toksIn.length > 0 && plainTok(toksIn, 0) && toksIn[0].startsWith('#')

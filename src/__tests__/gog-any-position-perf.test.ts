@@ -36,7 +36,9 @@ const SHAPES: Array<[string, (size: number) => string, boolean]> = [
   ['a run of gog -a, then the send path', (n) => run('', `${G} -a `, G + SEND, n), true],
   ['a run of arch, then the send path', (n) => run('', 'arch ', G + SEND, n), true],
   // card a1b53633 (M8): a hidden start word (`$x`, `g?g`) reads the strict entries of the same table
-  ['arch, then a run of $x words, then --to an agent', (n) => run('arch ', '$x ', '--to brainy', n), false],
+  // card 71750834 (M9): `arch $x $x` is a send by itself now (a hidden program and a hidden argument); the shape stays a
+  // linearity guard
+  ['arch, then a run of $x words, then --to an agent', (n) => run('arch ', '$x ', '--to brainy', n), true],
   ['arch, then a run of $x -z', (n) => run('arch ', '$x -z ', ':', n), false],
   ['arch, then a run of g?g, then gmail send', (n) => run('arch ', 'g?g ', 'gmail send', n), true],
   // card 1f664dd1 (BE b344b936): a value option reads its value both ways
