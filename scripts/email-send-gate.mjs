@@ -2942,26 +2942,63 @@ const SENDER_LOOKUP_PROGS = new Set('which man brew type whereis apropos info tl
 // code, judged by codeStringSends) and the known data and lookup programs (`git -c k=v`, `grep -c x f`, `wc -c`).
 // A -c that takes a number, a file or a pattern there only reads a word that is no send. Mirrors _wrapper_c_strings in
 // hooks/outgoing-copy-gate.py. The strings are deduplicated, so a long run of the same -c string is judged once.
+const ASCII_LETTERS = /^[A-Za-z]*$/
+const C_USER_WRAPPERS = new Set(['su', 'sg', 'runuser', 'ksu'])
+// BE-1a9d7c32 nit: more programs whose -c is a count or a process / command-name filter, see _C_DATA_PROGS
+const C_DATA_PROGS = new Set('pgrep pkill lsof zgrep zegrep zfgrep ggrep ugrep ack ag'.split(' '))
+const AT_STDIN_FILE = /^(?:-|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)$/
+// BE-1a9d7c32 (linear, no regex backtracking on `-ccc...c1`): the -c reading of one word, see _c_opt
+function cOpt(t) {
+  if (t.length < 2 || t[0] !== '-' || t[1] === '-') return [false, null]
+  const j = t.indexOf('c', 1)
+  if (j < 0 || !ASCII_LETTERS.test(t.slice(1, j))) return [false, null]
+  return [ASCII_LETTERS.test(t.slice(1)), j + 1 < t.length ? t.slice(j + 1) : null]
+}
+// --command / --session-command and their unambiguous getopt_long abbreviations, see _long_c_opt
+function longCOpt(t) {
+  if (!t.startsWith('--') || t.length < 3) return [false, null]
+  const e = t.indexOf('=')
+  const name = e < 0 ? t.slice(2) : t.slice(2, e)
+  if (!name || !('command'.startsWith(name) || (name.length >= 2 && 'session-command'.startsWith(name)))) return [false, null]
+  return [true, e < 0 ? null : t.slice(e + 1)]
+}
 function wrapperCStrings(prog, rest) {
   if (WRAPPER_SHELL.test(prog) || prog === 'emulate' || VARARGS_DATA_PROGS.has(prog) || SENDER_LOOKUP_PROGS.has(prog) ||
-      PYTHON.test(prog) || NODEISH.test(prog) || /[$`]/.test(prog)) return [] // a hidden program word (`$PY -c "$T"`) stays the MAILGATEVARARGS1020 documented limit, as in M9
+      C_DATA_PROGS.has(prog) || PYTHON.test(prog) || NODEISH.test(prog) || /[$`]/.test(prog)) return [] // a hidden program word (`$PY -c "$T"`) stays the MAILGATEVARARGS1020 documented limit, as in M9
+  // BE-1a9d7c32: su / sg / runuser take a user or group name (`su git -c`, `su $USER -c`), no later word stops the walk
+  // there; runuser's program only comes after `--`. Mirrors _wrapper_c_strings.
+  let userw = C_USER_WRAPPERS.has(prog)
   const out = new Set()
+  let ops = 0
   let i = 0
   while (i < rest.length) {
     const t = rest[i]
-    if (t === '--command' || SHELL_C_FLAG.test(t)) {
-      const v = afterRedirs(rest, i + 1)
-      if (v < rest.length && rest[v]) out.add(rest[v])
-      i = Math.max(v, i) + 1
+    const [nxt, glued] = cOpt(t)
+    const [lopt, lval] = longCOpt(t)
+    if (nxt || glued || (lopt && lval === null)) {
+      if (glued) out.add(glued)
+      if (nxt || lopt) {
+        const v = afterRedirs(rest, i + 1)
+        if (v < rest.length && rest[v]) out.add(rest[v])
+        i = Math.max(v, i) + 1
+        continue
+      }
+      i++
       continue
     }
-    if (t.startsWith('--command=') && t.length > 10) out.add(t.slice(10))
-    else {
-      const b = basename(t)
-      // a later program word owns the -c after it: an interpreter, a data program or a hidden word
-      // (`sandbox-exec -p P $PY -c "$T"`, `arch -arm64 grep -c 'x' f`); a shell's -c is shell text (`runuser -- sh -c`)
-      if (/[$`]/.test(t) || PYTHON.test(b) || NODEISH.test(b) || (VARARGS_DATA_PROGS.has(b) && !WRAPPER_SHELL.test(b))) break
+    if (lopt) {
+      if (lval) out.add(lval)
+      i++
+      continue
     }
+    if (t === '--') { userw = false; i++; continue }
+    const rw = redirWidth(rest, i)
+    if (rw) { i += rw; continue }
+    if (prog === 'sg' && !t.startsWith('-') && ++ops === 2) out.add(t) // BE-1a9d7c32: `sg staff 'cmd'`
+    const b = basename(t)
+    // a later program word owns the -c after it: an interpreter, a data program or a hidden word
+    // (`sandbox-exec -p P $PY -c "$T"`, `arch -arm64 grep -c 'x' f`); a shell's -c is shell text (`runuser -- sh -c`)
+    if (!userw && (/[$`]/.test(t) || PYTHON.test(b) || NODEISH.test(b) || C_DATA_PROGS.has(b) || (VARARGS_DATA_PROGS.has(b) && !WRAPPER_SHELL.test(b)))) break
     i++
   }
   return [...out]
@@ -2971,7 +3008,24 @@ function wrapperCStrings(prog, rest) {
 // the form lists, removes or prints jobs (-l, -r, -d, -c) or the version (-V).
 const AT_PROG = /^(?:at|batch)$/
 function atReadsStdin(rest) {
-  return !rest.some((t) => /^-[A-Za-z]*[flrdcV]/.test(t))
+  // BE-1a9d7c32: only the real words are options (a here-string body `<<< '-d; ...'` is none); -f with the stdin device
+  // (`-f /dev/stdin`, `-f -`) still reads stdin. Mirrors _at_reads_stdin.
+  const words = wordIndex(rest).map((k) => rest[k])
+  for (let i = 0; i < words.length;) {
+    const t = words[i]
+    if (t.startsWith('-') && !t.startsWith('--') && t.length > 1) {
+      const f = t.indexOf('f', 1)
+      if (f > 0 && ASCII_LETTERS.test(t.slice(1, f))) {
+        const val = f + 1 < t.length ? t.slice(f + 1) : (i + 1 < words.length ? words[i + 1] : '')
+        if (!AT_STDIN_FILE.test(val)) return false
+        i += f + 1 < t.length ? 1 : 2
+        continue
+      }
+      if (/[lrdcV]/.test(t.slice(1))) return false
+    }
+    i++
+  }
+  return true
 }
 function senderAnyPositionSends(toks) {
   const n = toks.length

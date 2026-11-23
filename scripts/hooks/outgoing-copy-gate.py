@@ -3099,40 +3099,110 @@ _SENDER_LOOKUP_PROGS = frozenset("which man brew type whereis apropos info tldr 
 # code, judged by _code_string_sends) and the known data and lookup programs (`git -c k=v`, `grep -c x f`, `wc -c`).
 # A -c that takes a number, a file or a pattern there only reads a word that is no send. Mirrors wrapperCStrings in
 # email-send-gate.mjs. The strings are deduplicated, so a long run of the same -c string is judged once.
+def _c_opt(t):
+    """BE-1a9d7c32 (linear, no regex backtracking on `-ccc...c1`): the -c reading of one word. Returns (next, glued):
+    next -- a letter cluster with a c in it (`-c`, `-lc`, `-cl`) takes the next word; glued -- the text after the
+    first c when only letters stand before it (getopt: `-cSTR`, `-lcSTR`, `su x -c'...'`), else None."""
+    if len(t) < 2 or t[0] != "-" or t[1] == "-":
+        return False, None
+    j = t.find("c", 1)
+    if j < 0 or not _ASCII_LETTERS.fullmatch(t[1:j]):
+        return False, None
+    nxt = bool(_ASCII_LETTERS.fullmatch(t[1:]))
+    return nxt, (t[j + 1:] if j + 1 < len(t) else None)
+
+
+def _long_c_opt(t):
+    """--command / --session-command and their unambiguous getopt_long abbreviations (`--comm`, `--se`), with or
+    without `=VALUE`. Returns (is_option, value or None)."""
+    if not t.startswith("--") or len(t) < 3:
+        return False, None
+    name, eq, val = t[2:].partition("=")
+    if not name or not ("command".startswith(name) or (len(name) >= 2 and "session-command".startswith(name))):
+        return False, None
+    return True, (val if eq else None)
+
+
 def _wrapper_c_strings(prog, rest):
     if (_WRAPPER_SHELL.match(prog) or prog == "emulate" or prog in _VARARGS_DATA_PROGS or prog in _SENDER_LOOKUP_PROGS
-            or _PYTHON.match(prog) or _NODEISH.match(prog) or re.search(r"[$`]", prog)):
+            or prog in _C_DATA_PROGS or _PYTHON.match(prog) or _NODEISH.match(prog) or re.search(r"[$`]", prog)):
         return []   # a hidden program word (`$PY -c "$T"`) stays the MAILGATEVARARGS1020 documented limit, as in M9
+    # BE-1a9d7c32: su / sg / runuser take a user or group name (`su git -c`, `su $USER -c`, `su -s "$SH" x -c`), not a
+    # program, so no later word stops the walk there; runuser's program only comes after `--`.
+    userw = prog in _C_USER_WRAPPERS
     out = []
+    ops = 0
     i = 0
     while i < len(rest):
         t = rest[i]
-        if t == "--command" or _SHELL_C_FLAG.match(t):
-            v = _after_redirs(rest, i + 1)
-            if v < len(rest) and rest[v]:
-                out.append(rest[v])
-            i = max(v, i) + 1
+        nxt, glued = _c_opt(t)
+        lopt, lval = _long_c_opt(t)
+        if nxt or glued or (lopt and lval is None):
+            if glued:
+                out.append(glued)
+            if nxt or lopt:
+                v = _after_redirs(rest, i + 1)
+                if v < len(rest) and rest[v]:
+                    out.append(rest[v])
+                i = max(v, i) + 1
+                continue
+            i += 1
             continue
-        if t.startswith("--command=") and len(t) > 10:
-            out.append(t[10:])
-        else:
-            b = _basename(t)
-            # a later program word owns the -c after it: an interpreter, a data program or a hidden word
-            # (`sandbox-exec -p P $PY -c "$T"`, `arch -arm64 grep -c 'x' f`); a shell's -c is shell text (`runuser -- sh -c`)
-            if (re.search(r"[$`]", t) or _PYTHON.match(b) or _NODEISH.match(b)
-                    or (b in _VARARGS_DATA_PROGS and not _WRAPPER_SHELL.match(b))):
-                break
+        if lopt:
+            if lval:
+                out.append(lval)
+            i += 1
+            continue
+        if t == "--":
+            userw = False
+            i += 1
+            continue
+        rw = _redir_width(rest, i)
+        if rw:
+            i += rw
+            continue
+        if prog == "sg" and not t.startswith("-"):
+            ops += 1
+            if ops == 2:
+                out.append(t)   # BE-1a9d7c32: `sg staff 'cmd'`, the command string without -c
+        b = _basename(t)
+        # a later program word owns the -c after it: an interpreter, a data program or a hidden word
+        # (`sandbox-exec -p P $PY -c "$T"`, `arch -arm64 grep -c 'x' f`); a shell's -c is shell text (`runuser -- sh -c`)
+        if not userw and (re.search(r"[$`]", t) or _PYTHON.match(b) or _NODEISH.match(b)
+                          or b in _C_DATA_PROGS or (b in _VARARGS_DATA_PROGS and not _WRAPPER_SHELL.match(b))):
+            break
         i += 1
     return list(dict.fromkeys(out))
-
 
 # card 6a527354 (M4b): at / batch run the shell text they read on stdin (`at now <<< "..."`), unless -f names a file or
 # the form lists, removes or prints jobs (-l, -r, -d, -c) or the version (-V).
 _AT_PROG = re.compile(r"^(at|batch)$")
+_ASCII_LETTERS = re.compile(r"[A-Za-z]*")
+_C_USER_WRAPPERS = frozenset(("su", "sg", "runuser", "ksu"))
+# BE-1a9d7c32 nit: more programs whose -c is a count or a process / command-name filter (`pgrep -c sendmail`, `lsof -c msmtp`)
+_C_DATA_PROGS = frozenset("pgrep pkill lsof zgrep zegrep zfgrep ggrep ugrep ack ag".split())
+_AT_STDIN_FILE = re.compile(r"^(?:-|/dev/stdin|/dev/fd/0|/proc/self/fd/0)$")
 
 
 def _at_reads_stdin(rest) -> bool:
-    return not any(re.match(r"^-[A-Za-z]*[flrdcV]", t) for t in rest)
+    # BE-1a9d7c32: only the real words are options (a here-string body `<<< '-d; ...'` is none); -f with the stdin
+    # device (`-f /dev/stdin`, `-f -`) still reads stdin
+    words = [rest[k] for k in _word_index(rest)]
+    i = 0
+    while i < len(words):
+        t = words[i]
+        if t.startswith("-") and not t.startswith("--") and len(t) > 1:
+            f = t.find("f", 1)
+            if f > 0 and _ASCII_LETTERS.fullmatch(t[1:f]):
+                val = t[f + 1:] if f + 1 < len(t) else (words[i + 1] if i + 1 < len(words) else "")
+                if not _AT_STDIN_FILE.match(val):
+                    return False
+                i += 1 if f + 1 < len(t) else 2
+                continue
+            if any(ch in "lrdcV" for ch in t[1:]):
+                return False
+        i += 1
+    return True
 
 
 def _sender_any_position_sends(toks) -> bool:

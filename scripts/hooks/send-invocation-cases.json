@@ -11939,6 +11939,91 @@
       "name": "6a527354 M4b (S): a hidden program's -c stays the documented limit",
       "cmd": "sandbox-exec -p P $PY -c \"$T\"",
       "expected": false
+    },
+    {
+      "name": "6a527354 M4b BE-1a9d7c32 (S): su with a user named like a program is a send",
+      "cmd": "su git -c 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-1a9d7c32 (S): runuser -u node -- sh -c is a send",
+      "cmd": "runuser -u node -- sh -c 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-1a9d7c32 (S): su with a hidden user is a send",
+      "cmd": "su $USER -c 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-1a9d7c32 (S): su -s with a hidden shell is a send",
+      "cmd": "su -s \"$SH\" x -c 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-1a9d7c32 (S): a here-string body that starts with - is shell text for at",
+      "cmd": "at now <<< '-d; gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-1a9d7c32 (S): su glued -cSTR is a send",
+      "cmd": "su x -c'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-1a9d7c32 (S): su glued -lcSTR is a send",
+      "cmd": "su -lc'gog gmail drafts send d1' x",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-1a9d7c32 (S): at -f /dev/stdin reads the here-string",
+      "cmd": "at -f /dev/stdin now <<< 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-1a9d7c32 (S): at -f - reads the here-string",
+      "cmd": "at -f - now <<< 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-1a9d7c32 (S): su --comm abbreviation is a send",
+      "cmd": "su x --comm='gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-1a9d7c32 (S): su --session-command is a send",
+      "cmd": "su x --session-command 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-1a9d7c32 (S): sg group cmd without -c is a send",
+      "cmd": "sg staff 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-1a9d7c32 (S): control: pgrep -c is a count",
+      "cmd": "pgrep -fc 'gog gmail send'",
+      "expected": false
+    },
+    {
+      "name": "6a527354 M4b BE-1a9d7c32 (S): control: lsof -c is a command-name filter",
+      "cmd": "lsof -c msmtp",
+      "expected": false
+    },
+    {
+      "name": "6a527354 M4b BE-1a9d7c32 (S): control: zgrep -c is a count",
+      "cmd": "zgrep -c 'gog gmail drafts send' /tmp/log.gz",
+      "expected": false
+    },
+    {
+      "name": "6a527354 M4b BE-1a9d7c32 (S): control: a long -c cluster word is no send",
+      "cmd": "foo -cccccccccccccccc1",
+      "expected": false
+    },
+    {
+      "name": "6a527354 M4b BE-1a9d7c32 (S): control: runuser -u x -- python3 -c code is no shell text",
+      "cmd": "runuser -u x -- python3 -c 'print(\"gog gmail send\")'",
+      "expected": false
     }
   ]
 }
