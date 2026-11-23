@@ -2998,7 +2998,7 @@ function wrapperCStrings(prog, rest) {
     const b = basename(t)
     // a later program word owns the -c after it: an interpreter, a data program or a hidden word
     // (`sandbox-exec -p P $PY -c "$T"`, `arch -arm64 grep -c 'x' f`); a shell's -c is shell text (`runuser -- sh -c`)
-    if (!userw && (/[$`]/.test(t) || PYTHON.test(b) || NODEISH.test(b) || C_DATA_PROGS.has(b) || (VARARGS_DATA_PROGS.has(b) && !WRAPPER_SHELL.test(b)))) break
+    if (!userw && (/[$`]/.test(t) || PYTHON.test(b) || NODEISH.test(b) || (VARARGS_DATA_PROGS.has(b) && !WRAPPER_SHELL.test(b)))) break
     i++
   }
   return [...out]

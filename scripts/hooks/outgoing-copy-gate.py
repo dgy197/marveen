@@ -3169,7 +3169,7 @@ def _wrapper_c_strings(prog, rest):
         # a later program word owns the -c after it: an interpreter, a data program or a hidden word
         # (`sandbox-exec -p P $PY -c "$T"`, `arch -arm64 grep -c 'x' f`); a shell's -c is shell text (`runuser -- sh -c`)
         if not userw and (re.search(r"[$`]", t) or _PYTHON.match(b) or _NODEISH.match(b)
-                          or b in _C_DATA_PROGS or (b in _VARARGS_DATA_PROGS and not _WRAPPER_SHELL.match(b))):
+                          or (b in _VARARGS_DATA_PROGS and not _WRAPPER_SHELL.match(b))):
             break
         i += 1
     return list(dict.fromkeys(out))

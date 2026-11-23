@@ -12024,6 +12024,211 @@
       "name": "6a527354 M4b BE-1a9d7c32 (S): control: runuser -u x -- python3 -c code is no shell text",
       "cmd": "runuser -u x -- python3 -c 'print(\"gog gmail send\")'",
       "expected": false
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named ag does not stop the walk (chroot)",
+      "cmd": "chroot /srv/ag sh -c 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named ag does not stop the walk (kubectl)",
+      "cmd": "kubectl exec ag -- sh -c 'gog gmail send --to t@example.invalid --subject s --body b'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named ag does not stop the walk (sandbox-exec)",
+      "cmd": "sandbox-exec -n ag sh -c 'sendmail a@example.invalid'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named ack does not stop the walk (docker)",
+      "cmd": "docker exec ack sh -c 'gog gmail send --to t@example.invalid --subject s --body b'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named ack does not stop the walk (ip)",
+      "cmd": "ip netns exec ack sh -c 'sendmail a@example.invalid'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named ack does not stop the walk (pkexec)",
+      "cmd": "pkexec --user ack sh -c 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named lsof does not stop the walk (kubectl)",
+      "cmd": "kubectl exec lsof -- sh -c 'sendmail a@example.invalid'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named lsof does not stop the walk (sandbox-exec)",
+      "cmd": "sandbox-exec -n lsof sh -c 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named lsof does not stop the walk (chroot)",
+      "cmd": "chroot /srv/lsof sh -c 'gog gmail send --to t@example.invalid --subject s --body b'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named pgrep does not stop the walk (ip)",
+      "cmd": "ip netns exec pgrep sh -c 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named pgrep does not stop the walk (pkexec)",
+      "cmd": "pkexec --user pgrep sh -c 'gog gmail send --to t@example.invalid --subject s --body b'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named pgrep does not stop the walk (docker)",
+      "cmd": "docker exec pgrep sh -c 'sendmail a@example.invalid'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named pkill does not stop the walk (sandbox-exec)",
+      "cmd": "sandbox-exec -n pkill sh -c 'gog gmail send --to t@example.invalid --subject s --body b'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named pkill does not stop the walk (chroot)",
+      "cmd": "chroot /srv/pkill sh -c 'sendmail a@example.invalid'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named pkill does not stop the walk (kubectl)",
+      "cmd": "kubectl exec pkill -- sh -c 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named zgrep does not stop the walk (pkexec)",
+      "cmd": "pkexec --user zgrep sh -c 'sendmail a@example.invalid'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named zgrep does not stop the walk (docker)",
+      "cmd": "docker exec zgrep sh -c 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named zgrep does not stop the walk (ip)",
+      "cmd": "ip netns exec zgrep sh -c 'gog gmail send --to t@example.invalid --subject s --body b'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named zegrep does not stop the walk (chroot)",
+      "cmd": "chroot /srv/zegrep sh -c 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named zegrep does not stop the walk (kubectl)",
+      "cmd": "kubectl exec zegrep -- sh -c 'gog gmail send --to t@example.invalid --subject s --body b'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named zegrep does not stop the walk (sandbox-exec)",
+      "cmd": "sandbox-exec -n zegrep sh -c 'sendmail a@example.invalid'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named zfgrep does not stop the walk (docker)",
+      "cmd": "docker exec zfgrep sh -c 'gog gmail send --to t@example.invalid --subject s --body b'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named zfgrep does not stop the walk (ip)",
+      "cmd": "ip netns exec zfgrep sh -c 'sendmail a@example.invalid'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named zfgrep does not stop the walk (pkexec)",
+      "cmd": "pkexec --user zfgrep sh -c 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named ggrep does not stop the walk (kubectl)",
+      "cmd": "kubectl exec ggrep -- sh -c 'sendmail a@example.invalid'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named ggrep does not stop the walk (sandbox-exec)",
+      "cmd": "sandbox-exec -n ggrep sh -c 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named ggrep does not stop the walk (chroot)",
+      "cmd": "chroot /srv/ggrep sh -c 'gog gmail send --to t@example.invalid --subject s --body b'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named ugrep does not stop the walk (ip)",
+      "cmd": "ip netns exec ugrep sh -c 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named ugrep does not stop the walk (pkexec)",
+      "cmd": "pkexec --user ugrep sh -c 'gog gmail send --to t@example.invalid --subject s --body b'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): a wrapper argument named ugrep does not stop the walk (docker)",
+      "cmd": "docker exec ugrep sh -c 'sendmail a@example.invalid'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): neutral wrapper argument, same shape (chroot)",
+      "cmd": "chroot /srv/x sh -c 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): neutral wrapper argument, same shape (docker)",
+      "cmd": "docker exec web sh -c 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): neutral wrapper argument, same shape (kubectl)",
+      "cmd": "kubectl exec web -- sh -c 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): neutral wrapper argument, same shape (ip)",
+      "cmd": "ip netns exec x sh -c 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): neutral wrapper argument, same shape (sandbox-exec)",
+      "cmd": "sandbox-exec -n x sh -c 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): neutral wrapper argument, same shape (pkexec)",
+      "cmd": "pkexec --user x sh -c 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): arch -arm64 su lsof -c is a send",
+      "cmd": "arch -arm64 su lsof -c 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): op run -- su lsof -c is a send",
+      "cmd": "op run -- su lsof -c 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): control: pgrep -c at the head is a count",
+      "cmd": "pgrep -c sendmail",
+      "expected": false
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): control: ag -c at the head is a count",
+      "cmd": "ag -c sendmail .",
+      "expected": false
+    },
+    {
+      "name": "6a527354 M4b BE-925b673b (S): control: ugrep -c at the head is a count",
+      "cmd": "ugrep -c sendmail f",
+      "expected": false
     }
   ]
 }
