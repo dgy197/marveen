@@ -45,32 +45,32 @@ const SHAPES: Array<[string, (size: number) => string, boolean]> = [
 
 const JS_CHILD = `
 import { readFileSync } from 'node:fs'
-const [gate, cases, cmdFile] = process.argv.slice(1)
+const [gate, cases, cmdFile, mode, cwd] = process.argv.slice(1)
 const g = await import(gate)
 g.setKnownAgentsOverride(JSON.parse(readFileSync(cases, 'utf-8')).known_agents)
 const cmd = JSON.parse(readFileSync(cmdFile, 'utf-8'))
-const t = performance.now(); const v = g.isSendInvocation(cmd)
+const t = performance.now(); const v = mode === 'srs' ? g.scriptRunSends(cmd, cwd) : g.isSendInvocation(cmd)
 console.log(JSON.stringify([v, performance.now() - t]))
 `
 const PY_CHILD = `
 import importlib.util, json, sys, time
-gate, cases, cmd_file = sys.argv[1:4]
+gate, cases, cmd_file, mode, cwd = sys.argv[1:6]
 spec = importlib.util.spec_from_file_location("gate", gate)
 g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g)
 g.KNOWN_AGENTS_OVERRIDE = set(json.load(open(cases))["known_agents"])
 cmd = json.load(open(cmd_file))
-t = time.perf_counter(); v = g.is_send_invocation(cmd)
+t = time.perf_counter(); v = g.script_run_sends(cmd, cwd) if mode == "srs" else g.is_send_invocation(cmd)
 print(json.dumps([v, (time.perf_counter() - t) * 1000]))
 `
 
-function measure(twin: 'py' | 'js', cmd: string): [boolean, number] | 'timeout' {
+function measure(twin: 'py' | 'js', cmd: string, mode: 'inv' | 'srs' = 'inv'): [boolean, number] | 'timeout' {
   const dir = mkdtempSync(join(tmpdir(), 'hidden-head-rest-perf-'))
   const cmdFile = join(dir, 'cmd.json')
   writeFileSync(cmdFile, JSON.stringify(cmd))
   try {
     const [bin, args] = twin === 'js'
-      ? [process.execPath, ['--input-type=module', '-e', JS_CHILD, pathToFileURL(GATE_JS).href, CASES, cmdFile]]
-      : ['python3', ['-B', '-c', PY_CHILD, GATE_PY, CASES, cmdFile]]
+      ? [process.execPath, ['--input-type=module', '-e', JS_CHILD, pathToFileURL(GATE_JS).href, CASES, cmdFile, mode, dir]]
+      : ['python3', ['-B', '-c', PY_CHILD, GATE_PY, CASES, cmdFile, mode, dir]]
     const out = execFileSync(bin, args, { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000, maxBuffer: 1 << 20 })
     return JSON.parse(out.trim())
   } catch (e) {
@@ -90,6 +90,28 @@ describe('card 86bd9a81 F1: the hidden-head rest test is linear in both twins', 
         expect(r, `no answer within 10 s for: ${name}`).not.toBe('timeout')
         if (r === 'timeout') return
         expect(r[0], `${twin} verdict for: ${name}`).toBe(want)
+        expect(r[1], `${twin} ms for: ${name}`).toBeLessThan(LIMIT_MS)
+      }, 20000)
+    }
+  }
+})
+
+// card 1db8bc72 (2ad06215 BE 3): the script-run judgement on many deno eval segments. The kept original head made every
+// segment resolve its `eval` operand against the cd targets of the whole command (one full scan per segment: 1.4 s at
+// 32 KB in the Python twin, x3.5 per doubling). The cd targets are now computed once per command.
+const SRS_SHAPES: Array<[string, (size: number) => string]> = [
+  ['many `deno eval x;` segments', (n) => run('', 'deno eval x; ', 'true', n)],
+  ['many `env deno eval x eval |` segments', (n) => run('', 'env deno eval x eval | ', 'cat', n)],
+]
+describe('card 1db8bc72 (2ad06215 BE 3): the script-run judgement stays linear on many deno eval segments', () => {
+  for (const [twin, size] of [['py', 32_000], ['js', 128_000]] as const) {
+    for (const [name, make] of SRS_SHAPES) {
+      const cmd = make(size)
+      it(`${twin}: ${name} (${cmd.length} chars) answers under ${LIMIT_MS} ms`, () => {
+        const r = measure(twin, cmd, 'srs')
+        expect(r, `no answer within 10 s for: ${name}`).not.toBe('timeout')
+        if (r === 'timeout') return
+        expect(typeof r[0], `${twin} verdict type for: ${name}`).toBe('boolean')
         expect(r[1], `${twin} ms for: ${name}`).toBeLessThan(LIMIT_MS)
       }, 20000)
     }

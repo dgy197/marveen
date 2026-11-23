@@ -1792,13 +1792,16 @@ function envHeads(toks, d) {
 
 // card 1db8bc72 (M3), as the twin (_deno_eval_head): `deno eval [options] CODE` is also read as `deno -e CODE`. The
 // answer is a list of readings: the head itself and the code reading (every word after eval is code, `--` dropped);
-// a head already in the `deno -e` shape is not read again; several option values may stand before eval (M3 BE F1-F4).
+// several option values may stand before eval (M3 BE F1-F4). 2ad06215 BE, as the twin: no text-shaped "already read"
+// guard (BE 2); a $-word in the subcommand slot is read as eval too (BE 4); the code reading carries the quote flags
+// (.q) and the single-quoted-$ texts (.r) of its words, so a quoted `1>0;...` is not stepped over as a redirection
+// (BE 1: the plain array lost them, and the JS twin let a working send through).
 function denoEvalHead(h) {
-  if (!h || basename(String(h[0])).toLowerCase() !== 'deno' || (h.length > 1 && String(h[1]) === '-e')) return [h]
+  if (!h || basename(String(h[0])).toLowerCase() !== 'deno') return [h]
   let k = null
   for (let i = 1; i < h.length; i++) {
     const w = String(h[i])
-    if (w === 'eval') {
+    if (w === 'eval' || w.startsWith('$')) {
       k = i
       break
     }
@@ -1809,7 +1812,14 @@ function denoEvalHead(h) {
   }
   if (k === null) return [h]
   const out = [h[0]]
-  for (const w of h.slice(k + 1)) if (String(w) !== '--') out.push('-e', w)
+  if (h.q) out.q = [h.q[0]]
+  if (h.r) out.r = [h.r[0]]
+  for (let i = k + 1; i < h.length; i++) {
+    if (String(h[i]) === '--') continue
+    out.push('-e', h[i])
+    if (h.q) out.q.push(false, h.q[i])
+    if (h.r) out.r.push(undefined, h.r[i])
+  }
   return [h, out]
 }
 function commandHeads(toksIn, d = 0) {

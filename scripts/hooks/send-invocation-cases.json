@@ -10519,6 +10519,46 @@
       "name": "1db8bc72 M3 BE F2 (D16): env A=1 deno eval CODE eval is a send",
       "cmd": "env A=1 deno eval 'new Deno.Command(\"gog\", {args: [\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]}).outputSync()' eval",
       "expected": true
+    },
+    {
+      "name": "1db8bc72 2ad06215 BE 1 (R01): deno eval '1>0;DC' is a send",
+      "cmd": "deno eval '1>0;new Deno.Command(\"gog\", {args: [\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]}).outputSync()'",
+      "expected": true
+    },
+    {
+      "name": "1db8bc72 2ad06215 BE 1 (R03): deno eval '0<1&&DC' is a send",
+      "cmd": "deno eval '0<1&&new Deno.Command(\"gog\", {args: [\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]}).outputSync()'",
+      "expected": true
+    },
+    {
+      "name": "1db8bc72 2ad06215 BE 1 (R05): env deno eval '1>0;DC' is a send",
+      "cmd": "env deno eval '1>0;new Deno.Command(\"gog\", {args: [\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]}).outputSync()'",
+      "expected": true
+    },
+    {
+      "name": "1db8bc72 2ad06215 BE 1 (R10): bash -c deno eval 1>0 is a send",
+      "cmd": "bash -c \"deno eval '1>0;new Deno.Command(\\\"gog\\\", {args: [\\\"gmail\\\",\\\"send\\\",\\\"--to\\\",\\\"t@example.invalid\\\"]}).outputSync()'\"",
+      "expected": true
+    },
+    {
+      "name": "1db8bc72 2ad06215 BE 2 (W01): deno -e eval DC (no real -e) is a send",
+      "cmd": "deno -e eval 'new Deno.Command(\"gog\", {args: [\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]}).outputSync()'",
+      "expected": true
+    },
+    {
+      "name": "1db8bc72 2ad06215 BE 2 (W04): env deno -e x eval DC is a send",
+      "cmd": "env deno -e x eval 'new Deno.Command(\"gog\", {args: [\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]}).outputSync()'",
+      "expected": true
+    },
+    {
+      "name": "1db8bc72 2ad06215 BE 4 (D14): S=eval; deno $S DC is a send",
+      "cmd": "S=eval; deno $S 'new Deno.Command(\"gog\", {args: [\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]}).outputSync()'",
+      "expected": true
+    },
+    {
+      "name": "1db8bc72 2ad06215 BE 1 control (N09): deno eval '1>0;console.log(2)' is no send",
+      "cmd": "deno eval '1>0;console.log(2)'",
+      "expected": false
     }
   ]
 }

@@ -2023,15 +2023,17 @@ def _deno_eval_head(h):
     where every word after eval is a code string (an option or an option value too: fail-closed; `--` itself is
     dropped, the words after it are code even with a leading minus). Also when option-value pairs stand before eval
     (`deno --config x eval CODE`, `deno -L debug -L info eval CODE`). M3 BE fixes: the head is kept next to the code
-    reading, so the address flags of the head still count (F1); a head already in the `deno -e` shape is not read
-    again, and only the outermost _command_heads call reads, so a trailing `eval` word cannot erase the code under a
-    wrapper (F2); a code word after `--` with a leading minus is kept (F3); several option values before eval (F4)."""
-    if not h or _basename(str(h[0])).lower() != "deno" or (len(h) > 1 and str(h[1]) == "-e"):
+    reading, so the address flags of the head still count (F1); only the outermost _command_heads call reads, so a
+    trailing `eval` word cannot erase the code under a wrapper (F2); a code word after `--` with a leading minus is kept
+    (F3); several option values before eval (F4). 2ad06215 BE: no text-shaped "already read" guard (`deno -e x eval`
+    was let through by it, BE 2); a $-word in the subcommand slot (`S=eval; deno $S CODE`) is read as eval too,
+    fail-closed (BE 4). The code words keep their _QuotedTok type, so a quoted `1>0;...` is no redirection."""
+    if not h or _basename(str(h[0])).lower() != "deno":
         return [h]
     k = None
     for i in range(1, len(h)):
         w = str(h[i])
-        if w == "eval":
+        if w == "eval" or w.startswith("$"):
             k = i
             break
         if w.startswith("-"):
@@ -4472,10 +4474,25 @@ def _read_script_head(path: str, limit: int = _SCRIPT_READ_LIMIT):
 _CD_OPTIONS = ("-P", "-L", "-e", "-@")
 
 
+_CD_BASES_LAST: list = [None]  # card 1db8bc72 (2ad06215 BE 3): (cwd, cmd_words object, its length, result)
+
+
 def _cd_bases(cwd, cmd_words):
     """MAILGATESCRIPT1027 R1: (bases, undecidable): the directories a relative script may be under -- cwd, and
     every literal `cd DIR` target of the command (cumulative over chained cds, and DIR alone under cwd).
-    undecidable: some `cd` names a directory that cannot be known here (a variable, `-`, `~user`, none)."""
+    undecidable: some `cd` names a directory that cannot be known here (a variable, `-`, `~user`, none).
+    card 1db8bc72 (2ad06215 BE 3): the word list is the whole command's, the same for every segment, so the answer
+    for the last (cwd, list object, length) is kept: once per command, not once per segment (quadratic on many
+    `deno eval x;` segments). The caller gets a fresh list each time."""
+    last = _CD_BASES_LAST[0]
+    if last is not None and last[1] is cmd_words and last[0] == cwd and last[2] == len(cmd_words):
+        return list(last[3][0]), last[3][1]
+    res = _cd_bases_uncached(cwd, cmd_words)
+    _CD_BASES_LAST[0] = (cwd, cmd_words, len(cmd_words), res)
+    return list(res[0]), res[1]
+
+
+def _cd_bases_uncached(cwd, cmd_words):
     cwd_abs = isinstance(cwd, str) and os.path.isabs(cwd)
     cur = cwd if cwd_abs else None
     bases = [cwd] if cwd_abs else []
