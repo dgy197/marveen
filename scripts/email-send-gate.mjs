@@ -2636,6 +2636,7 @@ function readsProgramFromStdin(h) {
     if (codeStringExecsStdinHead(h)) return true // SENDGATESTDINEXEC1116
     return !rest.some((t) => ['-e', '--eval', '-p', '--print'].includes(t)) && pythonScriptOperand(rest).script === null
   }
+  if (AT_PROG.test(prog)) return atReadsStdin(rest) // card 6a527354 (M4b)
   return false
 }
 
@@ -2845,6 +2846,8 @@ function stdinSends(h, prev, depth, names) {
   const rest = sliceTok(h, 1)
   let shell = WRAPPER_SHELL.test(prog)
   if ((prog === 'source' || prog === '.') && readsProgramFromStdin(h)) shell = true // HIGH-2: `source /dev/stdin <<< 'STR'` runs STR like a shell reading it
+  const at = AT_PROG.test(prog) && atReadsStdin(rest)
+  if (at) shell = true // card 6a527354 (M4b): at / batch run their stdin as shell text
   if (shell && shellCommandStrings(rest).length) return false
   if (!shell && !((PYTHON.test(prog) || NODEISH.test(prog)) && !rest.some((t) => t === '-c' || t === '-e' || t === '--eval'))) return false
   let bodies = herestringOperands(rest)
@@ -2860,7 +2863,7 @@ function stdinSends(h, prev, depth, names) {
   bodies = [...new Set(bodies)].filter((b) => b.trim())
   if (!bodies.length) return false
   if (!shell) return bodies.some((b) => heredocBodySends(b, langOf(prog)))
-  const data = shellRunsScriptFile(wordIndex(rest).map((i) => rest[i]).join(' '))
+  const data = at ? false : shellRunsScriptFile(wordIndex(rest).map((i) => rest[i]).join(' '))
   return depth >= 3 || bodies.some((b) => bodySends(b, depth, names, data))
 }
 
@@ -2932,6 +2935,44 @@ function varargsHiddenSends(toks) {
 // (VARARGS_DATA_PROGS, the PYTHON / NODEISH patterns, which, man, brew ...): `which sendmail`, `man swaks`, `grep mail`
 // stay reads. Linear: the mailProgSends answer for every start is one right-to-left pass.
 const SENDER_LOOKUP_PROGS = new Set('which man brew type whereis apropos info tldr port apt apt-get dnf yum pip pip3 npm hash command in eval parallel'.split(' '))
+
+// card 6a527354 (M4b): a -c / --command string behind a program that is not a shell is shell text when the program runs
+// it through a shell (`su x -c "..."`, `sg staff -c '...'`, `runuser -l x -c '...'`), and an unknown program's -c string
+// is read the same way (fail-closed, like M9). Not for a shell (its own reading), emulate, python / node (their -c is
+// code, judged by codeStringSends) and the known data and lookup programs (`git -c k=v`, `grep -c x f`, `wc -c`).
+// A -c that takes a number, a file or a pattern there only reads a word that is no send. Mirrors _wrapper_c_strings in
+// hooks/outgoing-copy-gate.py. The strings are deduplicated, so a long run of the same -c string is judged once.
+function wrapperCStrings(prog, rest) {
+  if (WRAPPER_SHELL.test(prog) || prog === 'emulate' || VARARGS_DATA_PROGS.has(prog) || SENDER_LOOKUP_PROGS.has(prog) ||
+      PYTHON.test(prog) || NODEISH.test(prog) || /[$`]/.test(prog)) return [] // a hidden program word (`$PY -c "$T"`) stays the MAILGATEVARARGS1020 documented limit, as in M9
+  const out = new Set()
+  let i = 0
+  while (i < rest.length) {
+    const t = rest[i]
+    if (t === '--command' || SHELL_C_FLAG.test(t)) {
+      const v = afterRedirs(rest, i + 1)
+      if (v < rest.length && rest[v]) out.add(rest[v])
+      i = Math.max(v, i) + 1
+      continue
+    }
+    if (t.startsWith('--command=') && t.length > 10) out.add(t.slice(10))
+    else {
+      const b = basename(t)
+      // a later program word owns the -c after it: an interpreter, a data program or a hidden word
+      // (`sandbox-exec -p P $PY -c "$T"`, `arch -arm64 grep -c 'x' f`); a shell's -c is shell text (`runuser -- sh -c`)
+      if (/[$`]/.test(t) || PYTHON.test(b) || NODEISH.test(b) || (VARARGS_DATA_PROGS.has(b) && !WRAPPER_SHELL.test(b))) break
+    }
+    i++
+  }
+  return [...out]
+}
+
+// card 6a527354 (M4b): at / batch run the shell text they read on stdin (`at now <<< "..."`), unless -f names a file or
+// the form lists, removes or prints jobs (-l, -r, -d, -c) or the version (-V).
+const AT_PROG = /^(?:at|batch)$/
+function atReadsStdin(rest) {
+  return !rest.some((t) => /^-[A-Za-z]*[flrdcV]/.test(t))
+}
 function senderAnyPositionSends(toks) {
   const n = toks.length
   if (n < 2) return false
@@ -3358,6 +3399,10 @@ function headIsSend(toks, depth, names = null) {
     for (const cs of shellCommandStrings(rest)) {
       if (depth >= 3 || isSendInvocation(cs, depth + 1, names)) return true
     }
+  }
+  // card 6a527354 (M4b): the -c string of a non-shell wrapper (`su x -c "..."`) is a command string too
+  for (const cs of wrapperCStrings(prog, rest)) {
+    if (depth >= 3 || isSendInvocation(cs, depth + 1, names)) return true
   }
   if (PYTHON.test(prog) || NODEISH.test(prog)) {
     for (let i = 0; i < rest.length; i++) {

@@ -2726,6 +2726,8 @@ def _reads_program_from_stdin(h) -> bool:
         if _code_string_execs_stdin_head(h):
             return True   # SENDGATESTDINEXEC1116
         return not any(t in ("-e", "--eval", "-p", "--print") for t in rest) and _python_script_operand(rest)[0] is None
+    if _AT_PROG.match(prog):
+        return _at_reads_stdin(rest)   # card 6a527354 (M4b)
     return False
 
 
@@ -2990,6 +2992,9 @@ def _stdin_sends(h, prev, depth: int, names=None) -> bool:
     shell = _WRAPPER_SHELL.match(prog) is not None
     if prog in ("source", ".") and _reads_program_from_stdin(h):
         shell = True   # HIGH-2: `source /dev/stdin <<< 'STR'` runs STR like a shell reading it
+    at = _AT_PROG.match(prog) is not None and _at_reads_stdin(rest)
+    if at:
+        shell = True   # card 6a527354 (M4b): at / batch run their stdin as shell text
     if shell and _shell_command_strings(rest):
         return False
     if not shell and not ((_PYTHON.match(prog) or _NODEISH.match(prog)) and not {"-c", "-e", "--eval"} & set(rest)):
@@ -3007,7 +3012,7 @@ def _stdin_sends(h, prev, depth: int, names=None) -> bool:
         return False
     if not shell:
         return any(_heredoc_body_sends(b, _lang_of(prog)) for b in bodies)
-    data = _shell_runs_script_file(" ".join(rest[i] for i in _word_index(rest)))
+    data = False if at else _shell_runs_script_file(" ".join(rest[i] for i in _word_index(rest)))
     return depth >= 3 or any(_body_sends(b, depth, names, data) for b in bodies)
 
 
@@ -3086,6 +3091,48 @@ def _varargs_hidden_sends(toks) -> bool:
 # (_VARARGS_DATA_PROGS, the PYTHON / NODEISH patterns, which, man, brew ...): `which sendmail`, `man swaks`, `grep mail`
 # stay reads. Linear: the _mail_prog_sends answer for every start is one right-to-left pass. Mirrored in the JS twin.
 _SENDER_LOOKUP_PROGS = frozenset("which man brew type whereis apropos info tldr port apt apt-get dnf yum pip pip3 npm hash command in eval parallel".split())
+
+
+# card 6a527354 (M4b): a -c / --command string behind a program that is not a shell is shell text when the program runs
+# it through a shell (`su x -c "..."`, `sg staff -c '...'`, `runuser -l x -c '...'`), and an unknown program's -c string
+# is read the same way (fail-closed, like M9). Not for a shell (its own reading), emulate, python / node (their -c is
+# code, judged by _code_string_sends) and the known data and lookup programs (`git -c k=v`, `grep -c x f`, `wc -c`).
+# A -c that takes a number, a file or a pattern there only reads a word that is no send. Mirrors wrapperCStrings in
+# email-send-gate.mjs. The strings are deduplicated, so a long run of the same -c string is judged once.
+def _wrapper_c_strings(prog, rest):
+    if (_WRAPPER_SHELL.match(prog) or prog == "emulate" or prog in _VARARGS_DATA_PROGS or prog in _SENDER_LOOKUP_PROGS
+            or _PYTHON.match(prog) or _NODEISH.match(prog) or re.search(r"[$`]", prog)):
+        return []   # a hidden program word (`$PY -c "$T"`) stays the MAILGATEVARARGS1020 documented limit, as in M9
+    out = []
+    i = 0
+    while i < len(rest):
+        t = rest[i]
+        if t == "--command" or _SHELL_C_FLAG.match(t):
+            v = _after_redirs(rest, i + 1)
+            if v < len(rest) and rest[v]:
+                out.append(rest[v])
+            i = max(v, i) + 1
+            continue
+        if t.startswith("--command=") and len(t) > 10:
+            out.append(t[10:])
+        else:
+            b = _basename(t)
+            # a later program word owns the -c after it: an interpreter, a data program or a hidden word
+            # (`sandbox-exec -p P $PY -c "$T"`, `arch -arm64 grep -c 'x' f`); a shell's -c is shell text (`runuser -- sh -c`)
+            if (re.search(r"[$`]", t) or _PYTHON.match(b) or _NODEISH.match(b)
+                    or (b in _VARARGS_DATA_PROGS and not _WRAPPER_SHELL.match(b))):
+                break
+        i += 1
+    return list(dict.fromkeys(out))
+
+
+# card 6a527354 (M4b): at / batch run the shell text they read on stdin (`at now <<< "..."`), unless -f names a file or
+# the form lists, removes or prints jobs (-l, -r, -d, -c) or the version (-V).
+_AT_PROG = re.compile(r"^(at|batch)$")
+
+
+def _at_reads_stdin(rest) -> bool:
+    return not any(re.match(r"^-[A-Za-z]*[flrdcV]", t) for t in rest)
 
 
 def _sender_any_position_sends(toks) -> bool:
@@ -4035,6 +4082,10 @@ def _head_is_send(toks, depth: int, names=None) -> bool:
         for cs in _shell_command_strings(rest):
             if depth >= 3 or is_send_invocation(cs, _depth=depth + 1, _names=names):
                 return True
+    # card 6a527354 (M4b): the -c string of a non-shell wrapper (`su x -c "..."`) is a command string too
+    for cs in _wrapper_c_strings(prog, rest):
+        if depth >= 3 or is_send_invocation(cs, _depth=depth + 1, _names=names):
+            return True
     # interpreter kod-string: python -c / node -e / --eval, ami kuldest hiv
     if _PYTHON.match(prog) or _NODEISH.match(prog):
         for i, t in enumerate(rest):
