@@ -2019,22 +2019,34 @@ _heads_state = [0, 0]   # [nesting level, calls since the outermost call began]
 
 def _deno_eval_head(h):
     """card 1db8bc72 (M3): `deno eval [options] CODE` runs CODE as `deno -e CODE` would; the gate read `eval` as a script
-    name and never saw the code. Every non-option word after eval is read as a code string (an option value too:
-    fail-closed). Also when one option with a separate value stands before eval (`deno --config x eval CODE`)."""
-    if not h or _basename(str(h[0])).lower() != "deno":
-        return h
-    plain = [i for i in range(1, len(h)) if not str(h[i]).startswith("-")]
-    if not plain:
-        return h
-    k = plain[0] if str(h[plain[0]]) == "eval" else (
-        plain[1] if len(plain) > 1 and str(h[plain[1]]) == "eval" and "=" not in str(h[plain[0] - 1]) else None)
+    name and never saw the code. The answer is a list of readings: the head itself, and next to it the code reading,
+    where every word after eval is a code string (an option or an option value too: fail-closed; `--` itself is
+    dropped, the words after it are code even with a leading minus). Also when option-value pairs stand before eval
+    (`deno --config x eval CODE`, `deno -L debug -L info eval CODE`). M3 BE fixes: the head is kept next to the code
+    reading, so the address flags of the head still count (F1); a head already in the `deno -e` shape is not read
+    again, and only the outermost _command_heads call reads, so a trailing `eval` word cannot erase the code under a
+    wrapper (F2); a code word after `--` with a leading minus is kept (F3); several option values before eval (F4)."""
+    if not h or _basename(str(h[0])).lower() != "deno" or (len(h) > 1 and str(h[1]) == "-e"):
+        return [h]
+    k = None
+    for i in range(1, len(h)):
+        w = str(h[i])
+        if w == "eval":
+            k = i
+            break
+        if w.startswith("-"):
+            continue
+        prev = str(h[i - 1])
+        if i > 1 and prev.startswith("-") and "=" not in prev:
+            continue
+        break
     if k is None:
-        return h
+        return [h]
     out = [h[0]]
     for w in h[k + 1:]:
-        if not str(w).startswith("-"):
+        if str(w) != "--":
             out += ["-e", w]
-    return out
+    return [h, out]
 
 
 def _command_heads(toks, _d: int = 0):
@@ -2047,7 +2059,11 @@ def _command_heads(toks, _d: int = 0):
     st[0] += 1
     st[1] += 1
     try:
-        return [None] if st[1] > _HEADS_BUDGET else [_deno_eval_head(h) for h in _command_heads_walk(toks, _d)]
+        if st[1] > _HEADS_BUDGET:
+            return [None]
+        heads = _command_heads_walk(toks, _d)
+        # card 1db8bc72 (M3 BE F2): the deno eval reading runs once, in the outermost call, not at every nesting level
+        return [r for h in heads for r in _deno_eval_head(h)] if st[0] == 1 else heads
     finally:
         st[0] -= 1
 

@@ -10479,6 +10479,46 @@
       "name": "86bd9a81 F1: a hidden head, 2 KB of padding words, then send is a send (no word cap)",
       "cmd": "python3 -c 'import os; os.system(\"${X:-gog} a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a send --to t@example.invalid\")'",
       "expected": true
+    },
+    {
+      "name": "1db8bc72 M3 BE F3 (A10): deno eval -- -CODE (leading minus) is a send",
+      "cmd": "deno eval -- '-0, new Deno.Command(\"gog\", {args: [\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]}).outputSync()'",
+      "expected": true
+    },
+    {
+      "name": "1db8bc72 M3 BE F3 (E05): deno eval --ext=js -- '-CODE' is a send",
+      "cmd": "deno eval --ext=js -- '-0,new Deno.Command(\"gog\", {args: [\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]}).outputSync()'",
+      "expected": true
+    },
+    {
+      "name": "1db8bc72 M3 BE F4 (A19): deno two value opts before eval is a send",
+      "cmd": "deno --log-level debug --config deno.json eval 'new Deno.Command(\"gog\", {args: [\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]}).outputSync()'",
+      "expected": true
+    },
+    {
+      "name": "1db8bc72 M3 BE F4 (H08): deno -L debug -L info eval is a send",
+      "cmd": "deno -L debug -L info eval 'new Deno.Command(\"gog\", {args: [\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]}).outputSync()'",
+      "expected": true
+    },
+    {
+      "name": "1db8bc72 M3 BE F2 (D02): env deno eval CODE eval is a send",
+      "cmd": "env deno eval 'new Deno.Command(\"gog\", {args: [\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]}).outputSync()' eval",
+      "expected": true
+    },
+    {
+      "name": "1db8bc72 M3 BE F2 (D05): sudo deno eval CODE eval is a send",
+      "cmd": "sudo deno eval 'new Deno.Command(\"gog\", {args: [\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]}).outputSync()' eval",
+      "expected": true
+    },
+    {
+      "name": "1db8bc72 M3 BE F2 (D11): bash -c 'env deno eval CODE eval' is a send",
+      "cmd": "bash -c \"env deno eval 'new Deno.Command(\"gog\", {args: [\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]}).outputSync()' eval\"",
+      "expected": true
+    },
+    {
+      "name": "1db8bc72 M3 BE F2 (D16): env A=1 deno eval CODE eval is a send",
+      "cmd": "env A=1 deno eval 'new Deno.Command(\"gog\", {args: [\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]}).outputSync()' eval",
+      "expected": true
     }
   ]
 }

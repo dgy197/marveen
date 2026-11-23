@@ -288,6 +288,12 @@
     {"name": "ISSUE2582 (A) kept, the name from outside ($X), sender pair: [[ 1 -eq $X=1 ]]", "cmd": "SD=okdir; [[ 1 -eq $X=1 ]]; python3 $SD/send.py", "main": true, "sub": true},
     {"name": "ISSUE2582 (A) kept, the name from outside ($X): export \"$X\"=...", "cmd": "SD=okdir; export \"$X\"=evil; python3 $SD/hello.py", "main": true, "sub": true},
     {"name": "ISSUE2582 (A) kept, the name from outside ($X), sender pair: export \"$X\"=...", "cmd": "SD=okdir; export \"$X\"=evil; python3 $SD/send.py", "main": true, "sub": true},
-    {"name": "ISSUE2582 (A): a name assigned twice is skipped alone, the other name still binds", "cmd": "S=okdir; D=a; D=b; python3 $S/hello.py", "main": false, "sub": false}
+    {"name": "ISSUE2582 (A): a name assigned twice is skipped alone, the other name still binds", "cmd": "S=okdir; D=a; D=b; python3 $S/hello.py", "main": false, "sub": false},
+    {"name": "1db8bc72 M3 BE F1 (C01): deno eval Deno.args argv send is a send (the head is kept next to the code reading)", "cmd": "deno eval 'const [p, ...a] = Deno.args; new Deno.Command(p, {args: a}).outputSync()' gog gmail send --to t@example.invalid --subject s --body b", "main": true, "sub": true},
+    {"name": "1db8bc72 M3 BE F1 (C04): deno eval import mailer --to is a send (the head is kept next to the code reading)", "cmd": "deno eval 'await import(\"./mailer.ts\")' --to t@example.invalid --subject s --body b", "main": true, "sub": true},
+    {"name": "1db8bc72 M3 BE F1 (C08): deno run eval --to (named file) is a send (the head is kept next to the code reading)", "cmd": "deno run eval --to t@example.invalid", "main": true, "sub": true},
+    {"name": "1db8bc72 M3 BE F1 (C12): deno eval code word + --to=addr is a send (the head is kept next to the code reading)", "cmd": "deno eval 'await import(\"./mailer.ts\")' --to=t@example.invalid", "main": true, "sub": true},
+    {"name": "1db8bc72 M3 BE F1 (E09): env deno run eval --to is a send (the head is kept next to the code reading)", "cmd": "env deno run eval --to t@example.invalid", "main": true, "sub": true},
+    {"name": "1db8bc72 M3 BE F1 (R07): deno run eval --to addr is a send (the head is kept next to the code reading)", "cmd": "deno run -A eval --to t@example.invalid", "main": true, "sub": true}
   ]
 }

@@ -1790,26 +1790,37 @@ function envHeads(toks, d) {
   return commandHeads(sliceTok(toks, i), d + 1)
 }
 
-// card 1db8bc72 (M3), as the twin (_deno_eval_head): `deno eval [options] CODE` is read as `deno -e CODE`.
+// card 1db8bc72 (M3), as the twin (_deno_eval_head): `deno eval [options] CODE` is also read as `deno -e CODE`. The
+// answer is a list of readings: the head itself and the code reading (every word after eval is code, `--` dropped);
+// a head already in the `deno -e` shape is not read again; several option values may stand before eval (M3 BE F1-F4).
 function denoEvalHead(h) {
-  if (!h || basename(String(h[0])).toLowerCase() !== 'deno') return h
-  const plain = []
-  for (let i = 1; i < h.length; i++) if (!String(h[i]).startsWith('-')) plain.push(i)
-  if (!plain.length) return h
+  if (!h || basename(String(h[0])).toLowerCase() !== 'deno' || (h.length > 1 && String(h[1]) === '-e')) return [h]
   let k = null
-  if (String(h[plain[0]]) === 'eval') k = plain[0]
-  else if (plain.length > 1 && String(h[plain[1]]) === 'eval' && !String(h[plain[0] - 1]).includes('=')) k = plain[1]
-  if (k === null) return h
+  for (let i = 1; i < h.length; i++) {
+    const w = String(h[i])
+    if (w === 'eval') {
+      k = i
+      break
+    }
+    if (w.startsWith('-')) continue
+    const prev = String(h[i - 1])
+    if (i > 1 && prev.startsWith('-') && !prev.includes('=')) continue
+    break
+  }
+  if (k === null) return [h]
   const out = [h[0]]
-  for (const w of h.slice(k + 1)) if (!String(w).startsWith('-')) out.push('-e', w)
-  return out
+  for (const w of h.slice(k + 1)) if (String(w) !== '--') out.push('-e', w)
+  return [h, out]
 }
 function commandHeads(toksIn, d = 0) {
   if (!headsNest) headsCalls = 0
   headsNest++
   headsCalls++
   try {
-    return headsCalls > HEADS_BUDGET ? [null] : commandHeadsWalk(toksIn, d).map(denoEvalHead)
+    if (headsCalls > HEADS_BUDGET) return [null]
+    const heads = commandHeadsWalk(toksIn, d)
+    // card 1db8bc72 (M3 BE F2), as the twin: the deno eval reading runs once, in the outermost call
+    return headsNest === 1 ? heads.flatMap(denoEvalHead) : heads
   } finally {
     headsNest--
   }
