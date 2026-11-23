@@ -210,6 +210,10 @@ _GOG_HIDDEN_PATH_WORD = re.compile(r"[$`?*\[{]")
 _GOG_STRICT_PLAIN_OPTS = frozenset(("--yes", "--assume-yes", "--dryrun", "--noop", "--preview", "--non-interactive",
                                     "--noninteractive", "--machine"))
 _GOG_STRICT_VALUE_OPTS = frozenset(("--acct",))
+# BE e16a28d2: more aliases whose arity is not measured: read both as a value option and as a plain one (a union)
+_GOG_STRICT_EITHER_OPTS = frozenset(("--tsv", "--pick", "--project"))
+# BE e16a28d2: the `--flag=value` form of a value-less flag (`--yes=true`), strict reading only
+_GOG_STRICT_BOOL_EQ = frozenset({o for o in _GOG_PLAIN_OPTS if o.startswith("--")} | _GOG_STRICT_PLAIN_OPTS | _GOG_STRICT_EITHER_OPTS)
 _GOG_REPLY_ALL = re.compile(r"^--reply-all(?:=|$)")
 _GOG_FD_PREFIX = re.compile(r"^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})[<>]")
 
@@ -252,7 +256,11 @@ def _gog_path_table(toks):
                 if rw:
                     r = w_t[i + rw][k][st]
                 elif w.startswith("-"):
-                    if w in _GOG_VALUE_OPTS or (st and w in _GOG_STRICT_VALUE_OPTS):
+                    if st and w in _GOG_STRICT_EITHER_OPTS:
+                        r = w_t[i + 1][k][st] or w_t[i + 2][k][st] or w_t[ar[i + 1] + 1][k][st]
+                    elif st and w.startswith("--") and "=" in w and w.split("=", 1)[0] in _GOG_STRICT_BOOL_EQ:
+                        r = w_t[i + 1][k][st]
+                    elif w in _GOG_VALUE_OPTS or (st and w in _GOG_STRICT_VALUE_OPTS):
                         r = w_t[i + 2][k][st] or w_t[ar[i + 1] + 1][k][st]
                         # M7b: the third reading -- the value is the fd prefix of the operator at i+1, the redirection
                         # ends after its target
@@ -313,13 +321,25 @@ def _gog_any_position_sends(toks) -> bool:
     def addrish(v):
         return "@" in v or bool(_GOG_HIDDEN_PATH_WORD.search(v))
 
+    nr = []
+
+    def nr_at(j):
+        if not nr:
+            arr = [0] * (n + 2)
+            arr[n], arr[n + 1] = n, n + 1
+            for x in range(n - 1, -1, -1):
+                w = _redir_width(toks, x)
+                arr[x] = arr[x + w] if w else x
+            nr.append(arr)
+        return nr[0][j]
+
     def rec_val(k):
         t = _tok(toks[k])
         if _GOG_REPLY_ALL.match(t):
             return True
         if "=" in t:
             return addrish(t.split("=", 1)[1])
-        j = _after_redirs(toks, k + 1)
+        j = nr_at(k + 1)   # BE e16a28d2: precomputed, an _after_redirs per --to was quadratic (`--to >` x N)
         return (k + 1 < n and addrish(_tok(toks[k + 1]))) or (j < n and addrish(_tok(toks[j])))
 
     # M10: from position 0 for a hidden head too (`$G gmail send --reply-all ...`, `nice $G ...`): the strict reading and

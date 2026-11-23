@@ -11379,6 +11379,46 @@
       "name": "ead3e80b M10 (Z5-02): $G --acct me reply-all, a send",
       "cmd": "arch -arm64 $G --acct me gmail send --reply-all --thread-id T --subject s --body b",
       "expected": true
+    },
+    {
+      "name": "ead3e80b BE e16a28d2 (A00): $G --yes=true drafts send",
+      "cmd": "$G --yes=true gmail drafts send D1",
+      "expected": true
+    },
+    {
+      "name": "ead3e80b BE e16a28d2 (A01): arch $G --tsv drafts post",
+      "cmd": "arch -arm64 $G --tsv gmail drafts post D1",
+      "expected": true
+    },
+    {
+      "name": "ead3e80b BE e16a28d2 (A02): arch $G --pick x gmail send",
+      "cmd": "arch -arm64 $G --pick x gmail send --reply-all --thread-id T --body b",
+      "expected": true
+    },
+    {
+      "name": "ead3e80b BE e16a28d2 (A03): arch $G --project p drafts send",
+      "cmd": "arch -arm64 $G --project p gmail drafts send D1",
+      "expected": true
+    },
+    {
+      "name": "ead3e80b BE e16a28d2 (A04): $G --json=true drafts send",
+      "cmd": "$G --json=true gmail drafts send D1",
+      "expected": true
+    },
+    {
+      "name": "ead3e80b BE e16a28d2 (A05): ctl $G --tsv gmail search",
+      "cmd": "arch -arm64 $G --tsv gmail search x",
+      "expected": false
+    },
+    {
+      "name": "ead3e80b BE e16a28d2 (A06): ctl $G --yes=true calendar list",
+      "cmd": "$G --yes=true calendar list",
+      "expected": false
+    },
+    {
+      "name": "ead3e80b BE e16a28d2: a hidden head and a run of --to > (the quadratic family), a send",
+      "cmd": "$G --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > :",
+      "expected": true
     }
   ]
 }

@@ -181,6 +181,10 @@ function gogLaterSendWord(rest, i) {
 // "unknown option, then a later send word" rule, so adding them cannot turn a DENY into an ALLOW.
 const GOG_STRICT_PLAIN_OPTS = new Set(['--yes', '--assume-yes', '--dryrun', '--noop', '--preview', '--non-interactive', '--noninteractive', '--machine'])
 const GOG_STRICT_VALUE_OPTS = new Set(['--acct'])
+// BE e16a28d2: more aliases whose arity is not measured: read both as a value option and as a plain one (a union)
+const GOG_STRICT_EITHER_OPTS = new Set(['--tsv', '--pick', '--project'])
+// BE e16a28d2: the `--flag=value` form of a value-less flag (`--yes=true`), strict reading only
+const GOG_STRICT_BOOL_EQ = new Set([...[...GOG_PLAIN_OPTS].filter((o) => o.startsWith('--')), ...GOG_STRICT_PLAIN_OPTS, ...GOG_STRICT_EITHER_OPTS])
 const GOG_REPLY_ALL = /^--reply-all(?:=|$)/
 const GOG_FD_PREFIX = /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})[<>]/
 function gogPathTable(toks) {
@@ -225,7 +229,9 @@ function gogPathTable(toks) {
         let r
         if (rw) r = Wt[wi(i + rw, k, st)]
         else if (w.startsWith('-')) {
-          if (GOG_VALUE_OPTS.has(w) || (st && GOG_STRICT_VALUE_OPTS.has(w))) {
+          if (st && GOG_STRICT_EITHER_OPTS.has(w)) r = Wt[wi(i + 1, k, st)] || Wt[wi(i + 2, k, st)] || Wt[wi(AR[i + 1] + 1, k, st)]
+          else if (st && w.startsWith('--') && w.includes('=') && GOG_STRICT_BOOL_EQ.has(w.split('=', 1)[0])) r = Wt[wi(i + 1, k, st)]
+          else if (GOG_VALUE_OPTS.has(w) || (st && GOG_STRICT_VALUE_OPTS.has(w))) {
             r = Wt[wi(i + 2, k, st)] || Wt[wi(AR[i + 1] + 1, k, st)]
             // M7b: the third reading -- the value is the fd prefix of the operator at i+1, the redirection ends after its target
             if (!r && i + 1 < n && RW[i + 1] && GOG_FD_PREFIX.test(toks[i + 1])) r = Wt[wi(i + 1 + RW[i + 1], k, st)]
@@ -269,11 +275,21 @@ function gogAnyPositionSends(toks) {
   // M10: the value is read both ways (the next word, or the next word that is no redirection: `--to 2>/dev/null t@x`),
   // and --reply-all is a recipient by itself (gog: --to is "required unless --reply-all is used")
   const addrish = (v) => v.includes('@') || GOG_HIDDEN_PATH_WORD.test(v)
+  let NR = null
+  const nrAt = (j) => {
+    if (NR === null) {
+      NR = new Array(n + 2)
+      NR[n] = n
+      NR[n + 1] = n + 1
+      for (let x = n - 1; x >= 0; x--) { const w = redirWidth(toks, x); NR[x] = w ? NR[x + w] : x }
+    }
+    return NR[j]
+  }
   const recVal = (k) => {
     const t = tok(toks[k])
     if (GOG_REPLY_ALL.test(t)) return true
     if (t.includes('=')) return addrish(t.slice(t.indexOf('=') + 1))
-    const j = afterRedirs(toks, k + 1)
+    const j = nrAt(k + 1) // BE e16a28d2: precomputed, an afterRedirs per --to was quadratic (`--to >` x N)
     return (k + 1 < n && addrish(tok(toks[k + 1]))) || (j < n && addrish(tok(toks[j])))
   }
   // M10: from position 0 for a hidden head too (`$G gmail send --reply-all ...`, `nice $G ...`): the strict reading and

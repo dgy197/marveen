@@ -41,6 +41,9 @@ const SHAPES: Array<[string, (size: number) => string, boolean]> = [
   ['arch, then a run of g?g, then gmail send', (n) => run('arch ', 'g?g ', 'gmail send', n), true],
   // card 1f664dd1 (BE b344b936): a value option reads its value both ways
   ['a run of gog -a 2>/dev/null', (n) => run('', `${G} -a 2>/dev/null `, ':', n), false],
+  // card ead3e80b (BE e16a28d2): the recipient value read after redirections was one afterRedirs per --to: quadratic
+  ['a hidden head, then a run of --to >', (n) => run('$G ', '--to > ', ':', n), true],
+  ['arch, a hidden head, then a run of --reply-all >', (n) => run('arch $G ', '--reply-all > ', ':', n), true],
 ]
 
 const JS_CHILD = `
