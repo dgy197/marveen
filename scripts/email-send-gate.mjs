@@ -213,6 +213,92 @@ function gogSends(rest) {
   }
   return !helped
 }
+// card daaae666 (M5): a gog send behind a program the head walk does not know as a wrapper (`arch -arm64`,
+// `taskset 1`, `sandbox-exec -n x`, `strace -f`, `op run --`, `at now <<<` ...) was no send: the head was the
+// unknown program, and gogSends only reads the words after a gog in PROGRAM position. Fail-closed, additive: a
+// `gog` word at ANY later position of a head (a redirection target too) whose following words gogSends reads as a
+// send is a send. The WRAPPERS table stays as it is; it only decides where the head starts, this rule does not
+// depend on it. One word, `echo gog gmail send ...`, is over-blocked on purpose; a quoted string (one word) is not
+// read here. Linear: the walk of gogSends is run on the whole list with indices, every (index, path length) state
+// and every tail start is decided once (memo), and the "send/post later" test is one suffix array. Mirrors
+// _gog_any_position_sends in hooks/outgoing-copy-gate.py.
+function gogAnyPositionSends(toks) {
+  const n = toks.length
+  let later = null
+  const laterAt = (i) => {
+    if (later === null) {
+      later = new Array(n + 1).fill(false)
+      for (let k = n - 1; k >= 0; k--) {
+        const lw = toks[k].toLowerCase()
+        later[k] = later[k + 1] || lw === 'send' || lw === 'post'
+      }
+    }
+    return later[i]
+  }
+  const walkMemo = new Map()
+  const tailMemo = new Map()
+  const tail = (j0) => {
+    const m = tailMemo.get(j0)
+    if (m !== undefined) return m
+    let helped = false
+    let res = null
+    let j = j0
+    while (j < n) {
+      const rw = redirWidth(toks, j)
+      if (rw) { j += rw; continue }
+      const w = toks[j]
+      if (GOG_HELP_OPTS.has(w)) helped = true
+      else if (!GOG_PLAIN_OPTS.has(w)) { res = true; break }
+      j += 1
+    }
+    if (res === null) res = !helped
+    tailMemo.set(j0, res)
+    return res
+  }
+  const walk = (s) => {
+    const visited = []
+    let i = s
+    let k = 0
+    let res = false
+    while (i < n) {
+      const key = i * 4 + k
+      const m = walkMemo.get(key)
+      if (m !== undefined) { res = m; break }
+      visited.push(key)
+      const rw = redirWidth(toks, i)
+      if (rw) { i += rw; continue }
+      const w = toks[i]
+      if (w.startsWith('-')) {
+        if (GOG_VALUE_OPTS.has(w)) { i += 2; continue }
+        if (GOG_PLAIN_OPTS.has(w)) { i += 1; continue }
+        if (w.startsWith('--') && w.includes('=') && GOG_VALUE_OPTS.has(w.split('=', 1)[0])) { i += 1; continue }
+        if (w.startsWith('-a') && !w.startsWith('--') && w.length > 2) { i += 1; continue }
+        res = laterAt(i)
+        break
+      }
+      if (GOG_HIDDEN_PATH_WORD.test(w)) { res = true; break }
+      const lw = w.toLowerCase()
+      k += 1
+      if (k === 1) {
+        if (lw === 'send') { res = tail(i + 1); break }
+        if (lw !== 'gmail' && lw !== 'mail' && lw !== 'email') { res = false; break }
+      } else if (k === 2) {
+        if (lw === 'send') { res = tail(i + 1); break }
+        if (lw !== 'drafts' && lw !== 'draft') { res = false; break }
+      } else {
+        res = lw === 'send' || lw === 'post' ? tail(i + 1) : false
+        break
+      }
+      i += 1
+    }
+    for (const v of visited) walkMemo.set(v, res)
+    return res
+  }
+  for (let g = 1; g < n; g++) {
+    if (GOG_PROG.test(basename(toks[g])) && walk(g + 1)) return true
+  }
+  return false
+}
 const SENDPY = /^send\.py$/i
 // SUBAGENTMAILGATE1016: a version-suffixed interpreter (python3.12, python3.13, and
 // the free-threaded python3.13t) is the same python; the old /^python3?$/ let it
@@ -3121,6 +3207,7 @@ function headIsSend(toks, depth, names = null) {
   if (SENDER_PROG.test(prog)) return true
   if (MAIL_PROG.test(prog) && mailProgSends(rest)) return true
   if (GOG_PROG.test(prog) && gogSends(rest)) return true // card f2d5627b (N1)
+  if (gogAnyPositionSends(toks)) return true // card daaae666 (M5): a gog send at any later word of the head
   // CURLRCDEFAULT1116 (card c1a86f44): curl's default rc file applies unless -q / --disable is the first option
   let crest = rest
   if (prog.toLowerCase() === 'curl') {

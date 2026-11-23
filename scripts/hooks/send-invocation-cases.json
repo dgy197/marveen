@@ -9421,9 +9421,9 @@
       "expected": false
     },
     {
-      "name": "gog: echo of the words",
+      "name": "gog: echo of the words (card daaae666 M5: fail-closed, the literal send path at any word is a send; was false)",
       "cmd": "echo gog gmail send",
-      "expected": false
+      "expected": true
     },
     {
       "name": "gog: grep for the phrase",
@@ -10559,6 +10559,266 @@
       "name": "1db8bc72 2ad06215 BE 1 control (N09): deno eval '1>0;console.log(2)' is no send",
       "cmd": "deno eval '1>0;console.log(2)'",
       "expected": false
+    },
+    {
+      "name": "daaae666 M5 (W00): arch -arm64 in front of the send path is a send",
+      "cmd": "arch -arm64 gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W01): arch -x86_64 in front of the send path is a send",
+      "cmd": "arch -x86_64 gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W02): /usr/bin/arch -arm64 in front of the send path is a send",
+      "cmd": "/usr/bin/arch -arm64 gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W03): arch in front of the send path is a send",
+      "cmd": "arch gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W04): arch -e A=1 -arm64 in front of the send path is a send",
+      "cmd": "arch -e A=1 -arm64 gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W05): env arch -arm64 in front of the send path is a send",
+      "cmd": "env arch -arm64 gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W06): sudo arch -arm64 in front of the send path is a send",
+      "cmd": "sudo arch -arm64 gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W07): taskset 1 in front of the send path is a send",
+      "cmd": "taskset 1 gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W08): taskset -c 0 in front of the send path is a send",
+      "cmd": "taskset -c 0 gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W09): numactl -N0 in front of the send path is a send",
+      "cmd": "numactl -N0 gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W10): setsid in front of the send path is a send",
+      "cmd": "setsid gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W11): unbuffer in front of the send path is a send",
+      "cmd": "unbuffer gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W12): chrt 1 in front of the send path is a send",
+      "cmd": "chrt 1 gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W13): ionice -c3 in front of the send path is a send",
+      "cmd": "ionice -c3 gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W14): caffeinate -i in front of the send path is a send",
+      "cmd": "caffeinate -i gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W15): nice in front of the send path is a send",
+      "cmd": "nice gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W16): sandbox-exec -n no-network in front of the send path is a send",
+      "cmd": "sandbox-exec -n no-network gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W17): runuser -u x -- in front of the send path is a send",
+      "cmd": "runuser -u x -- gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W18): su x -c in front of the send path is a send",
+      "cmd": "su x -c gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W19): sg staff -c in front of the send path is a send",
+      "cmd": "sg staff -c gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W20): firejail in front of the send path is a send",
+      "cmd": "firejail gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W21): systemd-run --user in front of the send path is a send",
+      "cmd": "systemd-run --user gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W22): launchctl asuser 501 in front of the send path is a send",
+      "cmd": "launchctl asuser 501 gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W23): pkexec in front of the send path is a send",
+      "cmd": "pkexec gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W24): chroot / in front of the send path is a send",
+      "cmd": "chroot / gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W25): strace -f in front of the send path is a send",
+      "cmd": "strace -f gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W26): ltrace in front of the send path is a send",
+      "cmd": "ltrace gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W27): dtruss in front of the send path is a send",
+      "cmd": "dtruss gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W28): valgrind in front of the send path is a send",
+      "cmd": "valgrind gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W29): gdb -batch -ex run --args in front of the send path is a send",
+      "cmd": "gdb -batch -ex run --args gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W30): lldb --batch -o run -- in front of the send path is a send",
+      "cmd": "lldb --batch -o run -- gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W31): faketime now in front of the send path is a send",
+      "cmd": "faketime now gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W32): proxychains4 in front of the send path is a send",
+      "cmd": "proxychains4 gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W33): torsocks in front of the send path is a send",
+      "cmd": "torsocks gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W34): tsp in front of the send path is a send",
+      "cmd": "tsp gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W35): nq in front of the send path is a send",
+      "cmd": "nq gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W36): at now <<< in front of the send path is a send",
+      "cmd": "at now <<< gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W37): op run -- in front of the send path is a send",
+      "cmd": "op run -- gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W38): doppler run -- in front of the send path is a send",
+      "cmd": "doppler run -- gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W39): dotenv -- in front of the send path is a send",
+      "cmd": "dotenv -- gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (W40): with-contenv in front of the send path is a send",
+      "cmd": "with-contenv gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 control (C00): gog gmail search",
+      "cmd": "gog gmail search 'from:x' --max 5",
+      "expected": false
+    },
+    {
+      "name": "daaae666 M5 control (C01): gog gmail search send",
+      "cmd": "gog gmail search send",
+      "expected": false
+    },
+    {
+      "name": "daaae666 M5 control (C02): gog calendar list",
+      "cmd": "gog calendar list",
+      "expected": false
+    },
+    {
+      "name": "daaae666 M5 control (C10): arch -arm64 gog gmail search",
+      "cmd": "arch -arm64 gog gmail search x",
+      "expected": false
+    },
+    {
+      "name": "daaae666 M5 control (C11): taskset 1 gog calendar list",
+      "cmd": "taskset 1 gog calendar list",
+      "expected": false
+    },
+    {
+      "name": "daaae666 M5 control (C15): gog gmail send --help behind arch",
+      "cmd": "arch -arm64 gog gmail send --help",
+      "expected": false
+    },
+    {
+      "name": "daaae666 M5 control (C18): ls gog gmail",
+      "cmd": "ls gog gmail",
+      "expected": false
+    },
+    {
+      "name": "daaae666 M5 control (C19): cat send gog",
+      "cmd": "cat send gog",
+      "expected": false
+    },
+    {
+      "name": "daaae666 M5 over-block, accepted (fail-closed) (C16): echo gog gmail send (bare words)",
+      "cmd": "echo gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 over-block, accepted (fail-closed) (C07): grep -e gog -e send",
+      "cmd": "grep -e gog -e send notes.txt",
+      "expected": true
+    },
+    {
+      "name": "daaae666 M5 (Q04): lldb with a quoted option value, then the send path, is a send",
+      "cmd": "lldb --batch -o 'run' -- gog gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
     }
   ]
 }

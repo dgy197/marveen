@@ -264,6 +264,114 @@ def _gog_later_send_word(rest, i) -> bool:
     return any(w.lower() in ("send", "post") for w in rest[i:])
 
 
+# card daaae666 (M5): a gog send behind a program the head walk does not know as a wrapper (`arch -arm64`,
+# `taskset 1`, `sandbox-exec -n x`, `strace -f`, `op run --`, `at now <<<` ...) was no send: the head was the unknown
+# program, and _gog_sends only reads the words after a gog in PROGRAM position. Fail-closed, additive: a `gog` word
+# at ANY later position of a head (a redirection target too) whose following words _gog_sends reads as a send is a
+# send. _WRAPPERS stays as it is; it only decides where the head starts, this rule does not depend on it. One word,
+# `echo gog gmail send ...`, is over-blocked on purpose; a quoted string (one word) is not read here. Linear: the walk
+# of _gog_sends is run on the whole list with indices (no slice per start), every (index, path length) state and
+# every tail start is decided once (memo), and the "send/post later" test is one suffix array. Mirrored in
+# email-send-gate.mjs (gogAnyPositionSends).
+def _gog_any_position_sends(toks) -> bool:
+    n = len(toks)
+    later = []
+    walk_memo = {}
+    tail_memo = {}
+
+    def later_at(i):
+        if not later:
+            arr = [False] * (n + 1)
+            for k in range(n - 1, -1, -1):
+                arr[k] = arr[k + 1] or toks[k].lower() in ("send", "post")
+            later.append(arr)
+        return later[0][i]
+
+    def tail(j0):
+        if j0 in tail_memo:
+            return tail_memo[j0]
+        helped = False
+        res = None
+        j = j0
+        while j < n:
+            rw = _redir_width(toks, j)
+            if rw:
+                j += rw
+                continue
+            w = toks[j]
+            if w in _GOG_HELP_OPTS:
+                helped = True
+            elif w not in _GOG_PLAIN_OPTS:
+                res = True
+                break
+            j += 1
+        if res is None:
+            res = not helped
+        tail_memo[j0] = res
+        return res
+
+    def walk(s):
+        visited = []
+        i, k, res = s, 0, False
+        while i < n:
+            key = (i, k)
+            if key in walk_memo:
+                res = walk_memo[key]
+                break
+            visited.append(key)
+            rw = _redir_width(toks, i)
+            if rw:
+                i += rw
+                continue
+            w = toks[i]
+            if w.startswith("-"):
+                if w in _GOG_VALUE_OPTS:
+                    i += 2
+                    continue
+                if w in _GOG_PLAIN_OPTS:
+                    i += 1
+                    continue
+                if w.startswith("--") and "=" in w and w.split("=", 1)[0] in _GOG_VALUE_OPTS:
+                    i += 1
+                    continue
+                if w.startswith("-a") and not w.startswith("--") and len(w) > 2:
+                    i += 1
+                    continue
+                res = later_at(i)
+                break
+            if _GOG_HIDDEN_PATH_WORD.search(w):
+                res = True
+                break
+            lw = w.lower()
+            k += 1
+            if k == 1:
+                if lw == "send":
+                    res = tail(i + 1)
+                    break
+                if lw not in ("gmail", "mail", "email"):
+                    res = False
+                    break
+            elif k == 2:
+                if lw == "send":
+                    res = tail(i + 1)
+                    break
+                if lw not in ("drafts", "draft"):
+                    res = False
+                    break
+            else:
+                res = tail(i + 1) if lw in ("send", "post") else False
+                break
+            i += 1
+        for v in visited:
+            walk_memo[v] = res
+        return res
+
+    for g in range(1, n):
+        if _GOG_PROG.match(_basename(toks[g])) and walk(g + 1):
+            return True
+    return False
+
+
 # card f2d5627b (N2): set by the gog rules above (a gog head that sends, gog argv in exec-capable code) during one
 # is_send_invocation walk; read by gog_send_invocation. Only a record: no verdict depends on it.
 _GOG_SEEN = [False]
@@ -3773,6 +3881,9 @@ def _head_is_send(toks, depth: int, names=None) -> bool:
         return True
     if _GOG_PROG.match(prog) and _gog_sends(rest):   # card f2d5627b (N1)
         _GOG_SEEN[0] = True   # N2: the record gog_send_invocation reads
+        return True
+    if _gog_any_position_sends(toks):   # card daaae666 (M5): a gog send at any later word of the head
+        _GOG_SEEN[0] = True
         return True
     # CURLRCDEFAULT1116 (card c1a86f44): curl's default rc file applies unless -q / --disable is the first option
     crest = rest
