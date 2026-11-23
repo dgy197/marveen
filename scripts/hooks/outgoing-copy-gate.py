@@ -216,7 +216,7 @@ _GOG_STRICT_EITHER_OPTS = frozenset(("--tsv", "--pick", "--project"))
 _GOG_STRICT_BOOL_EQ = frozenset({o for o in _GOG_PLAIN_OPTS if o.startswith("--")} | _GOG_STRICT_PLAIN_OPTS | _GOG_STRICT_EITHER_OPTS)
 _GOG_REPLY_ALL = re.compile(r"^--reply-all(?:=|$)")
 # card c811d144 (M11): the recipient flags of the any-position recipient branch, any case
-_GOG_REC_FLAG = re.compile(r"^--(?:to|t|cc|bcc|to-[a-z0-9-]+|reply-all)(?:=|$)", re.I)
+_GOG_REC_FLAG = re.compile(r"^--(?:to|t|cc|bcc|to[-_][a-z0-9_-]+|recipients?|reply-all)(?:=|$)", re.I)  # card c811d144 M11b
 # card 554c99d6 (M12): `>&` / `<&` (fd prefix allowed) with a SPACED target (`>& /dev/null`, `<& 0`) is one
 # redirection of two words to the shell; _REDIR_HEAD reads it as `>` glued to the target `&` (one word), so the
 # target was taken as a path word. Read both ways in the gog table (a union). Mirrored in the JS twin.
@@ -3628,6 +3628,10 @@ def _fleet_to_exempt(rest) -> bool:
     vals = []
     for i, t in enumerate(rest):
         tt = _tok(t)
+        # card c811d144 M11b: the exception reads only the lowercase --to / --t value, so any other recipient-shaped flag
+        # (--To, --TO=, --to-addr, --to_addr, --recipient, --Reply-All, --reply-all) leaves the line a send
+        if _GOG_REC_FLAG.match(tt) and not _RECIPIENT_FLAG.match(tt):
+            return False
         if tt in ("--to", "--t"):
             vals.append(_tok(rest[i + 1]) if i + 1 < len(rest) else "")
         elif tt.startswith(("--to=", "--t=")):

@@ -12289,6 +12289,46 @@
       "name": "554c99d6 M12b (S): control: a bare dup behind --pick with a read verb is no send",
       "cmd": "$G --pick >& x me gmail search foo",
       "expected": false
+    },
+    {
+      "name": "c811d144 M11b (S): a known --to does not cover --to-addr",
+      "cmd": "arch -arm64 $G foo --to merlin --to-addr $R",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M11b (S): a known --to does not cover --To",
+      "cmd": "arch -arm64 $G foo --to merlin --To $R",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M11b (S): a known --to does not cover --TO=",
+      "cmd": "arch -arm64 $G foo --to merlin --TO=t%40example.invalid",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M11b (S): a known --to does not cover --T",
+      "cmd": "arch -arm64 $G foo --to merlin --T $R",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M11b (S): a known --to does not cover --Reply-All",
+      "cmd": "arch -arm64 $G foo --to merlin --Reply-All",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M11b (S): a known --to does not cover --to_addr",
+      "cmd": "arch -arm64 $G foo --to merlin --to_addr $R",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M11b (S): a known --to does not cover --recipient",
+      "cmd": "arch -arm64 $G foo --to merlin --recipient $R",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M11b (S): --recipient after a hidden word is a send",
+      "cmd": "arch -arm64 $G foo --recipient $R",
+      "expected": true
     }
   ]
 }
