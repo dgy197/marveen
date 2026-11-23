@@ -195,71 +195,70 @@ _GOG_HELP_OPTS = frozenset(("-h", "--help"))
 _GOG_HIDDEN_PATH_WORD = re.compile(r"[$`?*\[{]")
 
 
-def _gog_sends(rest) -> bool:
-    path = []
-    verb_at = -1
-    i, n = 0, len(rest)
-    while i < n:
-        rw = _redir_width(rest, i)
-        if rw:
-            i += rw
-            continue
-        w = rest[i]
-        if w.startswith("-"):
-            if w in _GOG_VALUE_OPTS:
-                # card 1f664dd1 (M7): the shell removes a redirection between the option and its value, so the value
-                # gog gets is the next word that is no redirection (`-a 2>/dev/null me gmail send`), as _after_redirs
-                i = _after_redirs(rest, i + 1) + 1
-                continue
-            if w in _GOG_PLAIN_OPTS:
-                i += 1
-                continue
-            if w.startswith("--") and "=" in w and w.split("=", 1)[0] in _GOG_VALUE_OPTS:
-                i += 1
-                continue
-            if w.startswith("-a") and not w.startswith("--") and len(w) > 2:
-                i += 1
-                continue
-            return _gog_later_send_word(rest, i)
-        if _GOG_HIDDEN_PATH_WORD.search(w):   # card a0ce5102 (R2a): a variable, substitution, glob or brace in PATH
-            return True                       # position (an option value is skipped above) may be the verb: a send
+# card 1f664dd1 (M7, BE b344b936): the gog path reading as ONE backward table over the word list. w_t[i][k] answers
+# "the words from i on, with k path words already read (0..2), read as a send?", t_t[j][h] answers the tail after the
+# verb (h: a help flag already seen). Every entry looks only at entries to its right, so one right-to-left pass fills
+# both: linear, no recursion, no memo. A value option takes its value BOTH ways, a union (fail-closed): the next word
+# (the redirection itself, which zsh `12>x` and bash 3.2 `{fd}>x` pass as an argument) OR the next word that is no
+# redirection (what the shell gives gog for `-a 2>/dev/null me`). The rest is the grammar of the old walk, unchanged.
+# Mirrored in email-send-gate.mjs (gogPathTable).
+def _gog_path_table(toks):
+    n = len(toks)
+    later = [False] * (n + 2)
+    for k in range(n - 1, -1, -1):
+        later[k] = later[k + 1] or toks[k].lower() in ("send", "post")
+    ar = [0] * (n + 2)
+    ar[n], ar[n + 1] = n, n + 1
+    rws = [0] * n
+    for i in range(n - 1, -1, -1):
+        rws[i] = _redir_width(toks, i)
+        ar[i] = ar[i + rws[i]] if rws[i] else i
+    t_t = [[False, False] for _ in range(n + 2)]
+    t_t[n] = [True, False]
+    t_t[n + 1] = [True, False]
+    w_t = [[False, False, False] for _ in range(n + 2)]
+    for i in range(n - 1, -1, -1):
+        rw = rws[i]
+        w = toks[i]
+        for h in (0, 1):
+            if rw:
+                r = t_t[i + rw][h]
+            elif w in _GOG_HELP_OPTS:
+                r = t_t[i + 1][1]
+            elif w in _GOG_PLAIN_OPTS:
+                r = t_t[i + 1][h]
+            else:
+                r = True
+            t_t[i][h] = r
         lw = w.lower()
-        path.append(lw)
-        k = len(path)
-        if k == 1:
-            if lw == "send":
-                verb_at = i
-                break
-            if lw not in ("gmail", "mail", "email"):
-                return False
-        elif k == 2:
-            if lw == "send":
-                verb_at = i
-                break
-            if lw not in ("drafts", "draft"):
-                return False
-        else:
-            if lw in ("send", "post"):
-                verb_at = i
-                break
-            return False
-        i += 1
-    if verb_at < 0:
-        return False
-    helped = False
-    j = verb_at + 1
-    while j < n:
-        rw = _redir_width(rest, j)
-        if rw:
-            j += rw
-            continue
-        w = rest[j]
-        if w in _GOG_HELP_OPTS:
-            helped = True
-        elif w not in _GOG_PLAIN_OPTS:
-            return True
-        j += 1
-    return not helped
+        for k in (0, 1, 2):
+            if rw:
+                r = w_t[i + rw][k]
+            elif w.startswith("-"):
+                if w in _GOG_VALUE_OPTS:
+                    r = w_t[i + 2][k] or w_t[ar[i + 1] + 1][k]
+                elif w in _GOG_PLAIN_OPTS:
+                    r = w_t[i + 1][k]
+                elif w.startswith("--") and "=" in w and w.split("=", 1)[0] in _GOG_VALUE_OPTS:
+                    r = w_t[i + 1][k]
+                elif w.startswith("-a") and not w.startswith("--") and len(w) > 2:
+                    r = w_t[i + 1][k]
+                else:
+                    r = later[i]
+            elif _GOG_HIDDEN_PATH_WORD.search(w):   # card a0ce5102 (R2a)
+                r = True
+            elif k == 0:
+                r = t_t[i + 1][0] if lw == "send" else (w_t[i + 1][1] if lw in ("gmail", "mail", "email") else False)
+            elif k == 1:
+                r = t_t[i + 1][0] if lw == "send" else (w_t[i + 1][2] if lw in ("drafts", "draft") else False)
+            else:
+                r = t_t[i + 1][0] if lw in ("send", "post") else False
+            w_t[i][k] = r
+    return w_t
+
+
+def _gog_sends(rest) -> bool:
+    return bool(rest) and _gog_path_table(list(rest))[0][0]
 
 
 def _gog_later_send_word(rest, i) -> bool:
@@ -277,99 +276,13 @@ def _gog_later_send_word(rest, i) -> bool:
 # email-send-gate.mjs (gogAnyPositionSends).
 def _gog_any_position_sends(toks) -> bool:
     n = len(toks)
-    later = []
-    walk_memo = {}
-    tail_memo = {}
-
-    def later_at(i):
-        if not later:
-            arr = [False] * (n + 1)
-            for k in range(n - 1, -1, -1):
-                arr[k] = arr[k + 1] or toks[k].lower() in ("send", "post")
-            later.append(arr)
-        return later[0][i]
-
-    def tail(j0):
-        if j0 in tail_memo:
-            return tail_memo[j0]
-        helped = False
-        res = None
-        j = j0
-        while j < n:
-            rw = _redir_width(toks, j)
-            if rw:
-                j += rw
-                continue
-            w = toks[j]
-            if w in _GOG_HELP_OPTS:
-                helped = True
-            elif w not in _GOG_PLAIN_OPTS:
-                res = True
-                break
-            j += 1
-        if res is None:
-            res = not helped
-        tail_memo[j0] = res
-        return res
-
-    def walk(s):
-        visited = []
-        i, k, res = s, 0, False
-        while i < n:
-            key = (i, k)
-            if key in walk_memo:
-                res = walk_memo[key]
-                break
-            visited.append(key)
-            rw = _redir_width(toks, i)
-            if rw:
-                i += rw
-                continue
-            w = toks[i]
-            if w.startswith("-"):
-                if w in _GOG_VALUE_OPTS:
-                    i = _after_redirs(toks, i + 1) + 1   # card 1f664dd1 (M7), as _gog_sends
-                    continue
-                if w in _GOG_PLAIN_OPTS:
-                    i += 1
-                    continue
-                if w.startswith("--") and "=" in w and w.split("=", 1)[0] in _GOG_VALUE_OPTS:
-                    i += 1
-                    continue
-                if w.startswith("-a") and not w.startswith("--") and len(w) > 2:
-                    i += 1
-                    continue
-                res = later_at(i)
-                break
-            if _GOG_HIDDEN_PATH_WORD.search(w):
-                res = True
-                break
-            lw = w.lower()
-            k += 1
-            if k == 1:
-                if lw == "send":
-                    res = tail(i + 1)
-                    break
-                if lw not in ("gmail", "mail", "email"):
-                    res = False
-                    break
-            elif k == 2:
-                if lw == "send":
-                    res = tail(i + 1)
-                    break
-                if lw not in ("drafts", "draft"):
-                    res = False
-                    break
-            else:
-                res = tail(i + 1) if lw in ("send", "post") else False
-                break
-            i += 1
-        for v in visited:
-            walk_memo[v] = res
-        return res
-
+    table = None
     for g in range(1, n):
-        if _GOG_PROG.match(_basename(toks[g])) and walk(g + 1):
+        if not _GOG_PROG.match(_basename(toks[g])):
+            continue
+        if table is None:
+            table = _gog_path_table(toks)
+        if table[g + 1][0]:
             return True
     return False
 

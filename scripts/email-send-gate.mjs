@@ -168,52 +168,62 @@ function gogLaterSendWord(rest, i) {
   }
   return false
 }
-function gogSends(rest) {
-  const path = []
-  let verbAt = -1
-  const n = rest.length
-  let i = 0
-  while (i < n) {
-    const rw = redirWidth(rest, i)
-    if (rw) { i += rw; continue }
-    const w = rest[i]
-    if (w.startsWith('-')) {
-      // card 1f664dd1 (M7): the shell removes a redirection between the option and its value, so the value gog gets
-      // is the next word that is no redirection (`-a 2>/dev/null me gmail send`), as afterRedirs reads it for wrappers
-      if (GOG_VALUE_OPTS.has(w)) { i = afterRedirs(rest, i + 1) + 1; continue }
-      if (GOG_PLAIN_OPTS.has(w)) { i += 1; continue }
-      if (w.startsWith('--') && w.includes('=') && GOG_VALUE_OPTS.has(w.split('=', 1)[0])) { i += 1; continue }
-      if (w.startsWith('-a') && !w.startsWith('--') && w.length > 2) { i += 1; continue }
-      return gogLaterSendWord(rest, i)
+// card 1f664dd1 (M7, BE b344b936): the gog path reading as ONE backward table over the word list. W[i*3+k] answers
+// "the words from i on, with k path words already read (0..2), read as a send?", T[j*2+h] answers the tail after the
+// verb (h: a help flag already seen). Every entry looks only at entries to its right, so one right-to-left pass fills
+// both: linear, no recursion, no memo. A value option takes its value BOTH ways, a union (fail-closed): the next word
+// (the redirection itself, which zsh `12>x` and bash 3.2 `{fd}>x` pass as an argument) OR the next word that is no
+// redirection (what the shell gives gog for `-a 2>/dev/null me`). The rest is the grammar of the old walk, unchanged.
+function gogPathTable(toks) {
+  const n = toks.length
+  const later = new Array(n + 2).fill(false)
+  for (let k = n - 1; k >= 0; k--) {
+    const lw = toks[k].toLowerCase()
+    later[k] = later[k + 1] || lw === 'send' || lw === 'post'
+  }
+  const AR = new Array(n + 2)
+  AR[n] = n
+  AR[n + 1] = n + 1
+  const RW = new Array(n)
+  for (let i = n - 1; i >= 0; i--) {
+    RW[i] = redirWidth(toks, i)
+    AR[i] = RW[i] ? AR[i + RW[i]] : i
+  }
+  const T = new Array((n + 2) * 2)
+  T[n * 2] = true; T[n * 2 + 1] = false; T[(n + 1) * 2] = true; T[(n + 1) * 2 + 1] = false
+  const Wt = new Array((n + 2) * 3).fill(false)
+  for (let i = n - 1; i >= 0; i--) {
+    const rw = RW[i]
+    const w = toks[i]
+    for (let h = 0; h < 2; h++) {
+      let r
+      if (rw) r = T[(i + rw) * 2 + h]
+      else if (GOG_HELP_OPTS.has(w)) r = T[(i + 1) * 2 + 1]
+      else if (GOG_PLAIN_OPTS.has(w)) r = T[(i + 1) * 2 + h]
+      else r = true
+      T[i * 2 + h] = r
     }
-    if (GOG_HIDDEN_PATH_WORD.test(w)) return true // card a0ce5102 (R2a): a variable, substitution, glob or brace in PATH position may be the verb
     const lw = w.toLowerCase()
-    path.push(lw)
-    const k = path.length
-    if (k === 1) {
-      if (lw === 'send') { verbAt = i; break }
-      if (lw !== 'gmail' && lw !== 'mail' && lw !== 'email') return false
-    } else if (k === 2) {
-      if (lw === 'send') { verbAt = i; break }
-      if (lw !== 'drafts' && lw !== 'draft') return false
-    } else {
-      if (lw === 'send' || lw === 'post') { verbAt = i; break }
-      return false
+    for (let k = 0; k < 3; k++) {
+      let r
+      if (rw) r = Wt[(i + rw) * 3 + k]
+      else if (w.startsWith('-')) {
+        if (GOG_VALUE_OPTS.has(w)) r = Wt[(i + 2) * 3 + k] || Wt[(AR[i + 1] + 1) * 3 + k]
+        else if (GOG_PLAIN_OPTS.has(w)) r = Wt[(i + 1) * 3 + k]
+        else if (w.startsWith('--') && w.includes('=') && GOG_VALUE_OPTS.has(w.split('=', 1)[0])) r = Wt[(i + 1) * 3 + k]
+        else if (w.startsWith('-a') && !w.startsWith('--') && w.length > 2) r = Wt[(i + 1) * 3 + k]
+        else r = later[i]
+      } else if (GOG_HIDDEN_PATH_WORD.test(w)) r = true // card a0ce5102 (R2a)
+      else if (k === 0) r = lw === 'send' ? T[(i + 1) * 2] : (lw === 'gmail' || lw === 'mail' || lw === 'email') ? Wt[(i + 1) * 3 + 1] : false
+      else if (k === 1) r = lw === 'send' ? T[(i + 1) * 2] : (lw === 'drafts' || lw === 'draft') ? Wt[(i + 1) * 3 + 2] : false
+      else r = lw === 'send' || lw === 'post' ? T[(i + 1) * 2] : false
+      Wt[i * 3 + k] = r
     }
-    i += 1
   }
-  if (verbAt < 0) return false
-  let helped = false
-  let j = verbAt + 1
-  while (j < n) {
-    const rw = redirWidth(rest, j)
-    if (rw) { j += rw; continue }
-    const w = rest[j]
-    if (GOG_HELP_OPTS.has(w)) helped = true
-    else if (!GOG_PLAIN_OPTS.has(w)) return true
-    j += 1
-  }
-  return !helped
+  return Wt
+}
+function gogSends(rest) {
+  return rest.length > 0 && gogPathTable(rest)[0]
 }
 // card daaae666 (M5): a gog send behind a program the head walk does not know as a wrapper (`arch -arm64`,
 // `taskset 1`, `sandbox-exec -n x`, `strace -f`, `op run --`, `at now <<<` ...) was no send: the head was the
@@ -226,78 +236,11 @@ function gogSends(rest) {
 // _gog_any_position_sends in hooks/outgoing-copy-gate.py.
 function gogAnyPositionSends(toks) {
   const n = toks.length
-  let later = null
-  const laterAt = (i) => {
-    if (later === null) {
-      later = new Array(n + 1).fill(false)
-      for (let k = n - 1; k >= 0; k--) {
-        const lw = toks[k].toLowerCase()
-        later[k] = later[k + 1] || lw === 'send' || lw === 'post'
-      }
-    }
-    return later[i]
-  }
-  const walkMemo = new Map()
-  const tailMemo = new Map()
-  const tail = (j0) => {
-    const m = tailMemo.get(j0)
-    if (m !== undefined) return m
-    let helped = false
-    let res = null
-    let j = j0
-    while (j < n) {
-      const rw = redirWidth(toks, j)
-      if (rw) { j += rw; continue }
-      const w = toks[j]
-      if (GOG_HELP_OPTS.has(w)) helped = true
-      else if (!GOG_PLAIN_OPTS.has(w)) { res = true; break }
-      j += 1
-    }
-    if (res === null) res = !helped
-    tailMemo.set(j0, res)
-    return res
-  }
-  const walk = (s) => {
-    const visited = []
-    let i = s
-    let k = 0
-    let res = false
-    while (i < n) {
-      const key = i * 4 + k
-      const m = walkMemo.get(key)
-      if (m !== undefined) { res = m; break }
-      visited.push(key)
-      const rw = redirWidth(toks, i)
-      if (rw) { i += rw; continue }
-      const w = toks[i]
-      if (w.startsWith('-')) {
-        if (GOG_VALUE_OPTS.has(w)) { i = afterRedirs(toks, i + 1) + 1; continue } // card 1f664dd1 (M7), as gogSends
-        if (GOG_PLAIN_OPTS.has(w)) { i += 1; continue }
-        if (w.startsWith('--') && w.includes('=') && GOG_VALUE_OPTS.has(w.split('=', 1)[0])) { i += 1; continue }
-        if (w.startsWith('-a') && !w.startsWith('--') && w.length > 2) { i += 1; continue }
-        res = laterAt(i)
-        break
-      }
-      if (GOG_HIDDEN_PATH_WORD.test(w)) { res = true; break }
-      const lw = w.toLowerCase()
-      k += 1
-      if (k === 1) {
-        if (lw === 'send') { res = tail(i + 1); break }
-        if (lw !== 'gmail' && lw !== 'mail' && lw !== 'email') { res = false; break }
-      } else if (k === 2) {
-        if (lw === 'send') { res = tail(i + 1); break }
-        if (lw !== 'drafts' && lw !== 'draft') { res = false; break }
-      } else {
-        res = lw === 'send' || lw === 'post' ? tail(i + 1) : false
-        break
-      }
-      i += 1
-    }
-    for (const v of visited) walkMemo.set(v, res)
-    return res
-  }
+  let table = null
   for (let g = 1; g < n; g++) {
-    if (GOG_PROG.test(basename(toks[g])) && walk(g + 1)) return true
+    if (!GOG_PROG.test(basename(toks[g]))) continue
+    if (table === null) table = gogPathTable(toks)
+    if (table[(g + 1) * 3]) return true
   }
   return false
 }

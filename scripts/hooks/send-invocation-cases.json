@@ -11034,6 +11034,36 @@
       "name": "1f664dd1 M7 control: -a with a redirection, then a read path, stays no send",
       "cmd": "gog -a 2>/dev/null me@example.invalid gmail search x",
       "expected": false
+    },
+    {
+      "name": "1f664dd1 BE b344b936 (Z00): zsh 12> after --select",
+      "cmd": "gog --select 12>/dev/null gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 BE b344b936 (Z01): bash3.2 {fd}> after -a in bash -c",
+      "cmd": "bash -c 'gog -a {fd}>/dev/null gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 BE b344b936 (Z02): -a 2>/dev/null me gmail send",
+      "cmd": "gog -a 2>/dev/null me gmail send --to t@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 BE b344b936 (Z03): arch, --select 12>",
+      "cmd": "arch -arm64 gog --select 12>/dev/null gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 BE b344b936 (Z04): ctl -a 2>/dev/null me gmail search",
+      "cmd": "gog -a 2>/dev/null me gmail search x",
+      "expected": false
+    },
+    {
+      "name": "1f664dd1 BE b344b936 (R022-F3): -a >>! /dev/null is a send in the bash reading (>> to a file named !), fail-closed",
+      "cmd": "gog -a >>! /dev/null gmail drafts send d1",
+      "expected": true
     }
   ]
 }
