@@ -102,6 +102,9 @@ describe('card 86bd9a81 F1: the hidden-head rest test is linear in both twins', 
 const SRS_SHAPES: Array<[string, (size: number) => string]> = [
   ['many `deno eval x;` segments', (n) => run('', 'deno eval x; ', 'true', n)],
   ['many `env deno eval x eval |` segments', (n) => run('', 'env deno eval x eval | ', 'cat', n)],
+  // 32c01e2d BE 1: with a relative cd in every segment the bases grow (a, a/a, ...) and `eval` was resolved against all
+  // of them (cubic in the Python twin: 5.8 s at 8 KB). `deno eval` now resolves no script.
+  ['many `cd a; deno eval x;` segments', (n) => run('', 'cd a; deno eval x; ', 'true', n)],
 ]
 describe('card 1db8bc72 (2ad06215 BE 3): the script-run judgement stays linear on many deno eval segments', () => {
   for (const [twin, size] of [['py', 32_000], ['js', 128_000]] as const) {

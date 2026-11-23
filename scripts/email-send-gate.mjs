@@ -1887,7 +1887,7 @@ function denoEvalHead(h) {
   let k = null
   for (let i = 1; i < h.length; i++) {
     const w = String(h[i])
-    if (w === 'eval' || w.startsWith('$')) {
+    if (w === 'eval' || (!w.startsWith('-') && w.includes('$'))) { // 32c01e2d BE 2: a word that only CONTAINS a $ (`e$X`) too
       k = i
       break
     }
@@ -3954,6 +3954,8 @@ function nodeScriptOperand(prog, rest) {
   }
   if (prog === 'npx') return /^(?:tsx|ts-node|node)$/.test(words[0] ?? '') ? (words[1] ?? null) : null
   if ((prog === 'bun' || prog === 'deno') && words[0] === 'run') return words[1] ?? null
+  // 32c01e2d BE 1, as the twin: `deno eval CODE` runs no script file (the code reading judges CODE); `deno run eval` keeps it
+  if (prog === 'deno' && words[0] === 'eval') return null
   return words[0] ?? null
 }
 

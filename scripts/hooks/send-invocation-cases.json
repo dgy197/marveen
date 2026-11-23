@@ -10819,6 +10819,16 @@
       "name": "daaae666 M5 (Q04): lldb with a quoted option value, then the send path, is a send",
       "cmd": "lldb --batch -o 'run' -- gog gmail send --to t@example.invalid --subject s --body b",
       "expected": true
+    },
+    {
+      "name": "32c01e2d BE 2 (S11): a deno subcommand word that only contains a $ (e$X) is read as eval, a send",
+      "cmd": "X=val; deno e$X 'new Deno.Command(\"gog\", {args: [\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]}).outputSync()'",
+      "expected": true
+    },
+    {
+      "name": "32c01e2d BE 2 control: deno fmt with a $ only in an option value stays no send",
+      "cmd": "deno fmt --config=$C x.ts",
+      "expected": false
     }
   ]
 }

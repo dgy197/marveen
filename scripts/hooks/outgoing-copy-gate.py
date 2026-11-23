@@ -2141,7 +2141,7 @@ def _deno_eval_head(h):
     k = None
     for i in range(1, len(h)):
         w = str(h[i])
-        if w == "eval" or w.startswith("$"):
+        if w == "eval" or (not w.startswith("-") and "$" in w):   # 32c01e2d BE 2: a word that only CONTAINS a $ (`e$X`) too
             k = i
             break
         if w.startswith("-"):
@@ -4594,7 +4594,9 @@ def _cd_bases(cwd, cmd_words):
     undecidable: some `cd` names a directory that cannot be known here (a variable, `-`, `~user`, none).
     card 1db8bc72 (2ad06215 BE 3): the word list is the whole command's, the same for every segment, so the answer
     for the last (cwd, list object, length) is kept: once per command, not once per segment (quadratic on many
-    `deno eval x;` segments). The caller gets a fresh list each time."""
+    `deno eval x;` segments). The caller gets a fresh list each time. INVARIANT (32c01e2d BE 3): cmd_words must not be
+    mutated after the first call for it; the key is the list object and its length, so an in-place change at equal
+    length would return a stale answer (no caller does this today: the list is fully built before the first call)."""
     last = _CD_BASES_LAST[0]
     if last is not None and last[1] is cmd_words and last[0] == cwd and last[2] == len(cmd_words):
         return list(last[3][0]), last[3][1]
@@ -4693,6 +4695,11 @@ def _node_script_operand(prog, rest):
         return (words[1] if len(words) > 1 else None) if words and words[0] in ("tsx", "ts-node", "node") else None
     if prog in ("bun", "deno") and words and words[0] == "run":
         return words[1] if len(words) > 1 else None
+    # 32c01e2d BE 1: `deno eval CODE` runs no script file (the code reading judges CODE), so `eval` is not resolved
+    # against every cd base (`cd a; deno eval x; ` x N was cubic, a fail-closed DENY past the hook limit at ~10 KB);
+    # `deno run eval` keeps its script
+    if prog == "deno" and words and words[0] == "eval":
+        return None
     return words[0] if words else None
 
 
