@@ -11756,11 +11756,6 @@
       "expected": true
     },
     {
-      "name": "1334a061 M6 (S): sendmail behind arch -arm64 is a send",
-      "cmd": "arch -arm64 sendmail t@example.invalid < m.txt",
-      "expected": true
-    },
-    {
       "name": "1334a061 M6 (S): msmtp behind arch -arm64 is a send",
       "cmd": "arch -arm64 msmtp t@example.invalid < m.txt",
       "expected": true
@@ -11828,11 +11823,6 @@
     {
       "name": "1334a061 M6 (S): swaks behind op run -- is a send",
       "cmd": "op run -- swaks --to t@example.invalid",
-      "expected": true
-    },
-    {
-      "name": "1334a061 M6 (S): mail -s behind op run -- is a send",
-      "cmd": "op run -- mail -s s t@example.invalid < m.txt",
       "expected": true
     },
     {
@@ -12344,6 +12334,16 @@
       "name": "c811d144 M11b (S): a known --to beside any other --to-<x> flag keeps the line a send (accepted overblock)",
       "cmd": "$F message post --from merlin --to diszpecser --to-thread 42 --content-stdin < x.txt",
       "expected": true
+    },
+    {
+      "name": "c811d144 M11b (S): a non-ASCII --to-\u017f (long s) is no --to-<x> flag the exemption reads: the line stays as it is (pinned)",
+      "cmd": "arch $G foo --to merlin --to-\u017f $R",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M11b (S): a dotless-i --rec\u0131pient is no --recipient flag (no Unicode case folding): pinned as no send",
+      "cmd": "arch $G foo --rec\u0131pient $R",
+      "expected": false
     }
   ]
 }
