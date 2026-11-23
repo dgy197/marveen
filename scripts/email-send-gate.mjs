@@ -175,6 +175,9 @@ function gogLaterSendWord(rest, i) {
 // (the redirection itself, which zsh `12>x` and bash 3.2 `{fd}>x` pass as an argument) OR the next word that is no
 // redirection (what the shell gives gog for `-a 2>/dev/null me`). The rest is the grammar of the old walk, unchanged.
 function gogPathTable(toks) {
+  // card a1b53633 (M8): a third index, st, the STRICT reading after a hidden start word: there a hidden path word or an
+  // unknown option is no send, and the bare `send` alias needs one more non-plain word (`echo $X send`, `cp *.txt send`,
+  // `ls HANDOFF*.md store/HANDOFF*` stay reads); `gmail send` and the drafts verbs keep the normal tail.
   const n = toks.length
   const later = new Array(n + 2).fill(false)
   for (let k = n - 1; k >= 0; k--) {
@@ -189,35 +192,41 @@ function gogPathTable(toks) {
     RW[i] = redirWidth(toks, i)
     AR[i] = RW[i] ? AR[i + RW[i]] : i
   }
-  const T = new Array((n + 2) * 2)
-  T[n * 2] = true; T[n * 2 + 1] = false; T[(n + 1) * 2] = true; T[(n + 1) * 2 + 1] = false
-  const Wt = new Array((n + 2) * 3).fill(false)
+  const ti = (j, h, st) => (j * 2 + h) * 2 + st
+  const wi = (i, k, st) => (i * 3 + k) * 2 + st
+  const T = new Array((n + 2) * 4)
+  for (const j of [n, n + 1]) for (let h = 0; h < 2; h++) { T[ti(j, h, 0)] = !h; T[ti(j, h, 1)] = false }
+  const Wt = new Array((n + 2) * 6).fill(false)
   for (let i = n - 1; i >= 0; i--) {
     const rw = RW[i]
     const w = toks[i]
-    for (let h = 0; h < 2; h++) {
-      let r
-      if (rw) r = T[(i + rw) * 2 + h]
-      else if (GOG_HELP_OPTS.has(w)) r = T[(i + 1) * 2 + 1]
-      else if (GOG_PLAIN_OPTS.has(w)) r = T[(i + 1) * 2 + h]
-      else r = true
-      T[i * 2 + h] = r
+    for (let st = 0; st < 2; st++) {
+      for (let h = 0; h < 2; h++) {
+        let r
+        if (rw) r = T[ti(i + rw, h, st)]
+        else if (GOG_HELP_OPTS.has(w)) r = T[ti(i + 1, 1, st)]
+        else if (GOG_PLAIN_OPTS.has(w)) r = T[ti(i + 1, h, st)]
+        else r = true
+        T[ti(i, h, st)] = r
+      }
     }
     const lw = w.toLowerCase()
-    for (let k = 0; k < 3; k++) {
-      let r
-      if (rw) r = Wt[(i + rw) * 3 + k]
-      else if (w.startsWith('-')) {
-        if (GOG_VALUE_OPTS.has(w)) r = Wt[(i + 2) * 3 + k] || Wt[(AR[i + 1] + 1) * 3 + k]
-        else if (GOG_PLAIN_OPTS.has(w)) r = Wt[(i + 1) * 3 + k]
-        else if (w.startsWith('--') && w.includes('=') && GOG_VALUE_OPTS.has(w.split('=', 1)[0])) r = Wt[(i + 1) * 3 + k]
-        else if (w.startsWith('-a') && !w.startsWith('--') && w.length > 2) r = Wt[(i + 1) * 3 + k]
-        else r = later[i]
-      } else if (GOG_HIDDEN_PATH_WORD.test(w)) r = true // card a0ce5102 (R2a)
-      else if (k === 0) r = lw === 'send' ? T[(i + 1) * 2] : (lw === 'gmail' || lw === 'mail' || lw === 'email') ? Wt[(i + 1) * 3 + 1] : false
-      else if (k === 1) r = lw === 'send' ? T[(i + 1) * 2] : (lw === 'drafts' || lw === 'draft') ? Wt[(i + 1) * 3 + 2] : false
-      else r = lw === 'send' || lw === 'post' ? T[(i + 1) * 2] : false
-      Wt[i * 3 + k] = r
+    for (let st = 0; st < 2; st++) {
+      for (let k = 0; k < 3; k++) {
+        let r
+        if (rw) r = Wt[wi(i + rw, k, st)]
+        else if (w.startsWith('-')) {
+          if (GOG_VALUE_OPTS.has(w)) r = Wt[wi(i + 2, k, st)] || Wt[wi(AR[i + 1] + 1, k, st)]
+          else if (GOG_PLAIN_OPTS.has(w)) r = Wt[wi(i + 1, k, st)]
+          else if (w.startsWith('--') && w.includes('=') && GOG_VALUE_OPTS.has(w.split('=', 1)[0])) r = Wt[wi(i + 1, k, st)]
+          else if (w.startsWith('-a') && !w.startsWith('--') && w.length > 2) r = Wt[wi(i + 1, k, st)]
+          else r = st ? false : later[i]
+        } else if (GOG_HIDDEN_PATH_WORD.test(w)) r = !st // card a0ce5102 (R2a); strict: no send
+        else if (k === 0) r = lw === 'send' ? T[ti(i + 1, 0, st)] : (lw === 'gmail' || lw === 'mail' || lw === 'email') ? Wt[wi(i + 1, 1, st)] : false
+        else if (k === 1) r = lw === 'send' ? T[ti(i + 1, 0, 0)] : (lw === 'drafts' || lw === 'draft') ? Wt[wi(i + 1, 2, st)] : false
+        else r = lw === 'send' || lw === 'post' ? T[ti(i + 1, 0, 0)] : false
+        Wt[wi(i, k, st)] = r
+      }
     }
   }
   return Wt
@@ -235,12 +244,35 @@ function gogSends(rest) {
 // and every tail start is decided once (memo), and the "send/post later" test is one suffix array. Mirrors
 // _gog_any_position_sends in hooks/outgoing-copy-gate.py.
 function gogAnyPositionSends(toks) {
+  // card a1b53633 (M8): a HIDDEN program word behind an unknown wrapper (`arch -arm64 $(which gog) gmail send`, `$G`,
+  // `g?g`, `{gog,x}`) is judged like the hidden head in program position: the gog path after it is read (the strict
+  // reading, st = 1, of the same table), and a --to / --t whose value is an address or hidden, after it, is a send unless
+  // the fleet-agent exception holds. Not on a gog head (its own grammar reads its arguments: `gog calendar events $C
+  // --from D --to D` is a read). The exception only gets stricter on a longer list, so it is decided once: linear.
   const n = toks.length
   let table = null
+  let rec = null
+  let recDone = GOG_PROG.test(basename(toks[0] ?? ''))
+  const recVal = (k) => {
+    const t = tok(toks[k])
+    const v = t.includes('=') ? t.slice(t.indexOf('=') + 1) : (k + 1 < n ? tok(toks[k + 1]) : '')
+    return v.includes('@') || GOG_HIDDEN_PATH_WORD.test(v)
+  }
   for (let g = 1; g < n; g++) {
-    if (!GOG_PROG.test(basename(toks[g]))) continue
+    const hid = GOG_HIDDEN_PATH_WORD.test(toks[g])
+    if (!hid && !GOG_PROG.test(basename(toks[g]))) continue
     if (table === null) table = gogPathTable(toks)
-    if (table[(g + 1) * 3]) return true
+    if (table[((g + 1) * 3) * 2 + (hid ? 1 : 0)]) return true
+    if (hid && !recDone) {
+      if (rec === null) {
+        rec = new Array(n + 1).fill(false)
+        for (let k = n - 1; k >= 0; k--) rec[k] = rec[k + 1] || (recipientFlag(toks[k]) && recVal(k))
+      }
+      if (rec[g + 1]) {
+        recDone = true
+        if (!fleetToExempt(sliceTok(toks, g + 1))) return true
+      }
+    }
   }
   return false
 }

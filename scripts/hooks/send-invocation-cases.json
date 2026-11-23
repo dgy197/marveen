@@ -11064,6 +11064,171 @@
       "name": "1f664dd1 BE b344b936 (R022-F3): -a >>! /dev/null is a send in the bash reading (>> to a file named !), fail-closed",
       "cmd": "gog -a >>! /dev/null gmail drafts send d1",
       "expected": true
+    },
+    {
+      "name": "a1b53633 M8 (H00): a hidden program word behind an unknown wrapper, then the gog path or an address flag, is a send",
+      "cmd": "arch -arm64 $(which gog) gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a1b53633 M8 (H01): a hidden program word behind an unknown wrapper, then the gog path or an address flag, is a send",
+      "cmd": "arch -arm64 $G gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a1b53633 M8 (H02): a hidden program word behind an unknown wrapper, then the gog path or an address flag, is a send",
+      "cmd": "arch -arm64 ${G} gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a1b53633 M8 (H03): a hidden program word behind an unknown wrapper, then the gog path or an address flag, is a send",
+      "cmd": "arch -arm64 `which gog` gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a1b53633 M8 (H04): a hidden program word behind an unknown wrapper, then the gog path or an address flag, is a send",
+      "cmd": "arch -arm64 \"$(command -v gog)\" gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a1b53633 M8 (H05): a hidden program word behind an unknown wrapper, then the gog path or an address flag, is a send",
+      "cmd": "arch -arm64 g?g gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a1b53633 M8 (H06): a hidden program word behind an unknown wrapper, then the gog path or an address flag, is a send",
+      "cmd": "arch -arm64 go[g] gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a1b53633 M8 (H07): a hidden program word behind an unknown wrapper, then the gog path or an address flag, is a send",
+      "cmd": "arch -arm64 {gog,x} gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a1b53633 M8 (H08): a hidden program word behind an unknown wrapper, then the gog path or an address flag, is a send",
+      "cmd": "arch -arm64 /opt/homebrew/bin/go* gmail send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a1b53633 M8 (H09): a hidden program word behind an unknown wrapper, then the gog path or an address flag, is a send",
+      "cmd": "arch -arm64 $G $V --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a1b53633 M8 (H10): a hidden program word behind an unknown wrapper, then the gog path or an address flag, is a send",
+      "cmd": "taskset 1 $G send --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a1b53633 M8 (H11): a hidden program word behind an unknown wrapper, then the gog path or an address flag, is a send",
+      "cmd": "strace -f $G gmail send",
+      "expected": true
+    },
+    {
+      "name": "a1b53633 M8 (H12): a hidden program word behind an unknown wrapper, then the gog path or an address flag, is a send",
+      "cmd": "sandbox-exec -n x $X --to t@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "a1b53633 M8 control (Y00): grep -n send $F",
+      "cmd": "grep -n send $F",
+      "expected": false
+    },
+    {
+      "name": "a1b53633 M8 control (Y01): grep -rn -e --to $D",
+      "cmd": "grep -rn -e --to $D",
+      "expected": false
+    },
+    {
+      "name": "a1b53633 M8 control (Y02): grep -n foo $F --to",
+      "cmd": "grep -n foo $F --to",
+      "expected": false
+    },
+    {
+      "name": "a1b53633 M8 control (Y03): rg -n --to $X",
+      "cmd": "rg -n --to $X",
+      "expected": false
+    },
+    {
+      "name": "a1b53633 M8 control (Y04): ls $D --to brainy",
+      "cmd": "ls $D --to brainy",
+      "expected": false
+    },
+    {
+      "name": "a1b53633 M8 control (Y06): bash agent-msg.sh $F brainy",
+      "cmd": "bash scripts/agent-msg.sh $F brainy x",
+      "expected": false
+    },
+    {
+      "name": "a1b53633 M8 control (Y07): echo $X send",
+      "cmd": "echo $X send",
+      "expected": false
+    },
+    {
+      "name": "a1b53633 M8 control (Y08): printf dq-var send",
+      "cmd": "printf '%s' \"$msg\" send",
+      "expected": false
+    },
+    {
+      "name": "a1b53633 M8 control (Y09): cp *.txt send",
+      "cmd": "cp *.txt send",
+      "expected": false
+    },
+    {
+      "name": "a1b53633 M8 control (Y10): find $D -name send",
+      "cmd": "find $D -name send",
+      "expected": false
+    },
+    {
+      "name": "a1b53633 M8 control (Y11): rg -n --type py $X send",
+      "cmd": "rg -n --type py $X send",
+      "expected": false
+    },
+    {
+      "name": "a1b53633 M8 over-block, accepted (Y12): a $ word then --to with an address",
+      "cmd": "grep -n x $F --to a@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "a1b53633 M8 control (Y13): ls $D/*.md",
+      "cmd": "ls $D/*.md",
+      "expected": false
+    },
+    {
+      "name": "a1b53633 M8 control (Y14): grep -l gmail *.md",
+      "cmd": "grep -l gmail *.md",
+      "expected": false
+    },
+    {
+      "name": "a1b53633 M8 control (Y15): echo $(date) post",
+      "cmd": "echo $(date) post",
+      "expected": false
+    },
+    {
+      "name": "a1b53633 M8 control (Y16): tmux send-keys -t $S x",
+      "cmd": "tmux send-keys -t $S x Enter",
+      "expected": false
+    },
+    {
+      "name": "a1b53633 M8 control (Y17): rg $PAT gmail",
+      "cmd": "rg $PAT gmail",
+      "expected": false
+    },
+    {
+      "name": "a1b53633 M8 control (Y18): git log $R --topo-order",
+      "cmd": "git log $R --topo-order",
+      "expected": false
+    },
+    {
+      "name": "a1b53633 M8 control (Y19): ls *.txt mail",
+      "cmd": "ls *.txt mail",
+      "expected": false
+    },
+    {
+      "name": "a1b53633 M8 control: a gog calendar read with a $ id and a --to date stays no send",
+      "cmd": "C=x; gog calendar events $C --from 2026-11-09T00:00:00+01:00 --to 2026-11-12T00:00:00+01:00",
+      "expected": false
     }
   ]
 }

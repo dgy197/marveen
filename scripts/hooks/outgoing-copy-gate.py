@@ -203,6 +203,9 @@ _GOG_HIDDEN_PATH_WORD = re.compile(r"[$`?*\[{]")
 # redirection (what the shell gives gog for `-a 2>/dev/null me`). The rest is the grammar of the old walk, unchanged.
 # Mirrored in email-send-gate.mjs (gogPathTable).
 def _gog_path_table(toks):
+    # card a1b53633 (M8): a third index, st, the STRICT reading after a hidden start word: there a hidden path word or
+    # an unknown option is no send, and the bare `send` alias needs one more non-plain word (`echo $X send`, `cp *.txt
+    # send`, `ls HANDOFF*.md store/HANDOFF*` stay reads); `gmail send` and the drafts verbs keep the normal tail.
     n = len(toks)
     later = [False] * (n + 2)
     for k in range(n - 1, -1, -1):
@@ -213,52 +216,54 @@ def _gog_path_table(toks):
     for i in range(n - 1, -1, -1):
         rws[i] = _redir_width(toks, i)
         ar[i] = ar[i + rws[i]] if rws[i] else i
-    t_t = [[False, False] for _ in range(n + 2)]
-    t_t[n] = [True, False]
-    t_t[n + 1] = [True, False]
-    w_t = [[False, False, False] for _ in range(n + 2)]
+    t_t = [[[False, False], [False, False]] for _ in range(n + 2)]   # t_t[j][h][st]
+    for j in (n, n + 1):
+        t_t[j] = [[True, False], [False, False]]
+    w_t = [[[False, False] for _ in range(3)] for _ in range(n + 2)]   # w_t[i][k][st]
     for i in range(n - 1, -1, -1):
         rw = rws[i]
         w = toks[i]
-        for h in (0, 1):
-            if rw:
-                r = t_t[i + rw][h]
-            elif w in _GOG_HELP_OPTS:
-                r = t_t[i + 1][1]
-            elif w in _GOG_PLAIN_OPTS:
-                r = t_t[i + 1][h]
-            else:
-                r = True
-            t_t[i][h] = r
-        lw = w.lower()
-        for k in (0, 1, 2):
-            if rw:
-                r = w_t[i + rw][k]
-            elif w.startswith("-"):
-                if w in _GOG_VALUE_OPTS:
-                    r = w_t[i + 2][k] or w_t[ar[i + 1] + 1][k]
+        for st in (0, 1):
+            for h in (0, 1):
+                if rw:
+                    r = t_t[i + rw][h][st]
+                elif w in _GOG_HELP_OPTS:
+                    r = t_t[i + 1][1][st]
                 elif w in _GOG_PLAIN_OPTS:
-                    r = w_t[i + 1][k]
-                elif w.startswith("--") and "=" in w and w.split("=", 1)[0] in _GOG_VALUE_OPTS:
-                    r = w_t[i + 1][k]
-                elif w.startswith("-a") and not w.startswith("--") and len(w) > 2:
-                    r = w_t[i + 1][k]
+                    r = t_t[i + 1][h][st]
                 else:
-                    r = later[i]
-            elif _GOG_HIDDEN_PATH_WORD.search(w):   # card a0ce5102 (R2a)
-                r = True
-            elif k == 0:
-                r = t_t[i + 1][0] if lw == "send" else (w_t[i + 1][1] if lw in ("gmail", "mail", "email") else False)
-            elif k == 1:
-                r = t_t[i + 1][0] if lw == "send" else (w_t[i + 1][2] if lw in ("drafts", "draft") else False)
-            else:
-                r = t_t[i + 1][0] if lw in ("send", "post") else False
-            w_t[i][k] = r
+                    r = True
+                t_t[i][h][st] = r
+        lw = w.lower()
+        for st in (0, 1):
+            for k in (0, 1, 2):
+                if rw:
+                    r = w_t[i + rw][k][st]
+                elif w.startswith("-"):
+                    if w in _GOG_VALUE_OPTS:
+                        r = w_t[i + 2][k][st] or w_t[ar[i + 1] + 1][k][st]
+                    elif w in _GOG_PLAIN_OPTS:
+                        r = w_t[i + 1][k][st]
+                    elif w.startswith("--") and "=" in w and w.split("=", 1)[0] in _GOG_VALUE_OPTS:
+                        r = w_t[i + 1][k][st]
+                    elif w.startswith("-a") and not w.startswith("--") and len(w) > 2:
+                        r = w_t[i + 1][k][st]
+                    else:
+                        r = False if st else later[i]
+                elif _GOG_HIDDEN_PATH_WORD.search(w):   # card a0ce5102 (R2a); strict: no send
+                    r = not st
+                elif k == 0:
+                    r = t_t[i + 1][0][st] if lw == "send" else (w_t[i + 1][1][st] if lw in ("gmail", "mail", "email") else False)
+                elif k == 1:
+                    r = t_t[i + 1][0][0] if lw == "send" else (w_t[i + 1][2][st] if lw in ("drafts", "draft") else False)
+                else:
+                    r = t_t[i + 1][0][0] if lw in ("send", "post") else False
+                w_t[i][k][st] = r
     return w_t
 
 
 def _gog_sends(rest) -> bool:
-    return bool(rest) and _gog_path_table(list(rest))[0][0]
+    return bool(rest) and _gog_path_table(list(rest))[0][0][0]
 
 
 def _gog_later_send_word(rest, i) -> bool:
@@ -275,15 +280,39 @@ def _gog_later_send_word(rest, i) -> bool:
 # every tail start is decided once (memo), and the "send/post later" test is one suffix array. Mirrored in
 # email-send-gate.mjs (gogAnyPositionSends).
 def _gog_any_position_sends(toks) -> bool:
+    # card a1b53633 (M8): a HIDDEN program word behind an unknown wrapper (`arch -arm64 $(which gog) gmail send`, `$G`,
+    # `g?g`, `{gog,x}`) is judged like the hidden head in program position: the gog path after it is read (the strict
+    # reading, st = 1, of the same table), and a --to / --t whose value is an address or hidden, after it, is a send
+    # unless the fleet-agent exception holds. Not on a gog head (its own grammar reads its arguments: `gog calendar events
+    # $C --from D --to D` is a read). The exception only gets stricter on a longer list, so it is decided once: linear.
+    # Mirrored in email-send-gate.mjs.
     n = len(toks)
     table = None
+    rec = None
+    rec_done = bool(n) and bool(_GOG_PROG.match(_basename(toks[0])))
+
+    def rec_val(k):
+        t = _tok(toks[k])
+        v = t.split("=", 1)[1] if "=" in t else (_tok(toks[k + 1]) if k + 1 < n else "")
+        return "@" in v or bool(_GOG_HIDDEN_PATH_WORD.search(v))
+
     for g in range(1, n):
-        if not _GOG_PROG.match(_basename(toks[g])):
+        hid = bool(_GOG_HIDDEN_PATH_WORD.search(toks[g]))
+        if not hid and not _GOG_PROG.match(_basename(toks[g])):
             continue
         if table is None:
             table = _gog_path_table(toks)
-        if table[g + 1][0]:
+        if table[g + 1][0][1 if hid else 0]:
             return True
+        if hid and not rec_done:
+            if rec is None:
+                rec = [False] * (n + 1)
+                for k in range(n - 1, -1, -1):
+                    rec[k] = rec[k + 1] or (_recipient_flag(toks[k]) and rec_val(k))
+            if rec[g + 1]:
+                rec_done = True
+                if not _fleet_to_exempt(toks[g + 1:]):
+                    return True
     return False
 
 
