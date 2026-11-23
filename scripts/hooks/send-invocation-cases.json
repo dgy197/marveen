@@ -11834,6 +11834,111 @@
       "name": "1334a061 M6 (S): mail -s behind op run -- is a send",
       "cmd": "op run -- mail -s s t@example.invalid < m.txt",
       "expected": true
+    },
+    {
+      "name": "6a527354 M4b (S): su -c string is a send",
+      "cmd": "su x -c \"gog gmail send --to t@example.invalid --subject s --body b\"",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b (S): su -lc cluster string is a send",
+      "cmd": "su -lc 'gog gmail drafts send d1' x",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b (S): su --command= string is a send",
+      "cmd": "su x --command='gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b (S): sg -c string is a send",
+      "cmd": "sg staff -c 'gog gmail send --to t@example.invalid --subject s --body b'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b (S): runuser -l -c string is a send",
+      "cmd": "runuser -l x -c 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b (S): runuser -- sh -c string is a send",
+      "cmd": "runuser -u x -- sh -c 'gog gmail send --to t@example.invalid --subject s --body b'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b (S): unknown wrapper -c string is a send (fail-closed)",
+      "cmd": "foo -c 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b (S): arch su -c string is a send",
+      "cmd": "arch -arm64 su x -c 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b (S): nested su / sg -c strings are a send",
+      "cmd": "su x -c \"sg staff -c 'gog gmail drafts send d1'\"",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b (S): at here-string is a send",
+      "cmd": "at now <<< \"gog gmail send --to t@example.invalid --subject s --body b\"",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b (S): batch here-string is a send",
+      "cmd": "batch <<< 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b (S): pipe into at is a send",
+      "cmd": "echo 'gog gmail send --to t@example.invalid --subject s --body b' | at now",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b (S): a shell -c behind run-sandboxed.sh is shell text",
+      "cmd": "/x/run-sandboxed.sh bash -c 'gog gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4b (S): git -c k=v is no send",
+      "cmd": "git -c user.name=x commit -m 'gog gmail send'",
+      "expected": false
+    },
+    {
+      "name": "6a527354 M4b (S): grep -c pattern is no send",
+      "cmd": "grep -c 'gog gmail send' notes.txt",
+      "expected": false
+    },
+    {
+      "name": "6a527354 M4b (S): arch grep -c pattern is no send (data program owns the -c)",
+      "cmd": "arch -arm64 grep -c 'gog gmail send' f",
+      "expected": false
+    },
+    {
+      "name": "6a527354 M4b (S): su -c with a plain command is no send",
+      "cmd": "su x -c 'make test'",
+      "expected": false
+    },
+    {
+      "name": "6a527354 M4b (S): at -f file is no stdin send",
+      "cmd": "at -f job.sh now",
+      "expected": false
+    },
+    {
+      "name": "6a527354 M4b (S): at -l lists jobs",
+      "cmd": "at -l",
+      "expected": false
+    },
+    {
+      "name": "6a527354 M4b (S): at here-string with a plain command is no send",
+      "cmd": "at now <<< 'ls -la'",
+      "expected": false
+    },
+    {
+      "name": "6a527354 M4b (S): a hidden program's -c stays the documented limit",
+      "cmd": "sandbox-exec -p P $PY -c \"$T\"",
+      "expected": false
     }
   ]
 }
