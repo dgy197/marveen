@@ -298,11 +298,14 @@ def _gog_any_position_sends(toks) -> bool:
 
     for g in range(1, n):
         hid = bool(_GOG_HIDDEN_PATH_WORD.search(toks[g]))
-        if not hid and not _GOG_PROG.match(_basename(toks[g])):
+        named = bool(_GOG_PROG.match(_basename(toks[g])))
+        if not hid and not named:
             continue
         if table is None:
             table = _gog_path_table(toks)
-        if table[g + 1][0][1 if hid else 0]:
+        # BE 72f599a5: a word that is gog by name AND hidden (`$HOME/bin/gog`, `/opt/*/bin/gog`) keeps the normal
+        # reading; the strict one is added for the hidden word (a union), never put in its place
+        if (named and table[g + 1][0][0]) or (hid and table[g + 1][0][1]):
             return True
         if hid and not rec_done:
             if rec is None:

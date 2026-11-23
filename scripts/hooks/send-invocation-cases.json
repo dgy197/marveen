@@ -11229,6 +11229,26 @@
       "name": "a1b53633 M8 control: a gog calendar read with a $ id and a --to date stays no send",
       "cmd": "C=x; gog calendar events $C --from 2026-11-09T00:00:00+01:00 --to 2026-11-12T00:00:00+01:00",
       "expected": false
+    },
+    {
+      "name": "a1b53633 BE 72f599a5 (B00): arch $HOME/bin/gog $V, a gog-named hidden word keeps the normal reading, a send",
+      "cmd": "arch -arm64 $HOME/bin/gog $V",
+      "expected": true
+    },
+    {
+      "name": "a1b53633 BE 72f599a5 (B02): arch ${HOME}/bin/gog send, a gog-named hidden word keeps the normal reading, a send",
+      "cmd": "arch -arm64 ${HOME}/bin/gog send",
+      "expected": true
+    },
+    {
+      "name": "a1b53633 BE 72f599a5 (B05): arch $B/gog gmail $V, a gog-named hidden word keeps the normal reading, a send",
+      "cmd": "arch -arm64 $B/gog gmail $V",
+      "expected": true
+    },
+    {
+      "name": "a1b53633 BE 72f599a5 (B07): arch $B/gog send (bare), a gog-named hidden word keeps the normal reading, a send",
+      "cmd": "arch -arm64 $B/gog send",
+      "expected": true
     }
   ]
 }

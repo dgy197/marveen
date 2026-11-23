@@ -260,9 +260,12 @@ function gogAnyPositionSends(toks) {
   }
   for (let g = 1; g < n; g++) {
     const hid = GOG_HIDDEN_PATH_WORD.test(toks[g])
-    if (!hid && !GOG_PROG.test(basename(toks[g]))) continue
+    const named = GOG_PROG.test(basename(toks[g]))
+    if (!hid && !named) continue
     if (table === null) table = gogPathTable(toks)
-    if (table[((g + 1) * 3) * 2 + (hid ? 1 : 0)]) return true
+    // BE 72f599a5: a word that is gog by name AND hidden (`$HOME/bin/gog`, `/opt/*/bin/gog`) keeps the normal reading;
+    // the strict one is added for the hidden word (a union), never put in its place
+    if ((named && table[((g + 1) * 3) * 2]) || (hid && table[((g + 1) * 3) * 2 + 1])) return true
     if (hid && !recDone) {
       if (rec === null) {
         rec = new Array(n + 1).fill(false)
