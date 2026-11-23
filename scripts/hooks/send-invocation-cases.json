@@ -11419,6 +11419,76 @@
       "name": "ead3e80b BE e16a28d2: a hidden head and a run of --to > (the quadratic family), a send",
       "cmd": "$G --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > --to > :",
       "expected": true
+    },
+    {
+      "name": "554c99d6 M12 (M00): >& /dev/null drafts send",
+      "cmd": "gog >& /dev/null gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "554c99d6 M12 (M01): >& x send --to",
+      "cmd": "gog >& x send --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "554c99d6 M12 (M02): <& 0 drafts send",
+      "cmd": "gog <& 0 gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "554c99d6 M12 (M03): bash -c >& x",
+      "cmd": "bash -c 'gog >& x gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "554c99d6 M12 (M04): > 12> x send --to",
+      "cmd": "gog > 12> x send --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "554c99d6 M12 (M05): > {fd}> x send --to",
+      "cmd": "gog > {fd}> x send --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "554c99d6 M12 (M06): -a >& x me gmail send",
+      "cmd": "gog -a >& x me gmail send --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "554c99d6 M12 (M07): nice >& /dev/null",
+      "cmd": "nice gog >& /dev/null gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "554c99d6 M12 (M08): arch $G >& /dev/null",
+      "cmd": "arch -arm64 $G >& /dev/null gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "554c99d6 M12 (M09): 2>& x drafts send",
+      "cmd": "gog 2>& x gmail drafts send d1",
+      "expected": true
+    },
+    {
+      "name": "554c99d6 M12 (M10): ctl >& /dev/null gmail search",
+      "cmd": "gog >& /dev/null gmail search x",
+      "expected": false
+    },
+    {
+      "name": "554c99d6 M12 (M11): ctl >& /dev/null calendar list",
+      "cmd": "gog >& /dev/null calendar list",
+      "expected": false
+    },
+    {
+      "name": "1f664dd1 M7b BE nit: bash -c, -a {fd}> with a spaced target, a send",
+      "cmd": "bash -c 'gog -a {fd}> /dev/null gmail drafts send d1'",
+      "expected": true
+    },
+    {
+      "name": "1f664dd1 M7b BE nit: behind nice, -a 12> with a spaced target, a send",
+      "cmd": "nice gog -a 12> /dev/null gmail drafts send d1",
+      "expected": true
     }
   ]
 }

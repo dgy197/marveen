@@ -215,6 +215,10 @@ _GOG_STRICT_EITHER_OPTS = frozenset(("--tsv", "--pick", "--project"))
 # BE e16a28d2: the `--flag=value` form of a value-less flag (`--yes=true`), strict reading only
 _GOG_STRICT_BOOL_EQ = frozenset({o for o in _GOG_PLAIN_OPTS if o.startswith("--")} | _GOG_STRICT_PLAIN_OPTS | _GOG_STRICT_EITHER_OPTS)
 _GOG_REPLY_ALL = re.compile(r"^--reply-all(?:=|$)")
+# card 554c99d6 (M12): `>&` / `<&` (fd prefix allowed) with a SPACED target (`>& /dev/null`, `<& 0`) is one
+# redirection of two words to the shell; _REDIR_HEAD reads it as `>` glued to the target `&` (one word), so the
+# target was taken as a path word. Read both ways in the gog table (a union). Mirrored in the JS twin.
+_GOG_BARE_DUP = re.compile(r"^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?[<>]&\Z")
 _GOG_FD_PREFIX = re.compile(r"^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})[<>]")
 
 
@@ -232,6 +236,19 @@ def _gog_path_table(toks):
     for i in range(n - 1, -1, -1):
         rws[i] = _redir_width(toks, i)
         ar[i] = ar[i + rws[i]] if rws[i] else i
+    # M12: dup[i] a bare `>&` / `<&` with a target word after it (two words to the shell); fdt[i] the index after the
+    # inner redirection when the target of a bare operator is itself an fd-prefixed operator (`> 12> x`), else 0;
+    # ar2 is ar with every dup read as two words.
+    dup = [False] * (n + 2)
+    fdt = [0] * (n + 2)
+    ar2 = [0] * (n + 2)
+    ar2[n], ar2[n + 1] = n, n + 1
+    for i in range(n - 1, -1, -1):
+        dup[i] = (rws[i] == 1 and i + 1 < n and not isinstance(toks[i], _QuotedTok)
+                  and bool(_GOG_BARE_DUP.match(toks[i])))
+        if rws[i] == 2 and rws[i + 1] and _GOG_FD_PREFIX.match(toks[i + 1]):
+            fdt[i] = i + 1 + rws[i + 1]
+        ar2[i] = ar2[i + (2 if dup[i] else rws[i])] if rws[i] else i
     t_t = [[[False, False], [False, False]] for _ in range(n + 2)]   # t_t[j][h][st]
     for j in (n, n + 1):
         t_t[j] = [[True, False], [False, False]]
@@ -242,7 +259,8 @@ def _gog_path_table(toks):
         for st in (0, 1):
             for h in (0, 1):
                 if rw:
-                    r = t_t[i + rw][h][st]
+                    r = (t_t[i + rw][h][st] or (dup[i] and t_t[i + 2][h][st])
+                         or (fdt[i] > 0 and t_t[fdt[i]][h][st]))
                 elif w in _GOG_HELP_OPTS:
                     r = t_t[i + 1][1][st]
                 elif w in _GOG_PLAIN_OPTS:
@@ -254,14 +272,15 @@ def _gog_path_table(toks):
         for st in (0, 1):
             for k in (0, 1, 2):
                 if rw:
-                    r = w_t[i + rw][k][st]
+                    r = (w_t[i + rw][k][st] or (dup[i] and w_t[i + 2][k][st])
+                         or (fdt[i] > 0 and w_t[fdt[i]][k][st]))
                 elif w.startswith("-"):
                     if st and w in _GOG_STRICT_EITHER_OPTS:
                         r = w_t[i + 1][k][st] or w_t[i + 2][k][st] or w_t[ar[i + 1] + 1][k][st]
                     elif st and w.startswith("--") and "=" in w and w.split("=", 1)[0] in _GOG_STRICT_BOOL_EQ:
                         r = w_t[i + 1][k][st]
                     elif w in _GOG_VALUE_OPTS or (st and w in _GOG_STRICT_VALUE_OPTS):
-                        r = w_t[i + 2][k][st] or w_t[ar[i + 1] + 1][k][st]
+                        r = w_t[i + 2][k][st] or w_t[ar[i + 1] + 1][k][st] or w_t[ar2[i + 1] + 1][k][st]   # M12: ar2
                         # M7b: the third reading -- the value is the fd prefix of the operator at i+1, the redirection
                         # ends after its target
                         if not r and i + 1 < n and rws[i + 1] and _GOG_FD_PREFIX.match(toks[i + 1]):

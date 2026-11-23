@@ -186,6 +186,10 @@ const GOG_STRICT_EITHER_OPTS = new Set(['--tsv', '--pick', '--project'])
 // BE e16a28d2: the `--flag=value` form of a value-less flag (`--yes=true`), strict reading only
 const GOG_STRICT_BOOL_EQ = new Set([...[...GOG_PLAIN_OPTS].filter((o) => o.startsWith('--')), ...GOG_STRICT_PLAIN_OPTS, ...GOG_STRICT_EITHER_OPTS])
 const GOG_REPLY_ALL = /^--reply-all(?:=|$)/
+// card 554c99d6 (M12): `>&` / `<&` (fd prefix allowed) with a SPACED target (`>& /dev/null`, `<& 0`) is one
+// redirection of two words to the shell; REDIR_HEAD reads it as `>` glued to the target `&` (one word), so the target
+// was taken as a path word. Read both ways in the gog table (a union).
+const GOG_BARE_DUP = /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?[<>]&$/
 const GOG_FD_PREFIX = /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})[<>]/
 function gogPathTable(toks) {
   // card a1b53633 (M8): a third index, st, the STRICT reading after a hidden start word: there a hidden path word or an
@@ -205,6 +209,19 @@ function gogPathTable(toks) {
     RW[i] = redirWidth(toks, i)
     AR[i] = RW[i] ? AR[i + RW[i]] : i
   }
+  // M12: DUP[i] a bare `>&` / `<&` with a target word after it (two words to the shell); FDT[i] the index after the
+  // inner redirection when the target of a bare operator is itself an fd-prefixed operator (`> 12> x`: zsh and bash
+  // take `12` / `{fd}` as the target), else 0. AR2 is AR with every DUP read as two words.
+  const DUP = new Array(n + 2).fill(false)
+  const FDT = new Array(n + 2).fill(0)
+  const AR2 = new Array(n + 2)
+  AR2[n] = n
+  AR2[n + 1] = n + 1
+  for (let i = n - 1; i >= 0; i--) {
+    DUP[i] = RW[i] === 1 && i + 1 < n && GOG_BARE_DUP.test(toks[i]) && !(toks.q && toks.q[i])
+    if (RW[i] === 2 && RW[i + 1] && GOG_FD_PREFIX.test(toks[i + 1])) FDT[i] = i + 1 + RW[i + 1]
+    AR2[i] = RW[i] ? AR2[i + (DUP[i] ? 2 : RW[i])] : i
+  }
   const ti = (j, h, st) => (j * 2 + h) * 2 + st
   const wi = (i, k, st) => (i * 3 + k) * 2 + st
   const T = new Array((n + 2) * 4)
@@ -216,7 +233,7 @@ function gogPathTable(toks) {
     for (let st = 0; st < 2; st++) {
       for (let h = 0; h < 2; h++) {
         let r
-        if (rw) r = T[ti(i + rw, h, st)]
+        if (rw) r = T[ti(i + rw, h, st)] || (DUP[i] && T[ti(i + 2, h, st)]) || (FDT[i] > 0 && T[ti(FDT[i], h, st)])
         else if (GOG_HELP_OPTS.has(w)) r = T[ti(i + 1, 1, st)]
         else if (GOG_PLAIN_OPTS.has(w)) r = T[ti(i + 1, h, st)]
         else r = true
@@ -227,12 +244,12 @@ function gogPathTable(toks) {
     for (let st = 0; st < 2; st++) {
       for (let k = 0; k < 3; k++) {
         let r
-        if (rw) r = Wt[wi(i + rw, k, st)]
+        if (rw) r = Wt[wi(i + rw, k, st)] || (DUP[i] && Wt[wi(i + 2, k, st)]) || (FDT[i] > 0 && Wt[wi(FDT[i], k, st)])
         else if (w.startsWith('-')) {
           if (st && GOG_STRICT_EITHER_OPTS.has(w)) r = Wt[wi(i + 1, k, st)] || Wt[wi(i + 2, k, st)] || Wt[wi(AR[i + 1] + 1, k, st)]
           else if (st && w.startsWith('--') && w.includes('=') && GOG_STRICT_BOOL_EQ.has(w.split('=', 1)[0])) r = Wt[wi(i + 1, k, st)]
           else if (GOG_VALUE_OPTS.has(w) || (st && GOG_STRICT_VALUE_OPTS.has(w))) {
-            r = Wt[wi(i + 2, k, st)] || Wt[wi(AR[i + 1] + 1, k, st)]
+            r = Wt[wi(i + 2, k, st)] || Wt[wi(AR[i + 1] + 1, k, st)] || Wt[wi(AR2[i + 1] + 1, k, st)] // M12: AR2
             // M7b: the third reading -- the value is the fd prefix of the operator at i+1, the redirection ends after its target
             if (!r && i + 1 < n && RW[i + 1] && GOG_FD_PREFIX.test(toks[i + 1])) r = Wt[wi(i + 1 + RW[i + 1], k, st)]
           }
