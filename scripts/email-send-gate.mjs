@@ -367,7 +367,7 @@ const SENDPY = /^send\.py$/i
 // the free-threaded python3.13t) is the same python; the old /^python3?$/ let it
 // through as "not an interpreter".
 const PYTHON = /^python(3(\.\d+t?)?)?$/i
-const NODEISH = /^(node|tsx|ts-node|deno|bun|npx)$/i
+const NODEISH = /^(node|nodejs|tsx|ts-node|deno|bun|npx)$/i // card c811d144 (M7a): nodejs is node
 const GRAPHMAIL = /^graph-mail(\.ts|\.js)?$/i
 // graph-forward (Brainy 2958): the CLI dispatches on the one word after its file
 // name; verify/list/show are the reads, every other word (forward, send, FORWARD,
@@ -2669,7 +2669,7 @@ function readsProgramFromStdin(h) {
     if (codeStringExecsStdinHead(h)) return true // SENDGATESTDINEXEC1116
     return !rest.some((t) => /^-[cm]/.test(t)) && pythonScriptOperand(rest).script === null
   }
-  if (prog.toLowerCase() === 'node') {
+  if (['node', 'nodejs'].includes(prog.toLowerCase())) {
     if (codeStringExecsStdinHead(h)) return true // SENDGATESTDINEXEC1116
     return !rest.some((t) => ['-e', '--eval', '-p', '--print'].includes(t)) && pythonScriptOperand(rest).script === null
   }
@@ -2694,7 +2694,7 @@ function codeStringExecsStdinHead(h) {
   const prog = basename(h[0])
   const rest = sliceTok(h, 1)
   if (PYTHON.test(prog)) return interpCodeStrings(rest, false).some((c) => codeStringExecsStdin(c, PY_STDIN_READ, PY_DYN_EXEC))
-  if (prog.toLowerCase() === 'node') return interpCodeStrings(rest, true).some((c) => codeStringExecsStdin(c, JS_STDIN_READ, JS_DYN_EXEC))
+  if (['node', 'nodejs'].includes(prog.toLowerCase())) return interpCodeStrings(rest, true).some((c) => codeStringExecsStdin(c, JS_STDIN_READ, JS_DYN_EXEC))
   return false
 }
 
@@ -3081,7 +3081,8 @@ function senderAnyPositionSends(toks, stdin = false) {
   if (rxs.length) {
     // M6c3 (BE-cf1c230e): scan from the earliest possible start; every start adds its program positions
     start = rxs[0]
-    for (const s of rxs) for (const p of runnerProgAt(toks, s)) progAt.add(p)
+    const memo = new Map() // M7a: one shared memo keeps many starts linear (`pnpm -w exec -w exec ...`)
+    for (const s of [...rxs].reverse()) for (const p of runnerProgAt(toks, s, memo)) progAt.add(p)
   } else if (toks[0].startsWith('-') || toks[0].startsWith('#') || /[<>\\\x00-\x1f]/.test(toks[0]) || VARARGS_DATA_PROGS.has(hb) || SENDER_LOOKUP_PROGS.has(hb) ||
       PYTHON.test(hb) || NODEISH.test(hb) || senderNoRunLine(toks, hl)) return false
   const skip = senderSkipWords(toks, hl)
@@ -3151,6 +3152,9 @@ const RUNNER_VALUE_OPTS = new Set('-p --package -w --workspace -c --call'.split(
 const RUNNER_FLAG_OPTS = new Set('-y --yes --no -q --quiet -s --silent --ws --workspaces --include-workspace-root'.split(' '))
 const NPM_VALUE_OPTS = new Set('-w --workspace --prefix --registry --cache --userconfig --globalconfig --loglevel'.split(' '))
 const NPM_LOGLEVEL_FLAGS = new Set('-q --quiet -s --silent'.split(' ')) // loglevel shorthands: no Boolean value after them
+const RUNNER_NPX_LIKE = new Set(['npx', 'pnpx', 'bunx']) // M7a: pnpx is pnpm dlx, bunx is bun x
+const RUNNER_SUBS = new Map([['npm', ['exec', 'x']], ['pnpm', ['exec', 'dlx']], ['yarn', ['exec', 'dlx']]])
+const RUNNER_HEADS = new Set([...RUNNER_NPX_LIKE, ...RUNNER_SUBS.keys(), 'bun'])
 const SENDER_PLAIN_WRAPPERS = new Set('arch nice nohup time caffeinate'.split(' '))
 const SENDER_STATUS_PROGS = new Set(['systemctl', 'journalctl'])
 const DOCKER_EXEC_NOVALUE = new Set('-i -t -it -ti -d --interactive --tty --detach --privileged'.split(' '))
@@ -3162,9 +3166,11 @@ const SENDER_PLAIN_WORD = /^[A-Za-z0-9_./-]+$/
 // (`npm --scope y -s exec`, `npm --scope x exec`). Linear. Mirrors _runner_exec_starts.
 function runnerExecStarts(toks) {
   const hl = basename(toks[0]).toLowerCase()
-  if (hl === 'npx') return [1]
+  if (RUNNER_NPX_LIKE.has(hl)) return [1]
   if (hl === 'bun') return toks.length > 1 && toks[1] === 'x' ? [2] : []
-  if (hl !== 'npm') return []
+  const subs = RUNNER_SUBS.get(hl)
+  if (subs === undefined) return []
+  const npm = hl === 'npm'
   const n = toks.length
   const out = []
   let i = 1
@@ -3172,14 +3178,15 @@ function runnerExecStarts(toks) {
   while (i < n) {
     const t = toks[i]
     if (t.startsWith('-')) {
-      if (NPM_VALUE_OPTS.has(t)) { i += 2; maybeValue = false; continue }
+      if (npm && NPM_VALUE_OPTS.has(t)) { i += 2; maybeValue = false; continue }
       // M6c4 (BE-53d36a7f): nopt reads `--yes true` / `-y false` as a Boolean option with its value
-      if (RUNNER_FLAG_OPTS.has(t) && !NPM_LOGLEVEL_FLAGS.has(t) && i + 1 < n && (toks[i + 1] === 'true' || toks[i + 1] === 'false')) { i += 2; maybeValue = false; continue }
-      maybeValue = !RUNNER_FLAG_OPTS.has(t) && !(t.startsWith('--') && t.includes('='))
+      if (npm && RUNNER_FLAG_OPTS.has(t) && !NPM_LOGLEVEL_FLAGS.has(t) && i + 1 < n && (toks[i + 1] === 'true' || toks[i + 1] === 'false')) { i += 2; maybeValue = false; continue }
+      // M7a: pnpm / yarn (`exec`, `dlx`) have option sets of their own (pnpm -w is a flag): any option of theirs may take a value
+      maybeValue = (!npm || !RUNNER_FLAG_OPTS.has(t)) && !(t.startsWith('--') && t.includes('='))
       i += 1
       continue
     }
-    if (t === 'exec' || t === 'x') out.push(i + 1)
+    if (subs.includes(t)) out.push(i + 1)
     if (!maybeValue) break
     maybeValue = false
     i += 1
@@ -3190,14 +3197,24 @@ function runnerExecStarts(toks) {
 // M6c: the program positions of a runner, as a Set: the first word that is no runner option; behind an unknown
 // option (it may take a value) the first TWO such words (BE-1e568e15: `npx --prefix /x sendmail gyuri`). A misread
 // value option would otherwise be looser, not stricter. Mirrors _runner_prog_at.
-function runnerProgAt(toks, i) {
+// M7a: memo (shared by the starts of one head, latest start first) maps an index reached with nothing read yet to the
+// walk's answer from there, so a run of value options read from many starts is walked once. Linear.
+function runnerProgAt(toks, i, memo = null) {
   const n = toks.length
+  const npm = basename(toks[0]).toLowerCase() === 'npm'
   let certain = true
   const pos = []
+  const seen = []
+  let hit = null
   while (i < n && pos.length < 2) {
+    if (memo !== null && certain && !pos.length) {
+      if (memo.has(i)) { hit = memo.get(i); break }
+      seen.push(i)
+    }
     const t = toks[i]
     const w = redirWidth(toks, i)
     if (w) i += w
+    else if (npm && RUNNER_FLAG_OPTS.has(t) && !NPM_LOGLEVEL_FLAGS.has(t) && i + 1 < n && (toks[i + 1] === 'true' || toks[i + 1] === 'false')) i += 2 // M7a (BE-db9d98b9): nopt's Boolean value; npm only, npx-cli runs `true`
     else if (!pos.length && t === '--') {
       if (i + 1 < n) pos.push(i + 1)
       break
@@ -3211,7 +3228,26 @@ function runnerProgAt(toks, i) {
       if (certain) break
     }
   }
-  return new Set(pos)
+  const out = hit !== null ? hit : new Set(pos)
+  for (const k of seen) memo.set(k, out)
+  return out
+}
+
+// M7a (BE-db9d98b9): for `docker|podman exec ...`, the sub-heads that start at one of the first three runner words after
+// the container position, when that runner form runs a program (`npx`, `npm exec`, `pnpm dlx`). Bounded, so linear.
+// Mirrors _container_runner_heads.
+function containerRunnerHeads(h) {
+  if (h.length < 4 || !['docker', 'podman'].includes(basename(h[0]).toLowerCase()) || h[1] !== 'exec') return []
+  const out = []
+  let seen = 0
+  for (let k = 3; k < h.length; k++) {
+    if (RUNNER_HEADS.has(basename(h[k]).toLowerCase())) {
+      seen += 1
+      if (runnerExecStarts(h.slice(k)).length) out.push(h.slice(k))
+      if (seen === 3) break
+    }
+  }
+  return out
 }
 
 // M6c: for `docker|podman exec ...`, the sub-heads that start at one of the first three shell words after the
@@ -3227,7 +3263,7 @@ function containerShellHeads(h) {
     // M6c4 (BE-53d36a7f): with their own cap, so `env -u node -u node -u node sh` still reaches the shell
     if (WRAPPER_SHELL.test(b)) {
       if (shells < 3) { out.push(h.slice(k)); shells += 1 }
-    } else if (PYTHON.test(b) || b.toLowerCase() === 'node') {
+    } else if (PYTHON.test(b) || ['node', 'nodejs'].includes(b.toLowerCase())) {
       if (interps < 3) { out.push(h.slice(k)); interps += 1 }
     }
     if (shells === 3 && interps === 3) break
@@ -3282,11 +3318,18 @@ function senderSkipWords(toks, hl) {
 
 // M6c: the `-c STR` / `-cSTR` / `--call STR` / `--call=STR` of npx and of npm exec / x: npm runs STR in sh. Mirrors _runner_call_strings.
 function runnerCallStrings(prog, rest) {
-  if (!runnerExecStarts([prog, ...rest]).length) return []
+  const toks = [prog, ...rest]
+  const starts = runnerExecStarts(toks)
+  if (!starts.length) return []
   const out = []
+  if (basename(prog).toLowerCase() === 'yarn') {
+    // M7a: yarn exec runs its command word as shell text (berry's portable shell)
+    const memo = new Map()
+    for (const s of [...starts].reverse()) if (toks[s - 1] === 'exec') for (const q of [...runnerProgAt(toks, s, memo)].sort((a, b) => a - b)) out.push(toks[q])
+  }
   for (let i = 0; i < rest.length; i++) {
     const t = rest[i]
-    if (t === '-c' || t === '--call') {
+    if (t === '-c' || t === '--call' || t === '--shell-mode') { // M7a: pnpm exec / dlx --shell-mode runs the command in a shell
       const v = afterRedirs(rest, i + 1)
       if (v < rest.length) out.push(rest[v])
     } else if (t.startsWith('--call=')) out.push(t.slice(7))
@@ -3310,8 +3353,17 @@ function segmentIsSend(toksIn, depth, names = null, prev = null, structural = fa
     if (hasStdin && h && h.length && senderAnyPositionSends(h, true)) return true // card c811d144 (M6c): a pipe-fed later sender
     // M6c (BE-1e568e15): the shell of `docker|podman exec ... sh` reads the segment's stdin as its program
     // (`docker exec -i c sh <<< STR`, `< <(...)`), judged as the same shell at position 0 would be
-    for (const sub of (h && h.length && !cont ? containerShellHeads(h) : [])) {
+    const csubs = h && h.length && !cont ? containerShellHeads(h) : []
+    for (const sub of csubs) {
       if ((!comment && containerStdinSeen(toksIn) && readsProgramFromStdin(sub) && stdinIsOpaque(sub, prev, structural, names)) || (stdin && stdinSends(sub, prev, depth, names))) return true
+    }
+    // M7a (BE-db9d98b9): a runner inside the container (`docker exec -i c npx sendmail gyuri`) and a shell's -c string
+    // behind wrapper words there (`docker exec c env -u node sh -c '...'`) are read as at position 0
+    for (const sub of csubs) {
+      if (WRAPPER_SHELL.test(basename(sub[0])) && shellCommandStrings(sliceTok(sub, 1)).some((cs) => depth >= 3 || isSendInvocation(cs, depth + 1, names))) return true
+    }
+    for (const sub of (h && h.length && !cont ? containerRunnerHeads(h) : [])) {
+      if (senderAnyPositionSends(sub, hasStdin) || runnerCallStrings(sub[0], sliceTok(sub, 1)).some((cs) => depth >= 3 || isSendInvocation(cs, depth + 1, names))) return true
     }
     if (h && h.length && CURLISH.test(basename(h[0])) && xargsCurlSends(h, toksIn, prev, depth, names)) return true
     if (h && h.length && !comment && readsProgramFromStdin(h) && stdinIsOpaque(h, prev, structural, names)) return true // HIGH-2
@@ -3814,14 +3866,14 @@ const heredocBodySendsRaw = (body, lang = null) => {
 // (`bash-egress-parser.mjs`, `bash.sh`, `bash2`). `source F` / `. F` read a heredoc the same way when F is stdin.
 const HEREDOC_SHELL = /(?:^|[\s;&|(])['"]*(?:\S*\/)?(?:bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)(?![\w.+-])[^\n]*$/i
 const HEREDOC_SOURCE = /(?:^|[;&|(])[ \t]*(?:source|\.)[ \t]+[^\n]*$/
-const HEREDOC_INTERP = /(?:^|[\s;&|(])(?:\S*\/)?(python3?(?:\.\d+)?|node|tsx|ts-node|deno|bun)\b[^\n<]*$/i
+const HEREDOC_INTERP = /(?:^|[\s;&|(])(?:\S*\/)?(python3?(?:\.\d+)?|node(?:js)?|tsx|ts-node|deno|bun)\b[^\n<]*$/i
 // s6 (s4a review F4/F5), s7 (s6 review N1-N4): group or subshell opener, exec / command / env / sudo / doas / nice /
 // nohup / time / timeout / stdbuf with options, assignment prefix, quoted or escaped consumer word, `$SHELL`; explicit
 // classes identical to the Python twin, no prefix item crosses a `|`, past 16 prefix items a shell (fail-closed).
 // s7-r1: the consumer's path prefix stops only at a bash blank (space, tab, newline) or a `|`, as bash keeps U+FEFF,
 // \x1c-\x1f, \x85 and the other Unicode spaces inside a word; its first character is no separator (linear).
 // Mirrors _HEREDOC_PIPE / _HEREDOC_PIPE_VAR / _HEREDOC_PIPE_OVER / _heredoc_pipe.
-const HEREDOC_PIPE = /\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}(?:(?:[^\s\x1c-\x1f\x85\ufeff|][^ \t\n|]*)?\/)?(python3?(?:\.[0-9]+)?|node|tsx|ts-node|deno|bun|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)(?![A-Za-z0-9_])/i
+const HEREDOC_PIPE = /\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}(?:(?:[^\s\x1c-\x1f\x85\ufeff|][^ \t\n|]*)?\/)?(python3?(?:\.[0-9]+)?|node(?:js)?|tsx|ts-node|deno|bun|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)(?![A-Za-z0-9_])/i
 const HEREDOC_PIPE_VAR = /\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}\$(?:SHELL(?![A-Za-z0-9_])|\{SHELL\})/
 const HEREDOC_PIPE_OVER = /\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){17}/i
 const heredocPipe = (src) => {
@@ -4729,7 +4781,7 @@ function headRunsSenderScript(toks, cwd, readScript, depth, cmdWords = []) {
   if (UNDECIDABLE_PATH.test(script)) return true
   if (addressed && relativeUnderUndecidableCd(script, cwd, cmdWords)) return true
   let paths = resolveScriptPaths(script, cwd, cmdWords)
-  if (prog === 'node' && !/\.[^/]*$/.test(basename(script))) {
+  if (['node', 'nodejs'].includes(prog.toLowerCase()) && !/\.[^/]*$/.test(basename(script))) { // M7a: nodejs is node
     // Samu 69538: node loads an extensionless script as X, X.js or X.json; a native X.node addon cannot be read here
     if (addressed && paths.some((p) => readScript(p + '.node', SHEBANG_READ_LIMIT) !== null)) return true
     paths = paths.flatMap((p) => [p, p + '.js', p + '.json'])
@@ -4738,7 +4790,7 @@ function headRunsSenderScript(toks, cwd, readScript, depth, cmdWords = []) {
   // the same script is judged once per command and reader
   const jm = cmdWordsMemo(cmdWords)
   if (jm.judgeReader !== readScript) { jm.judgeReader = readScript; jm.judge = new Map() }
-  const jkey = [kind, prog === 'node' ? 'n' : '', typeof cwd === 'string' ? 's' + cwd : 'x', script].join('\0')
+  const jkey = [kind, ['node', 'nodejs'].includes(prog.toLowerCase()) ? 'n' : '', typeof cwd === 'string' ? 's' + cwd : 'x', script].join('\0')
   let judged = jm.judge.get(jkey)
   if (!judged) { judged = judgeCandidates(paths, kind, readScript); jm.judge.set(jkey, judged) }
   const { readable, sends } = judged

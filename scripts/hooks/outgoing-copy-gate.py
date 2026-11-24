@@ -553,7 +553,7 @@ _PYTHON = re.compile(r"^python(3(\.\d+t?)?)?$", re.I)
 # felismeres-szemantikat visel, es ezt kozos eset-lista orzi
 # (send-invocation-cases.json + konformancia-teszt): a divergencia
 # teszt-hibakent jelenjen meg, ne incidenskent (Marveen, msg 14289).
-_NODEISH = re.compile(r"^(node|tsx|ts-node|deno|bun|npx)$", re.I)
+_NODEISH = re.compile(r"^(node|nodejs|tsx|ts-node|deno|bun|npx)$", re.I)   # card c811d144 (M7a): nodejs is node
 _GRAPHMAIL = re.compile(r"^graph-mail(\.ts|\.js)?$", re.I)
 # graph-forward (Brainy 2958): the Graph CLI learned a second outbound subcommand
 # (forward), and the old rule above knew only the word `send` -- a forward, an
@@ -2737,7 +2737,7 @@ def _reads_program_from_stdin(h) -> bool:
         if _code_string_execs_stdin_head(h):
             return True   # SENDGATESTDINEXEC1116
         return not any(re.match(r"^-[cm]", t) for t in rest) and _python_script_operand(rest)[0] is None
-    if prog.lower() == "node":
+    if prog.lower() in ("node", "nodejs"):
         if _code_string_execs_stdin_head(h):
             return True   # SENDGATESTDINEXEC1116
         return not any(t in ("-e", "--eval", "-p", "--print") for t in rest) and _python_script_operand(rest)[0] is None
@@ -2780,7 +2780,7 @@ def _code_string_execs_stdin_head(h) -> bool:
     prog, rest = _basename(h[0]), h[1:]
     if _PYTHON.match(prog):
         return any(_code_string_execs_stdin(c, _PY_STDIN_READ, _PY_DYN_EXEC) for c in _interp_code_strings(rest, False))
-    if prog.lower() == "node":
+    if prog.lower() in ("node", "nodejs"):
         return any(_code_string_execs_stdin(c, _JS_STDIN_READ, _JS_DYN_EXEC) for c in _interp_code_strings(rest, True))
     return False
 
@@ -3237,7 +3237,8 @@ def _sender_any_position_sends(toks, stdin: bool = False) -> bool:
     if rxs:
         # M6c3 (BE-cf1c230e): scan from the earliest possible start; every start adds its program positions
         start = rxs[0]
-        prog_at = set().union(*(_runner_prog_at(toks, s) for s in rxs))
+        memo = {}   # M7a: one shared memo keeps many starts linear (`pnpm -w exec -w exec ...`)
+        prog_at = set().union(*(_runner_prog_at(toks, s, memo) for s in reversed(rxs)))
     elif (toks[0].startswith(("-", "#")) or re.search(r"[<>\\\x00-\x1f]", toks[0]) or hb in _VARARGS_DATA_PROGS or hb in _SENDER_LOOKUP_PROGS
             or _PYTHON.match(hb) or _NODEISH.match(hb) or _sender_no_run_line(toks, hl)):
         return False
@@ -3319,6 +3320,9 @@ _RUNNER_VALUE_OPTS = frozenset("-p --package -w --workspace -c --call".split())
 _RUNNER_FLAG_OPTS = frozenset("-y --yes --no -q --quiet -s --silent --ws --workspaces --include-workspace-root".split())
 _NPM_VALUE_OPTS = frozenset("-w --workspace --prefix --registry --cache --userconfig --globalconfig --loglevel".split())
 _NPM_LOGLEVEL_FLAGS = frozenset("-q --quiet -s --silent".split())   # loglevel shorthands: no Boolean value after them
+_RUNNER_NPX_LIKE = frozenset(("npx", "pnpx", "bunx"))   # M7a: pnpx is pnpm dlx, bunx is bun x
+_RUNNER_SUBS = {"npm": ("exec", "x"), "pnpm": ("exec", "dlx"), "yarn": ("exec", "dlx")}
+_RUNNER_HEADS = frozenset(_RUNNER_NPX_LIKE | set(_RUNNER_SUBS) | {"bun"})
 _SENDER_PLAIN_WRAPPERS = frozenset("arch nice nohup time caffeinate".split())
 _SENDER_STATUS_PROGS = frozenset("systemctl journalctl".split())
 _DOCKER_EXEC_NOVALUE = frozenset("-i -t -it -ti -d --interactive --tty --detach --privileged".split())
@@ -3334,30 +3338,34 @@ def _runner_exec_starts(toks):
     `npm --scope y -w x exec` find their exec. It stops at the first word that can only be the subcommand. Linear.
     Mirrored in email-send-gate.mjs (runnerExecStarts)."""
     hl = _basename(toks[0]).lower()
-    if hl == "npx":
+    if hl in _RUNNER_NPX_LIKE:
         return [1]
     if hl == "bun":
         return [2] if len(toks) > 1 and toks[1] == "x" else []
-    if hl != "npm":
+    subs = _RUNNER_SUBS.get(hl)
+    if subs is None:
         return []
+    npm = hl == "npm"
     n = len(toks)
     out = []
     i, maybe_value = 1, False
     while i < n:
         t = toks[i]
         if t.startswith("-"):
-            if t in _NPM_VALUE_OPTS:
+            if npm and t in _NPM_VALUE_OPTS:
                 i += 2
                 maybe_value = False
                 continue
-            if t in _RUNNER_FLAG_OPTS and t not in _NPM_LOGLEVEL_FLAGS and i + 1 < n and toks[i + 1] in ("true", "false"):
+            if npm and t in _RUNNER_FLAG_OPTS and t not in _NPM_LOGLEVEL_FLAGS and i + 1 < n and toks[i + 1] in ("true", "false"):
                 i += 2   # M6c4 (BE-53d36a7f): nopt reads `--yes true` / `-y false` as a Boolean option with its value
                 maybe_value = False
                 continue
-            maybe_value = t not in _RUNNER_FLAG_OPTS and not (t.startswith("--") and "=" in t)
+            # M7a: pnpm / yarn (`exec`, `dlx`) have option sets of their own (pnpm -w is a flag): any option of theirs
+            # may take a value
+            maybe_value = (not npm or t not in _RUNNER_FLAG_OPTS) and not (t.startswith("--") and "=" in t)
             i += 1
             continue
-        if t in ("exec", "x"):
+        if t in subs:
             out.append(i + 1)
         if not maybe_value:
             break
@@ -3366,19 +3374,31 @@ def _runner_exec_starts(toks):
     return out
 
 
-def _runner_prog_at(toks, i):
+def _runner_prog_at(toks, i, memo=None):
     """M6c: the program positions of a runner, as a set: the first word at or after i that is no runner option
     (`-p/--package/-w/--workspace/-c/--call V`, known flags, `--k=v`, `-c=STR`, `--`, redirections). An unknown option
     may take a value, so the program could stand one word later: then the first TWO such words count (BE-1e568e15:
-    `npx --prefix /x sendmail gyuri`). A misread value option would otherwise be looser, not stricter."""
+    `npx --prefix /x sendmail gyuri`). A misread value option would otherwise be looser, not stricter.
+    M7a: memo (shared by the starts of one head, latest start first) maps an index reached with nothing read yet to the
+    walk's answer from there, so a run of value options read from many starts is walked once. Linear."""
     n = len(toks)
+    npm = _basename(toks[0]).lower() == "npm"
     certain = True
     pos = []
+    seen = []
+    hit = None
     while i < n and len(pos) < 2:
+        if memo is not None and certain and not pos:
+            if i in memo:
+                hit = memo[i]
+                break
+            seen.append(i)
         t = toks[i]
         w = _redir_width(toks, i)
         if w:
             i += w
+        elif npm and t in _RUNNER_FLAG_OPTS and t not in _NPM_LOGLEVEL_FLAGS and i + 1 < n and toks[i + 1] in ("true", "false"):
+            i += 2   # M7a (BE-db9d98b9): nopt's Boolean value (`npm exec --yes true sendmail`); npm only, npx-cli runs `true`
         elif not pos and t == "--":
             if i + 1 < n:
                 pos.append(i + 1)
@@ -3394,7 +3414,28 @@ def _runner_prog_at(toks, i):
             i += 1
             if certain:
                 break
-    return set(pos)
+    out = hit if hit is not None else set(pos)
+    for k in seen:
+        memo[k] = out
+    return out
+
+
+def _container_runner_heads(h):
+    """M7a (BE-db9d98b9): for `docker|podman exec ...`, the sub-heads that start at one of the first three runner words
+    after the container position, when that runner form runs a program (`npx`, `npm exec`, `pnpm dlx`). Bounded, so
+    linear. Twin: containerRunnerHeads."""
+    if len(h) < 4 or _basename(h[0]).lower() not in ("docker", "podman") or h[1] != "exec":
+        return []
+    out = []
+    seen = 0
+    for k in range(3, len(h)):
+        if _basename(h[k]).lower() in _RUNNER_HEADS:
+            seen += 1
+            if _runner_exec_starts(h[k:]):
+                out.append(h[k:])
+            if seen == 3:
+                break
+    return out
 
 
 def _container_shell_heads(h):
@@ -3412,7 +3453,7 @@ def _container_shell_heads(h):
             if shells < 3:
                 out.append(h[k:])
                 shells += 1
-        elif _PYTHON.match(b) or b.lower() == "node":
+        elif _PYTHON.match(b) or b.lower() in ("node", "nodejs"):
             if interps < 3:
                 out.append(h[k:])
                 interps += 1
@@ -3479,11 +3520,19 @@ def _sender_skip_words(toks, hl):
 def _runner_call_strings(prog, rest):
     """M6c: the `-c STR` / `-cSTR` / `--call STR` / `--call=STR` of npx and of npm exec / x: npm runs STR in sh.
     Mirrored in email-send-gate.mjs (runnerCallStrings)."""
-    if not _runner_exec_starts([prog] + list(rest)):
+    toks = [prog] + list(rest)
+    starts = _runner_exec_starts(toks)
+    if not starts:
         return []
     out = []
+    if _basename(prog).lower() == "yarn":
+        # M7a: yarn exec runs its command word as shell text (berry's portable shell)
+        memo = {}
+        for s in reversed(starts):
+            if toks[s - 1] == "exec":
+                out += [toks[q] for q in sorted(_runner_prog_at(toks, s, memo))]
     for i, t in enumerate(rest):
-        if t in ("-c", "--call"):
+        if t in ("-c", "--call", "--shell-mode"):   # M7a: pnpm exec / dlx --shell-mode runs the command in a shell
             v = _after_redirs(rest, i + 1)
             if v < len(rest):
                 out.append(rest[v])
@@ -3514,10 +3563,21 @@ def _segment_is_send(toks, depth: int, names=None, prev=None, structural: bool =
             return True
         # M6c (BE-1e568e15): the shell of `docker|podman exec ... sh` reads the segment's stdin as its program
         # (`docker exec -i c sh <<< STR`, `< <(...)`), judged as the same shell at position 0 would be
-        for sub in (_container_shell_heads(h) if h and not cont else ()):
+        csubs = _container_shell_heads(h) if h and not cont else ()
+        for sub in csubs:
             if (not comment and _container_stdin_seen(toks) and _reads_program_from_stdin(sub)
                     and _stdin_is_opaque(sub, prev, structural, names)) \
                     or (stdin and _stdin_sends(sub, prev, depth, names)):
+                return True
+        # M7a (BE-db9d98b9): a runner inside the container (`docker exec -i c npx sendmail gyuri`) and a shell's -c string
+        # behind wrapper words there (`docker exec c env -u node sh -c '...'`) are read as at position 0
+        for sub in csubs:
+            if _WRAPPER_SHELL.match(_basename(sub[0])) and any(
+                    depth >= 3 or is_send_invocation(cs, _depth=depth + 1, _names=names) for cs in _shell_command_strings(sub[1:])):
+                return True
+        for sub in (_container_runner_heads(h) if h and not cont else ()):
+            if _sender_any_position_sends(sub, has_stdin) or any(
+                    depth >= 3 or is_send_invocation(cs, _depth=depth + 1, _names=names) for cs in _runner_call_strings(sub[0], sub[1:])):
                 return True
         if h and _CURLISH.match(_basename(h[0])) and _xargs_curl_sends(h, toks, prev, depth, names):
             return True
@@ -4589,7 +4649,7 @@ def _lang_of(prog: str):
 _HEREDOC_SHELL = re.compile(r"(?:^|[\s;&|(])['\"]*(?:\S*/)?(?:bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)(?![\w.+-])[^\n]*$", re.I)
 _HEREDOC_SOURCE = re.compile(r"(?:^|[;&|(])[ \t]*(?:source|\.)[ \t]+[^\n]*$")
 _HEREDOC_INTERP = re.compile(
-    r"(?:^|[\s;&|(])(?:\S*/)?(python3?(?:\.\d+)?|node|tsx|ts-node|deno|bun)\b[^\n<]*$", re.I
+    r"(?:^|[\s;&|(])(?:\S*/)?(python3?(?:\.\d+)?|node(?:js)?|tsx|ts-node|deno|bun)\b[^\n<]*$", re.I
 )
 
 
@@ -4602,7 +4662,7 @@ _HEREDOC_INTERP = re.compile(
 # bash blank (space, tab, newline) or a `|`, because bash keeps U+FEFF, \x1c-\x1f, \x85 and the other Unicode spaces
 # inside a word (`| /x<U+FEFF>/bash` runs a shell); its first character is no separator, which keeps it linear.
 # More than 16 prefix items is read as a shell (fail-closed: past the bound the consumer is out of sight). Built from one source string; mirrored in email-send-gate.mjs.
-_HEREDOC_PIPE = re.compile(r"\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}(?:(?:[^\s\x1c-\x1f\x85\ufeff|][^ \t\n|]*)?/)?(python3?(?:\.[0-9]+)?|node|tsx|ts-node|deno|bun|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)(?![A-Za-z0-9_])", re.I)
+_HEREDOC_PIPE = re.compile(r"\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}(?:(?:[^\s\x1c-\x1f\x85\ufeff|][^ \t\n|]*)?/)?(python3?(?:\.[0-9]+)?|node(?:js)?|tsx|ts-node|deno|bun|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)(?![A-Za-z0-9_])", re.I)
 _HEREDOC_PIPE_VAR = re.compile(r"\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}\$(?:SHELL(?![A-Za-z0-9_])|\{SHELL\})")
 _HEREDOC_PIPE_OVER = re.compile(r"\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){17}", re.I)
 _HEREDOC_UNQUOTE = re.compile(r"[\"'\\]")
@@ -5746,7 +5806,7 @@ def _head_runs_sender_script(toks, cwd, read_script, depth, cmd_words) -> bool:
     if _relative_under_undecidable_cd(script, cwd, cmd_words):  # MISSINGSEND502: addressed or not (db495a22)
         return True  # MAILGATESCRIPT1027 R1: a relative script after a cd that cannot be resolved: fail-closed
     paths = _resolve_script_paths(script, cwd, cmd_words)
-    if prog == "node" and not re.search(r"\.[^/]*$", _basename(script)):
+    if prog.lower() in ("node", "nodejs") and not re.search(r"\.[^/]*$", _basename(script)):   # M7a: nodejs is node
         # Samu 69538: node loads an extensionless script as X, X.js or X.json; a native X.node addon cannot be read here
         if addressed and any(read_script(p + ".node", _SHEBANG_READ_LIMIT) is not None for p in paths):
             return True

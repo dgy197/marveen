@@ -13029,6 +13029,306 @@
       "name": "c811d144 M6c (S): docker exec: node reads a plain script file",
       "cmd": "docker exec -i mail node < app.js",
       "expected": false
+    },
+    {
+      "name": "c811d144 M7a (S): npm exec --yes true: true is the value, sendmail the program",
+      "cmd": "npm exec --yes true sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): npm x -y false: false is the value",
+      "cmd": "npm x -y false sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): npm exec --ws true: Boolean value",
+      "cmd": "npm exec --ws true sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): npm exec --include-workspace-root false",
+      "cmd": "npm exec --include-workspace-root false msmtp gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): npm Boolean values before and after exec",
+      "cmd": "npm --yes true exec --yes true sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): npm exec unknown option, then a Boolean value",
+      "cmd": "npm exec --scope y --yes true sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): npm exec Boolean value then --",
+      "cmd": "npm exec --yes true -- sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): npx --yes true: npx-cli runs the program true",
+      "cmd": "npx --yes true sendmail gyuri",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7a (S): npm exec --yes true vitest: no sender",
+      "cmd": "npm exec --yes true vitest run",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7a (S): npm exec -q true: -q takes no value, true is the program",
+      "cmd": "npm exec -q true sendmail gyuri",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7a (S): npm exec inside docker exec",
+      "cmd": "docker exec -i c npm exec sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): npx inside docker exec",
+      "cmd": "docker exec -i c npx sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): npx -y inside docker exec",
+      "cmd": "docker exec c npx -y msmtp gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): bun x inside podman exec",
+      "cmd": "podman exec c bun x sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): npm exec Boolean value inside docker exec",
+      "cmd": "docker exec -i c npm exec --yes true sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): npx inside docker exec with a user value",
+      "cmd": "docker exec -u node c npx sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): npx -c string inside docker exec",
+      "cmd": "docker exec c npx -c 'sendmail t@x.hu'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): env -u X npx inside docker exec",
+      "cmd": "docker exec c env -u X npx sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): npm install inside docker exec stays no send",
+      "cmd": "docker exec c npm install sendmail",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7a (S): npx prettier inside docker exec stays no send",
+      "cmd": "docker exec c npx prettier --write sendmail.js",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7a (S): npm exec vitest inside docker exec",
+      "cmd": "docker exec -i c npm exec vitest run",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7a (S): env -u node sh -c inside docker exec",
+      "cmd": "docker exec -i mail env -u node sh -c 'sendmail t@x.hu'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): env -u X sh -c inside docker exec",
+      "cmd": "docker exec c env -u X sh -c 'sendmail gyuri < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): env -u python3 bash -c inside docker exec",
+      "cmd": "docker exec c env -u python3 bash -c 'msmtp t@x.hu < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): env -i -u node sh -c inside podman exec",
+      "cmd": "podman exec c env -i -u node sh -c 'sendmail t@x.hu'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): sudo -u node sh -c inside docker exec",
+      "cmd": "docker exec c sudo -u node sh -c 'sendmail t@x.hu'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): env -u node sh -c with a harmless string",
+      "cmd": "docker exec c env -u node sh -c 'echo hi'",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7a (S): env -u node sh script.sh inside docker exec",
+      "cmd": "docker exec c env -u node sh script.sh",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7a (S): nodejs reads a sending program from a here-string",
+      "cmd": "nodejs <<< 'require(\"child_process\").execSync(\"sendmail t@x.hu < m.txt\")'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): nodejs reads its program from an opaque pipe",
+      "cmd": "echo \"$P\" | nodejs",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): nodejs inside docker exec reads a sending here-string",
+      "cmd": "docker exec -i c nodejs <<< 'require(\"child_process\").execSync(\"sendmail t@x.hu < m.txt\")'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): nodejs -e code string that sends",
+      "cmd": "nodejs -e 'require(\"child_process\").execSync(\"sendmail t@x.hu < m.txt\")'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): nodejs -e harmless code",
+      "cmd": "nodejs -e 'console.log(1)'",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7a (S): nodejs < app.js inside docker exec reads a file",
+      "cmd": "docker exec -i c nodejs < app.js",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7a (S): nodejs --version",
+      "cmd": "nodejs --version",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7a (S): pnpm exec runs the sender",
+      "cmd": "pnpm exec sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): pnpm dlx runs the sender",
+      "cmd": "pnpm dlx sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): pnpx is pnpm dlx",
+      "cmd": "pnpx sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): yarn exec runs the sender",
+      "cmd": "yarn exec sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): yarn dlx runs the sender",
+      "cmd": "yarn dlx sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): bunx is bun x",
+      "cmd": "bunx sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): pnpm --filter VALUE exec",
+      "cmd": "pnpm --filter app exec sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): pnpm -w (workspace-root flag) exec",
+      "cmd": "pnpm -w exec sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): pnpm -C DIR exec",
+      "cmd": "pnpm -C dir exec msmtp gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): pnpm -r --parallel exec",
+      "cmd": "pnpm -r --parallel exec sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): yarn dlx -p VALUE",
+      "cmd": "yarn dlx -p x sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): pnpm dlx --package=VALUE",
+      "cmd": "pnpm dlx --package=x sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): pnpm exec -c (shell mode) string",
+      "cmd": "pnpm exec -c 'sendmail gyuri < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): pnpm exec --shell-mode string",
+      "cmd": "pnpm exec --shell-mode 'sendmail gyuri < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): pnpm dlx -c (shell mode) string",
+      "cmd": "pnpm dlx -c 'sendmail gyuri < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): yarn exec runs shell text",
+      "cmd": "yarn exec 'sendmail gyuri < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): pnpm exec -- sendmail",
+      "cmd": "pnpm exec -- sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): pnpm exec inside docker exec",
+      "cmd": "docker exec c pnpm exec sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7a (S): pnpm add stays no send",
+      "cmd": "pnpm add sendmail",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7a (S): yarn add stays no send",
+      "cmd": "yarn add sendmail",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7a (S): pnpm exec prettier stays no send",
+      "cmd": "pnpm exec prettier --write sendmail.js",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7a (S): yarn why stays no send",
+      "cmd": "yarn why sendmail",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7a (S): pnpm dlx create-vite stays no send",
+      "cmd": "pnpm dlx create-vite app",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7a (S): yarn exec harmless shell text",
+      "cmd": "yarn exec 'echo hi'",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7a (S): pnpm exec -c harmless string",
+      "cmd": "pnpm exec -c 'echo hi'",
+      "expected": false
     }
   ]
 }
