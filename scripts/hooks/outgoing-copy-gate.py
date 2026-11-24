@@ -2710,6 +2710,30 @@ def _file_stdin_in(words) -> bool:
     return any(_plain_tok(t) and _STDIN_FILE_REDIRECT.match(t) for t in words)
 
 
+_HERESTR_OP = re.compile(r"(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?<<<(.*)\Z", re.S)
+
+
+def _drop_herestrings(rest):
+    """M7b2: the words of rest without a here-string operator and its operand (`python3 <<< "$P"` names no script: the
+    body is its program). `<` stays (`python3 - < file` is pinned). Linear. Twin: dropHerestrings."""
+    out, i = [], 0
+    while i < len(rest):
+        m = _HERESTR_OP.match(rest[i])
+        if m:
+            i += 1 if m.group(1) else 2
+            continue
+        out.append(rest[i])
+        i += 1
+    return out
+
+
+def _no_script_either(rest) -> bool:
+    """M7b2 (BE-4cce85f5 F1): an interpreter takes its program from stdin when EITHER reading names no script: the word
+    reading (a value option may take the here-string operator: `python3 -W <<< -$P -W x.py`) or the shell's argv
+    without the here-string. Twin: noScriptEither."""
+    return _python_script_operand(rest)[0] is None or _python_script_operand(_drop_herestrings(rest))[0] is None
+
+
 def _reads_program_from_stdin(h) -> bool:
     """True when the head h takes its PROGRAM from stdin: a shell with no -c string and no script operand
     (`bash`, `bash -s`, `bash -`, `bash /dev/stdin`), `source` / `.` with no file or with the stdin device, an
@@ -2736,11 +2760,11 @@ def _reads_program_from_stdin(h) -> bool:
     if _PYTHON.match(prog):
         if _code_string_execs_stdin_head(h):
             return True   # SENDGATESTDINEXEC1116
-        return not any(re.match(r"^-[cm]", t) for t in rest) and _python_script_operand(rest)[0] is None
+        return not any(re.match(r"^-[cm]", t) for t in rest) and _no_script_either(rest)
     if prog.lower() in ("node", "nodejs"):
         if _code_string_execs_stdin_head(h):
             return True   # SENDGATESTDINEXEC1116
-        return not any(t in ("-e", "--eval", "-p", "--print") for t in rest) and _python_script_operand(rest)[0] is None
+        return not any(t in ("-e", "--eval", "-p", "--print") for t in rest) and _no_script_either(rest)
     if _AT_PROG.match(prog):
         return _at_reads_stdin(rest)   # card 6a527354 (M4b)
     return False
@@ -3518,6 +3542,99 @@ def _runner_tail_sends(h, depth, names, prev, structural) -> bool:
     return False
 
 
+# M7b2 (items 8, 9): docker 29.1.5 / compose v5.0.1 help text (podman, podman-compose: a tip, not installed here).
+_DK_GLOBAL = (frozenset(("--config", "-c", "--context", "-H", "--host", "-l", "--log-level", "--tlscacert", "--tlscert",
+                         "--tlskey", "--connection", "--url", "--identity")),
+              frozenset(("-D", "--debug", "--tls", "--tlsverify", "-v", "--version", "-r", "--remote")), "cHl", "Dvr")
+_DK_EXEC = (frozenset(("--detach-keys", "-e", "--env", "--env-file", "-u", "--user", "-w", "--workdir", "--preserve-fds",
+                       "--preserve-fd")),
+            frozenset(("-d", "--detach", "-i", "--interactive", "--privileged", "-t", "--tty", "-l", "--latest")), "euw", "ditl")
+_DC_GLOBAL = (frozenset(("--ansi", "--env-file", "-f", "--file", "--parallel", "--profile", "--progress",
+                         "--project-directory", "-p", "--project-name", "-H", "--host", "-c", "--context", "--workdir")),
+              frozenset(("--all-resources", "--compatibility", "--dry-run", "--verbose", "--no-ansi", "--tls",
+                         "--tlsverify", "-D", "--debug")), "fpHc", "D")
+_DC_EXEC = (frozenset(("-e", "--env", "--index", "-u", "--user", "-w", "--workdir")),
+            frozenset(("-d", "--detach", "--dry-run", "-T", "--no-tty", "--no-TTY", "--privileged", "-i", "--interactive", "-t", "--tty")),
+            "euw", "dTit")
+
+
+def _opt_steps(t, spec):
+    """How far an option word moves the walk: (1,) no value or attached, (2,) a value word follows, (1, 2) unknown:
+    both readings (an unknown option may take a value). pflag clusters (`-it`, `-iu root`, `-uroot`)."""
+    vals, novals, sv, sn = spec
+    if t.startswith("--"):
+        if "=" in t:
+            return (1,)
+        return (2,) if t in vals else (1,) if t in novals else (1, 2)
+    for k, ch in enumerate(t[1:]):
+        if ch in sv:
+            return (1,) if k + 2 < len(t) else (2,)
+        if ch not in sn:
+            return (1, 2)
+    return (1,)
+
+
+def _container_cmd_starts(h):
+    """M7b2 (items 8, 9): the indexes where the COMMAND of `docker|podman [GLOBAL] [container] exec [OPTS] CONTAINER
+    COMMAND`, `docker [GLOBAL] compose [OPTS] exec [OPTS] SERVICE COMMAND` and `docker-compose|podman-compose [OPTS]
+    exec [OPTS] SERVICE COMMAND` may start. One forward pass over (index, state); an unknown option keeps both
+    readings, so `docker --context exec exec c sh` keeps the start after `c`. podman's -l / --latest names no
+    container: the word itself may be the command too. Linear. Twin: containerCmdStarts."""
+    n = len(h)
+    if n < 3:
+        return []
+    b = _basename(h[0]).lower()
+    if b in ("docker", "podman"):
+        first = 1          # 0 docker global, 1 after `container`, 2 compose global, 3 docker exec, 4 compose exec
+    elif b in ("docker-compose", "podman-compose"):
+        first = 4
+    else:
+        return []
+    latest = b == "podman" and any(t in ("-l", "--latest") for t in h)
+    specs = {1: _DK_GLOBAL, 4: _DC_GLOBAL, 8: _DK_EXEC, 16: _DC_EXEC}
+    reach = [0] * (n + 2)
+    reach[1] = first
+    out = set()
+    for i in range(1, n):
+        r = reach[i]
+        if not r:
+            continue
+        t = h[i]
+        for s in (1, 2, 4, 8, 16):
+            if not r & s:
+                continue
+            if t.startswith("-") and len(t) > 1 and s != 2:
+                for a in (_opt_steps(t, specs[s]) if t != "--" else (1,)):
+                    reach[i + a] |= s
+            elif s == 1:
+                reach[i + 1] |= {"exec": 8, "container": 2, "compose": 4}.get(t, 0) if b == "docker" or t != "compose" else 0
+            elif s == 2:
+                reach[i + 1] |= 8 if t == "exec" else 0
+            elif s == 4:
+                reach[i + 1] |= 16 if t == "exec" else 0
+            else:
+                if i + 1 < n:
+                    out.add(i + 1)
+                if latest:
+                    out.add(i)
+    return sorted(out)
+
+
+def _container_tail_sends(h, toks, depth, names, prev, structural) -> bool:
+    """M7b2: the container COMMAND (first three possible starts and the last) judged as a segment at position 0, so a
+    decoy-filled wrapper chain (`docker exec c env -u bun -u bun -u bun npx sendmail gyuri`) is read as the shell reads
+    it. A shell or interpreter there reads the segment's stdin only when the segment hands it one (a pipe, a here-string,
+    a process substitution, a stdin device): the interactive `docker exec -it c sh` stays out. Twin: containerTailSends."""
+    cs = _container_cmd_starts(h)
+    if not cs:
+        return False
+    nostdin = prev is None and not structural and not _container_stdin_seen(toks)
+    for c in cs[:3] + cs[3:][-1:]:
+        if depth >= 3 or _segment_is_send(list(h[c:]), depth + 1, names, prev, structural, _nostdin=nostdin):
+            return True
+    return False
+
+
 def _container_runner_heads(h):
     """M7a (BE-db9d98b9): for `docker|podman exec ...`, the sub-heads that start at one of the first three runner words
     after the container position, when that runner form runs a program (`npx`, `npm exec`, `pnpm dlx`). Bounded, so
@@ -3646,7 +3763,7 @@ def _runner_call_strings(prog, rest):
     return list(dict.fromkeys(out))
 
 
-def _segment_is_send(toks, depth: int, names=None, prev=None, structural: bool = False) -> bool:
+def _segment_is_send(toks, depth: int, names=None, prev=None, structural: bool = False, _nostdin: bool = False) -> bool:
     cont = isinstance(toks, _Seg)   # CCDA9C57 (N4b, S): a continuation is no command start: R1/R2 skip it
     if any("\0" in t for t in toks):   # the NUL marker kept by _nul_segments: eval / source / . read the text themselves
         return True
@@ -3686,9 +3803,12 @@ def _segment_is_send(toks, depth: int, names=None, prev=None, structural: bool =
         # M7b1: a wrapper / launcher / shell / runner at a runner's program position (`npx -y nice sendmail gyuri`)
         if h and not cont and _runner_tail_sends(h, depth, names, prev, structural):
             return True
+        # M7b2 (items 8, 9): the exact container command, read as at position 0
+        if h and not cont and _container_tail_sends(h, toks, depth, names, prev, structural):
+            return True
         if h and _CURLISH.match(_basename(h[0])) and _xargs_curl_sends(h, toks, prev, depth, names):
             return True
-        if h and not comment and _reads_program_from_stdin(h) and _stdin_is_opaque(h, prev, structural, names):   # HIGH-2
+        if h and not comment and not _nostdin and _reads_program_from_stdin(h) and _stdin_is_opaque(h, prev, structural, names):   # HIGH-2
             return True
         if stdin and h and _stdin_sends(h, prev, depth, names):
             return True
@@ -5834,6 +5954,11 @@ def _head_runs_sender_script(toks, cwd, read_script, depth, cmd_words) -> bool:
         return False
     prog = _basename(toks[0])
     rest = toks[1:]
+    # M7b2 (BE-4cce85f5 F1): a here-string between an interpreter option and its value moves the script position
+    # (`python3 -W <<< x -W "$S"` runs `$S`): the argv without the here-string is judged as well as the word reading
+    if (_PYTHON.match(prog) or _NODEISH.match(prog)) and any(_HERESTR_OP.match(t) for t in rest) \
+            and _head_runs_sender_script([toks[0]] + _drop_herestrings(list(rest)), cwd, read_script, depth, cmd_words):
+        return True
     if _WRAPPER_SHELL.match(prog):
         if depth >= _SHELL_C_DEPTH:
             return False

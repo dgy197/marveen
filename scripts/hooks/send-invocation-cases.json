@@ -13469,6 +13469,406 @@
       "name": "c811d144 M7b1 (S): yarn workspace as a value, options before exec",
       "cmd": "yarn --cwd workspace --foo bar exec sendmail gyuri",
       "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): a decoy-filled container wrapper chain",
+      "cmd": "docker exec c env -u bun -u bun -u bun npx sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): a decoy-filled container wrapper chain",
+      "cmd": "docker exec c env -u npx -u npx -u npx npx sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): a decoy-filled container wrapper chain",
+      "cmd": "docker exec c env -u npx -u npx -u npx npx -y nice sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): a decoy-filled container wrapper chain",
+      "cmd": "docker exec c env -u sh -u sh -u sh sh -c 'sendmail gyuri'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): a decoy-filled container wrapper chain",
+      "cmd": "docker exec -i c env -u sh -u sh -u sh -u sh sh <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): a decoy-filled container wrapper chain",
+      "cmd": "docker exec -i c env -u node -u node -u node -u node node <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): a decoy-filled container wrapper chain",
+      "cmd": "docker exec -i c env -u python3 -u python3 -u python3 python3 <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): a decoy-filled container wrapper chain, harmless",
+      "cmd": "docker exec c env -u bun -u bun npx vitest",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b2 (S): a decoy-filled container wrapper chain, harmless",
+      "cmd": "docker exec c env -u sh -u sh -u sh -u sh sh -c 'echo hi'",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar",
+      "cmd": "docker compose exec web sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar",
+      "cmd": "docker compose exec web npx sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar",
+      "cmd": "docker compose exec -T web sh -c 'sendmail gyuri'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar",
+      "cmd": "docker compose -f x.yml exec web sh -c 'sendmail gyuri'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar",
+      "cmd": "docker compose -p p --env-file e exec -u root -w /app web npx -y sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar",
+      "cmd": "docker compose exec -T web sh <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar",
+      "cmd": "docker compose exec --index 2 web env -u x sh -c 'sendmail gyuri'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar",
+      "cmd": "docker container exec -i c npx sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar",
+      "cmd": "docker container exec c sh -c 'sendmail gyuri'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar",
+      "cmd": "docker --context prod exec c sh -c 'sendmail gyuri'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar",
+      "cmd": "docker -c prod exec -i c npx sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar",
+      "cmd": "docker -H tcp://h:2375 exec -i c sh <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar",
+      "cmd": "docker --context prod container exec -i c node <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar",
+      "cmd": "docker --debug --tls exec c sh -c 'sendmail gyuri'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar",
+      "cmd": "docker-compose exec web sh -c 'sendmail gyuri'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar",
+      "cmd": "docker-compose -f a.yml exec -T web npx sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar",
+      "cmd": "podman container exec c sh -c 'sendmail gyuri'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar",
+      "cmd": "podman --remote exec c npx sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar",
+      "cmd": "podman exec -l sh -c 'sendmail gyuri'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar, harmless",
+      "cmd": "docker compose exec web ls -la",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar, harmless",
+      "cmd": "docker compose exec -T db psql -c 'select 1'",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar, harmless",
+      "cmd": "docker --context prod exec c ls",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar, harmless",
+      "cmd": "docker container exec c cat /etc/hosts",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar, harmless",
+      "cmd": "docker compose logs -f mail",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar, harmless",
+      "cmd": "docker compose exec web npx vitest",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar, harmless",
+      "cmd": "docker compose -f a.yml exec -e A=1 web sh -c 'echo hi'",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar, harmless",
+      "cmd": "docker compose exec web node -e 'console.log(1)'",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar, harmless",
+      "cmd": "docker --context prod ps",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar, harmless",
+      "cmd": "docker compose up -d mail",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b2 (S): a here-string into an interpreter in a container",
+      "cmd": "docker exec -i c node <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): a here-string into an interpreter in a container",
+      "cmd": "docker exec -i c nodejs <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): a here-string into an interpreter in a container",
+      "cmd": "docker exec -i c python3 <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): a here-string into an interpreter in a container",
+      "cmd": "docker exec -i c python3 - <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): a here-string into an interpreter in a container",
+      "cmd": "docker exec -i c node - <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): a here-string into an interpreter in a container, harmless",
+      "cmd": "docker exec -i c python3 <<< 'print(1)'",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b2 (S): a here-string into an interpreter in a container, harmless",
+      "cmd": "docker exec -i c node <<< 'console.log(1)'",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b2 (S): node / nodejs here-string parity",
+      "cmd": "nodejs <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): node / nodejs here-string parity",
+      "cmd": "node <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): node / nodejs here-string parity",
+      "cmd": "nodejs - <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): node / nodejs here-string parity",
+      "cmd": "python3 <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): node / nodejs here-string, a literal body: no send invocation (both script gates deny it, item 4)",
+      "cmd": "nodejs <<< 'console.log(1)'",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b2 (S): position-0 reference",
+      "cmd": "env -u bun -u bun -u bun npx sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): position-0 reference",
+      "cmd": "sh <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): position-0 reference",
+      "cmd": "python3 - <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): position-0 reference",
+      "cmd": "node - <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar",
+      "cmd": "docker --context exec exec c sh -c 'sendmail gyuri'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar",
+      "cmd": "docker compose -p exec exec web sh -c 'sendmail gyuri'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar",
+      "cmd": "docker --foo exec exec c npx sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar",
+      "cmd": "docker exec -u root -w /x c sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar",
+      "cmd": "docker exec -iu root c env -u a -u b -u c -u d sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar",
+      "cmd": "echo \"$P\" | docker compose exec -T web sh",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar, harmless",
+      "cmd": "docker compose exec mail ls",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar, harmless",
+      "cmd": "docker compose -f x logs -f mail",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar, harmless",
+      "cmd": "docker exec -it c sh",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar, harmless",
+      "cmd": "docker compose exec web bash",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar, harmless",
+      "cmd": "docker exec -it c python3",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b2 (S): docker / podman / compose exec grammar, harmless",
+      "cmd": "docker exec c docker exec d ls",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b2 BE-4cce85f5 F1 (S): a here-string between -W and its value, opaque: both readings",
+      "cmd": "python3 -W <<< -$P -W /tmp/nope.py",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 BE-4cce85f5 F1 (S): the same, an undecidable script",
+      "cmd": "python3 -W <<< -$P -W \"$S\"",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 BE-4cce85f5 F1 (S): the same, a home script",
+      "cmd": "python3 -W <<< -$P -W ~/x.py",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 BE-4cce85f5 F1 (S): node",
+      "cmd": "node -W <<< -$P -W /tmp/nope.js",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 BE-4cce85f5 F1 (S): nodejs, attached operator",
+      "cmd": "nodejs -W <<<-$P -W /tmp/nope.js",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 BE-4cce85f5 F1 (S): -X",
+      "cmd": "python3 -X <<< -$P -X /tmp/nope.py",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 BE-4cce85f5 F1 (S): --check-hash-based-pycs",
+      "cmd": "python3 --check-hash-based-pycs <<< -$P --check-hash-based-pycs /tmp/nope.py",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 BE-4cce85f5 F1 (S): fd prefix",
+      "cmd": "python3 -W 0<<< -$P -W /tmp/nope.py",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 BE-4cce85f5 F1 (S): behind env",
+      "cmd": "env A=1 python3 -W <<< -$P -W /tmp/nope.py",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 BE-4cce85f5 F1 (S): behind sudo",
+      "cmd": "sudo python3 -W <<< -$P -W /tmp/nope.py",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 BE-4cce85f5 F1 (S): behind sh -c",
+      "cmd": "sh -c 'python3 -W <<< -$P -W /tmp/nope.py'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 BE-4cce85f5 F1 (S): inside a container",
+      "cmd": "docker exec -i c python3 -W <<< -$P -W /tmp/nope.py",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 BE-4cce85f5 F1 (S): an existing script: the word reading names none, fail-closed as on the base",
+      "cmd": "python3 -W <<< -$P -W scripts/kontextus-profil.py",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b2 BE-4cce85f5 F1 (S): a literal here-string body: no send invocation",
+      "cmd": "python3 -W <<< -x -W plain.py",
+      "expected": false
     }
   ]
 }

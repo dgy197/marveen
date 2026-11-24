@@ -2648,6 +2648,23 @@ const stdinOperandWord = (w) => {
   return STDIN_OPERAND.test(n)
 }
 
+// M7b2: the words of rest without a here-string operator and its operand (`python3 <<< "$P"` names no script: the body is
+// its program). `<` stays (`python3 - < file` is pinned). Linear. Twin: _drop_herestrings.
+const HERESTR_OP = /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?<<<([\s\S]*)$/
+function dropHerestrings(rest) {
+  const out = []
+  for (let i = 0; i < rest.length;) {
+    const m = HERESTR_OP.exec(rest[i])
+    if (m) { i += m[1] ? 1 : 2; continue }
+    out.push(rest[i])
+    i += 1
+  }
+  return out
+}
+
+// M7b2 (BE-4cce85f5 F1): no script in EITHER reading (the word reading, or argv without the here-string). Twin: _no_script_either.
+const noScriptEither = (rest) => pythonScriptOperand(rest).script === null || pythonScriptOperand(dropHerestrings(rest)).script === null
+
 function readsProgramFromStdin(h) {
   if (h[0].startsWith('#')) return false // s5a-r2: a word that starts with `#` at the command position (a shebang line in a here-doc body) is a comment, never a head
   const prog = basename(h[0])
@@ -2667,11 +2684,11 @@ function readsProgramFromStdin(h) {
   }
   if (PYTHON.test(prog)) {
     if (codeStringExecsStdinHead(h)) return true // SENDGATESTDINEXEC1116
-    return !rest.some((t) => /^-[cm]/.test(t)) && pythonScriptOperand(rest).script === null
+    return !rest.some((t) => /^-[cm]/.test(t)) && noScriptEither(rest)
   }
   if (['node', 'nodejs'].includes(prog.toLowerCase())) {
     if (codeStringExecsStdinHead(h)) return true // SENDGATESTDINEXEC1116
-    return !rest.some((t) => ['-e', '--eval', '-p', '--print'].includes(t)) && pythonScriptOperand(rest).script === null
+    return !rest.some((t) => ['-e', '--eval', '-p', '--print'].includes(t)) && noScriptEither(rest)
   }
   if (AT_PROG.test(prog)) return atReadsStdin(rest) // card 6a527354 (M4b)
   return false
@@ -3308,6 +3325,83 @@ function runnerTailSends(h, depth, names, prev, structural) {
 // M7a (BE-db9d98b9): for `docker|podman exec ...`, the sub-heads that start at one of the first three runner words after
 // the container position, when that runner form runs a program (`npx`, `npm exec`, `pnpm dlx`). Bounded, so linear.
 // Mirrors _container_runner_heads.
+
+// M7b2 (items 8, 9): docker 29.1.5 / compose v5.0.1 help text (podman, podman-compose: a tip, not installed here).
+const DK_GLOBAL = [new Set(['--config', '-c', '--context', '-H', '--host', '-l', '--log-level', '--tlscacert', '--tlscert',
+  '--tlskey', '--connection', '--url', '--identity']), new Set(['-D', '--debug', '--tls', '--tlsverify', '-v', '--version', '-r', '--remote']), 'cHl', 'Dvr']
+const DK_EXEC = [new Set(['--detach-keys', '-e', '--env', '--env-file', '-u', '--user', '-w', '--workdir', '--preserve-fds', '--preserve-fd']),
+  new Set(['-d', '--detach', '-i', '--interactive', '--privileged', '-t', '--tty', '-l', '--latest']), 'euw', 'ditl']
+const DC_GLOBAL = [new Set(['--ansi', '--env-file', '-f', '--file', '--parallel', '--profile', '--progress', '--project-directory', '-p',
+  '--project-name', '-H', '--host', '-c', '--context', '--workdir']), new Set(['--all-resources', '--compatibility', '--dry-run', '--verbose', '--no-ansi',
+  '--tls', '--tlsverify', '-D', '--debug']), 'fpHc', 'D']
+const DC_EXEC = [new Set(['-e', '--env', '--index', '-u', '--user', '-w', '--workdir']),
+  new Set(['-d', '--detach', '--dry-run', '-T', '--no-tty', '--no-TTY', '--privileged', '-i', '--interactive', '-t', '--tty']), 'euw', 'dTit']
+
+// How far an option word moves the walk: [1] no value or attached, [2] a value word follows, [1, 2] unknown. Twin: _opt_steps.
+function optSteps(t, [vals, novals, sv, sn]) {
+  if (t.startsWith('--')) {
+    if (t.includes('=')) return [1]
+    return vals.has(t) ? [2] : novals.has(t) ? [1] : [1, 2]
+  }
+  for (let k = 0; k < t.length - 1; k++) {
+    const ch = t[k + 1]
+    if (sv.includes(ch)) return k + 2 < t.length ? [1] : [2]
+    if (!sn.includes(ch)) return [1, 2]
+  }
+  return [1]
+}
+
+// M7b2 (items 8, 9): where the COMMAND of docker / podman [container] exec, docker compose exec, docker-compose /
+// podman-compose exec may start; one forward pass over (index, state), an unknown option keeps both readings. Linear.
+// Twin: _container_cmd_starts.
+function containerCmdStarts(h) {
+  const n = h.length
+  if (n < 3) return []
+  const b = basename(h[0]).toLowerCase()
+  let first
+  if (b === 'docker' || b === 'podman') first = 1
+  else if (b === 'docker-compose' || b === 'podman-compose') first = 4
+  else return []
+  const latest = b === 'podman' && h.some((t) => t === '-l' || t === '--latest')
+  const specs = { 1: DK_GLOBAL, 4: DC_GLOBAL, 8: DK_EXEC, 16: DC_EXEC }
+  const reach = new Uint8Array(n + 2)
+  reach[1] = first
+  const out = new Set()
+  for (let i = 1; i < n; i++) {
+    const r = reach[i]
+    if (!r) continue
+    const t = h[i]
+    for (const s of [1, 2, 4, 8, 16]) {
+      if (!(r & s)) continue
+      if (t.startsWith('-') && t.length > 1 && s !== 2) {
+        for (const a of (t !== '--' ? optSteps(t, specs[s]) : [1])) reach[i + a] |= s
+      } else if (s === 1) {
+        reach[i + 1] |= (b === 'docker' || t !== 'compose') ? ({ exec: 8, container: 2, compose: 4 }[t] ?? 0) : 0
+      } else if (s === 2) {
+        reach[i + 1] |= t === 'exec' ? 8 : 0
+      } else if (s === 4) {
+        reach[i + 1] |= t === 'exec' ? 16 : 0
+      } else {
+        if (i + 1 < n) out.add(i + 1)
+        if (latest) out.add(i)
+      }
+    }
+  }
+  return [...out].sort((x, y) => x - y)
+}
+
+// M7b2: the container COMMAND (first three possible starts and the last) judged as a segment at position 0; a shell or
+// interpreter there reads the segment's stdin only when the segment hands it one. Twin: _container_tail_sends.
+function containerTailSends(h, toks, depth, names, prev, structural) {
+  const cs = containerCmdStarts(h)
+  if (!cs.length) return false
+  const nostdin = prev === null && !structural && !containerStdinSeen(toks)
+  for (const c of [...cs.slice(0, 3), ...cs.slice(3).slice(-1)]) {
+    if (depth >= 3 || segmentIsSend(sliceTok(h, c), depth + 1, names, prev, structural, nostdin)) return true
+  }
+  return false
+}
+
 function containerRunnerHeads(h) {
   if (h.length < 4 || !['docker', 'podman'].includes(basename(h[0]).toLowerCase()) || h[1] !== 'exec') return []
   const out = []
@@ -3420,7 +3514,7 @@ function runnerCallStrings(prog, rest) {
   return [...new Set(out)]
 }
 
-function segmentIsSend(toksIn, depth, names = null, prev = null, structural = false) {
+function segmentIsSend(toksIn, depth, names = null, prev = null, structural = false, nostdin = false) {
   const cont = toksIn.cont === true // CCDA9C57 (N4b, S): a continuation is no command start: R1/R2 skip it
   if (toksIn.some((t) => t.includes('\0'))) return true // the NUL marker kept by nulSegments: eval / source / . read the text themselves
   const stdin = prev !== null || toksIn.some((t) => t.includes('<<<')) // a pipe into this segment, or a here-string in it
@@ -3450,8 +3544,10 @@ function segmentIsSend(toksIn, depth, names = null, prev = null, structural = fa
     }
     // M7b1: a wrapper / launcher / shell / runner at a runner's program position (`npx -y nice sendmail gyuri`)
     if (h && h.length && !cont && runnerTailSends(h, depth, names, prev, structural)) return true
+    // M7b2 (items 8, 9): the exact container command, read as at position 0
+    if (h && h.length && !cont && containerTailSends(h, toksIn, depth, names, prev, structural)) return true
     if (h && h.length && CURLISH.test(basename(h[0])) && xargsCurlSends(h, toksIn, prev, depth, names)) return true
-    if (h && h.length && !comment && readsProgramFromStdin(h) && stdinIsOpaque(h, prev, structural, names)) return true // HIGH-2
+    if (h && h.length && !comment && !nostdin && readsProgramFromStdin(h) && stdinIsOpaque(h, prev, structural, names)) return true // HIGH-2
     if (stdin && h && h.length && stdinSends(h, prev, depth, names)) return true
     if (h && h.length && !cont && (runtimeWordSends(h, depth, names, prev, structural) || opaqueVarHead(h, names, prev, structural))) return true
   }
@@ -4797,6 +4893,9 @@ function headRunsSenderScript(toks, cwd, readScript, depth, cmdWords = []) {
   if (!toks || !toks.length) return false
   const prog = basename(toks[0])
   const rest = sliceTok(toks, 1)
+  // M7b2 (BE-4cce85f5 F1): the argv without the here-string is judged as well as the word reading. Twin: _head_runs_sender_script.
+  if ((PYTHON.test(prog) || NODEISH.test(prog)) && rest.some((t) => HERESTR_OP.test(t)) &&
+      headRunsSenderScript([toks[0], ...dropHerestrings([...rest])], cwd, readScript, depth, cmdWords)) return true
   if (WRAPPER_SHELL.test(prog)) {
     if (depth >= SHELL_C_DEPTH) return false
     for (let i = 0; i < rest.length - 1; i++) {
@@ -4819,6 +4918,9 @@ function headRunsSenderScript(toks, cwd, readScript, depth, cmdWords = []) {
     kind = 'py'
   } else if (NODEISH.test(prog)) {
     script = nodeScriptOperand(prog, rest)
+    // M7b2 (item 4): `node <<< X` / `nodejs <<< X`: the main gate reads the here-string operator as node's script, an
+    // extensionless file that does not exist, a send (MISSINGSEND502); this gate agrees for that one shape
+    if (['node', 'nodejs'].includes(prog.toLowerCase()) && script !== null && /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?<<<$/.test(script)) return true
     // MAILGATESCRIPT1027 R1: npx with another package than the tsx / ts-node / node runner form is no script run
     if (prog === 'npx' && script === null) return false
     if (addressFlagGiven(rest)) return true
