@@ -407,7 +407,8 @@ def _gog_any_position_sends(toks) -> bool:
                 for k in range(n - 1, -1, -1):
                     t = _tok(toks[k])
                     nw[k] = nw[k + 1] or ((_recipient_flag(toks[k]) or bool(_GOG_REPLY_ALL.match(t))) and rec_val(k))
-                    wd[k] = wd[k + 1] or (bool(_GOG_REC_FLAG.match(t)) and rec_val(k))
+                    # card c811d144 (M6b): a short -t / glued -tV with a literal address value is a wide recipient flag too
+                    wd[k] = wd[k + 1] or (bool(_GOG_REC_FLAG.match(t)) and rec_val(k)) or _short_t_addr(toks, k, nr_at)
                 rec = (nw, wd)
             if rec[0 if g == 0 else 1][g + 1]:
                 if g > 0:
@@ -3219,40 +3220,278 @@ def _at_reads_stdin(rest) -> bool:
     return True
 
 
-def _sender_any_position_sends(toks) -> bool:
+def _sender_any_position_sends(toks, stdin: bool = False) -> bool:
     n = len(toks)
     if n < 2:
         return False
     hb = _basename(toks[0])
-    if (toks[0].startswith(("-", "#")) or re.search(r"[$`<>\\\x00-\x1f]", toks[0]) or hb in _VARARGS_DATA_PROGS or hb in _SENDER_LOOKUP_PROGS
-            or _PYTHON.match(hb) or _NODEISH.match(hb)):
+    # card c811d144 (M6b): the exec forms `npm exec [--] <sender>` and `npx [--yes] [--] <sender>` fix where the sender
+    # stands (other npm / npx lines stay out: `npm install sendmail --save`); a hidden head (`$W`, `"$W"`, `${WRAP}`) is
+    # a wrapper like any other
+    # M6c: every later word of npx / npm exec / npm x / bun x is scanned (their value options make one fixed position
+    # unsafe: `npx -p x sendmail`, `npm exec --yes sendmail`); the first word after the runner's options is the program
+    # position, where a sender is a send by itself, as at position 0
+    start, prog_at = 1, ()
+    hl = hb.lower()
+    rxs = _runner_exec_starts(toks)
+    if rxs:
+        # M6c3 (BE-cf1c230e): scan from the earliest possible start; every start adds its program positions
+        start = rxs[0]
+        prog_at = set().union(*(_runner_prog_at(toks, s) for s in rxs))
+    elif (toks[0].startswith(("-", "#")) or re.search(r"[<>\\\x00-\x1f]", toks[0]) or hb in _VARARGS_DATA_PROGS or hb in _SENDER_LOOKUP_PROGS
+            or _PYTHON.match(hb) or _NODEISH.match(hb) or _sender_no_run_line(toks, hl)):
         return False
+    skip = _sender_skip_words(toks, hl)
     mp = None
-    for g in range(1, n):
+    scan = None
+    for g in range(start, n):
+        if g in skip:
+            continue
         b = _basename(toks[g])
         if _SENDER_PROG.match(b):
+            if g in prog_at:
+                return True
             # send evidence right after it: an address, an option (-t, --to ...) or a stdin redirection (prose: none)
             nx = toks[g + 1] if g + 1 < n else ""
             if "@" in nx or nx.startswith("-") or re.match(r"[0-9]*<", nx):
+                return True
+            # M6b: the same read past the redirections (`2>/dev/null t@x`, `>/dev/null -t`), a hidden next word
+            # (`$TO`, `"$TO"`), or a stdin redirection anywhere after it (`sendmail gyuri < m.txt`)
+            if scan is None:
+                scan = _sender_scan(toks, stdin)
+            j = scan[0][g + 1]
+            w = toks[j] if j < n else ""
+            if "@" in w or w.startswith("-") or _GOG_HIDDEN_PATH_WORD.search(w) or scan[1][g + 1]:
                 return True
             continue
         if not _MAIL_PROG.match(b):
             continue
         if mp is None:
+            if scan is None:
+                scan = _sender_scan(toks, stdin)
             mp = [False] * (n + 2)
             for i in range(n - 1, -1, -1):
                 t = toks[i]
+                w = scan[2][i]
                 if "@" in t:
                     mp[i] = True
+                elif w:
+                    mp[i] = mp[min(i + w, n)]   # M6b: a redirection (and its target) is no word of mail's own
                 elif t in ("-f", "-u"):
                     mp[i] = mp[min(i + 2, n)]
                 elif t.startswith("-"):
                     mp[i] = bool(_MAIL_SEND_OPT.match(t)) or mp[i + 1]
+                elif _GOG_HIDDEN_PATH_WORD.search(t):
+                    mp[i] = True   # M6b: a hidden recipient (`mail "$TO"`)
                 else:
-                    mp[i] = False   # a plain word is no send evidence here (prose: `mail kapu`)
+                    # a plain word is a recipient only with a body on stdin after it (`mail gyuri < b.txt`);
+                    # prose `mail kapu` has none
+                    mp[i] = scan[1][i + 1]
         if mp[g + 1]:
             return True
     return False
+
+
+def _sender_scan(toks, stdin: bool = False):
+    """card c811d144 (M6b): (NR, STDIN) for _sender_any_position_sends, both linear. NR[i] is the first index >= i that
+    is no redirection (a bare operator, and a bare `>&`, skips its target); STDIN[i] is True when a real stdin redirection (`<`, `0<`,
+    `<<`, `<<<`, `<>`; a digit-prefixed one counts too, as in the next-word test) stands at i or later.
+    Mirrored in email-send-gate.mjs (senderScan)."""
+    n = len(toks)
+    nr = list(range(n + 2))
+    sti = [False] * n + [stdin, stdin]   # M6c: a pipe or an inherited stdin feeds every word (`cat m | arch sendmail gyuri`)
+    rw = [0] * (n + 2)
+    for x in range(n - 1, -1, -1):
+        w = _redir_width(toks, x)
+        if w == 1 and x + 1 < n and re.match(r"[0-9]*[<>]&\Z", toks[x]):
+            w = 2   # a spaced dup target: `>& log`, `2>& 1` (redirwidth reads `&` as a glued target)
+        rw[x] = w
+        nr[x] = nr[x + w] if w else x
+        sti[x] = bool(w and re.match(r"[0-9]*<", toks[x])) or sti[min(x + (w or 1), n)]
+    return nr, sti, rw
+
+
+# card c811d144 (M6c): words that never run the sender word after them. Exact shapes only; any other form keeps the M6b
+# reading (fail-closed). rg is no data program here (`rg --pre CMD` runs CMD). Mirrored in email-send-gate.mjs.
+_SENDER_NO_RUN_DATA = frozenset("grep egrep fgrep zgrep ggrep cat head tail wc".split())   # not ugrep: --filter / --pager / --view run a command
+_FD_NONLITERAL = re.compile(r"[$`'\"\\;()<>&|]")   # BE-1e568e15: a word the shell may turn into fd's `;` ("$S", ${S}, `...`)
+_RUNNER_VALUE_OPTS = frozenset("-p --package -w --workspace -c --call".split())
+_RUNNER_FLAG_OPTS = frozenset("-y --yes --no -q --quiet -s --silent --ws --workspaces --include-workspace-root".split())
+_NPM_VALUE_OPTS = frozenset("-w --workspace --prefix --registry --cache --userconfig --globalconfig --loglevel".split())
+_NPM_LOGLEVEL_FLAGS = frozenset("-q --quiet -s --silent".split())   # loglevel shorthands: no Boolean value after them
+_SENDER_PLAIN_WRAPPERS = frozenset("arch nice nohup time caffeinate".split())
+_SENDER_STATUS_PROGS = frozenset("systemctl journalctl".split())
+_DOCKER_EXEC_NOVALUE = frozenset("-i -t -it -ti -d --interactive --tty --detach --privileged".split())
+_SENDER_PLAIN_WORD = re.compile(r"[A-Za-z0-9_./-]+\Z")
+
+
+def _runner_exec_starts(toks):
+    """M6c: the indexes a runner's program words may start at, ascending: after `npx`, after `bun x`, and for npm
+    after each `exec` / `x` word that may be its subcommand; [] for any other head.
+    M6c3 (BE-cf1c230e): npm's subcommand is the first word that is no option and no value of a known value option
+    (`npm -w x install` is no `npm x`). A word right behind an unknown option may be that option's value OR the
+    subcommand: both readings count and the walk goes on, so `npm --scope y -s exec`, `npm --scope x exec` and
+    `npm --scope y -w x exec` find their exec. It stops at the first word that can only be the subcommand. Linear.
+    Mirrored in email-send-gate.mjs (runnerExecStarts)."""
+    hl = _basename(toks[0]).lower()
+    if hl == "npx":
+        return [1]
+    if hl == "bun":
+        return [2] if len(toks) > 1 and toks[1] == "x" else []
+    if hl != "npm":
+        return []
+    n = len(toks)
+    out = []
+    i, maybe_value = 1, False
+    while i < n:
+        t = toks[i]
+        if t.startswith("-"):
+            if t in _NPM_VALUE_OPTS:
+                i += 2
+                maybe_value = False
+                continue
+            if t in _RUNNER_FLAG_OPTS and t not in _NPM_LOGLEVEL_FLAGS and i + 1 < n and toks[i + 1] in ("true", "false"):
+                i += 2   # M6c4 (BE-53d36a7f): nopt reads `--yes true` / `-y false` as a Boolean option with its value
+                maybe_value = False
+                continue
+            maybe_value = t not in _RUNNER_FLAG_OPTS and not (t.startswith("--") and "=" in t)
+            i += 1
+            continue
+        if t in ("exec", "x"):
+            out.append(i + 1)
+        if not maybe_value:
+            break
+        maybe_value = False
+        i += 1
+    return out
+
+
+def _runner_prog_at(toks, i):
+    """M6c: the program positions of a runner, as a set: the first word at or after i that is no runner option
+    (`-p/--package/-w/--workspace/-c/--call V`, known flags, `--k=v`, `-c=STR`, `--`, redirections). An unknown option
+    may take a value, so the program could stand one word later: then the first TWO such words count (BE-1e568e15:
+    `npx --prefix /x sendmail gyuri`). A misread value option would otherwise be looser, not stricter."""
+    n = len(toks)
+    certain = True
+    pos = []
+    while i < n and len(pos) < 2:
+        t = toks[i]
+        w = _redir_width(toks, i)
+        if w:
+            i += w
+        elif not pos and t == "--":
+            if i + 1 < n:
+                pos.append(i + 1)
+            break
+        elif not pos and t in _RUNNER_VALUE_OPTS:
+            i += 2
+        elif t.startswith("-"):
+            if not pos and t not in _RUNNER_FLAG_OPTS and not (t.startswith("--") and "=" in t) and not t.startswith("-c="):
+                certain = False
+            i += 1
+        else:
+            pos.append(i)
+            i += 1
+            if certain:
+                break
+    return set(pos)
+
+
+def _container_shell_heads(h):
+    """M6c: for `docker|podman exec ...`, the sub-heads that start at one of the first three shell words after the
+    container position (an option value may stand before the real one). Bounded, so linear. Twin: containerShellHeads."""
+    if len(h) < 4 or _basename(h[0]).lower() not in ("docker", "podman") or h[1] != "exec":
+        return []
+    out = []
+    shells = interps = 0
+    for k in range(3, len(h)):
+        b = _basename(h[k])
+        # M6c3 (BE-cf1c230e): the interpreters _reads_program_from_stdin knows at position 0 too (python3, node)
+        # M6c4 (BE-53d36a7f): with their own cap, so `env -u node -u node -u node sh` still reaches the shell
+        if _WRAPPER_SHELL.match(b):
+            if shells < 3:
+                out.append(h[k:])
+                shells += 1
+        elif _PYTHON.match(b) or b.lower() == "node":
+            if interps < 3:
+                out.append(h[k:])
+                interps += 1
+        if shells == 3 and interps == 3:
+            break
+    return out
+
+
+_STDIN_DEVICE = re.compile(r"/dev/stdin|/dev/fd/[0-9]|/proc/(?:self|thread-self|[0-9]+)/fd/[0-9]")
+
+
+def _container_stdin_seen(toks) -> bool:
+    """M6c3 (BE-cf1c230e): the segment hands a container shell a stdin that is no plain file, read as position 0 reads
+    it: a here-string, a process substitution (`< <(...)`, `0< <(...)`, `3< <(...)`, a `<(...)` operand), a stdin
+    dup (`<&3`, `0<&3`, `<&0`), a stdin device (`/dev/stdin`, `/dev/fd/0`, `/proc/self/fd/0`). `< script.sh` and no
+    redirection at all (the interactive `docker exec -it c sh`) stay out. Twin: containerStdinSeen."""
+    n = len(toks)
+    for i, t in enumerate(toks):
+        if "<(" in t or "<<<" in t or _STDIN_DEVICE.search(t) or re.match(r"0?<&", t):
+            return True
+        if re.fullmatch(r"[0-9]*<", t) and (i + 1 == n or toks[i + 1] in ("<", "$__SUBST__")):
+            return True
+    return False
+
+
+def _sender_no_run_line(toks, hl) -> bool:
+    """M6c: `systemctl status sendmail $X`, `docker compose logs -f mail $SVC`, `arch grep mail *.log` run no sender."""
+    t1 = toks[1] if len(toks) > 1 else ""
+    if hl in _SENDER_STATUS_PROGS:
+        return True
+    if hl in ("docker", "podman") and (t1 == "logs" or (t1 == "compose" and len(toks) > 2 and toks[2] == "logs")):
+        return True
+    if hl == "docker-compose" and t1 == "logs":
+        return True
+    return hl in _SENDER_PLAIN_WRAPPERS and bool(_SENDER_PLAIN_WORD.match(t1)) and _basename(t1) in _SENDER_NO_RUN_DATA
+
+
+def _sender_skip_words(toks, hl):
+    """M6c: indexes that are no program: the container of `docker|podman exec` behind only no-value flags
+    (`docker exec -i mail sh`), and the words of `fd -x grep ...` up to the next `;`. Linear."""
+    n = len(toks)
+    out = set()
+    if hl in ("docker", "podman") and n > 2 and toks[1] == "exec":
+        i = 2
+        while i < n and toks[i] in _DOCKER_EXEC_NOVALUE:
+            i += 1
+        if i < n and not toks[i].startswith("-"):
+            out.add(i)
+    elif hl in ("fd", "fdfind"):
+        i = 1
+        while i < n - 1:
+            if toks[i] in ("-x", "--exec", "-X", "--exec-batch") and _SENDER_PLAIN_WORD.match(toks[i + 1]) \
+                    and _basename(toks[i + 1]) in _SENDER_NO_RUN_DATA:
+                j = i + 2
+                while j < n and toks[j] not in (";", "\\;") and not _FD_NONLITERAL.search(toks[j]):
+                    out.add(j)
+                    j += 1
+                i = j
+            else:
+                i += 1
+    return out
+
+
+def _runner_call_strings(prog, rest):
+    """M6c: the `-c STR` / `-cSTR` / `--call STR` / `--call=STR` of npx and of npm exec / x: npm runs STR in sh.
+    Mirrored in email-send-gate.mjs (runnerCallStrings)."""
+    if not _runner_exec_starts([prog] + list(rest)):
+        return []
+    out = []
+    for i, t in enumerate(rest):
+        if t in ("-c", "--call"):
+            v = _after_redirs(rest, i + 1)
+            if v < len(rest):
+                out.append(rest[v])
+        elif t.startswith("--call="):
+            out.append(t[7:])
+        elif t.startswith("-c") and len(t) > 2 and not t.startswith("--"):
+            out.append(t[3:] if t[2] == "=" else t[2:])   # nopt reads `-c=STR` as -c STR
+    return list(dict.fromkeys(out))
 
 
 def _segment_is_send(toks, depth: int, names=None, prev=None, structural: bool = False) -> bool:
@@ -3271,6 +3510,15 @@ def _segment_is_send(toks, depth: int, names=None, prev=None, structural: bool =
     for h in _command_heads(_fold_subst_values(toks)):
         if _head_is_send_inheriting(h, depth, names, has_stdin):
             return True
+        if has_stdin and h and _sender_any_position_sends(h, True):   # card c811d144 (M6c): a pipe-fed later sender
+            return True
+        # M6c (BE-1e568e15): the shell of `docker|podman exec ... sh` reads the segment's stdin as its program
+        # (`docker exec -i c sh <<< STR`, `< <(...)`), judged as the same shell at position 0 would be
+        for sub in (_container_shell_heads(h) if h and not cont else ()):
+            if (not comment and _container_stdin_seen(toks) and _reads_program_from_stdin(sub)
+                    and _stdin_is_opaque(sub, prev, structural, names)) \
+                    or (stdin and _stdin_sends(sub, prev, depth, names)):
+                return True
         if h and _CURLISH.match(_basename(h[0])) and _xargs_curl_sends(h, toks, prev, depth, names):
             return True
         if h and not comment and _reads_program_from_stdin(h) and _stdin_is_opaque(h, prev, structural, names):   # HIGH-2
@@ -3622,6 +3870,24 @@ def _line_clean(cmd: str) -> bool:
     return not any("@" in w or _FLEET_TOKEN_BLOCK.match(_tok(w)) for w in words)
 
 
+def _short_t_addr(toks, k, nr_at) -> bool:
+    """card c811d144 (M6b): toks[k] is a short `-t` whose value -- the next word, or the next word that is no
+    redirection -- or a glued `-tV` whose V holds a literal address (`@`, `%40`). Hidden values do not count here
+    (`$SSH -t host`, `tmux ... -t $S` stay as they were). Mirrored in email-send-gate.mjs (shortTAddr)."""
+    t = _tok(toks[k])
+    n = len(toks)
+    if t == "-t":
+        vs = [_tok(toks[k + 1])] if k + 1 < n else []
+        j = nr_at(k + 1)
+        if j < n:
+            vs.append(_tok(toks[j]))
+    elif t.startswith("-t") and not t.startswith("--"):
+        vs = [t[2:]]
+    else:
+        return False
+    return any("@" in v or "%40" in v.lower() for v in vs)
+
+
 def _fleet_to_exempt(rest) -> bool:
     """FLEETTOFLAG1025 v4: True (not a letter) only if the whole line passed the address check and every --to / --t value -- the
     very next token, or the part after `=` -- is a known agent name. A missing or empty value is not a name."""
@@ -3634,6 +3900,10 @@ def _fleet_to_exempt(rest) -> bool:
         # (--To, --TO=, --to-addr, --to_addr, --recipient, --Reply-All, --reply-all) leaves the line a send
         if _GOG_REC_FLAG.match(tt) and not _RECIPIENT_FLAG.match(tt):
             return False
+        if tt.startswith("-t") and not tt.startswith("--"):   # card c811d144 (M6b): `-t t%40x.hu` beside --to merlin
+            v = tt[2:] or (_tok(rest[i + 1]) if i + 1 < len(rest) else "")
+            if "@" in v or "%40" in v.lower():
+                return False
         if tt in ("--to", "--t"):
             vals.append(_tok(rest[i + 1]) if i + 1 < len(rest) else "")
         elif tt.startswith(("--to=", "--t=")):
@@ -4171,7 +4441,7 @@ def _head_is_send(toks, depth: int, names=None) -> bool:
             if depth >= 3 or is_send_invocation(cs, _depth=depth + 1, _names=names):
                 return True
     # card 6a527354 (M4b): the -c string of a non-shell wrapper (`su x -c "..."`) is a command string too
-    for cs in _wrapper_c_strings(prog, rest):
+    for cs in _wrapper_c_strings(prog, rest) + _runner_call_strings(prog, rest):   # M6c: npx / npm exec -c STR
         if depth >= 3 or is_send_invocation(cs, _depth=depth + 1, _names=names):
             return True
     # interpreter kod-string: python -c / node -e / --eval, ami kuldest hiv

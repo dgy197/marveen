@@ -12344,6 +12344,691 @@
       "name": "c811d144 M11b (S): a dotless-i --rec\u0131pient is no --recipient flag (no Unicode case folding): pinned as no send",
       "cmd": "arch $G foo --rec\u0131pient $R",
       "expected": false
+    },
+    {
+      "name": "c811d144 M6b (S): a plain word with a stdin body after it is a send",
+      "cmd": "arch -arm64 sendmail gyuri < m.txt",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): stdin before the recipient, swapped order",
+      "cmd": "arch -arm64 sendmail < m.txt gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): a hidden recipient",
+      "cmd": "arch -arm64 sendmail $TO < m.txt",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): a quoted hidden recipient",
+      "cmd": "arch -arm64 sendmail \"$TO\"",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): a braced hidden recipient",
+      "cmd": "arch -arm64 sendmail ${TO}",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): a glued redirection before the address",
+      "cmd": "arch -arm64 sendmail 2>/dev/null t@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): a spaced redirection before the address",
+      "cmd": "arch -arm64 sendmail 2> /dev/null t@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): a redirection before -t",
+      "cmd": "arch -arm64 sendmail >/dev/null -t",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): a dup before -t",
+      "cmd": "arch -arm64 sendmail 2>&1 -t",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): a >& redirection before -t",
+      "cmd": "arch -arm64 sendmail >& log -t",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): an append redirection before the address",
+      "cmd": "arch -arm64 sendmail 2>>log t@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): a hidden option word",
+      "cmd": "arch -arm64 sendmail $OPTS t@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): prose: sendmail kapu stays no send",
+      "cmd": "arch -arm64 sendmail kapu",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6b (S): prose with an output redirection stays no send",
+      "cmd": "arch -arm64 sendmail kapu > out.txt",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6b (S): a quoted sender",
+      "cmd": "arch -arm64 'sendmail' gyuri < m.txt",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): mail with a plain recipient and a stdin body",
+      "cmd": "arch -arm64 mail gyuri < b.txt",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): mail with a hidden recipient",
+      "cmd": "arch -arm64 mail \"$TO\" < b.txt",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): mail with a redirection before the recipient",
+      "cmd": "arch -arm64 mail 2>/dev/null gyuri < b.txt",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): prose: mail kapu stays no send",
+      "cmd": "arch -arm64 mail kapu",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6b (S): mail with only stdin reads the box",
+      "cmd": "arch -arm64 mail < b.txt",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6b (S): mail -f mbox reads a box",
+      "cmd": "arch -arm64 mail -f mbox < x",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6b (S): a hidden head before sendmail",
+      "cmd": "$W sendmail t@example.invalid < m.txt",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): a quoted hidden head before sendmail",
+      "cmd": "\"$W\" sendmail -t < m.txt",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): a braced hidden head before msmtp",
+      "cmd": "${WRAP} msmtp t@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): a hidden head before mail",
+      "cmd": "$W mail gyuri < b.txt",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): prose behind a hidden head stays no send",
+      "cmd": "$W sendmail kapu",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6b (S): npm exec -- sendmail",
+      "cmd": "npm exec -- sendmail t@example.invalid < m.txt",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): npm exec sendmail",
+      "cmd": "npm exec sendmail -t < m.txt",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): npx --yes msmtp",
+      "cmd": "npx --yes msmtp t@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): npx swaks",
+      "cmd": "npx swaks --to t@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): npm install of a package named sendmail",
+      "cmd": "npm install sendmail --save",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6b (S): npm info msmtp",
+      "cmd": "npm info msmtp --json",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6c (S): deliberate FP: every later word of a runner is scanned, as for any head; a fixed program position would open `npx -y env sendmail -t`",
+      "cmd": "npx eslint sendmail -t",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): a %40 -t beside --to merlin is no fleet exception",
+      "cmd": "arch $G foo --to merlin -t t%40x.hu",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): a later hidden word with -t address",
+      "cmd": "arch $G gmail send -t t@x.hu --body hi",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): a glued -tV address after a later hidden word",
+      "cmd": "arch $G gmail send -tt@x.hu --body hi",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): -t with a redirection before the address",
+      "cmd": "arch $G gmail send -t >/dev/null t@x.hu",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6b (S): -t with a plain value stays no recipient",
+      "cmd": "arch $G foo -t merlin",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6b (S): ssh -t host at position 0 untouched",
+      "cmd": "$SSH -t host uptime",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6b (S): tmux -t untouched",
+      "cmd": "tmux send-keys -t $S ls",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6c (S): npx -p VALUE before the sender",
+      "cmd": "npx -p x sendmail t@x.hu",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npx --package=VALUE before the sender",
+      "cmd": "npx --package=x sendmail t@x.hu",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npx --package VALUE before the sender",
+      "cmd": "npx --package x sendmail t@x.hu",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npx -c runs its string in sh",
+      "cmd": "npx -c 'sendmail t@x.hu'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npx --call runs its string in sh",
+      "cmd": "npx --call 'sendmail t@x.hu'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npx --call= runs its string in sh",
+      "cmd": "npx --call='sendmail t@x.hu'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npx glued -cSTR",
+      "cmd": "npx -c'sendmail t@x.hu'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npm exec -c runs its string in sh",
+      "cmd": "npm exec -c 'sendmail t@x.hu'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npm exec --yes before the sender",
+      "cmd": "npm exec --yes sendmail t@x.hu",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npm exec -y -- sendmail: the program position sends by itself",
+      "cmd": "npm exec -y -- sendmail",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npm exec --package=x -- sendmail",
+      "cmd": "npm exec --package=x -- sendmail",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npm x is npm exec",
+      "cmd": "npm x sendmail t@x.hu",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): an npm option before exec",
+      "cmd": "npm --yes exec sendmail t@x.hu",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): bun x runs the sender",
+      "cmd": "bun x sendmail t@x.hu",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npx sendmail at the program position",
+      "cmd": "npx sendmail",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npx -y msmtp -t",
+      "cmd": "npx -y msmtp -t < m.txt",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npx -c with a harmless string",
+      "cmd": "npx -c 'echo hi'",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6c (S): a file named like a sender is no sender",
+      "cmd": "npx prettier --write sendmail.js",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6c (S): a pipe-fed later sender with a plain recipient",
+      "cmd": "cat m.txt | arch sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): a pipe-fed later mail with a plain recipient",
+      "cmd": "echo hi | arch mail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): a pipe-fed sender with a trailing redirection",
+      "cmd": "cat m.txt | arch -arm64 sendmail gyuri 2>/dev/null",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): a pipe-fed mail behind a hidden head",
+      "cmd": "echo hi | $W mail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): a pipe into mail -f mbox reads a box",
+      "cmd": "echo x | arch mail -f mbox",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6c (S): a pipe into a bare mail is no send",
+      "cmd": "echo hi | arch mail",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6c (S): a pipe into arch grep mail is a search",
+      "cmd": "git log | arch grep mail",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6c (S): arch grep: grep is the program, mail its pattern",
+      "cmd": "arch grep mail *.log",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6c (S): nohup cat: cat is the program",
+      "cmd": "nohup cat sendmail.cf -t",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6c (S): fd -x grep: the words are grep's",
+      "cmd": "fd -e py -x grep -l sendmail {}",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6c (S): docker exec -i: mail is the container",
+      "cmd": "docker exec -i mail sh < script.sh",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6c (S): docker compose logs runs nothing",
+      "cmd": "docker compose logs -f mail $SVC",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6c (S): docker logs runs nothing",
+      "cmd": "docker logs mail $X",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6c (S): systemctl status: sendmail is a unit",
+      "cmd": "systemctl status sendmail $X",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6c (S): the sender after the pipe still sends",
+      "cmd": "arch grep mail *.log | sendmail t@x.hu",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): the next command still sends",
+      "cmd": "arch -arm64 grep mail x; sendmail t@x.hu",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): fd -x sendmail with file-name recipients",
+      "cmd": "fd -x sendmail {}",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): docker exec container c runs sendmail",
+      "cmd": "docker exec -i c sendmail t@x.hu",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): docker exec -u VALUE: no container exemption",
+      "cmd": "docker exec -u mail sendmail t@x.hu",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): deliberate FP: a hidden head may be sudo -u / flock / chroot",
+      "cmd": "$X grep mail *.log",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): deliberate FP: a hidden head may take the next word as a value",
+      "cmd": "$RG sendmail -n src/",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): deliberate FP: a hidden program with -t ADDRESS is the gog -t shape",
+      "cmd": "arch $SSH -t gyuri@mac.local 'uptime'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): deliberate FP: -t ADDRESS after a hidden word",
+      "cmd": "arch $X tmux -t gyuri@x",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): fd: the grep exemption stops at a hidden word",
+      "cmd": "fd -x grep x {} \"$S\" -x sendmail t@x.hu",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): fd: the grep exemption stops at a braced hidden word",
+      "cmd": "fd -x grep x {} ${S} -x sendmail t@x.hu",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): fd: the grep exemption stops at a substitution",
+      "cmd": "fd -x grep x {} \"$(printf ';')\" -x sendmail t@x.hu",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): fd: the grep exemption stops at a backtick",
+      "cmd": "fd -x grep x {} `printf ';'` -x sendmail t@x.hu",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): fd -X: the exemption stops at a hidden word",
+      "cmd": "fd -X grep x \"$S\" -x sendmail t@x.hu",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): fdfind: the exemption stops at a hidden word",
+      "cmd": "fdfind -x grep x {} \"$S\" -x sendmail t@x.hu",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): ugrep is no data program (--filter runs a command)",
+      "cmd": "arch ugrep --filter='txt:sendmail -t' sendmail -r .",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npx: behind an unknown option the second word is a program position too",
+      "cmd": "npx --prefix /x sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npm exec: behind an unknown option the second word is a program position too",
+      "cmd": "npm exec --prefix /x sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npm --prefix VALUE before exec",
+      "cmd": "npm --prefix /x exec sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npx -c=STR: nopt reads it as -c STR",
+      "cmd": "npx -c=\"sendmail t@x.hu\"",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npm -w VALUE before exec",
+      "cmd": "npm -w x exec sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npm -w x install is no npm x",
+      "cmd": "npm -w x install sendmail --save",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6c (S): npx: the third word is no program position",
+      "cmd": "npx --registry r eslint sendmail",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6c (S): npx -y env: a wrapper as the runner's program",
+      "cmd": "npx -y env sendmail -t",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): docker exec: a here-string into the container shell",
+      "cmd": "docker exec -i mail sh <<< 'sendmail t@x.hu < /m'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): docker exec: sh -s with a here-string",
+      "cmd": "docker exec -i -t mail sh -s <<< 'sendmail t@x.hu'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): docker exec: a process substitution into the container shell",
+      "cmd": "docker exec -it mail sh < <(printf 'sendmail t@x.hu')",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): podman exec: a here-string into the container shell",
+      "cmd": "podman exec -i mail bash <<< \"mail -s s gyuri < /m\"",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): docker exec: a harmless here-string",
+      "cmd": "docker exec -i web sh <<< 'echo hi'",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6c (S): docker exec: an interactive shell without stdin text",
+      "cmd": "docker exec -it mail sh",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6c (S): docker exec: the container shell reads /dev/stdin",
+      "cmd": "docker exec -i mail sh < /dev/stdin",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): reference: a process substitution at position 0",
+      "cmd": "sh < <(printf 'sendmail t@x.hu')",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npm: a word behind an unknown option may be its value, exec is still found",
+      "cmd": "npm --scope y -s exec sendmail -t",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npm: --tag VALUE and a flag before exec",
+      "cmd": "npm --tag z -y exec sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npm: two unknown options with values before x",
+      "cmd": "npm --scope y --scope z x sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npm: the value x of an unknown option is no subcommand by force",
+      "cmd": "npm --scope x exec sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): env npm: an unknown option value before exec",
+      "cmd": "env npm --scope y -s exec mail -s s gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npm: a known value option after an unknown one",
+      "cmd": "npm --scope y -w x exec sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npm install behind an unknown option stays no send",
+      "cmd": "npm --scope y -s install sendmail",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6c (S): docker exec: an fd-prefixed process substitution into the container shell",
+      "cmd": "docker exec -i mail sh 0< <(printf 'sendmail t@x.hu')",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): docker exec: a stdin dup of a process substitution",
+      "cmd": "docker exec -i mail sh <&3 3< <(printf 'sendmail t@x.hu')",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): docker exec: an fd-prefixed stdin dup of a process substitution",
+      "cmd": "docker exec -i mail sh 0<&3 3< <(printf 'sendmail t@x.hu')",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): docker exec: a process substitution as the script operand",
+      "cmd": "docker exec -i mail sh <(printf 'sendmail t@x.hu')",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): docker exec: a hidden here-string is opaque, as at position 0",
+      "cmd": "docker exec -i mail sh <<< \"$CMD\"",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): docker exec: the container shell reads /dev/fd/0",
+      "cmd": "docker exec -i mail sh < /dev/fd/0",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): docker exec: the container shell reads /proc/self/fd/0",
+      "cmd": "docker exec -i mail sh < /proc/self/fd/0",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): docker exec: the container shell reads a dup of stdin",
+      "cmd": "docker exec -i mail sh <&0",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): docker exec: a here-string program into python3",
+      "cmd": "docker exec -i mail python3 <<< 'import os; os.system(\"sendmail t@x.hu\")'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): docker exec: a here-string program into node",
+      "cmd": "docker exec -i mail node <<< 'require(\"child_process\").execSync(\"sendmail t@x.hu\")'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): docker exec: python3 with a script operand reads data",
+      "cmd": "docker exec -i mail python3 manage.py check < data.json",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6c (S): docker exec: a plain script file with a stderr dup",
+      "cmd": "docker exec -i mail sh < script.sh 2>&1",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6c (S): npm: --yes true is a Boolean option with its value",
+      "cmd": "npm --ignore-scripts --yes true exec sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npm: --yes true before exec",
+      "cmd": "npm --yes true exec sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npm: -y false before exec",
+      "cmd": "npm -y false exec sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npm: an unknown option, then --ws false before exec",
+      "cmd": "npm --foo --ws false exec sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npm: a value option, then --yes true before exec",
+      "cmd": "npm --prefix /x --yes true exec sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npm: --yes true before exec -c",
+      "cmd": "npm --ignore-scripts --yes true exec -c 'sendmail t@x.hu'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): env npm: -y true before x",
+      "cmd": "env npm --ignore-scripts -y true x msmtp gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npm: -w VALUE, then --yes true before exec",
+      "cmd": "npm -w x --yes true exec sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): npm --yes true install stays no send",
+      "cmd": "npm --yes true install sendmail",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M6c (S): docker exec: interpreter-named values do not use up the shell heads",
+      "cmd": "docker exec -i mail env -u python3 -u node -u python3 sh <<< 'sendmail t@x.hu'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): docker exec: node-named values before a pipe-fed shell",
+      "cmd": "printf 'sendmail t@x.hu' | docker exec -i mail env -u node -u node -u node sh",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): docker exec: sudo / runuser values named node before the shell",
+      "cmd": "docker exec -i mail sudo -u node -g node runuser -u node -- sh <<< 'sendmail t@x.hu'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): podman exec: python3-named values before the shell",
+      "cmd": "podman exec -i mail env -u python3 -u python3 -u python3 sh <<< 'sendmail t@x.hu'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M6c (S): docker exec: node reads a plain script file",
+      "cmd": "docker exec -i mail node < app.js",
+      "expected": false
     }
   ]
 }

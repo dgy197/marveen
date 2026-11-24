@@ -349,7 +349,8 @@ function gogAnyPositionSends(toks) {
         for (let k = n - 1; k >= 0; k--) {
           const t = tok(toks[k])
           nw[k] = nw[k + 1] || ((recipientFlag(toks[k]) || GOG_REPLY_ALL.test(t)) && recVal(k))
-          wd[k] = wd[k + 1] || (GOG_REC_FLAG.test(t) && recVal(k))
+          // card c811d144 (M6b): a short -t / glued -tV with a literal address value is a wide recipient flag too
+          wd[k] = wd[k + 1] || (GOG_REC_FLAG.test(t) && recVal(k)) || shortTAddr(toks, k, nrAt)
         }
         rec = [nw, wd]
       }
@@ -2174,6 +2175,22 @@ function lineClean(cmd) {
 }
 // true (not a letter) only if the whole line passed the address check and every --to / --t value -- the very next token, or the
 // part after `=` -- is a known agent name. A missing or empty value is not a name.
+// card c811d144 (M6b): toks[k] is a short `-t` whose value -- the next word, or the next word that is no redirection --
+// or a glued `-tV` whose V holds a literal address (`@`, `%40`). Hidden values do not count here (`$SSH -t host`,
+// `tmux ... -t $S` stay as they were). Mirrors _short_t_addr.
+function shortTAddr(toks, k, nrAt) {
+  const t = tok(toks[k])
+  const n = toks.length
+  let vs
+  if (t === '-t') {
+    vs = k + 1 < n ? [tok(toks[k + 1])] : []
+    const j = nrAt(k + 1)
+    if (j < n) vs.push(tok(toks[j]))
+  } else if (t.startsWith('-t') && !t.startsWith('--')) {
+    vs = [t.slice(2)]
+  } else return false
+  return vs.some((v) => v.includes('@') || /%40/i.test(v))
+}
 function fleetToExempt(rest) {
   if (!lineExemptOk) return false
   const vals = []
@@ -2182,6 +2199,10 @@ function fleetToExempt(rest) {
     // card c811d144 M11b: the exception reads only the lowercase --to / --t value, so any other recipient-shaped flag
     // (--To, --TO=, --to-addr, --to_addr, --recipient, --Reply-All, --reply-all) leaves the line a send
     if (GOG_REC_FLAG.test(t) && !RECIPIENT_FLAG.test(t)) return false
+    if (t.startsWith('-t') && !t.startsWith('--')) { // card c811d144 (M6b): `-t t%40x.hu` beside --to merlin
+      const v = t.slice(2) || (i + 1 < rest.length ? tok(rest[i + 1]) : '')
+      if (v.includes('@') || /%40/i.test(v)) return false
+    }
     if (t === '--to' || t === '--t') vals.push(i + 1 < rest.length ? tok(rest[i + 1]) : '')
     else if (t.startsWith('--to=') || t.startsWith('--t=')) vals.push(t.slice(t.indexOf('=') + 1))
   }
@@ -3043,35 +3064,235 @@ function atReadsStdin(rest) {
   }
   return true
 }
-function senderAnyPositionSends(toks) {
+function senderAnyPositionSends(toks, stdin = false) {
   const n = toks.length
   if (n < 2) return false
   const hb = basename(toks[0])
-  if (toks[0].startsWith('-') || toks[0].startsWith('#') || /[$`<>\\\x00-\x1f]/.test(toks[0]) || VARARGS_DATA_PROGS.has(hb) || SENDER_LOOKUP_PROGS.has(hb) ||
-      PYTHON.test(hb) || NODEISH.test(hb)) return false
+  // card c811d144 (M6b): the exec forms `npm exec [--] <sender>` and `npx [--yes] [--] <sender>` fix where the sender
+  // stands (other npm / npx lines stay out: `npm install sendmail --save`); a hidden head (`$W`, `"$W"`, `${WRAP}`) is
+  // a wrapper like any other
+  // M6c: every later word of npx / npm exec / npm x / bun x is scanned (their value options make one fixed position
+  // unsafe: `npx -p x sendmail`, `npm exec --yes sendmail`); the first word after the runner's options is the program
+  // position, where a sender is a send by itself, as at position 0
+  let start = 1
+  let progAt = new Set()
+  const hl = hb.toLowerCase()
+  const rxs = runnerExecStarts(toks)
+  if (rxs.length) {
+    // M6c3 (BE-cf1c230e): scan from the earliest possible start; every start adds its program positions
+    start = rxs[0]
+    for (const s of rxs) for (const p of runnerProgAt(toks, s)) progAt.add(p)
+  } else if (toks[0].startsWith('-') || toks[0].startsWith('#') || /[<>\\\x00-\x1f]/.test(toks[0]) || VARARGS_DATA_PROGS.has(hb) || SENDER_LOOKUP_PROGS.has(hb) ||
+      PYTHON.test(hb) || NODEISH.test(hb) || senderNoRunLine(toks, hl)) return false
+  const skip = senderSkipWords(toks, hl)
   let mp = null
-  for (let g = 1; g < n; g++) {
+  let scan = null
+  for (let g = start; g < n; g++) {
+    if (skip.has(g)) continue
     const b = basename(toks[g])
     if (SENDER_PROG.test(b)) {
+      if (progAt.has(g)) return true
       // send evidence right after it: an address, an option (-t, --to ...) or a stdin redirection (prose `sendmail kapu` is none)
       const nx = g + 1 < n ? toks[g + 1] : ''
       if (nx.includes('@') || nx.startsWith('-') || /^[0-9]*</.test(nx)) return true
+      // M6b: the same read past the redirections (`2>/dev/null t@x`, `>/dev/null -t`), a hidden next word
+      // (`$TO`, `"$TO"`), or a stdin redirection anywhere after it (`sendmail gyuri < m.txt`)
+      if (scan === null) scan = senderScan(toks, stdin)
+      const j = scan[0][g + 1]
+      const w = j < n ? toks[j] : ''
+      if (w.includes('@') || w.startsWith('-') || GOG_HIDDEN_PATH_WORD.test(w) || scan[1][g + 1]) return true
       continue
     }
     if (!MAIL_PROG.test(b)) continue
     if (mp === null) {
+      if (scan === null) scan = senderScan(toks, stdin)
       mp = new Array(n + 2).fill(false)
       for (let i = n - 1; i >= 0; i--) {
         const t = toks[i]
+        const w = scan[2][i]
         if (t.includes('@')) mp[i] = true
+        else if (w) mp[i] = mp[Math.min(i + w, n)] // M6b: a redirection (and its target) is no word of mail's own
         else if (t === '-f' || t === '-u') mp[i] = mp[Math.min(i + 2, n)]
         else if (t.startsWith('-')) mp[i] = MAIL_SEND_OPT.test(t) || mp[i + 1]
-        else mp[i] = false // a plain word is no send evidence here (prose: `mail kapu`)
+        else if (GOG_HIDDEN_PATH_WORD.test(t)) mp[i] = true // M6b: a hidden recipient (`mail "$TO"`)
+        // a plain word is a recipient only with a body on stdin after it (`mail gyuri < b.txt`); prose `mail kapu` has none
+        else mp[i] = scan[1][i + 1]
       }
     }
     if (mp[g + 1]) return true
   }
   return false
+}
+
+// card c811d144 (M6b): [NR, STDIN] for senderAnyPositionSends, both linear. NR[i] is the first index >= i that is no
+// redirection (a bare operator, and a bare `>&`, skips its target); STDIN[i] is true when a real stdin redirection (`<`, `0<`, `<<`,
+// `<<<`, `<>`; a digit-prefixed one counts too, as in the next-word test) stands at i or later. Mirrors _sender_scan.
+function senderScan(toks, stdin = false) {
+  const n = toks.length
+  const nr = Array.from({ length: n + 2 }, (_, i) => i)
+  const sti = new Array(n + 2).fill(false)
+  sti[n] = sti[n + 1] = stdin // M6c: a pipe or an inherited stdin feeds every word (`cat m | arch sendmail gyuri`)
+  const rw = new Array(n + 2).fill(0)
+  for (let x = n - 1; x >= 0; x--) {
+    let w = redirWidth(toks, x)
+    if (w === 1 && x + 1 < n && /^[0-9]*[<>]&$/.test(toks[x])) w = 2 // a spaced dup target: `>& log`, `2>& 1` (redirWidth reads `&` as a glued target)
+    rw[x] = w
+    nr[x] = w ? nr[x + w] : x
+    sti[x] = (w > 0 && /^[0-9]*</.test(toks[x])) || sti[Math.min(x + (w || 1), n)]
+  }
+  return [nr, sti, rw]
+}
+
+// card c811d144 (M6c): words that never run the sender word after them. Exact shapes only; any other form keeps the M6b
+// reading (fail-closed). rg is no data program here (`rg --pre CMD` runs CMD). Mirrors outgoing-copy-gate.py.
+const SENDER_NO_RUN_DATA = new Set('grep egrep fgrep zgrep ggrep cat head tail wc'.split(' ')) // not ugrep: --filter / --pager / --view run a command
+const FD_NONLITERAL = /[$`'"\\;()<>&|]/ // BE-1e568e15: a word the shell may turn into fd's `;` ("$S", ${S}, `...`)
+const RUNNER_VALUE_OPTS = new Set('-p --package -w --workspace -c --call'.split(' '))
+const RUNNER_FLAG_OPTS = new Set('-y --yes --no -q --quiet -s --silent --ws --workspaces --include-workspace-root'.split(' '))
+const NPM_VALUE_OPTS = new Set('-w --workspace --prefix --registry --cache --userconfig --globalconfig --loglevel'.split(' '))
+const NPM_LOGLEVEL_FLAGS = new Set('-q --quiet -s --silent'.split(' ')) // loglevel shorthands: no Boolean value after them
+const SENDER_PLAIN_WRAPPERS = new Set('arch nice nohup time caffeinate'.split(' '))
+const SENDER_STATUS_PROGS = new Set(['systemctl', 'journalctl'])
+const DOCKER_EXEC_NOVALUE = new Set('-i -t -it -ti -d --interactive --tty --detach --privileged'.split(' '))
+const SENDER_PLAIN_WORD = /^[A-Za-z0-9_./-]+$/
+
+// M6c: the indexes a runner's program words may start at, ascending: after `npx`, after `bun x`, and for npm after
+// each `exec` / `x` word that may be its subcommand; [] for any other head. M6c3 (BE-cf1c230e): a word right behind
+// an unknown npm option may be its value OR the subcommand: both readings count and the walk goes on
+// (`npm --scope y -s exec`, `npm --scope x exec`). Linear. Mirrors _runner_exec_starts.
+function runnerExecStarts(toks) {
+  const hl = basename(toks[0]).toLowerCase()
+  if (hl === 'npx') return [1]
+  if (hl === 'bun') return toks.length > 1 && toks[1] === 'x' ? [2] : []
+  if (hl !== 'npm') return []
+  const n = toks.length
+  const out = []
+  let i = 1
+  let maybeValue = false
+  while (i < n) {
+    const t = toks[i]
+    if (t.startsWith('-')) {
+      if (NPM_VALUE_OPTS.has(t)) { i += 2; maybeValue = false; continue }
+      // M6c4 (BE-53d36a7f): nopt reads `--yes true` / `-y false` as a Boolean option with its value
+      if (RUNNER_FLAG_OPTS.has(t) && !NPM_LOGLEVEL_FLAGS.has(t) && i + 1 < n && (toks[i + 1] === 'true' || toks[i + 1] === 'false')) { i += 2; maybeValue = false; continue }
+      maybeValue = !RUNNER_FLAG_OPTS.has(t) && !(t.startsWith('--') && t.includes('='))
+      i += 1
+      continue
+    }
+    if (t === 'exec' || t === 'x') out.push(i + 1)
+    if (!maybeValue) break
+    maybeValue = false
+    i += 1
+  }
+  return out
+}
+
+// M6c: the program positions of a runner, as a Set: the first word that is no runner option; behind an unknown
+// option (it may take a value) the first TWO such words (BE-1e568e15: `npx --prefix /x sendmail gyuri`). A misread
+// value option would otherwise be looser, not stricter. Mirrors _runner_prog_at.
+function runnerProgAt(toks, i) {
+  const n = toks.length
+  let certain = true
+  const pos = []
+  while (i < n && pos.length < 2) {
+    const t = toks[i]
+    const w = redirWidth(toks, i)
+    if (w) i += w
+    else if (!pos.length && t === '--') {
+      if (i + 1 < n) pos.push(i + 1)
+      break
+    } else if (!pos.length && RUNNER_VALUE_OPTS.has(t)) i += 2
+    else if (t.startsWith('-')) {
+      if (!pos.length && !RUNNER_FLAG_OPTS.has(t) && !(t.startsWith('--') && t.includes('=')) && !t.startsWith('-c=')) certain = false
+      i += 1
+    } else {
+      pos.push(i)
+      i += 1
+      if (certain) break
+    }
+  }
+  return new Set(pos)
+}
+
+// M6c: for `docker|podman exec ...`, the sub-heads that start at one of the first three shell words after the
+// container position (an option value may stand before the real one). Bounded, so linear. Mirrors _container_shell_heads.
+function containerShellHeads(h) {
+  if (h.length < 4 || !['docker', 'podman'].includes(basename(h[0]).toLowerCase()) || h[1] !== 'exec') return []
+  const out = []
+  let shells = 0
+  let interps = 0
+  for (let k = 3; k < h.length; k++) {
+    const b = basename(h[k])
+    // M6c3 (BE-cf1c230e): the interpreters readsProgramFromStdin knows at position 0 too (python3, node)
+    // M6c4 (BE-53d36a7f): with their own cap, so `env -u node -u node -u node sh` still reaches the shell
+    if (WRAPPER_SHELL.test(b)) {
+      if (shells < 3) { out.push(h.slice(k)); shells += 1 }
+    } else if (PYTHON.test(b) || b.toLowerCase() === 'node') {
+      if (interps < 3) { out.push(h.slice(k)); interps += 1 }
+    }
+    if (shells === 3 && interps === 3) break
+  }
+  return out
+}
+
+const STDIN_DEVICE = /\/dev\/stdin|\/dev\/fd\/[0-9]|\/proc\/(?:self|thread-self|[0-9]+)\/fd\/[0-9]/
+
+// M6c3 (BE-cf1c230e): the segment hands a container shell a stdin that is no plain file, read as position 0 reads it:
+// a here-string, a process substitution, a stdin dup (`<&3`, `0<&3`, `<&0`), a stdin device. `< script.sh` and no
+// redirection at all stay out. Mirrors _container_stdin_seen.
+function containerStdinSeen(toks) {
+  const n = toks.length
+  for (let i = 0; i < n; i++) {
+    const t = toks[i]
+    if (t.includes('<(') || t.includes('<<<') || STDIN_DEVICE.test(t) || /^0?<&/.test(t)) return true
+    if (/^[0-9]*<$/.test(t) && (i + 1 === n || toks[i + 1] === '<' || toks[i + 1] === '$__SUBST__')) return true
+  }
+  return false
+}
+
+// M6c: `systemctl status sendmail $X`, `docker compose logs -f mail $SVC`, `arch grep mail *.log` run no sender. Mirrors _sender_no_run_line.
+function senderNoRunLine(toks, hl) {
+  const t1 = toks.length > 1 ? toks[1] : ''
+  if (SENDER_STATUS_PROGS.has(hl)) return true
+  if ((hl === 'docker' || hl === 'podman') && (t1 === 'logs' || (t1 === 'compose' && toks.length > 2 && toks[2] === 'logs'))) return true
+  if (hl === 'docker-compose' && t1 === 'logs') return true
+  return SENDER_PLAIN_WRAPPERS.has(hl) && SENDER_PLAIN_WORD.test(t1) && SENDER_NO_RUN_DATA.has(basename(t1))
+}
+
+// M6c: the container of `docker|podman exec` behind only no-value flags, and the words of `fd -x grep ...` up to the next `;`. Linear. Mirrors _sender_skip_words.
+function senderSkipWords(toks, hl) {
+  const n = toks.length
+  const out = new Set()
+  if ((hl === 'docker' || hl === 'podman') && n > 2 && toks[1] === 'exec') {
+    let i = 2
+    while (i < n && DOCKER_EXEC_NOVALUE.has(toks[i])) i++
+    if (i < n && !toks[i].startsWith('-')) out.add(i)
+  } else if (hl === 'fd' || hl === 'fdfind') {
+    let i = 1
+    while (i < n - 1) {
+      if (['-x', '--exec', '-X', '--exec-batch'].includes(toks[i]) && SENDER_PLAIN_WORD.test(toks[i + 1]) && SENDER_NO_RUN_DATA.has(basename(toks[i + 1]))) {
+        let j = i + 2
+        while (j < n && toks[j] !== ';' && toks[j] !== '\\;' && !FD_NONLITERAL.test(toks[j])) { out.add(j); j++ }
+        i = j
+      } else i++
+    }
+  }
+  return out
+}
+
+// M6c: the `-c STR` / `-cSTR` / `--call STR` / `--call=STR` of npx and of npm exec / x: npm runs STR in sh. Mirrors _runner_call_strings.
+function runnerCallStrings(prog, rest) {
+  if (!runnerExecStarts([prog, ...rest]).length) return []
+  const out = []
+  for (let i = 0; i < rest.length; i++) {
+    const t = rest[i]
+    if (t === '-c' || t === '--call') {
+      const v = afterRedirs(rest, i + 1)
+      if (v < rest.length) out.push(rest[v])
+    } else if (t.startsWith('--call=')) out.push(t.slice(7))
+    else if (t.startsWith('-c') && t.length > 2 && !t.startsWith('--')) out.push(t[2] === '=' ? t.slice(3) : t.slice(2)) // nopt reads `-c=STR` as -c STR
+  }
+  return [...new Set(out)]
 }
 
 function segmentIsSend(toksIn, depth, names = null, prev = null, structural = false) {
@@ -3086,6 +3307,12 @@ function segmentIsSend(toksIn, depth, names = null, prev = null, structural = fa
   const comment = toksIn.length > 0 && plainTok(toksIn, 0) && toksIn[0].startsWith('#')
   for (const h of commandHeads(foldSubstValues(toksIn))) {
     if (headIsSendInheriting(h, depth, names, hasStdin)) return true
+    if (hasStdin && h && h.length && senderAnyPositionSends(h, true)) return true // card c811d144 (M6c): a pipe-fed later sender
+    // M6c (BE-1e568e15): the shell of `docker|podman exec ... sh` reads the segment's stdin as its program
+    // (`docker exec -i c sh <<< STR`, `< <(...)`), judged as the same shell at position 0 would be
+    for (const sub of (h && h.length && !cont ? containerShellHeads(h) : [])) {
+      if ((!comment && containerStdinSeen(toksIn) && readsProgramFromStdin(sub) && stdinIsOpaque(sub, prev, structural, names)) || (stdin && stdinSends(sub, prev, depth, names))) return true
+    }
     if (h && h.length && CURLISH.test(basename(h[0])) && xargsCurlSends(h, toksIn, prev, depth, names)) return true
     if (h && h.length && !comment && readsProgramFromStdin(h) && stdinIsOpaque(h, prev, structural, names)) return true // HIGH-2
     if (stdin && h && h.length && stdinSends(h, prev, depth, names)) return true
@@ -3471,7 +3698,7 @@ function headIsSend(toks, depth, names = null) {
     }
   }
   // card 6a527354 (M4b): the -c string of a non-shell wrapper (`su x -c "..."`) is a command string too
-  for (const cs of wrapperCStrings(prog, rest)) {
+  for (const cs of [...wrapperCStrings(prog, rest), ...runnerCallStrings(prog, rest)]) { // M6c: npx / npm exec -c STR
     if (depth >= 3 || isSendInvocation(cs, depth + 1, names)) return true
   }
   if (PYTHON.test(prog) || NODEISH.test(prog)) {
