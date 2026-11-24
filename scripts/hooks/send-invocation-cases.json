@@ -13329,6 +13329,146 @@
       "name": "c811d144 M7a (S): pnpm exec -c harmless string",
       "cmd": "pnpm exec -c 'echo hi'",
       "expected": false
+    },
+    {
+      "name": "c811d144 M7b1 (S): npm exe is npm exec (npm 11 deref)",
+      "cmd": "npm exe sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b1 (S): npm exe harmless program",
+      "cmd": "npm exe vitest run",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b1 (S): third runner program position",
+      "cmd": "npx --scope y --tag z sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b1 (S): third position, npm exec",
+      "cmd": "npm exec --scope y --tag z sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b1 (S): wrapper as the runner program",
+      "cmd": "npx -y nice sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b1 (S): env wrapper as the runner program",
+      "cmd": "npx -y env -u X sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b1 (S): nohup behind npm exec --",
+      "cmd": "npm exec -- nohup sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b1 (S): wrapper as runner program, harmless",
+      "cmd": "npx -y nice vitest run",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b1 (S): pnpm shell mode before exec (real form)",
+      "cmd": "pnpm -c exec 'sendmail gyuri < m.txt'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b1 (S): pnpm --shell-mode before exec",
+      "cmd": "pnpm --shell-mode exec 'echo hi; sendmail gyuri'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b1 (S): pnpm shell mode joins the arguments",
+      "cmd": "pnpm -c exec echo 'hi; sendmail gyuri'",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b1 (S): pnpm --shell-mode harmless",
+      "cmd": "pnpm --shell-mode exec 'echo hi'",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b1 (S): pnpm run fallback runs an unknown command",
+      "cmd": "pnpm sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b1 (S): pnpm run fallback behind -w",
+      "cmd": "pnpm -w sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b1 (S): pnpm -r fallback, fail-closed (source: runRecursive runs scripts)",
+      "cmd": "pnpm -r sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b1 (S): pnpm --filter x fallback, fail-closed (source: runs x)",
+      "cmd": "pnpm --filter x sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b1 (S): pnpm --filter value before exec",
+      "cmd": "pnpm --filter sendmail exec vitest",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b1 (S): pnpm recursive exec",
+      "cmd": "pnpm recursive exec sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b1 (S): pnpm m exec",
+      "cmd": "pnpm m exec sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b1 (S): pnpm env is a pnpm command",
+      "cmd": "pnpm env use --global 20",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b1 (S): pnpm fallback harmless",
+      "cmd": "pnpm vitest run",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b1 (S): pnpm fallback wrapper",
+      "cmd": "pnpm nice sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b1 (S): yarn workspace exec (tip: yarn not installed)",
+      "cmd": "yarn workspace foo exec sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b1 (S): yarn workspaces foreach exec (tip: yarn not installed)",
+      "cmd": "yarn workspaces foreach -A exec sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b1 (S): yarn workspace harmless",
+      "cmd": "yarn workspace foo add sendmail",
+      "expected": false
+    },
+    {
+      "name": "c811d144 M7b1 (S): yarn workspace as an option value (BE-e5ac4b2e)",
+      "cmd": "yarn --cwd workspace exec sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b1 (S): yarn workspace as a value, dlx",
+      "cmd": "yarn -C workspace dlx sendmail gyuri",
+      "expected": true
+    },
+    {
+      "name": "c811d144 M7b1 (S): yarn workspace as a value, options before exec",
+      "cmd": "yarn --cwd workspace --foo bar exec sendmail gyuri",
+      "expected": true
     }
   ]
 }

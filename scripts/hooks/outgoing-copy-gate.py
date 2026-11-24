@@ -3233,12 +3233,11 @@ def _sender_any_position_sends(toks, stdin: bool = False) -> bool:
     # position, where a sender is a send by itself, as at position 0
     start, prog_at = 1, ()
     hl = hb.lower()
-    rxs = _runner_exec_starts(toks)
-    if rxs:
+    rstart, rprogs = _runner_progs(toks)
+    if rstart is not None:
         # M6c3 (BE-cf1c230e): scan from the earliest possible start; every start adds its program positions
-        start = rxs[0]
-        memo = {}   # M7a: one shared memo keeps many starts linear (`pnpm -w exec -w exec ...`)
-        prog_at = set().union(*(_runner_prog_at(toks, s, memo) for s in reversed(rxs)))
+        # M7b1: one pass for all starts, and pnpm's run fallback
+        start, prog_at = rstart, rprogs
     elif (toks[0].startswith(("-", "#")) or re.search(r"[<>\\\x00-\x1f]", toks[0]) or hb in _VARARGS_DATA_PROGS or hb in _SENDER_LOOKUP_PROGS
             or _PYTHON.match(hb) or _NODEISH.match(hb) or _sender_no_run_line(toks, hl)):
         return False
@@ -3321,8 +3320,11 @@ _RUNNER_FLAG_OPTS = frozenset("-y --yes --no -q --quiet -s --silent --ws --works
 _NPM_VALUE_OPTS = frozenset("-w --workspace --prefix --registry --cache --userconfig --globalconfig --loglevel".split())
 _NPM_LOGLEVEL_FLAGS = frozenset("-q --quiet -s --silent".split())   # loglevel shorthands: no Boolean value after them
 _RUNNER_NPX_LIKE = frozenset(("npx", "pnpx", "bunx"))   # M7a: pnpx is pnpm dlx, bunx is bun x
-_RUNNER_SUBS = {"npm": ("exec", "x"), "pnpm": ("exec", "dlx"), "yarn": ("exec", "dlx")}
+_RUNNER_SUBS = {"npm": ("exec", "x", "exe"), "pnpm": ("exec", "dlx"), "yarn": ("exec", "dlx")}   # M7b1: npm 11 deref: exe is exec's abbreviation
 _RUNNER_HEADS = frozenset(_RUNNER_NPX_LIKE | set(_RUNNER_SUBS) | {"bun"})
+_PNPM_RECURSIVE = frozenset(("recursive", "multi", "m"))   # M7b1: pnpm 10.34.9 RECURSIVE_CMDS
+_PNPM_VALUE_OPTS = frozenset(("--filter",))   # M7b1: the one value option the command-word walk trusts ([String])
+_PNPM_CMDS = frozenset("add approve-builds audit bin c cache cat-file cat-index ci clean-install completion config create dedupe deploy dislink dlx doctor env exec fetch find-hash get i ic ignored-builds import init install install-clean install-test it la licenses link list ll ln ls m multi outdated pack patch patch-commit patch-remove prune publish rb rebuild recursive remove restart rm root run run-script self-update server set setup store un uni uninstall unlink up update upgrade why".split())   # M7b1: pnpm 10.34.9 commandNames
 _SENDER_PLAIN_WRAPPERS = frozenset("arch nice nohup time caffeinate".split())
 _SENDER_STATUS_PROGS = frozenset("systemctl journalctl".split())
 _DOCKER_EXEC_NOVALUE = frozenset("-i -t -it -ti -d --interactive --tty --detach --privileged".split())
@@ -3367,6 +3369,22 @@ def _runner_exec_starts(toks):
             continue
         if t in subs:
             out.append(i + 1)
+        # M7b1: `pnpm recursive|multi|m exec`, `yarn workspace W exec`, `yarn workspaces foreach ... exec` (yarn: a tip, not
+        # checked against an installed yarn) reach their exec; as a possible option value the word is stepped over too
+        if hl == "pnpm" and t in _PNPM_RECURSIVE:
+            i += 1
+            maybe_value = False
+            continue
+        if hl == "yarn" and t == "workspace":
+            # BE-e5ac4b2e: `workspace` may itself be an option value (`yarn --cwd workspace exec ...`): the next word is
+            # then read as a possible value (W) AND as a possible subcommand, so both readings keep their starts
+            i += 1
+            maybe_value = True
+            continue
+        if hl == "yarn" and t == "workspaces" and i + 1 < n and toks[i + 1] == "foreach":
+            i += 2
+            maybe_value = False
+            continue
         if not maybe_value:
             break
         maybe_value = False
@@ -3374,50 +3392,130 @@ def _runner_exec_starts(toks):
     return out
 
 
-def _runner_prog_at(toks, i, memo=None):
-    """M6c: the program positions of a runner, as a set: the first word at or after i that is no runner option
+def _runner_prog_set(toks, starts):
+    """M6c: the program positions of a runner, as a set: the first word at or after a start that is no runner option
     (`-p/--package/-w/--workspace/-c/--call V`, known flags, `--k=v`, `-c=STR`, `--`, redirections). An unknown option
-    may take a value, so the program could stand one word later: then the first TWO such words count (BE-1e568e15:
-    `npx --prefix /x sendmail gyuri`). A misread value option would otherwise be looser, not stricter.
-    M7a: memo (shared by the starts of one head, latest start first) maps an index reached with nothing read yet to the
-    walk's answer from there, so a run of value options read from many starts is walked once. Linear."""
+    may take a value, so behind one (before the first position) the first TWO such words count (BE-1e568e15:
+    `npx --prefix /x sendmail gyuri`).
+    M7b1: a word right after an option that may take a value may BE that value, so the walk goes on to the next word
+    that can be no value (`npx --scope y --tag z sendmail gyuri`: y, z and sendmail); a superset of the M6c reading.
+    One forward pass over (index, state) for all starts together (state: maybe-value, a position read, an unknown
+    option seen), so many starts stay linear (M7a's memo is no longer needed). Twin: runnerProgSet."""
     n = len(toks)
     npm = _basename(toks[0]).lower() == "npm"
-    certain = True
-    pos = []
-    seen = []
-    hit = None
-    while i < n and len(pos) < 2:
-        if memo is not None and certain and not pos:
-            if i in memo:
-                hit = memo[i]
-                break
-            seen.append(i)
+    reach = [0] * (n + 1)
+    for s in starts:
+        if s <= n:
+            reach[s] |= 1
+    out = set()
+    for i in range(n):
+        m = reach[i]
+        if not m:
+            continue
+        t = toks[i]
+        w = _redir_width(toks, i)
+        for st in range(8):
+            if not (m >> st) & 1:
+                continue
+            maybe, has, unc = st & 1, st & 2, st & 4
+            if w:
+                nx, ns = i + w, st
+            elif npm and t in _RUNNER_FLAG_OPTS and t not in _NPM_LOGLEVEL_FLAGS and i + 1 < n and toks[i + 1] in ("true", "false"):
+                nx, ns = i + 2, has | unc   # M7a (BE-db9d98b9): nopt's Boolean value; npm only, npx-cli runs `true`
+            elif not has and t == "--":
+                if i + 1 < n:
+                    out.add(i + 1)
+                continue
+            elif not has and t in _RUNNER_VALUE_OPTS:
+                nx, ns = i + 2, unc
+            elif t.startswith("-"):
+                mb = 0 if t in _RUNNER_FLAG_OPTS or (t.startswith("--") and "=" in t) or t.startswith("-c=") else 1
+                nx, ns = i + 1, has | unc | mb | (4 if mb and not has else 0)
+            else:
+                out.add(i)
+                if not (maybe or (unc and not has)):
+                    continue
+                nx, ns = i + 1, 2 | unc
+            if nx <= n:
+                reach[nx] |= 1 << ns
+    return out
+
+
+def _pnpm_fallback_progs(toks):
+    """M7b1: pnpm runs an unknown command word through exec (run's fallback, pnpm 10.34.9): exec gets the words after
+    pnpm minus the leading dash words, so its program is the first non-dash word (the word after a leading `--`).
+    The command word is read as nopt reads it: --filter takes a value, any other option is Boolean and takes only a
+    literal true / false, `recursive|multi|m` is stepped over. When that word is no pnpm command, it and the first
+    non-dash word are program positions (fail-closed: `pnpm -r X` runs a script, `pnpm --filter x X` runs x).
+    Linear. Twin: pnpmFallbackProgs."""
+    if not toks or _basename(toks[0]).lower() != "pnpm":
+        return set()
+    n = len(toks)
+    first = None
+    i = 1
+    while i < n:
+        w = _redir_width(toks, i)
+        if w:
+            i += w
+            continue
+        if toks[i] == "--":
+            first = i + 1 if i + 1 < n else None
+            break
+        if not toks[i].startswith("-"):
+            first = i
+            break
+        i += 1
+    c = None
+    rec = False
+    i = 1
+    while i < n:
         t = toks[i]
         w = _redir_width(toks, i)
         if w:
             i += w
-        elif npm and t in _RUNNER_FLAG_OPTS and t not in _NPM_LOGLEVEL_FLAGS and i + 1 < n and toks[i + 1] in ("true", "false"):
-            i += 2   # M7a (BE-db9d98b9): nopt's Boolean value (`npm exec --yes true sendmail`); npm only, npx-cli runs `true`
-        elif not pos and t == "--":
-            if i + 1 < n:
-                pos.append(i + 1)
+        elif t == "--":
+            c = i + 1 if i + 1 < n else None
             break
-        elif not pos and t in _RUNNER_VALUE_OPTS:
-            i += 2
-        elif t.startswith("-"):
-            if not pos and t not in _RUNNER_FLAG_OPTS and not (t.startswith("--") and "=" in t) and not t.startswith("-c="):
-                certain = False
+        elif t.startswith("-") and len(t) > 1:
+            i += 2 if t in _PNPM_VALUE_OPTS or ("=" not in t and i + 1 < n and toks[i + 1] in ("true", "false")) else 1
+        elif not rec and t in _PNPM_RECURSIVE:
+            rec = True
             i += 1
         else:
-            pos.append(i)
-            i += 1
-            if certain:
-                break
-    out = hit if hit is not None else set(pos)
-    for k in seen:
-        memo[k] = out
-    return out
+            c = i
+            break
+    if c is None or toks[c] in _PNPM_CMDS:
+        return set()
+    return {k for k in (first, c) if k is not None}
+
+
+def _runner_progs(toks):
+    """M7b1: (scan start, program positions) of a runner head: its exec starts and pnpm's run fallback; (None, ())
+    for any other head."""
+    rxs = _runner_exec_starts(toks)
+    fb = _pnpm_fallback_progs(toks)
+    if not rxs and not fb:
+        return None, ()
+    start = min(rxs[0] if rxs else 1, min(fb) if fb else len(toks))
+    return start, (_runner_prog_set(toks, rxs) if rxs else set()) | fb
+
+
+def _runner_tail_head(t) -> bool:
+    b = _basename(t)
+    return b in _WRAPPERS or b in _LAUNCHERS or bool(_WRAPPER_SHELL.match(b)) or b.lower() in _RUNNER_HEADS
+
+
+def _runner_tail_sends(h, depth, names, prev, structural) -> bool:
+    """M7b1: a wrapper, launcher, shell or runner word at a runner's program position runs the words after it
+    (`npx -y nice sendmail gyuri`, `npm exec -- env -u X sendmail gyuri`): that tail is judged as a segment at position
+    0. Only the first three such positions and the last one are judged (each judging is linear); at the depth bound
+    fail-closed. Twin: runnerTailSends."""
+    _, progs = _runner_progs(h)
+    wp = [q for q in sorted(progs) if q < len(h) and _runner_tail_head(h[q])]
+    for q in wp[:3] + wp[3:][-1:]:
+        if depth >= 3 or _segment_is_send(list(h[q:]), depth + 1, names, prev, structural):
+            return True
+    return False
 
 
 def _container_runner_heads(h):
@@ -3522,15 +3620,20 @@ def _runner_call_strings(prog, rest):
     Mirrored in email-send-gate.mjs (runnerCallStrings)."""
     toks = [prog] + list(rest)
     starts = _runner_exec_starts(toks)
-    if not starts:
+    fb = _pnpm_fallback_progs(toks)
+    if not starts and not fb:
         return []
     out = []
     if _basename(prog).lower() == "yarn":
         # M7a: yarn exec runs its command word as shell text (berry's portable shell)
-        memo = {}
-        for s in reversed(starts):
-            if toks[s - 1] == "exec":
-                out += [toks[q] for q in sorted(_runner_prog_at(toks, s, memo))]
+        out += [toks[q] for q in sorted(_runner_prog_set(toks, [s for s in starts if toks[s - 1] == "exec"]))]
+    if _basename(prog).lower() == "pnpm":
+        # M7b1: pnpm's shell mode stands BEFORE exec (`pnpm -c exec '...'`, `pnpm --shell-mode exec echo 'hi; ...'`); exec
+        # then hands the command and its arguments joined by spaces to a shell. First three positions and the last.
+        lim = min(starts[0] if starts else len(toks), min(fb) if fb else len(toks))
+        if any(t in ("-c", "--shell-mode") or t.startswith("--shell-mode=") for t in toks[1:lim]):
+            ps = sorted((_runner_prog_set(toks, starts) if starts else set()) | fb)
+            out += [" ".join(toks[q:]) for q in ps[:3] + ps[3:][-1:]]
     for i, t in enumerate(rest):
         if t in ("-c", "--call", "--shell-mode"):   # M7a: pnpm exec / dlx --shell-mode runs the command in a shell
             v = _after_redirs(rest, i + 1)
@@ -3577,8 +3680,12 @@ def _segment_is_send(toks, depth: int, names=None, prev=None, structural: bool =
                 return True
         for sub in (_container_runner_heads(h) if h and not cont else ()):
             if _sender_any_position_sends(sub, has_stdin) or any(
-                    depth >= 3 or is_send_invocation(cs, _depth=depth + 1, _names=names) for cs in _runner_call_strings(sub[0], sub[1:])):
+                    depth >= 3 or is_send_invocation(cs, _depth=depth + 1, _names=names) for cs in _runner_call_strings(sub[0], sub[1:])) \
+                    or _runner_tail_sends(sub, depth, names, prev, structural):
                 return True
+        # M7b1: a wrapper / launcher / shell / runner at a runner's program position (`npx -y nice sendmail gyuri`)
+        if h and not cont and _runner_tail_sends(h, depth, names, prev, structural):
+            return True
         if h and _CURLISH.match(_basename(h[0])) and _xargs_curl_sends(h, toks, prev, depth, names):
             return True
         if h and not comment and _reads_program_from_stdin(h) and _stdin_is_opaque(h, prev, structural, names):   # HIGH-2

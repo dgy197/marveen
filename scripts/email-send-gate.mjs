@@ -3077,12 +3077,12 @@ function senderAnyPositionSends(toks, stdin = false) {
   let start = 1
   let progAt = new Set()
   const hl = hb.toLowerCase()
-  const rxs = runnerExecStarts(toks)
-  if (rxs.length) {
+  const [rstart, rprogs] = runnerProgs(toks)
+  if (rstart !== null) {
     // M6c3 (BE-cf1c230e): scan from the earliest possible start; every start adds its program positions
-    start = rxs[0]
-    const memo = new Map() // M7a: one shared memo keeps many starts linear (`pnpm -w exec -w exec ...`)
-    for (const s of [...rxs].reverse()) for (const p of runnerProgAt(toks, s, memo)) progAt.add(p)
+    // M7b1: one pass for all starts, and pnpm's run fallback
+    start = rstart
+    progAt = rprogs
   } else if (toks[0].startsWith('-') || toks[0].startsWith('#') || /[<>\\\x00-\x1f]/.test(toks[0]) || VARARGS_DATA_PROGS.has(hb) || SENDER_LOOKUP_PROGS.has(hb) ||
       PYTHON.test(hb) || NODEISH.test(hb) || senderNoRunLine(toks, hl)) return false
   const skip = senderSkipWords(toks, hl)
@@ -3153,8 +3153,11 @@ const RUNNER_FLAG_OPTS = new Set('-y --yes --no -q --quiet -s --silent --ws --wo
 const NPM_VALUE_OPTS = new Set('-w --workspace --prefix --registry --cache --userconfig --globalconfig --loglevel'.split(' '))
 const NPM_LOGLEVEL_FLAGS = new Set('-q --quiet -s --silent'.split(' ')) // loglevel shorthands: no Boolean value after them
 const RUNNER_NPX_LIKE = new Set(['npx', 'pnpx', 'bunx']) // M7a: pnpx is pnpm dlx, bunx is bun x
-const RUNNER_SUBS = new Map([['npm', ['exec', 'x']], ['pnpm', ['exec', 'dlx']], ['yarn', ['exec', 'dlx']]])
+const RUNNER_SUBS = new Map([['npm', ['exec', 'x', 'exe']], ['pnpm', ['exec', 'dlx']], ['yarn', ['exec', 'dlx']]]) // M7b1: npm 11 deref: exe is exec's abbreviation
 const RUNNER_HEADS = new Set([...RUNNER_NPX_LIKE, ...RUNNER_SUBS.keys(), 'bun'])
+const PNPM_RECURSIVE = new Set(['recursive', 'multi', 'm']) // M7b1: pnpm 10.34.9 RECURSIVE_CMDS
+const PNPM_VALUE_OPTS = new Set(['--filter']) // M7b1: the one value option the command-word walk trusts ([String])
+const PNPM_CMDS = new Set(['add', 'approve-builds', 'audit', 'bin', 'c', 'cache', 'cat-file', 'cat-index', 'ci', 'clean-install', 'completion', 'config', 'create', 'dedupe', 'deploy', 'dislink', 'dlx', 'doctor', 'env', 'exec', 'fetch', 'find-hash', 'get', 'i', 'ic', 'ignored-builds', 'import', 'init', 'install', 'install-clean', 'install-test', 'it', 'la', 'licenses', 'link', 'list', 'll', 'ln', 'ls', 'm', 'multi', 'outdated', 'pack', 'patch', 'patch-commit', 'patch-remove', 'prune', 'publish', 'rb', 'rebuild', 'recursive', 'remove', 'restart', 'rm', 'root', 'run', 'run-script', 'self-update', 'server', 'set', 'setup', 'store', 'un', 'uni', 'uninstall', 'unlink', 'up', 'update', 'upgrade', 'why']) // M7b1: pnpm 10.34.9 commandNames
 const SENDER_PLAIN_WRAPPERS = new Set('arch nice nohup time caffeinate'.split(' '))
 const SENDER_STATUS_PROGS = new Set(['systemctl', 'journalctl'])
 const DOCKER_EXEC_NOVALUE = new Set('-i -t -it -ti -d --interactive --tty --detach --privileged'.split(' '))
@@ -3187,6 +3190,13 @@ function runnerExecStarts(toks) {
       continue
     }
     if (subs.includes(t)) out.push(i + 1)
+    // M7b1: `pnpm recursive|multi|m exec`, `yarn workspace W exec`, `yarn workspaces foreach ... exec` (yarn: a tip, not checked
+    // against an installed yarn) reach their exec; as a possible option value the word is stepped over too
+    if (hl === 'pnpm' && PNPM_RECURSIVE.has(t)) { i += 1; maybeValue = false; continue }
+    // BE-e5ac4b2e: `workspace` may itself be an option value (`yarn --cwd workspace exec ...`): the next word is then read as
+    // a possible value (W) AND as a possible subcommand, so both readings keep their starts
+    if (hl === 'yarn' && t === 'workspace') { i += 1; maybeValue = true; continue }
+    if (hl === 'yarn' && t === 'workspaces' && i + 1 < n && toks[i + 1] === 'foreach') { i += 2; maybeValue = false; continue }
     if (!maybeValue) break
     maybeValue = false
     i += 1
@@ -3195,42 +3205,104 @@ function runnerExecStarts(toks) {
 }
 
 // M6c: the program positions of a runner, as a Set: the first word that is no runner option; behind an unknown
-// option (it may take a value) the first TWO such words (BE-1e568e15: `npx --prefix /x sendmail gyuri`). A misread
-// value option would otherwise be looser, not stricter. Mirrors _runner_prog_at.
-// M7a: memo (shared by the starts of one head, latest start first) maps an index reached with nothing read yet to the
-// walk's answer from there, so a run of value options read from many starts is walked once. Linear.
-function runnerProgAt(toks, i, memo = null) {
+// option (it may take a value) the first TWO such words (BE-1e568e15: `npx --prefix /x sendmail gyuri`).
+// M7b1: a word right after an option that may take a value may BE that value, so the walk goes on to the next word that
+// can be no value (`npx --scope y --tag z sendmail gyuri`). One forward pass over (index, state) for all starts together,
+// so many starts stay linear. Mirrors _runner_prog_set.
+function runnerProgSet(toks, starts) {
   const n = toks.length
   const npm = basename(toks[0]).toLowerCase() === 'npm'
-  let certain = true
-  const pos = []
-  const seen = []
-  let hit = null
-  while (i < n && pos.length < 2) {
-    if (memo !== null && certain && !pos.length) {
-      if (memo.has(i)) { hit = memo.get(i); break }
-      seen.push(i)
+  const reach = new Uint16Array(n + 1)
+  for (const s of starts) if (s <= n) reach[s] |= 1
+  const out = new Set()
+  for (let i = 0; i < n; i++) {
+    const m = reach[i]
+    if (!m) continue
+    const t = toks[i]
+    const w = redirWidth(toks, i)
+    for (let st = 0; st < 8; st++) {
+      if (!((m >> st) & 1)) continue
+      const maybe = st & 1
+      const has = st & 2
+      const unc = st & 4
+      let nx
+      let ns
+      if (w) { nx = i + w; ns = st }
+      else if (npm && RUNNER_FLAG_OPTS.has(t) && !NPM_LOGLEVEL_FLAGS.has(t) && i + 1 < n && (toks[i + 1] === 'true' || toks[i + 1] === 'false')) { nx = i + 2; ns = has | unc } // M7a (BE-db9d98b9): nopt's Boolean value; npm only
+      else if (!has && t === '--') { if (i + 1 < n) out.add(i + 1); continue }
+      else if (!has && RUNNER_VALUE_OPTS.has(t)) { nx = i + 2; ns = unc }
+      else if (t.startsWith('-')) {
+        const mb = RUNNER_FLAG_OPTS.has(t) || (t.startsWith('--') && t.includes('=')) || t.startsWith('-c=') ? 0 : 1
+        nx = i + 1
+        ns = has | unc | mb | (mb && !has ? 4 : 0)
+      } else {
+        out.add(i)
+        if (!(maybe || (unc && !has))) continue
+        nx = i + 1
+        ns = 2 | unc
+      }
+      if (nx <= n) reach[nx] |= 1 << ns
     }
+  }
+  return out
+}
+
+// M7b1: pnpm runs an unknown command word through exec (run's fallback, pnpm 10.34.9): its program is the first non-dash
+// word after pnpm (the word after a leading `--`). The command word is read as nopt reads it (--filter takes a value, any
+// other option is Boolean with an optional literal true / false, `recursive|multi|m` stepped over); when it is no pnpm
+// command, it and the first non-dash word are program positions (fail-closed). Linear. Mirrors _pnpm_fallback_progs.
+function pnpmFallbackProgs(toks) {
+  if (!toks.length || basename(toks[0]).toLowerCase() !== 'pnpm') return new Set()
+  const n = toks.length
+  let first = null
+  for (let i = 1; i < n;) {
+    const w = redirWidth(toks, i)
+    if (w) { i += w; continue }
+    if (toks[i] === '--') { first = i + 1 < n ? i + 1 : null; break }
+    if (!toks[i].startsWith('-')) { first = i; break }
+    i += 1
+  }
+  let c = null
+  let rec = false
+  for (let i = 1; i < n;) {
     const t = toks[i]
     const w = redirWidth(toks, i)
     if (w) i += w
-    else if (npm && RUNNER_FLAG_OPTS.has(t) && !NPM_LOGLEVEL_FLAGS.has(t) && i + 1 < n && (toks[i + 1] === 'true' || toks[i + 1] === 'false')) i += 2 // M7a (BE-db9d98b9): nopt's Boolean value; npm only, npx-cli runs `true`
-    else if (!pos.length && t === '--') {
-      if (i + 1 < n) pos.push(i + 1)
-      break
-    } else if (!pos.length && RUNNER_VALUE_OPTS.has(t)) i += 2
-    else if (t.startsWith('-')) {
-      if (!pos.length && !RUNNER_FLAG_OPTS.has(t) && !(t.startsWith('--') && t.includes('=')) && !t.startsWith('-c=')) certain = false
-      i += 1
-    } else {
-      pos.push(i)
-      i += 1
-      if (certain) break
-    }
+    else if (t === '--') { c = i + 1 < n ? i + 1 : null; break }
+    else if (t.startsWith('-') && t.length > 1) i += PNPM_VALUE_OPTS.has(t) || (!t.includes('=') && i + 1 < n && (toks[i + 1] === 'true' || toks[i + 1] === 'false')) ? 2 : 1
+    else if (!rec && PNPM_RECURSIVE.has(t)) { rec = true; i += 1 }
+    else { c = i; break }
   }
-  const out = hit !== null ? hit : new Set(pos)
-  for (const k of seen) memo.set(k, out)
-  return out
+  if (c === null || PNPM_CMDS.has(String(toks[c]))) return new Set()
+  return new Set([first, c].filter((k) => k !== null))
+}
+
+// M7b1: [scan start, program positions] of a runner head (exec starts and pnpm's run fallback); [null, empty] otherwise.
+function runnerProgs(toks) {
+  const rxs = runnerExecStarts(toks)
+  const fb = pnpmFallbackProgs(toks)
+  if (!rxs.length && !fb.size) return [null, new Set()]
+  const start = Math.min(rxs.length ? rxs[0] : 1, fb.size ? Math.min(...fb) : toks.length)
+  const progs = rxs.length ? runnerProgSet(toks, rxs) : new Set()
+  for (const k of fb) progs.add(k)
+  return [start, progs]
+}
+
+function runnerTailHead(t) {
+  const b = basename(t)
+  return WRAPPERS.has(b) || LAUNCHERS.has(b) || WRAPPER_SHELL.test(b) || RUNNER_HEADS.has(b.toLowerCase())
+}
+
+// M7b1: a wrapper, launcher, shell or runner word at a runner's program position runs the words after it
+// (`npx -y nice sendmail gyuri`): that tail is judged as a segment at position 0; the first three such positions and the
+// last one, at the depth bound fail-closed. Mirrors _runner_tail_sends.
+function runnerTailSends(h, depth, names, prev, structural) {
+  const [, progs] = runnerProgs(h)
+  const wp = [...progs].sort((a, b) => a - b).filter((q) => q < h.length && runnerTailHead(h[q]))
+  for (const q of [...wp.slice(0, 3), ...wp.slice(3).slice(-1)]) {
+    if (depth >= 3 || segmentIsSend(sliceTok(h, q), depth + 1, names, prev, structural)) return true
+  }
+  return false
 }
 
 // M7a (BE-db9d98b9): for `docker|podman exec ...`, the sub-heads that start at one of the first three runner words after
@@ -3320,12 +3392,22 @@ function senderSkipWords(toks, hl) {
 function runnerCallStrings(prog, rest) {
   const toks = [prog, ...rest]
   const starts = runnerExecStarts(toks)
-  if (!starts.length) return []
+  const fb = pnpmFallbackProgs(toks)
+  if (!starts.length && !fb.size) return []
   const out = []
   if (basename(prog).toLowerCase() === 'yarn') {
     // M7a: yarn exec runs its command word as shell text (berry's portable shell)
-    const memo = new Map()
-    for (const s of [...starts].reverse()) if (toks[s - 1] === 'exec') for (const q of [...runnerProgAt(toks, s, memo)].sort((a, b) => a - b)) out.push(toks[q])
+    for (const q of [...runnerProgSet(toks, starts.filter((s) => toks[s - 1] === 'exec'))].sort((a, b) => a - b)) out.push(toks[q])
+  }
+  if (basename(prog).toLowerCase() === 'pnpm') {
+    // M7b1: pnpm's shell mode stands BEFORE exec (`pnpm -c exec '...'`); exec hands the command and its arguments joined by
+    // spaces to a shell. First three positions and the last.
+    const lim = Math.min(starts.length ? starts[0] : toks.length, fb.size ? Math.min(...fb) : toks.length)
+    if (toks.slice(1, lim).some((t) => t === '-c' || t === '--shell-mode' || String(t).startsWith('--shell-mode='))) {
+      const ps = [...(starts.length ? runnerProgSet(toks, starts) : new Set()), ...fb]
+      const sorted = [...new Set(ps)].sort((a, b) => a - b)
+      for (const q of [...sorted.slice(0, 3), ...sorted.slice(3).slice(-1)]) out.push(toks.slice(q).join(' '))
+    }
   }
   for (let i = 0; i < rest.length; i++) {
     const t = rest[i]
@@ -3363,8 +3445,11 @@ function segmentIsSend(toksIn, depth, names = null, prev = null, structural = fa
       if (WRAPPER_SHELL.test(basename(sub[0])) && shellCommandStrings(sliceTok(sub, 1)).some((cs) => depth >= 3 || isSendInvocation(cs, depth + 1, names))) return true
     }
     for (const sub of (h && h.length && !cont ? containerRunnerHeads(h) : [])) {
-      if (senderAnyPositionSends(sub, hasStdin) || runnerCallStrings(sub[0], sliceTok(sub, 1)).some((cs) => depth >= 3 || isSendInvocation(cs, depth + 1, names))) return true
+      if (senderAnyPositionSends(sub, hasStdin) || runnerCallStrings(sub[0], sliceTok(sub, 1)).some((cs) => depth >= 3 || isSendInvocation(cs, depth + 1, names)) ||
+          runnerTailSends(sub, depth, names, prev, structural)) return true
     }
+    // M7b1: a wrapper / launcher / shell / runner at a runner's program position (`npx -y nice sendmail gyuri`)
+    if (h && h.length && !cont && runnerTailSends(h, depth, names, prev, structural)) return true
     if (h && h.length && CURLISH.test(basename(h[0])) && xargsCurlSends(h, toksIn, prev, depth, names)) return true
     if (h && h.length && !comment && readsProgramFromStdin(h) && stdinIsOpaque(h, prev, structural, names)) return true // HIGH-2
     if (stdin && h && h.length && stdinSends(h, prev, depth, names)) return true
