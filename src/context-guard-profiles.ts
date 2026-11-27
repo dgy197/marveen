@@ -7,7 +7,8 @@
 // The exception is deliberately small:
 //   - only the agents in CONTEXT_PROFILE_AGENTS (never the main agent, never another sub-agent);
 //   - only a change whose every refused field is one of the three profile fields;
-//   - and only when the three profile fields AFTER the change equal one of the two fixed profile tuples exactly.
+//   - and only when the three profile fields AFTER the change equal one of the two fixed profile tuples exactly
+//     (or, transitionally, the previous LIGHT tuple: CONTEXT_PROFILE_LEGACY_KONNYU).
 // Any other field the request changes keeps the full upstream gate (it lands in the refusal list as before).
 // The values mirror PROFILOK in scripts/kontextus-profil.py; a test pins that the two stay identical.
 
@@ -20,9 +21,18 @@ export const CONTEXT_PROFILE_FIELDS = Object.freeze(['limitTokens', 'idleFlushTo
 type ProfileTuple = Readonly<Pick<ContextGuardConfig, 'limitTokens' | 'idleFlushTokens' | 'idleMinutes'>>
 
 export const CONTEXT_PROFILES: Readonly<Record<'konnyu' | 'mely', ProfileTuple>> = Object.freeze({
-  konnyu: Object.freeze({ limitTokens: 300_000, idleFlushTokens: 120_000, idleMinutes: 20 }),
+  // a9e275b1: idle flush 120k -> 160k. A fresh Lángész session already starts at ~115k, so at 120k one or two inbound
+  // messages crossed the threshold and every 20 quiet minutes cost a restart into an equally large fresh session.
+  konnyu: Object.freeze({ limitTokens: 300_000, idleFlushTokens: 160_000, idleMinutes: 20 }),
   mely: Object.freeze({ limitTokens: null, idleFlushTokens: 450_000, idleMinutes: 90 }),
 })
+
+// a9e275b1, transitional: the LIGHT tuple before the change (idle flush 120k) still reads as LIGHT, so an agent left on
+// the old values (or an old copy of the script writing them) keeps working across the deploy. Remove with the next
+// profile change. Only the matcher reads it: the script and the expiry route write CONTEXT_PROFILES.konnyu.
+export const CONTEXT_PROFILE_LEGACY_KONNYU: readonly ProfileTuple[] = Object.freeze([
+  Object.freeze({ limitTokens: 300_000, idleFlushTokens: 120_000, idleMinutes: 20 }),
+])
 
 /** The profile name the AFTER state matches exactly, or null. */
 export function matchedContextProfile(after: ContextGuardConfig): 'konnyu' | 'mely' | null {
@@ -30,6 +40,7 @@ export function matchedContextProfile(after: ContextGuardConfig): 'konnyu' | 'me
     const p = CONTEXT_PROFILES[name]
     if (CONTEXT_PROFILE_FIELDS.every(k => after[k] === p[k])) return name
   }
+  if (CONTEXT_PROFILE_LEGACY_KONNYU.some(p => CONTEXT_PROFILE_FIELDS.every(k => after[k] === p[k]))) return 'konnyu'
   return null
 }
 

@@ -5,7 +5,7 @@ Feladat-indításkor eldönti, hogy egy Opus-ügynök (tuzvedelem, paragrafus) K
 kontextusos módban dolgozzon, és ennek megfelelően átállítja a kontextus-őrét
 (PUT /api/agents/<id>/context-guard; az őr minden körben újraolvassa).
 
-  könnyű: limitTokens 300k (az átadás ~195k-nál), idle-flush 120k / 20 perc
+  könnyű: limitTokens 300k (az átadás ~195k-nál), idle-flush 160k / 20 perc
   mély:   limitTokens nincs (1M, az átadás ~650k-nál), idle-flush 450k / 90 perc, 8 óra lejárattal
 
 Használat:
@@ -28,7 +28,7 @@ UGYNOKOK = ('tuzvedelem', 'paragrafus')
 MELY_TTL_S = 8 * 3600
 
 PROFILOK = {
-    'konnyu': {'limitTokens': 300_000, 'idleFlushTokens': 120_000, 'idleMinutes': 20},
+    'konnyu': {'limitTokens': 300_000, 'idleFlushTokens': 160_000, 'idleMinutes': 20},
     'mely': {'limitTokens': None, 'idleFlushTokens': 450_000, 'idleMinutes': 90},
 }
 # Döntési küszöbök
