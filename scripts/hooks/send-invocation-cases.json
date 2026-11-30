@@ -15002,6 +15002,551 @@
     {"name": "6d637454 FIX1: E2: e2-n-respawn-c", "cmd": "tmux respawn-pane -c /tmp -k", "expected": false},
     {"name": "6d637454 FIX1: RES: res-runC-in-ifshell", "cmd": "tmux if-shell true \"run-shell -C \\\"new-window 'sendmail x@example.hu < /tmp/m'\\\"\"", "expected": false},
     {"name": "6d637454 FIX1: RES: res-B4-stdin-C", "cmd": "tmux -C <<'EOF'\nnew-window 'sendmail x@example.hu < /tmp/m'\nEOF", "expected": false},
-    {"name": "6d637454 FIX1: RES: res-B4-source-file-stdin", "cmd": "tmux source-file - <<'EOF'\nrun-shell 'sendmail x@example.hu < /tmp/m'\nEOF", "expected": false}
+    {"name": "6d637454 FIX1: RES: res-B4-source-file-stdin", "cmd": "tmux source-file - <<'EOF'\nrun-shell 'sendmail x@example.hu < /tmp/m'\nEOF", "expected": false},
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `caffeinate bash` with a sender body is a send",
+      "cmd": "cat <<EOF | caffeinate bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `arch -arm64 bash` with a sender body is a send",
+      "cmd": "cat <<EOF | arch -arm64 bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `setsid bash` with a sender body is a send",
+      "cmd": "cat <<EOF | setsid bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `ionice bash` with a sender body is a send",
+      "cmd": "cat <<EOF | ionice bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `chrt 0 bash` with a sender body is a send",
+      "cmd": "cat <<EOF | chrt 0 bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `chrt -f 10 bash` with a sender body is a send",
+      "cmd": "cat <<EOF | chrt -f 10 bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `taskset 1 bash` with a sender body is a send",
+      "cmd": "cat <<EOF | taskset 1 bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `builtin exec bash` with a sender body is a send",
+      "cmd": "cat <<EOF | builtin exec bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `chroot / bash` with a sender body is a send",
+      "cmd": "cat <<EOF | chroot / bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `xcrun bash` with a sender body is a send",
+      "cmd": "cat <<EOF | xcrun bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `unbuffer bash` with a sender body is a send",
+      "cmd": "cat <<EOF | unbuffer bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `flock /tmp/l bash` with a sender body is a send",
+      "cmd": "cat <<EOF | flock /tmp/l bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `flock -w 5 /tmp/l bash` with a sender body is a send",
+      "cmd": "cat <<EOF | flock -w 5 /tmp/l bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `script -q /dev/null bash` with a sender body is a send",
+      "cmd": "cat <<EOF | script -q /dev/null bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `sandbox-exec -n no-network bash` with a sender body is a send",
+      "cmd": "cat <<EOF | sandbox-exec -n no-network bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `taskpolicy -b bash` with a sender body is a send",
+      "cmd": "cat <<EOF | taskpolicy -b bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `$BASH` with a sender body is a send",
+      "cmd": "cat <<EOF | $BASH\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `${SHELL:-bash}` with a sender body is a send",
+      "cmd": "cat <<EOF | ${SHELL:-bash}\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `$0` with a sender body is a send",
+      "cmd": "cat <<EOF | $0\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `sudo -s` with a sender body is a send",
+      "cmd": "cat <<EOF | sudo -s\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `su` with a sender body is a send",
+      "cmd": "cat <<EOF | su\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `caffeinate bash` with an unreadable body is a send (fail-closed)",
+      "cmd": "cat <<EOF | caffeinate bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `flock -w 5 /tmp/l bash` with an unreadable body is a send (fail-closed)",
+      "cmd": "cat <<EOF | flock -w 5 /tmp/l bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `$BASH` with an unreadable body is a send (fail-closed)",
+      "cmd": "cat <<EOF | $BASH\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `sudo -s` with an unreadable body is a send (fail-closed)",
+      "cmd": "cat <<EOF | sudo -s\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `su` with an unreadable body is a send (fail-closed)",
+      "cmd": "cat <<EOF | su\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `taskpolicy -b bash` with an unreadable body is a send (fail-closed)",
+      "cmd": "cat <<EOF | taskpolicy -b bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: the pipe ends the opening line, the consumer `caffeinate bash` follows",
+      "cmd": "cat <<EOF | caffeinate bash |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: the pipe ends the opening line, the consumer `arch -arm64 bash` follows",
+      "cmd": "cat <<EOF | arch -arm64 bash |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: the pipe ends the opening line, the consumer `chrt -f 10 bash` follows",
+      "cmd": "cat <<EOF | chrt -f 10 bash |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: the pipe ends the opening line, the consumer `$BASH` follows",
+      "cmd": "cat <<EOF | $BASH |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: the pipe ends the opening line, the consumer `sudo -s` follows",
+      "cmd": "cat <<EOF | sudo -s |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: an echo piped into `arch -arm64 bash` with a sender is a send",
+      "cmd": "echo 'sendmail -t' | arch -arm64 bash",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: an echo piped into `taskset 1 bash` with a sender is a send",
+      "cmd": "echo 'sendmail -t' | taskset 1 bash",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: an echo piped into `$BASH` with a sender is a send",
+      "cmd": "echo 'sendmail -t' | $BASH",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: an echo piped into `${SHELL:-bash}` with a sender is a send",
+      "cmd": "echo 'sendmail -t' | ${SHELL:-bash}",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: an echo piped into `$0` with a sender is a send",
+      "cmd": "echo 'sendmail -t' | $0",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: an echo piped into `sudo -s` with a sender is a send",
+      "cmd": "echo 'sendmail -t' | sudo -s",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: an echo piped into `su` with a sender is a send",
+      "cmd": "echo 'sendmail -t' | su",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: an echo piped into `caffeinate $BASH` with a sender is a send",
+      "cmd": "echo 'sendmail -t' | caffeinate $BASH",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into caffeinate python3 with a python sender body is a send",
+      "cmd": "cat <<EOF | caffeinate python3\nimport os\nos.system('sendmail -t')\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a consumer behind a group opener and a wrapper",
+      "cmd": "cat <<EOF | ( caffeinate bash )\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a wrapper behind an assignment prefix",
+      "cmd": "cat <<EOF | X=1 caffeinate bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a wrapper path and a nested wrapper",
+      "cmd": "cat <<EOF | /usr/bin/caffeinate nice -n 5 bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: an unknown long flag with either reading",
+      "cmd": "cat <<EOF | flock --nonblock-x /tmp/l bash\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: past 16 wrappers the consumer is out of sight: a shell",
+      "cmd": "cat <<EOF | caffeinate caffeinate caffeinate caffeinate caffeinate caffeinate caffeinate caffeinate caffeinate caffeinate caffeinate caffeinate caffeinate caffeinate caffeinate caffeinate caffeinate cat\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `caffeinate cat` is no send",
+      "cmd": "cat <<EOF | caffeinate cat\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `flock /tmp/l sort` is no send",
+      "cmd": "cat <<EOF | flock /tmp/l sort\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `script -q /dev/null cat` is no send",
+      "cmd": "cat <<EOF | script -q /dev/null cat\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `setsid grep x` is no send",
+      "cmd": "cat <<EOF | setsid grep x\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `arch -arm64 cat` is no send",
+      "cmd": "cat <<EOF | arch -arm64 cat\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `sandbox-exec -n no-network wc -l` is no send",
+      "cmd": "cat <<EOF | sandbox-exec -n no-network wc -l\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `taskpolicy -b cat` is no send",
+      "cmd": "cat <<EOF | taskpolicy -b cat\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `chrt 0 sort` is no send",
+      "cmd": "cat <<EOF | chrt 0 sort\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `unbuffer cat` is no send",
+      "cmd": "cat <<EOF | unbuffer cat\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `/usr/bin/grep bash` is no send",
+      "cmd": "cat <<EOF | /usr/bin/grep bash\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `flock bash` is no send",
+      "cmd": "cat <<EOF | flock bash\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `sudo -l` is no send",
+      "cmd": "cat <<EOF | sudo -l\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `xargs bash` is no send",
+      "cmd": "cat <<EOF | xargs bash\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `xcrun --find bash` is no send",
+      "cmd": "cat <<EOF | xcrun --find bash\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `caffeinate -t 5 tee out.txt` is no send",
+      "cmd": "cat <<EOF | caffeinate -t 5 tee out.txt\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `sudo -s --help` is no send",
+      "cmd": "cat <<EOF | sudo -s --help\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `su --help` is no send",
+      "cmd": "cat <<EOF | su --help\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `su -c cat` is no send",
+      "cmd": "cat <<EOF | su -c cat\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `sudo -u root cat` is no send",
+      "cmd": "cat <<EOF | sudo -u root cat\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `taskset 1 cat` is no send",
+      "cmd": "cat <<EOF | taskset 1 cat\nsendmail -t\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: an echo piped into `caffeinate cat` is no send",
+      "cmd": "echo 'sendmail -t' | caffeinate cat",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: an echo piped into `flock /tmp/l sort` is no send",
+      "cmd": "echo 'sendmail -t' | flock /tmp/l sort",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: an echo piped into `arch -arm64 cat` is no send",
+      "cmd": "echo 'sendmail -t' | arch -arm64 cat",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: an echo piped into `/usr/bin/grep bash` is no send",
+      "cmd": "echo 'sendmail -t' | /usr/bin/grep bash",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: an echo piped into `sudo -l` is no send",
+      "cmd": "echo 'sendmail -t' | sudo -l",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: an echo piped into `xcrun --find bash` is no send",
+      "cmd": "echo 'sendmail -t' | xcrun --find bash",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: an echo piped into `su --help` is no send",
+      "cmd": "echo 'sendmail -t' | su --help",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: `echo $BASH` alone is no send",
+      "cmd": "echo $BASH",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: `echo $0` alone is no send",
+      "cmd": "echo $0",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: `sudo -s --help` alone is no send",
+      "cmd": "sudo -s --help",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: `caffeinate -t 5` alone is no send",
+      "cmd": "caffeinate -t 5",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: `arch -arm64 uname -m` alone is no send",
+      "cmd": "arch -arm64 uname -m",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `arch -arm64 bash` with an unreadable body is a send (fail-closed)",
+      "cmd": "cat <<EOF | arch -arm64 bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `setsid bash` with an unreadable body is a send (fail-closed)",
+      "cmd": "cat <<EOF | setsid bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: the pipe ends the opening line, the consumer `setsid bash` follows",
+      "cmd": "cat <<EOF | setsid bash |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `ionice bash` with an unreadable body is a send (fail-closed)",
+      "cmd": "cat <<EOF | ionice bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: the pipe ends the opening line, the consumer `ionice bash` follows",
+      "cmd": "cat <<EOF | ionice bash |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `chrt 0 bash` with an unreadable body is a send (fail-closed)",
+      "cmd": "cat <<EOF | chrt 0 bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: the pipe ends the opening line, the consumer `chrt 0 bash` follows",
+      "cmd": "cat <<EOF | chrt 0 bash |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `chrt -f 10 bash` with an unreadable body is a send (fail-closed)",
+      "cmd": "cat <<EOF | chrt -f 10 bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `taskset 1 bash` with an unreadable body is a send (fail-closed)",
+      "cmd": "cat <<EOF | taskset 1 bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: the pipe ends the opening line, the consumer `taskset 1 bash` follows",
+      "cmd": "cat <<EOF | taskset 1 bash |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `builtin exec bash` with an unreadable body is a send (fail-closed)",
+      "cmd": "cat <<EOF | builtin exec bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: the pipe ends the opening line, the consumer `builtin exec bash` follows",
+      "cmd": "cat <<EOF | builtin exec bash |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `chroot / bash` with an unreadable body is a send (fail-closed)",
+      "cmd": "cat <<EOF | chroot / bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: the pipe ends the opening line, the consumer `chroot / bash` follows",
+      "cmd": "cat <<EOF | chroot / bash |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `xcrun bash` with an unreadable body is a send (fail-closed)",
+      "cmd": "cat <<EOF | xcrun bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: the pipe ends the opening line, the consumer `xcrun bash` follows",
+      "cmd": "cat <<EOF | xcrun bash |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `unbuffer bash` with an unreadable body is a send (fail-closed)",
+      "cmd": "cat <<EOF | unbuffer bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: the pipe ends the opening line, the consumer `unbuffer bash` follows",
+      "cmd": "cat <<EOF | unbuffer bash |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `flock /tmp/l bash` with an unreadable body is a send (fail-closed)",
+      "cmd": "cat <<EOF | flock /tmp/l bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: the pipe ends the opening line, the consumer `flock /tmp/l bash` follows",
+      "cmd": "cat <<EOF | flock /tmp/l bash |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: the pipe ends the opening line, the consumer `flock -w 5 /tmp/l bash` follows",
+      "cmd": "cat <<EOF | flock -w 5 /tmp/l bash |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `script -q /dev/null bash` with an unreadable body is a send (fail-closed)",
+      "cmd": "cat <<EOF | script -q /dev/null bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: the pipe ends the opening line, the consumer `script -q /dev/null bash` follows",
+      "cmd": "cat <<EOF | script -q /dev/null bash |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `sandbox-exec -n no-network bash` with an unreadable body is a send (fail-closed)",
+      "cmd": "cat <<EOF | sandbox-exec -n no-network bash\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: the pipe ends the opening line, the consumer `sandbox-exec -n no-network bash` follows",
+      "cmd": "cat <<EOF | sandbox-exec -n no-network bash |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: the pipe ends the opening line, the consumer `taskpolicy -b bash` follows",
+      "cmd": "cat <<EOF | taskpolicy -b bash |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `${SHELL:-bash}` with an unreadable body is a send (fail-closed)",
+      "cmd": "cat <<EOF | ${SHELL:-bash}\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: the pipe ends the opening line, the consumer `${SHELL:-bash}` follows",
+      "cmd": "cat <<EOF | ${SHELL:-bash} |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: a heredoc piped into `$0` with an unreadable body is a send (fail-closed)",
+      "cmd": "cat <<EOF | $0\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: the pipe ends the opening line, the consumer `$0` follows",
+      "cmd": "cat <<EOF | $0 |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N1: the pipe ends the opening line, the consumer `su` follows",
+      "cmd": "cat <<EOF | su |\nsendmail -t\nEOF\ncat",
+      "expected": true
+    }
   ]
 }

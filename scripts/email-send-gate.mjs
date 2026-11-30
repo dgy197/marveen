@@ -4062,6 +4062,12 @@ function segmentIsSend(toksIn, depth, names = null, prev = null, structural = fa
     if (stdin && h && h.length && stdinSends(h, prev, depth, names)) return true
     if (h && h.length && !cont && (runtimeWordSends(h, depth, names, prev, structural) || opaqueVarHead(h, names, prev, structural))) return true
   }
+  if (prev !== null && !cont && !comment) {
+    // 42d8f042 (N1): the consumer of a pipe behind a wrapper the head walk does not step over (`| arch -arm64 bash`),
+    // a shell variable (`| $BASH`) or `sudo -s` / `su`: its stdin is judged like a shell's or an interpreter's
+    const ck = consumerWalk(toksIn.map((t) => String(t)))
+    if (ck && stdinSends(sliceTok(toksIn, ck[1], undefined, [ck[0]]), prev, depth, names)) return true
+  }
   return false
 }
 
@@ -4603,6 +4609,152 @@ const heredocPipe = (src) => {
     return [HEREDOC_PIPE.exec(s), s]
   }
   if (HEREDOC_PIPE_OVER.test(s)) return [HEREDOC_PIPE.exec('| bash'), '| bash']
+  return heredocPipeWalk(s)
+}
+// 42d8f042 (N1): the consumer of a heredoc or a pipe behind a wrapper the HEREDOC_PIPE prefix does not name
+// (`| caffeinate bash`, `| flock -w 5 /tmp/l bash`, `| arch -arm64 bash`), and a shell variable / `sudo -s` / `su` as the
+// consumer. ONE linear word walk per pipe segment, run after the three regexes; it only reads A as D. The steps are the
+// WRAPPERS rows (not widened: the head walk is global) plus the table below, which only this walk reads. xargs and
+// watch do not hand their stdin to the command, so `| xargs bash` stays no shell. Lookups (`command -v`, `xcrun --find`,
+// `sudo -l`) run nothing. Table: name -> [option words that take a value, positional words before the command].
+// Mirrors _CONSUMER_WRAPPERS_EXTRA / _consumer_walk / _heredoc_pipe_walk in hooks/outgoing-copy-gate.py.
+const CONSUMER_WRAPPERS_EXTRA = new Map([
+  ['arch', [['-arch', '-d', '-e'], 0]],
+  ['taskset', [[], 1]],
+  ['chroot', [['-u', '-g', '-G', '--userspec', '--groups'], 1]],
+  ['xcrun', [['-sdk', '--sdk', '-toolchain', '--toolchain'], 0]],
+  ['sandbox-exec', [['-f', '-n', '-p', '-D'], 0]],
+  ['taskpolicy', [['-d', '-g', '-c', '-t', '-l', '-p'], 0]],
+])
+const CONSUMER_LOOKUP = ['--find', '-f', '--help', '-h', '--version', '--kill-cache']
+const CONSUMER_NO_STDIN = ['xargs', 'watch']
+const CONSUMER_STEPS = 16
+const SHELL_VAR_WORD = /^\$(?:(?:BASH|0|SHELL)|\{(?:BASH|0|SHELL)(?::?[-=?+][^}]*)?\})$/
+const CONSUMER_WORD = /[^\s\x1c-\x1f\x85﻿]+/g
+const CONSUMER_SEG_END = /[|;&<>]/g
+const shellVarWord = (w) => SHELL_VAR_WORD.test(w)
+// The consumer at words[k] itself (no wrapper step): [program, index after it] or null.
+function consumerDirect(words, k) {
+  if (k >= words.length) return null
+  const base = basename(words[k])
+  if (WRAPPER_SHELL.test(base)) return [base, k + 1]
+  if (shellVarWord(words[k])) return ['bash', k + 1]
+  return langOf(base) ? [base, k + 1] : null
+}
+// [program, index of the first argument word] of the shell or interpreter that reads a stdin through the wrappers at the
+// start of `words` (a segment's words), or null. A shell variable reads as bash; `sudo -s` and `su` as a bash with no
+// arguments (the index is words.length). Past CONSUMER_STEPS wrappers the consumer is out of sight: a shell.
+function consumerWalk(words) {
+  const n = words.length
+  let i = 0
+  let steps = 0
+  let first = true
+  while (i < n && !words[i].replace(/^[({]+/, '')) i++
+  while (i < n) {
+    const w = first ? words[i].replace(/^[({]+/, '') : words[i]
+    first = false
+    if (ENV_ASSIGN.test(w)) { i++; continue }
+    const d = consumerDirect([w], 0)
+    if (d) return [d[0], i + 1]
+    const base = basename(w)
+    const spec = WRAPPERS.get(base)
+    const ex = CONSUMER_WRAPPERS_EXTRA.get(base)
+    if (CONSUMER_NO_STDIN.includes(base) || (!spec && !ex && base !== 'su')) return null
+    steps++
+    if (steps > CONSUMER_STEPS) return ['bash', n]
+    let j = i + 1
+    if (base === 'su') {
+      for (const t of words.slice(j)) {
+        if (t === '--help' || t === '--version' || t.startsWith('--command') || (t.startsWith('-') && !t.startsWith('--') && [...'cVh'].some((c) => t.includes(c)))) return null
+      }
+      return ['bash', n]
+    }
+    if (base === 'sudo') {
+      let shell = false
+      while (j < n) {
+        const t = words[j]
+        if (t === '--') { j++; break }
+        if (!(t.startsWith('-') && t.length > 1)) break
+        if (t.startsWith('--')) {
+          const nm = t.slice(2).split('=')[0]
+          if (['list', 'version', 'help', 'validate'].includes(nm)) return null
+          shell = shell || nm === 'shell' || nm === 'login'
+          j += !t.includes('=') && spec[1].includes(nm) ? 2 : 1
+          continue
+        }
+        let step = 1
+        for (let k = 1; k < t.length; k++) {
+          const ch = t[k]
+          if ('lVhv'.includes(ch)) return null
+          shell = shell || ch === 's' || ch === 'i'
+          if (spec[0].includes(ch)) { step = k === t.length - 1 ? 2 : 1; break }
+        }
+        j += step
+      }
+      if (shell) return j >= n ? ['bash', n] : null
+      i = j
+      continue
+    }
+    if (spec) {
+      const [shortVal, longVal, pos] = spec
+      while (j < n) {
+        const t = words[j]
+        if (t === '--') { j++; break }
+        if (t.startsWith('--')) {
+          if (t.includes('=')) j++
+          else if (longVal.includes(t.slice(2))) j += 2
+          else {
+            for (const k of [j + 1, j + 2]) { // an unknown long flag may or may not take a value: either reading
+              const d2 = consumerDirect(words, k)
+              if (d2) return d2
+            }
+            j++
+          }
+          continue
+        }
+        if (t.startsWith('-') && t.length > 1) {
+          if (base === 'command' && (t.includes('v') || t.includes('V'))) return null
+          let k = -1
+          for (let x = 1; x < t.length; x++) if (shortVal.includes(t[x])) { k = x; break }
+          j += k === t.length - 1 ? 2 : 1
+          continue
+        }
+        break
+      }
+      i = j + pos
+    } else {
+      const [valued, pos] = ex
+      while (j < n) {
+        const t = words[j]
+        if (t === '--') { j++; break }
+        if (!(t.startsWith('-') && t.length > 1)) break
+        if (base === 'xcrun' && (CONSUMER_LOOKUP.includes(t) || t.startsWith('--show-'))) return null
+        j += valued.includes(t) ? 2 : 1
+      }
+      i = j + pos
+    }
+  }
+  return null
+}
+// The match and the line of the first pipe segment of `s` whose consumer consumerWalk finds, as the text
+// `| PROGRAM ARGS...` the callers read (the arguments are the line after the consumer, as in the $SHELL branch).
+function heredocPipeWalk(s) {
+  let pos = s.indexOf('|')
+  while (pos >= 0) {
+    const start = s[pos + 1] === '&' ? pos + 2 : pos + 1
+    CONSUMER_SEG_END.lastIndex = start
+    const e = CONSUMER_SEG_END.exec(s)
+    const end = e ? e.index : s.length
+    const ws = [...s.slice(start, end).matchAll(CONSUMER_WORD)]
+    const found = consumerWalk(ws.map((x) => x[0]))
+    if (found && HEREDOC_PIPE.exec('| ' + found[0])) { // a program the pattern does not name (npx) must not rescan the line
+      const [prog, k] = found
+      const t = '| ' + prog + ' ' + s.slice(k < ws.length ? start + ws[k].index : end)
+      const m = HEREDOC_PIPE.exec(t)
+      if (m) return [m, t]
+    }
+    pos = s.indexOf('|', end > pos ? end : pos + 1)
+  }
   return [null, s]
 }
 // M-1 (b): an opening line that ends in a pipe (a trailing comment allowed), and what may sit between the closing

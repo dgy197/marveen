@@ -4434,6 +4434,12 @@ def _segment_is_send(toks, depth: int, names=None, prev=None, structural: bool =
             return True
         if h and not cont and (_runtime_word_sends(h, depth, names, prev, structural) or _opaque_var_head(h, names, prev, structural)):
             return True
+    if prev is not None and not cont and not comment:
+        # 42d8f042 (N1): the consumer of a pipe behind a wrapper the head walk does not step over (`| arch -arm64 bash`),
+        # a shell variable (`| $BASH`) or `sudo -s` / `su`: its stdin is judged like a shell's or an interpreter's
+        ck = _consumer_walk([str(t) for t in toks])
+        if ck and _stdin_sends([ck[0]] + list(toks[ck[1]:]), prev, depth, names):
+            return True
     return False
 
 
@@ -5551,6 +5557,167 @@ def _heredoc_pipe(src: str):
         return _HEREDOC_PIPE.search(s), s
     if _HEREDOC_PIPE_OVER.search(s):
         return _HEREDOC_PIPE.search("| bash"), "| bash"
+    return _heredoc_pipe_walk(s)
+
+
+# 42d8f042 (N1): the consumer of a heredoc or a pipe behind a wrapper the _HEREDOC_PIPE prefix does not name
+# (`| caffeinate bash`, `| flock -w 5 /tmp/l bash`, `| arch -arm64 bash`), and a shell variable / `sudo -s` / `su` as the
+# consumer. ONE linear word walk per pipe segment, run after the three regexes; it only reads A as D. The steps are the
+# _WRAPPERS rows (not widened: the head walk is global) plus the table below, which only this walk reads. xargs and
+# watch do not hand their stdin to the command, so `| xargs bash` stays no shell. Lookups (`command -v`, `xcrun --find`,
+# `sudo -l`) run nothing. Table: name -> (option words that take a value, positional words before the command).
+# Mirrored in email-send-gate.mjs (CONSUMER_WRAPPERS_EXTRA / consumerWalk / heredocPipeWalk).
+_CONSUMER_WRAPPERS_EXTRA = {
+    "arch": (("-arch", "-d", "-e"), 0),
+    "taskset": ((), 1),
+    "chroot": (("-u", "-g", "-G", "--userspec", "--groups"), 1),
+    "xcrun": (("-sdk", "--sdk", "-toolchain", "--toolchain"), 0),
+    "sandbox-exec": (("-f", "-n", "-p", "-D"), 0),
+    "taskpolicy": (("-d", "-g", "-c", "-t", "-l", "-p"), 0),
+}
+_CONSUMER_LOOKUP = ("--find", "-f", "--help", "-h", "--version", "--kill-cache")
+_CONSUMER_NO_STDIN = ("xargs", "watch")
+_CONSUMER_STEPS = 16
+_SHELL_VAR_WORD = re.compile(r"\$(?:(?:BASH|0|SHELL)|\{(?:BASH|0|SHELL)(?::?[-=?+][^}]*)?\})")
+_CONSUMER_WORD = re.compile(r"[^\s\x1c-\x1f\x85﻿]+")
+_CONSUMER_SEG_END = re.compile(r"[|;&<>]")
+
+
+def _shell_var_word(w: str) -> bool:
+    return _SHELL_VAR_WORD.fullmatch(w) is not None
+
+
+def _consumer_direct(words, k):
+    """The consumer at words[k] itself (no wrapper step): (program, index after it) or None."""
+    if k >= len(words):
+        return None
+    base = _basename(words[k])
+    if _WRAPPER_SHELL.match(base):
+        return base, k + 1
+    if _shell_var_word(words[k]):
+        return "bash", k + 1
+    return (base, k + 1) if _lang_of(base) else None
+
+
+def _consumer_walk(words):
+    """(program, index of the first argument word) of the shell or interpreter that reads a stdin through the wrappers
+    at the start of `words` (a segment's words), or None. A shell variable reads as bash; `sudo -s` and `su` as a bash
+    with no arguments (the index is len(words)). Past _CONSUMER_STEPS wrappers the consumer is out of sight: a shell."""
+    n, i, steps, first = len(words), 0, 0, True
+    while i < n and not words[i].lstrip("({"):
+        i += 1
+    while i < n:
+        w = words[i].lstrip("({") if first else words[i]
+        first = False
+        if _ENV_ASSIGN.match(w):
+            i += 1
+            continue
+        d = _consumer_direct([w], 0)
+        if d:
+            return d[0], i + 1
+        base = _basename(w)
+        spec, ex = _WRAPPERS.get(base), _CONSUMER_WRAPPERS_EXTRA.get(base)
+        if base in _CONSUMER_NO_STDIN or (spec is None and ex is None and base != "su"):
+            return None
+        steps += 1
+        if steps > _CONSUMER_STEPS:
+            return "bash", n
+        j = i + 1
+        if base == "su":
+            for t in words[j:]:
+                if t in ("--help", "--version") or t.startswith("--command") or (
+                        t.startswith("-") and not t.startswith("--") and any(c in t for c in "cVh")):
+                    return None
+            return "bash", n
+        if base == "sudo":
+            shell = False
+            while j < n:
+                t = words[j]
+                if t == "--":
+                    j += 1
+                    break
+                if not (t.startswith("-") and len(t) > 1):
+                    break
+                if t.startswith("--"):
+                    nm = t[2:].split("=", 1)[0]
+                    if nm in ("list", "version", "help", "validate"):
+                        return None
+                    shell = shell or nm in ("shell", "login")
+                    j += 2 if "=" not in t and nm in spec[1] else 1
+                    continue
+                step = 1
+                for k, ch in enumerate(t[1:], 1):
+                    if ch in "lVhv":
+                        return None
+                    shell = shell or ch in "si"
+                    if ch in spec[0]:
+                        step = 2 if k == len(t) - 1 else 1
+                        break
+                j += step
+            if shell:
+                return ("bash", n) if j >= n else None
+            i = j
+            continue
+        if spec is not None:
+            short_val, long_val, pos = spec
+            while j < n:
+                t = words[j]
+                if t == "--":
+                    j += 1
+                    break
+                if t.startswith("--"):
+                    if "=" in t:
+                        j += 1
+                    elif t[2:] in long_val:
+                        j += 2
+                    else:
+                        for k in (j + 1, j + 2):   # an unknown long flag may or may not take a value: either reading
+                            d = _consumer_direct(words, k)
+                            if d:
+                                return d
+                        j += 1
+                    continue
+                if t.startswith("-") and len(t) > 1:
+                    if base == "command" and ("v" in t or "V" in t):
+                        return None
+                    k = next((x for x, ch in enumerate(t[1:], 1) if ch in short_val), -1)
+                    j += 2 if k == len(t) - 1 else 1
+                    continue
+                break
+            i = j + pos
+        else:
+            valued, pos = ex
+            while j < n:
+                t = words[j]
+                if t == "--":
+                    j += 1
+                    break
+                if not (t.startswith("-") and len(t) > 1):
+                    break
+                if base == "xcrun" and (t in _CONSUMER_LOOKUP or t.startswith("--show-")):
+                    return None
+                j += 2 if t in valued else 1
+            i = j + pos
+    return None
+
+
+def _heredoc_pipe_walk(s: str):
+    """The match and the line of the first pipe segment of `s` whose consumer _consumer_walk finds, as the text
+    `| PROGRAM ARGS...` the callers read (the arguments are the line after the consumer, as in the $SHELL branch)."""
+    pos = s.find("|")
+    while pos >= 0:
+        start = pos + 2 if s.startswith("&", pos + 1) else pos + 1
+        e = _CONSUMER_SEG_END.search(s, start)
+        end = e.start() if e else len(s)
+        ws = list(_CONSUMER_WORD.finditer(s, start, end))
+        found = _consumer_walk([x.group() for x in ws])
+        if found and _HEREDOC_PIPE.search("| " + found[0]):   # a program the pattern does not name (npx) must not rescan the line
+            prog, k = found
+            t = "| " + prog + " " + s[ws[k].start() if k < len(ws) else end:]
+            m = _HEREDOC_PIPE.search(t)
+            if m:
+                return m, t
+        pos = s.find("|", end if end > pos else pos + 1)
     return None, s
 
 
