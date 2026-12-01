@@ -13,6 +13,7 @@ import { ensureContactsSchema } from './contacts-db.js'
 import type { LiveKanban } from './web/heartbeat-kanban-verify.js'
 import { compareDeliveryOrder, deliveryRankSql } from './delivery-order.js'
 import { CREDIT_GATE_APPROVAL_CATEGORIES, creditGateBinding, isCreditGateCategory } from './web/credit-gate/approval-payload.js'
+import { GENERIC_BUTTON_CATEGORIES, genericBinding, isGenericButtonCategory } from './web/approval-generic-buttons.js'
 import { toBudapestTs, type TsRange } from './date-range.js'
 import { migrateMemoryGate } from './memory-gate/schema.js'
 
@@ -1886,6 +1887,22 @@ export function initDatabase(dbPathOverride?: string): void {
       nonce_hash TEXT NOT NULL,
       content_hash TEXT NOT NULL,
       resolved_at INTEGER NOT NULL
+    )
+  `)
+  // 5f6677b1: the owner's Telegram buttons on a generic approval
+  // (web/approval-generic-buttons.ts). A row here = buttons were issued for that
+  // approval, once. approve_bind / reject_bind hold sha256(nonceHash ':'
+  // bind_hash) of each button, never the nonce or its own hash; a decision
+  // clears both and keeps the row (a second press reads already_resolved).
+  // bind_hash is the content the buttons were sent with. Only db.ts reads or
+  // writes this table, and no approval read ever carries a bind value.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS approval_generic_buttons (
+      approval_id TEXT PRIMARY KEY,
+      approve_bind TEXT,
+      reject_bind TEXT,
+      bind_hash TEXT NOT NULL,
+      issued_at INTEGER NOT NULL
     )
   `)
 
@@ -9222,6 +9239,147 @@ export function listOwnerApprovedUnconsumed(categories: readonly string[], owner
 function approvalHasCallbackNonce(id: string, column: (typeof CALLBACK_NONCE_COLUMN)[keyof typeof CALLBACK_NONCE_COLUMN]): boolean {
   const r = db.prepare(`SELECT ${column} IS NOT NULL AS bound FROM approvals WHERE id = ?`).get(id) as { bound: number } | undefined
   return r?.bound === 1
+}
+
+// --- Generic approval buttons (card 5f6677b1, N1) ---------------------------------
+//
+// The owner's Telegram buttons on the GENERIC_BUTTON_CATEGORIES
+// (web/approval-generic-buttons.ts), next to the email_send / credit-gate path
+// above and apart from it: their own table (approval_generic_buttons), their
+// own category list, their own two functions. The legacy nonce columns of
+// such a row stay NULL, so setApprovalCallbackNonceHashes and
+// resolveApprovalFromTelegram never decide it (wrong_category), and these
+// never decide an email_send or credit-gate row. A generic decision writes no
+// owner-verified trace, so isOwnerVerified stays false for it.
+
+// Fixed names checked against a fixed alphabet, as TELEGRAM_BUTTON_CATEGORY_SQL.
+const GENERIC_BUTTON_CATEGORY_SQL = GENERIC_BUTTON_CATEGORIES.map((c) => {
+  if (!/^[a-z_]{1,64}$/.test(c)) throw new Error(`not a button category name: ${c}`)
+  return `'${c}'`
+}).join(', ')
+
+// The two bind columns; the decision is checked to be one of the two first.
+const GENERIC_BIND_COLUMN = {
+  approved: 'approve_bind',
+  rejected: 'reject_bind',
+} as const
+
+// What a generic button's stored value is: its nonce's sha256 bound to the
+// content the message was sent with (the creditGateNonceBinding pattern).
+function genericNonceBinding(nonceHash: string, bindHash: string): string {
+  return createHash('sha256').update(`${nonceHash}:${bindHash}`, 'utf8').digest('hex')
+}
+
+/**
+ * Issues the two generic buttons of a pending approval, once, before the
+ * button message goes out. `bindHash` is the genericBinding() of the content
+ * the caller is about to show; it is recomputed here from the row (and, for a
+ * data_delete, the live memory) inside the transaction and must match, so the
+ * shown and the bound content cannot drift apart. The row must be pending, on
+ * the generic list, with a content_hash, before its deadline, without a
+ * message id and without legacy button hashes. Anything that is not a sha256
+ * hex, or two equal hashes, is refused rather than stored. True only when the
+ * buttons were issued now.
+ */
+export function setGenericButtonBinds(id: string, params: {
+  approved: string
+  rejected: string
+  bindHash: string
+  nowS?: number
+}): boolean {
+  const approved = params?.approved
+  const rejected = params?.rejected
+  const bindHash = params?.bindHash
+  if (typeof id !== 'string' || id === ''
+    || typeof approved !== 'string' || !SHA256_HEX.test(approved)
+    || typeof rejected !== 'string' || !SHA256_HEX.test(rejected)
+    || approved === rejected
+    || typeof bindHash !== 'string' || !SHA256_HEX.test(bindHash)) return false
+  const now = params.nowS ?? Math.floor(Date.now() / 1000)
+  return db.transaction((): boolean => {
+    const row = getApproval(id)
+    if (!row || !isGenericButtonCategory(row.category) || row.status !== 'pending') return false
+    if (typeof row.content_hash !== 'string' || !SHA256_HEX.test(row.content_hash)) return false
+    if (row.timeout_at == null || row.timeout_at <= now || row.telegram_message_id != null) return false
+    if (approvalHasCallbackNonce(id, CALLBACK_NONCE_COLUMN.approved)
+      || approvalHasCallbackNonce(id, CALLBACK_NONCE_COLUMN.rejected)) return false
+    if (isGenericButtonIssued(id)) return false
+    const binding = genericBinding(row, getMemoryById)
+    if (!binding.bound || binding.bindHash !== bindHash) return false
+    return db.prepare(`
+      INSERT INTO approval_generic_buttons (approval_id, approve_bind, reject_bind, bind_hash, issued_at)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(id, genericNonceBinding(approved, bindHash), genericNonceBinding(rejected, bindHash), bindHash, now).changes > 0
+  }).immediate()
+}
+
+/** Whether generic buttons were ever issued for this approval (decided or not). Never reads a bind value. */
+export function isGenericButtonIssued(id: string): boolean {
+  if (typeof id !== 'string' || id === '') return false
+  return db.prepare('SELECT 1 AS issued FROM approval_generic_buttons WHERE approval_id = ?').get(id) !== undefined
+}
+
+/**
+ * The owner's decision from a generic Telegram button. One BEGIN IMMEDIATE
+ * transaction: the row must be pending, on the generic list, inside its
+ * deadline, its buttons issued and unspent, the stored message id equal to
+ * the press's, its content (and, for a data_delete, the live memory version)
+ * still the one the buttons were bound to, and the nonce the one issued for
+ * THIS decision (the approve nonce cannot reject, the reject nonce cannot
+ * approve: bad_nonce). The conditional UPDATE repeats every checked value, the
+ * win clears both bind values. A data_delete whose memory changed or vanished
+ * since the buttons went out is refused as not_bound and stays pending (the
+ * dashboard can still decide it). Refusals write nothing; the result carries
+ * a reason and the public row only, never a nonce, hash or bind value.
+ */
+export function resolveGenericApprovalFromTelegram(params: {
+  id: string
+  status: 'approved' | 'rejected'
+  ownerId: string
+  messageId: number
+  nonceHash: string
+  nowS?: number
+}): ApprovalTelegramResult {
+  const { id, status, ownerId, messageId, nonceHash } = params
+  if (typeof id !== 'string' || id === '' || (status !== 'approved' && status !== 'rejected')
+    || typeof ownerId !== 'string' || !TELEGRAM_USER_ID.test(ownerId)
+    || !Number.isSafeInteger(messageId) || messageId <= 0
+    || typeof nonceHash !== 'string' || !SHA256_HEX.test(nonceHash)) {
+    return { ok: false, reason: 'bad_request' }
+  }
+  const now = params.nowS ?? Math.floor(Date.now() / 1000)
+  const column = GENERIC_BIND_COLUMN[status]
+  return db.transaction((): ApprovalTelegramResult => {
+    const row = getApproval(id)
+    const refuse = (reason: ApprovalTelegramRefusal): ApprovalTelegramResult => ({ ok: false, reason, approval: row })
+    if (!row) return { ok: false, reason: 'not_found' }
+    if (!isGenericButtonCategory(row.category)) return refuse('wrong_category')
+    if (row.status === 'timeout') return refuse('expired')
+    if (row.status !== 'pending') return refuse('already_resolved')
+    if (row.timeout_at != null && row.timeout_at <= now) return refuse('expired')
+    const issued = db.prepare(`SELECT ${column} IS NOT NULL AS bound FROM approval_generic_buttons WHERE approval_id = ?`)
+      .get(id) as { bound: number } | undefined
+    if (issued?.bound !== 1 || row.timeout_at == null || row.telegram_message_id == null) return refuse('not_bound')
+    const binding = genericBinding(row, getMemoryById)
+    if (!binding.bound) {
+      return refuse(binding.reason === 'memory_missing' || binding.reason === 'memory_changed' ? 'not_bound' : 'bad_nonce')
+    }
+    if (row.telegram_message_id !== messageId) return refuse('message_mismatch')
+    const changes = db.prepare(`
+      UPDATE approvals SET status = ?, resolved_at = ?, resolved_by = ?
+       WHERE id = ? AND status = 'pending' AND category = ? AND category IN (${GENERIC_BUTTON_CATEGORY_SQL})
+         AND content_hash = ? AND action_description = ? AND action_payload IS ?
+         AND timeout_at IS NOT NULL AND timeout_at > ? AND telegram_message_id = ?
+         AND EXISTS (SELECT 1 FROM approval_generic_buttons g WHERE g.approval_id = approvals.id AND g.${column} = ?)
+    `).run(
+      status, now, `owner:telegram:${ownerId}`, id, row.category,
+      row.content_hash, row.action_description, row.action_payload, now, messageId,
+      genericNonceBinding(nonceHash, binding.bindHash),
+    ).changes
+    if (changes !== 1) return refuse('bad_nonce')
+    db.prepare('UPDATE approval_generic_buttons SET approve_bind = NULL, reject_bind = NULL WHERE approval_id = ?').run(id)
+    return { ok: true, approval: getApproval(id) }
+  }).immediate()
 }
 
 export function listApprovals(opts: {
