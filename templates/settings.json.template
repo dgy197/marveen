@@ -109,6 +109,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": ".*draft_email.*|.*create_draft.*|.*draft_gmail_message.*|.*manage_email.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -c '[ -f {{PROJECT_ROOT}}/scripts/hooks/email-draft-log.py ] && exec python3 -I -S {{PROJECT_ROOT}}/scripts/hooks/email-draft-log.py; exit 0'",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "PostToolUseFailure": [

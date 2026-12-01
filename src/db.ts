@@ -2680,7 +2680,25 @@ function memoryCacheGet(key: string): Memory[] | null {
   return entry.value
 }
 
+// Card 5d3f32dc (review M1 of f90928e3): the key carries the date window and the stale cut-off,
+// and the latter is "now minus N days" in whole seconds, so it never repeats; an entry is only
+// dropped when the SAME key is read again after the TTL, i.e. never for such keys. Without a
+// bound every distinct window or cut-off left a Memory[] behind for good. Real traffic needs a
+// few dozen keys (agents x limit x category x offset).
+export const MEMORY_CACHE_MAX_ENTRIES = 500
+
 function memoryCacheSet(key: string, value: Memory[]): void {
+  // Re-insert so a refreshed key counts as the newest in the Map's insertion order.
+  memoryCache.delete(key)
+  if (memoryCache.size >= MEMORY_CACHE_MAX_ENTRIES) {
+    const now = Date.now()
+    for (const [k, e] of memoryCache) if (now > e.expiresAt) memoryCache.delete(k)
+    // Still full of live entries: drop the oldest inserted ones.
+    for (const k of memoryCache.keys()) {
+      if (memoryCache.size < MEMORY_CACHE_MAX_ENTRIES) break
+      memoryCache.delete(k)
+    }
+  }
   memoryCache.set(key, { value, expiresAt: Date.now() + MEMORY_CACHE_TTL_MS })
 }
 

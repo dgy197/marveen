@@ -83,7 +83,9 @@ export function parseDateExpr(input: string, nowSec?: number): DateRange | null 
     return { from: raw, to: raw }
   }
 
-  const rangeMatch = raw.match(/^(\d{4}-\d{2}-\d{2})\s*[-–]\s*(\d{4}-\d{2}-\d{2})$/)
+  // "A - B", "A – B" and "A..B": the last one is the form the X-Memory-Search header reports
+  // (`date=<from>..<to>`), so a caller can feed back what it read there.
+  const rangeMatch = raw.match(/^(\d{4}-\d{2}-\d{2})\s*(?:\.\.|[-–])\s*(\d{4}-\d{2}-\d{2})$/)
   if (rangeMatch) {
     return { from: rangeMatch[1], to: rangeMatch[2] }
   }
@@ -205,7 +207,7 @@ export function rangeToTs(range: DateRange): TsRange {
 
 /** The forms the date filter understands, for the 400 body. */
 export const DATE_FILTER_FORMS =
-  'YYYY-MM-DD, YYYY-MM-DD - YYYY-MM-DD, ma, tegnap, tegnapelott, hetfo..vasarnap, mult heten, ezen a heten, ' +
+  'YYYY-MM-DD, YYYY-MM-DD - YYYY-MM-DD (or YYYY-MM-DD..YYYY-MM-DD), ma, tegnap, tegnapelott, hetfo..vasarnap, mult heten, ezen a heten, ' +
   'mult honapban, ebben a honapban, N nap, N het, utolso N nap, <honap> <nap>, <honap> (pl. oktober)'
 
 function isRealDay(s: string): boolean {

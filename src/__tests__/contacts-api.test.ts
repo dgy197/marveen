@@ -10,7 +10,7 @@ vi.mock('../logger.js', () => ({
 }))
 
 import { initDatabase, getDb } from '../db.js'
-import { tryHandleContacts } from '../web/routes/contacts.js'
+import { tryHandleContacts, auditQueryOf } from '../web/routes/contacts.js'
 import type { RouteContext } from '../web/routes/types.js'
 
 async function call(
@@ -254,6 +254,30 @@ describe('read audit', () => {
     rows = getDb().prepare('SELECT contact_id, query FROM contact_reads ORDER BY id').all() as any[]
     expect(rows).toHaveLength(3)
     expect(rows[2]).toEqual({ contact_id: null, query: 'Nobody' })
+  })
+
+  // Card 5d3f32dc (hardening for review B1): the audit records the query the search ran, not the raw text.
+  it('the audited query is the normalised one: whitespace collapsed, control characters out, a blank q is no query', async () => {
+    await mk('business', 'Audit Target', [nameVal('Audit Target')])
+    await call('GET', '/api/contacts?domain=business&q=' + encodeURIComponent('  Audit \t\n  Target  '))
+    await call('GET', '/api/contacts?domain=business&q=' + encodeURIComponent('Aud\u0007it'))
+    await call('GET', '/api/contacts?domain=business&q=' + encodeURIComponent('   \t '))
+    // 1st: one hit -> one row; 2nd: no hit -> one id-less row; 3rd: blank q lists the contact -> one row, no query
+    const rows = getDb().prepare('SELECT query FROM contact_reads ORDER BY id').all() as any[]
+    expect(rows.map((r) => r.query)).toEqual(['Audit Target', 'Aud it', null])
+  })
+
+  it('auditQueryOf cuts at 100 code points, never inside a surrogate pair, and drops what is blank', () => {
+    expect(auditQueryOf('  a \n b\u0000c ')).toBe('a b c')
+    expect(auditQueryOf(' \t\n ')).toBeNull()
+    expect(auditQueryOf('')).toBeNull()
+    expect(auditQueryOf('x'.repeat(150))).toBe('x'.repeat(100))
+    // 150 emoji = 300 UTF-16 units: a cut by units at 100 would end inside a pair
+    const cut = auditQueryOf('a' + '\u{1F600}'.repeat(150))!
+    expect(Array.from(cut)).toHaveLength(100)
+    expect(cut).toBe('a' + '\u{1F600}'.repeat(99))
+    // a lone surrogate left by the caller's own 200-unit cut is the 101st code point and goes
+    expect(auditQueryOf('a' + '\u{1F600}'.repeat(99) + '\uD83D')).toBe('a' + '\u{1F600}'.repeat(99))
   })
 
   it('404 reads (missing id and other-domain id) are audited with the requested id, same response', async () => {

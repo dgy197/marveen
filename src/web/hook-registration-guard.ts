@@ -61,6 +61,8 @@ export const KNOWN_HOOK_SCRIPTS: readonly string[] = [
   'telegram-reply-directive.py',
   'skill-usage-capture.py',
   'tool-log-capture.py',
+  // Card f90928e3 / 5d3f32dc: the e-mail draft daily-log line, wired in the sub-agent template.
+  'email-draft-log.py',
   'memory-frontmatter-gate.py',
   'memory-frontmatter-bash-gate.py',
   'shell-rescan-guard.py',

@@ -107,6 +107,15 @@ describe('AC7: date= since= until= on GET /api/memories', () => {
     expect(ids(both.body)).toEqual(['cel bejegyzes'])
   })
 
+  it('date=A..B (the form the X-Memory-Search header reports) selects the same rows as "A - B"', async () => {
+    const dashed = await get('/api/memories?agent=agent-a&date=' + encodeURIComponent('2026-10-05 - 2026-10-08'))
+    const dotted = await get('/api/memories?agent=agent-a&date=' + encodeURIComponent('2026-10-05..2026-10-08'))
+    expect(dotted.status).toBe(200)
+    expect(ids(dotted.body).sort()).toEqual(ids(dashed.body).sort())
+    expect(ids(dotted.body).sort()).toEqual(['cel bejegyzes', 'kesobbi bejegyzes'])
+    expect(dotted.headers['x-memory-search']).toMatch(/; date=2026-10-05\.\.2026-10-08$/)
+  })
+
   it('date= takes the expressions /api/recall takes (tegnap)', async () => {
     const y = parseDateExpr('tegnap')!
     insertRow({ content: 'tegnapi bejegyzes', createdAt: toBudapestTs(y.from, false) + 12 * 3600 })

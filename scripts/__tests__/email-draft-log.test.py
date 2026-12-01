@@ -269,7 +269,7 @@ class Stub:
         self.srv.server_close()
 
 
-def run_hook(stdin_text, port, token="test-token-123", extra_env=None):
+def run_hook(stdin_text, port, token="test-token-123", extra_env=None, py_flags=()):
     with tempfile.TemporaryDirectory() as td:
         store = os.path.join(td, "store")
         os.makedirs(store)
@@ -285,7 +285,7 @@ def run_hook(stdin_text, port, token="test-token-123", extra_env=None):
                "WEB_PORT": str(port), "HOME": td}
         env.update(extra_env or {})
         t0 = time.time()
-        r = subprocess.run([sys.executable, hook], input=stdin_text, capture_output=True, text=True,
+        r = subprocess.run([sys.executable, *py_flags, hook], input=stdin_text, capture_output=True, text=True,
                            env=env, timeout=30)
         return r.returncode, r.stdout, r.stderr, time.time() - t0
 
@@ -328,6 +328,21 @@ finally:
 check("e2e: send / failed / malformed / Bash -> exit 0, empty stdout, zero POSTs",
       (code, code2, code3, code4) == (0, 0, 0, 0) and (out, out2, out3, out4) == ("", "", "", "")
       and n_send == 0 and not stub.received, f"{(code, code2, code3, code4)} n={len(stub.received)}")
+
+# Card 5d3f32dc: the sub-agent template runs the hook as `python3 -I -S <path>` (no user site, no script
+# directory on sys.path, no site-packages). The hook puts its own directory on sys.path and imports only
+# the standard library, so the isolated run must behave exactly like the plain one: one POST, same entry.
+stub = Stub()
+try:
+    code, out, err, _ = run_hook(json.dumps(full), stub.port, py_flags=("-I", "-S"))
+finally:
+    stub.close()
+check("e2e under python3 -I -S (the template form): draft -> exit 0, empty stdout and stderr, one POST",
+      code == 0 and out == "" and err == "" and len(stub.received) == 1 and stub.received[0][0] == "/api/daily-log",
+      f"code={code} out={out!r} err={err!r} n={len(stub.received)}")
+if stub.received:
+    check("e2e under -I -S: the entry is the same one",
+          json.loads(stub.received[0][2])["content"].startswith("[Levélvázlat] dani@pelda.hu, tárgy: Ajanlat, "))
 
 stub = Stub(status=500)
 try:

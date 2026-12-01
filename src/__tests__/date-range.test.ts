@@ -36,6 +36,16 @@ describe('parseDateExpr (pinned now)', () => {
     expect(parseDateExpr('2026-10-20 - 2026-10-25', TUE)).toEqual({ from: '2026-10-20', to: '2026-10-25' })
   })
 
+  it('the range form the X-Memory-Search header reports (A..B) is accepted, with or without spaces', () => {
+    const want = { from: '2026-10-20', to: '2026-10-25' }
+    expect(parseDateExpr('2026-10-20..2026-10-25', TUE)).toEqual(want)
+    expect(parseDateExpr('2026-10-20 .. 2026-10-25', TUE)).toEqual(want)
+    expect(parseDateExpr('2026-10-20 – 2026-10-25', TUE)).toEqual(want)
+    // an open side is not a range: since= / until= carry that
+    expect(parseDateExpr('2026-10-20..', TUE)).toBeNull()
+    expect(parseDateExpr('..2026-10-25', TUE)).toBeNull()
+  })
+
   it('unknown expression is null', () => {
     expect(parseDateExpr('valamikor', TUE)).toBeNull()
   })

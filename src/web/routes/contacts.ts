@@ -40,6 +40,19 @@ function actorOf(ctx: RouteContext): string {
   return typeof raw === 'string' ? raw : 'unknown'
 }
 
+// The audit tables are append-only, so what goes into contact_reads.query stays for good. Card
+// 5d3f32dc (hardening, review B1 of f90928e3): the audit used to take the raw q (untrimmed,
+// control characters and newlines included, a whitespace-only q counted as a query although
+// findContacts treats it as "no query", a cut at 100 UTF-16 units could split a surrogate pair).
+// It now records what the search actually ran: whitespace collapsed and trimmed, control
+// characters out, at most AUDIT_QUERY_MAX code points, null when nothing is left.
+export function auditQueryOf(q: string): string | null {
+  // eslint-disable-next-line no-control-regex
+  const cleaned = q.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim()
+  const cut = Array.from(cleaned).slice(0, AUDIT_QUERY_MAX).join('')
+  return cut || null
+}
+
 function domainParam(url: URL): ContactDomain | null {
   const d = url.searchParams.get('domain')
   return CONTACT_DOMAINS.includes(d as ContactDomain) ? (d as ContactDomain) : null
@@ -134,7 +147,7 @@ export async function tryHandleContacts(ctx: RouteContext): Promise<boolean> {
       const contacts = all.slice(0, limit)
       // One audit row per contact returned (which records were read); an empty
       // result still leaves one row carrying only the query.
-      const auditQuery = q ? q.slice(0, AUDIT_QUERY_MAX) : null
+      const auditQuery = auditQueryOf(q)
       d.transaction(() => {
         if (!contacts.length) recordRead(d, { reader: 'brainy', query: auditQuery })
         for (const c of contacts) recordRead(d, { reader: 'brainy', contact_id: c.id, query: auditQuery })

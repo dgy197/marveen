@@ -56,8 +56,6 @@ const REGISTRATION_SURFACES = [...SEEDING_SURFACES, ...CHECKOUT_SURFACES]
 // name -> why it is allowed to be unregistered. Keep every reason concrete;
 // "misc" entries defeat the lint.
 const EXEMPT: Record<string, string> = {
-  'email-draft-log.py':
-    'wiring is GO-gated: registered at the card f90928e3 deploy, when this exemption is removed',
   'mcp-file-targets.mjs':
     'shared library (MCPWRITEGATE1104): names the local paths of an MCP tool call, imported by db-write-gate.mjs and self-pace-gate.mjs; not itself a hook',
   'py-inline-data.py':
