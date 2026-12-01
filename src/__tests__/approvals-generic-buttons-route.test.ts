@@ -114,6 +114,11 @@ let calls: Call[] = []
 let nextMessageId = 1000
 
 const fakeFetch = vi.fn(async (url: string, init: { body: string }) => {
+  // saveAgentMemory fires an embedding request through the same fetch; only
+  // Telegram Bot API calls are owner messages.
+  if (!String(url).includes('api.telegram.org/bot')) {
+    return { ok: false, status: 503, text: async () => '', json: async () => ({}) }
+  }
   const call: Call = { url, rawBody: init.body, body: JSON.parse(init.body) }
   calls.push(call)
   const messageId = nextMessageId++
