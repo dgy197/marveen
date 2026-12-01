@@ -89,7 +89,9 @@ import {
 import { tryHandleMemories } from '../web/routes/memories.js'
 import { computeContentAnchor, type EnvelopeV1 } from '../approval-envelope.js'
 import { parseCallbackData, newCallbackNonce } from '../web/approval-callback-data.js'
-import { GENERIC_TOO_LONG_LINE, genericTextLimit } from '../web/approval-generic-buttons.js'
+import {
+  GENERIC_TOO_LONG_LINE, genericTextLimit, genericBinding, genericMemoryVersion, genericMemoryDeleteAnchor,
+} from '../web/approval-generic-buttons.js'
 import { approvalTextLang } from '../web/agent-text-lang.js'
 import { TEST_RUN_PREFIX } from '../test-run-marker.js'
 import type { RouteContext } from '../web/routes/types.js'
@@ -360,11 +362,13 @@ describe('listed and bound: the button message', () => {
   })
 
   it('too long for one message: the plain notification with the generic too-long line, no nonce, no binds', async () => {
-    const description = 'hosszú leírás '.repeat(Math.ceil(genericTextLimit() / 14) + 10)
-    const id = await postBoundGeneric('deploy_retry', description)
+    // A long payload (the plain text shows the description only, so it still fits one message).
+    const payload = JSON.stringify({ steps: 'lépés '.repeat(Math.ceil(genericTextLimit() / 6) + 10) })
+    const id = await postBoundGeneric('deploy_retry', 'Újrapróbált deploy', payload)
     await ownerNotificationsSettled()
     expect(calls).toHaveLength(1)
     expectPlain(calls[0]!, id, `\n${GENERIC_TOO_LONG_LINE[approvalTextLang()]}`)
+    expect(calls[0]!.body.text.length).toBeLessThanOrEqual(4096)
     expect(issuedNonces).toHaveLength(0)
     expect(sentLine()).toMatchObject({ buttons: false, buttons_withheld: 'too_long' })
     expect(getDb().prepare('SELECT count(*) AS n FROM approval_generic_buttons').get()).toEqual({ n: 0 })
@@ -438,14 +442,16 @@ describe('everything else keeps today\'s plain path', () => {
 describe('data_delete: only the server-filed memory delete gets buttons (S1-A)', () => {
   it('a client-POSTed data_delete with a perfect memory shape and a live anchor: plain, and a press is the legacy wrong_category', async () => {
     const { id: memoryId } = saveAgentMemory('leanscout', 'Régi jegyzet a telepítésről', 'hot')
-    const version = sha('Régi jegyzet a telepítésről').slice(0, 16)
+    const version = genericMemoryVersion(getMemoryById(memoryId)!.content)
     const id = await post({
       category: 'data_delete',
       action_description: 'Ártalmatlan rendrakás',
       action_payload: JSON.stringify({ memory_id: memoryId, version }),
-      content_hash: sha(`memory-delete\n${memoryId}\n${version}`),
+      content_hash: genericMemoryDeleteAnchor(memoryId, version),
     })
     await ownerNotificationsSettled()
+    // The row WOULD bind: only the missing server filing keeps the buttons off.
+    expect(genericBinding(getApproval(id)!, getMemoryById).bound).toBe(true)
     expect(calls).toHaveLength(1)
     expectPlain(calls[0]!, id)
     expect(sentLine()).toMatchObject({ buttons: false, buttons_withheld: 'not_email_send' })
