@@ -84,7 +84,8 @@ export function parseDateExpr(input: string, nowSec?: number): DateRange | null 
   }
 
   // "A - B", "A – B" and "A..B": the last one is the form the X-Memory-Search header reports
-  // (`date=<from>..<to>`), so a caller can feed back what it read there.
+  // (`date=<from>..<to>`), so a caller can feed back a CLOSED range it read there; an open side
+  // (`<from>..` or `..<to>`) is not a date= value, it goes back as since= / until=.
   const rangeMatch = raw.match(/^(\d{4}-\d{2}-\d{2})\s*(?:\.\.|[-–])\s*(\d{4}-\d{2}-\d{2})$/)
   if (rangeMatch) {
     return { from: rangeMatch[1], to: rangeMatch[2] }

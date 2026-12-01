@@ -43,8 +43,9 @@ function actorOf(ctx: RouteContext): string {
 // 5d3f32dc (review B1 of f90928e3): the audit used to keep the raw q, i.e. the searcher's own
 // words (a name, a phone number) for good. Like the hybridSearch log (card ada44194) it now keeps
 // only the length and a short keyed hash of the query the search actually ran: whitespace
-// collapsed and trimmed, control characters out; null when nothing is left. The same search gives
-// the same hash, so repeated reads still line up, but the text cannot be read back.
+// collapsed and trimmed, control characters out; null when nothing is left. The hash key is the
+// per-process QUERY_LOG_SALT, so the same search lines up only within one dashboard process (a
+// restart gives it a new hash), and the text cannot be read back.
 export function auditQueryOf(q: string): string | null {
   // eslint-disable-next-line no-control-regex
   const cleaned = q.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim()
