@@ -4397,6 +4397,8 @@ def _segment_is_send(toks, depth: int, names=None, prev=None, structural: bool =
     # the env wrapper must not turn its `bash` into a stdin-reading head
     comment = bool(toks) and _plain_tok(toks[0]) and toks[0].startswith("#")
     for h in _command_heads(_fold_subst_values(toks)):
+        if h and _shell_var_word(h[0]):   # 42d8f042 (N2): a shell variable as the head (`$BASH -c STR`, `$0 <<< STR`) reads as `bash`
+            h = ["bash"] + list(h[1:])
         if _head_is_send_inheriting(h, depth, names, has_stdin):
             return True
         if has_stdin and h and _sender_any_position_sends(h, True):   # card c811d144 (M6c): a pipe-fed later sender
@@ -4434,12 +4436,23 @@ def _segment_is_send(toks, depth: int, names=None, prev=None, structural: bool =
             return True
         if h and not cont and (_runtime_word_sends(h, depth, names, prev, structural) or _opaque_var_head(h, names, prev, structural)):
             return True
-    if prev is not None and not cont and not comment:
+    if stdin and not cont and not comment:
         # 42d8f042 (N1): the consumer of a pipe behind a wrapper the head walk does not step over (`| arch -arm64 bash`),
-        # a shell variable (`| $BASH`) or `sudo -s` / `su`: its stdin is judged like a shell's or an interpreter's
-        ck = _consumer_walk([str(t) for t in toks])
-        if ck and _stdin_sends([ck[0]] + list(toks[ck[1]:]), prev, depth, names):
-            return True
+        # a shell variable (`| $BASH`) or `sudo -s` / `su`: its stdin is judged like a shell's or an interpreter's.
+        # N2: the same consumer with a here-string (`sudo -s <<< STR`), read up to the first redirection, judged as the
+        # same shell at position 0 would be (the opaque stdin too)
+        words = []
+        for t in toks:
+            if _plain_tok(t) and _CONSUMER_REDIR.match(t):
+                break
+            words.append(str(t))
+        ck = _consumer_walk(words)
+        if ck:
+            alias = [ck[0]] + list(toks[ck[1]:])
+            if prev is None and not _nostdin and _reads_program_from_stdin(alias) and _stdin_is_opaque(alias, prev, structural, names):
+                return True
+            if _stdin_sends(alias, prev, depth, names):
+                return True
     return False
 
 
@@ -5581,6 +5594,7 @@ _CONSUMER_STEPS = 16
 _SHELL_VAR_WORD = re.compile(r"\$(?:(?:BASH|0|SHELL)|\{(?:BASH|0|SHELL)(?::?[-=?+][^}]*)?\})")
 _CONSUMER_WORD = re.compile(r"[^\s\x1c-\x1f\x85﻿]+")
 _CONSUMER_SEG_END = re.compile(r"[|;&<>]")
+_CONSUMER_REDIR = re.compile(r"(?:[0-9]+|\{[A-Za-z_]\w*\})?[<>]|&>")
 
 
 def _shell_var_word(w: str) -> bool:
@@ -5628,7 +5642,10 @@ def _consumer_walk(words):
                 if t in ("--help", "--version") or t.startswith("--command") or (
                         t.startswith("-") and not t.startswith("--") and any(c in t for c in "cVh")):
                     return None
-            return "bash", n
+            k = j   # N2: the operands after the user are the script of the shell (`su user script.sh`)
+            while k < n and words[k].startswith("-"):
+                k += 2 if words[k] in ("-s", "-g", "-G", "--shell", "--group", "--supp-group") else 1
+            return "bash", min(k + 1, n)
         if base == "sudo":
             shell = False
             while j < n:
@@ -5698,6 +5715,17 @@ def _consumer_walk(words):
                     return None
                 j += 2 if t in valued else 1
             i = j + pos
+    return None
+
+
+def _heredoc_head_consumer(head: str):
+    """42d8f042 (N2): the arguments of the shell that a heredoc opened on this line feeds (`$BASH <<EOF`, `sudo -s <<EOF`,
+    `su - user <<EOF`), or None. One linear pass over the segments of the text before the heredoc, read by _consumer_walk."""
+    for seg in _CONSUMER_SEG_END.split(head):
+        ws = _CONSUMER_WORD.findall(seg)
+        found = _consumer_walk(ws) if ws else None
+        if found and _WRAPPER_SHELL.match(found[0]):
+            return " ".join(ws[found[1]:])
     return None
 
 
@@ -5939,8 +5967,9 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
         # interpreter reading: an interpreter word anywhere earlier on the line (`echo python3; bash <<EOF`)
         # used to pick the interpreter branch alone and hide the shell body (present on the base too).
         sh = _HEREDOC_SHELL.search(head) or _HEREDOC_SOURCE.search(head)
-        if sh:
-            data = _shell_runs_script_file(_after_first_word(sh.group(0)))
+        args = _after_first_word(sh.group(0)) if sh else _heredoc_head_consumer(head)
+        if args is not None:
+            data = _shell_runs_script_file(args)
             if (not data and _heredoc_body_unsure(m, body, names)) or depth >= 3 or _body_sends(body, depth, names, data):   # s5b
                 return True
         # card 4637a9ac (M4d N2): `at now <<EOF`, `batch <<EOF`, `su x <<EOF` at command position: the body is shell text

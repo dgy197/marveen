@@ -4035,7 +4035,9 @@ function segmentIsSend(toksIn, depth, names = null, prev = null, structural = fa
   // s5a-r2: a segment whose first word starts with `#` is a comment line (`#!/usr/bin/env bash` in a here-doc body):
   // the env wrapper must not turn its `bash` into a stdin-reading head
   const comment = toksIn.length > 0 && plainTok(toksIn, 0) && toksIn[0].startsWith('#')
-  for (const h of commandHeads(foldSubstValues(toksIn))) {
+  for (const h0 of commandHeads(foldSubstValues(toksIn))) {
+    // 42d8f042 (N2): a shell variable as the head (`$BASH -c STR`, `$0 <<< STR`) reads as `bash`
+    const h = h0 && h0.length && shellVarWord(h0[0]) ? sliceTok(h0, 1, undefined, ['bash']) : h0
     if (headIsSendInheriting(h, depth, names, hasStdin)) return true
     if (hasStdin && h && h.length && senderAnyPositionSends(h, true)) return true // card c811d144 (M6c): a pipe-fed later sender
     // M6c (BE-1e568e15): the shell of `docker|podman exec ... sh` reads the segment's stdin as its program
@@ -4062,11 +4064,22 @@ function segmentIsSend(toksIn, depth, names = null, prev = null, structural = fa
     if (stdin && h && h.length && stdinSends(h, prev, depth, names)) return true
     if (h && h.length && !cont && (runtimeWordSends(h, depth, names, prev, structural) || opaqueVarHead(h, names, prev, structural))) return true
   }
-  if (prev !== null && !cont && !comment) {
+  if (stdin && !cont && !comment) {
     // 42d8f042 (N1): the consumer of a pipe behind a wrapper the head walk does not step over (`| arch -arm64 bash`),
-    // a shell variable (`| $BASH`) or `sudo -s` / `su`: its stdin is judged like a shell's or an interpreter's
-    const ck = consumerWalk(toksIn.map((t) => String(t)))
-    if (ck && stdinSends(sliceTok(toksIn, ck[1], undefined, [ck[0]]), prev, depth, names)) return true
+    // a shell variable (`| $BASH`) or `sudo -s` / `su`: its stdin is judged like a shell's or an interpreter's.
+    // N2: the same consumer with a here-string (`sudo -s <<< STR`), read up to the first redirection, judged as the
+    // same shell at position 0 would be (the opaque stdin too)
+    const words = []
+    for (let i = 0; i < toksIn.length; i++) {
+      if (plainTok(toksIn, i) && CONSUMER_REDIR.test(toksIn[i])) break
+      words.push(String(toksIn[i]))
+    }
+    const ck = consumerWalk(words)
+    if (ck) {
+      const alias = sliceTok(toksIn, ck[1], undefined, [ck[0]])
+      if (prev === null && !nostdin && readsProgramFromStdin(alias) && stdinIsOpaque(alias, prev, structural, names)) return true
+      if (stdinSends(alias, prev, depth, names)) return true
+    }
   }
   return false
 }
@@ -4632,6 +4645,7 @@ const CONSUMER_STEPS = 16
 const SHELL_VAR_WORD = /^\$(?:(?:BASH|0|SHELL)|\{(?:BASH|0|SHELL)(?::?[-=?+][^}]*)?\})$/
 const CONSUMER_WORD = /[^\s\x1c-\x1f\x85﻿]+/g
 const CONSUMER_SEG_END = /[|;&<>]/g
+const CONSUMER_REDIR = /^(?:[0-9]+|\{[A-Za-z_]\w*\})?[<>]|^&>/
 const shellVarWord = (w) => SHELL_VAR_WORD.test(w)
 // The consumer at words[k] itself (no wrapper step): [program, index after it] or null.
 function consumerDirect(words, k) {
@@ -4667,7 +4681,9 @@ function consumerWalk(words) {
       for (const t of words.slice(j)) {
         if (t === '--help' || t === '--version' || t.startsWith('--command') || (t.startsWith('-') && !t.startsWith('--') && [...'cVh'].some((c) => t.includes(c)))) return null
       }
-      return ['bash', n]
+      let k = j // N2: the operands after the user are the script of the shell (`su user script.sh`)
+      while (k < n && words[k].startsWith('-')) k += ['-s', '-g', '-G', '--shell', '--group', '--supp-group'].includes(words[k]) ? 2 : 1
+      return ['bash', Math.min(k + 1, n)]
     }
     if (base === 'sudo') {
       let shell = false
@@ -4733,6 +4749,16 @@ function consumerWalk(words) {
       }
       i = j + pos
     }
+  }
+  return null
+}
+// 42d8f042 (N2): the arguments of the shell that a heredoc opened on this line feeds (`$BASH <<EOF`, `sudo -s <<EOF`,
+// `su - user <<EOF`), or null. One linear pass over the segments of the text before the heredoc, read by consumerWalk.
+function heredocHeadConsumer(head) {
+  for (const seg of head.split(/[|;&<>]/)) {
+    const ws = seg.match(CONSUMER_WORD) ?? []
+    const found = ws.length ? consumerWalk(ws) : null
+    if (found && WRAPPER_SHELL.test(found[0])) return ws.slice(found[1]).join(' ')
   }
   return null
 }
@@ -4950,8 +4976,9 @@ function heredocProgramSends(cmd, depth = 0, names = null) {
     // interpreter reading: an interpreter word anywhere earlier on the line (`echo python3; bash <<EOF`)
     // used to pick the interpreter branch alone and hide the shell body (present on the base too).
     const sh = HEREDOC_SHELL.exec(head) ?? HEREDOC_SOURCE.exec(head)
-    if (sh) {
-      const data = shellRunsScriptFile(afterFirstWord(sh[0]))
+    const args = sh ? afterFirstWord(sh[0]) : heredocHeadConsumer(head)
+    if (args !== null) {
+      const data = shellRunsScriptFile(args)
       if ((!data && heredocBodyUnsure(m, body, names)) || depth >= 3 || bodySends(body, depth, names, data)) return true // s5b
     }
     // card 4637a9ac (M4d N2): `at now <<EOF`, `batch <<EOF`, `su x <<EOF` at command position: the body is shell text

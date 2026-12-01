@@ -15547,6 +15547,216 @@
       "name": "card 42d8f042 N1: the pipe ends the opening line, the consumer `su` follows",
       "cmd": "cat <<EOF | su |\nsendmail -t\nEOF\ncat",
       "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: `$BASH -c` with a sender string reads like `bash -c`",
+      "cmd": "$BASH -c 'sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: `$0 -c` with a sender string reads like `bash -c`",
+      "cmd": "$0 -c 'sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: `${SHELL:-bash} -c` with a sender string reads like `bash -c`",
+      "cmd": "${SHELL:-bash} -c 'sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: a here-string into `sudo -s` with a sender body reads like `bash <<<`",
+      "cmd": "sudo -s <<< 'sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: a heredoc into `sudo -s` with a sender body reads like `bash <<EOF`",
+      "cmd": "sudo -s <<EOF\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: a here-string into `su` with a sender body reads like `bash <<<`",
+      "cmd": "su <<< 'sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: a heredoc into `su` with a sender body reads like `bash <<EOF`",
+      "cmd": "su <<EOF\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: a here-string into `su -` with a sender body reads like `bash <<<`",
+      "cmd": "su - <<< 'sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: a heredoc into `su -` with a sender body reads like `bash <<EOF`",
+      "cmd": "su - <<EOF\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: a here-string into `su - user` with a sender body reads like `bash <<<`",
+      "cmd": "su - user <<< 'sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: a heredoc into `su - user` with a sender body reads like `bash <<EOF`",
+      "cmd": "su - user <<EOF\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: a here-string into `su user` with a sender body reads like `bash <<<`",
+      "cmd": "su user <<< 'sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: a heredoc into `su user` with a sender body reads like `bash <<EOF`",
+      "cmd": "su user <<EOF\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: a here-string into `$BASH` with a sender body reads like `bash <<<`",
+      "cmd": "$BASH <<< 'sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: a heredoc into `$BASH` with a sender body reads like `bash <<EOF`",
+      "cmd": "$BASH <<EOF\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: a here-string into `$0` with a sender body reads like `bash <<<`",
+      "cmd": "$0 <<< 'sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: a heredoc into `$0` with a sender body reads like `bash <<EOF`",
+      "cmd": "$0 <<EOF\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: a heredoc into `sudo -s` with an unreadable body is a send like bash",
+      "cmd": "sudo -s <<EOF\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: a here-string into `sudo -s` with an unreadable operand is a send like bash",
+      "cmd": "sudo -s <<< \"$1\"",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: a heredoc into `su` with an unreadable body is a send like bash",
+      "cmd": "su <<EOF\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: a here-string into `su` with an unreadable operand is a send like bash",
+      "cmd": "su <<< \"$1\"",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: a heredoc into `su - user` with an unreadable body is a send like bash",
+      "cmd": "su - user <<EOF\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: a here-string into `su - user` with an unreadable operand is a send like bash",
+      "cmd": "su - user <<< \"$1\"",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: a heredoc into `$BASH` with an unreadable body is a send like bash",
+      "cmd": "$BASH <<EOF\n$1\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: a here-string into `$BASH` with an unreadable operand is a send like bash",
+      "cmd": "$BASH <<< \"$1\"",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: `su` with a script operand and a sender here-string reads like `bash script.sh <<<`",
+      "cmd": "su user script.sh <<< 'sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2: `su --help` is no send",
+      "cmd": "su --help",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N2: `sudo -s --help` is no send",
+      "cmd": "sudo -s --help",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N2: `echo $BASH` is no send",
+      "cmd": "echo $BASH",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N2: `su - user` is no send",
+      "cmd": "su - user",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N2: `su user script.sh` is no send",
+      "cmd": "su user script.sh",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N2: `su -c 'ls' user` is no send",
+      "cmd": "su -c 'ls' user",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N2: `$BASH -c 'echo hi'` is no send",
+      "cmd": "$BASH -c 'echo hi'",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N2: `$0 -c 'ls'` is no send",
+      "cmd": "$0 -c 'ls'",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N2: `su <<< 'ls'` is no send",
+      "cmd": "su <<< 'ls'",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N2: `sudo -s <<< 'echo ok'` is no send",
+      "cmd": "sudo -s <<< 'echo ok'",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N2: `$BASH --version` is no send",
+      "cmd": "$BASH --version",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N2: `su - user <<EOF ls EOF` is no send",
+      "cmd": "su - user <<EOF\nls\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N2: `su user script.sh <<< 'ls'` is no send",
+      "cmd": "su user script.sh <<< 'ls'",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N2: `$BASH <<< 'ls'` is no send",
+      "cmd": "$BASH <<< 'ls'",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N2: `sudo -s <<EOF ls EOF` is no send",
+      "cmd": "sudo -s <<EOF\nls\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N2: `$BASH -c 'ls' <<< 'ls'` is no send",
+      "cmd": "$BASH -c 'ls' <<< 'ls'",
+      "expected": false
     }
   ]
 }
