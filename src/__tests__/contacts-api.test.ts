@@ -238,7 +238,8 @@ describe('read audit', () => {
     await call('GET', `/api/contacts/${id}?domain=business`)
     const rows = getDb().prepare('SELECT * FROM contact_reads ORDER BY id').all() as any[]
     expect(rows).toHaveLength(2)
-    expect(rows[0]).toMatchObject({ reader: 'brainy', contact_id: id, query: 'Audit' })
+    expect(rows[0]).toMatchObject({ reader: 'brainy', contact_id: id, query: auditQueryOf('Audit') })
+    expect(rows[0].query).toMatch(/^len=5 h=[0-9a-f]{12}$/)
     expect(rows[1]).toMatchObject({ reader: 'brainy', contact_id: id, query: null })
     expect(JSON.stringify(rows)).not.toMatch(/3699887766/)
   })
@@ -253,31 +254,32 @@ describe('read audit', () => {
     await call('GET', '/api/contacts?domain=business&q=Nobody')
     rows = getDb().prepare('SELECT contact_id, query FROM contact_reads ORDER BY id').all() as any[]
     expect(rows).toHaveLength(3)
-    expect(rows[2]).toEqual({ contact_id: null, query: 'Nobody' })
+    expect(rows[2]).toEqual({ contact_id: null, query: auditQueryOf('Nobody') })
+    expect(JSON.stringify(rows)).not.toMatch(/Nobody|Listed/)
   })
 
-  // Card 5d3f32dc (hardening for review B1): the audit records the query the search ran, not the raw text.
-  it('the audited query is the normalised one: whitespace collapsed, control characters out, a blank q is no query', async () => {
+  // Card 5d3f32dc (review B1 of f90928e3, as in ada44194): the append-only audit never keeps the
+  // query text, only its length and a short keyed hash of the normalised query.
+  it('the audit keeps no query text: length + hash of the normalised query, a blank q is no query', async () => {
     await mk('business', 'Audit Target', [nameVal('Audit Target')])
     await call('GET', '/api/contacts?domain=business&q=' + encodeURIComponent('  Audit \t\n  Target  '))
     await call('GET', '/api/contacts?domain=business&q=' + encodeURIComponent('Aud\u0007it'))
     await call('GET', '/api/contacts?domain=business&q=' + encodeURIComponent('   \t '))
     // 1st: one hit -> one row; 2nd: no hit -> one id-less row; 3rd: blank q lists the contact -> one row, no query
     const rows = getDb().prepare('SELECT query FROM contact_reads ORDER BY id').all() as any[]
-    expect(rows.map((r) => r.query)).toEqual(['Audit Target', 'Aud it', null])
+    expect(rows.map((r) => r.query)).toEqual([auditQueryOf('Audit Target'), auditQueryOf('Aud it'), null])
+    expect(JSON.stringify(rows)).not.toMatch(/Audit|Target|Aud/)
   })
 
-  it('auditQueryOf cuts at 100 code points, never inside a surrogate pair, and drops what is blank', () => {
-    expect(auditQueryOf('  a \n b\u0000c ')).toBe('a b c')
+  it('auditQueryOf: no text, the length in code points, the same normalised query gives the same value', () => {
+    const v = auditQueryOf('Kovács Béla +36 30 123 4567')!
+    expect(v).toMatch(/^len=27 h=[0-9a-f]{12}$/)
+    expect(v).not.toMatch(/Kov|B\u00e9la|4567/)
+    expect(auditQueryOf('  Kovács \n Béla\u0000+36 30 123 4567 ')).toBe(auditQueryOf('Kovács Béla +36 30 123 4567'))
+    expect(auditQueryOf('Kovács Béla')).not.toBe(auditQueryOf('Kovács Bél'))
     expect(auditQueryOf(' \t\n ')).toBeNull()
     expect(auditQueryOf('')).toBeNull()
-    expect(auditQueryOf('x'.repeat(150))).toBe('x'.repeat(100))
-    // 150 emoji = 300 UTF-16 units: a cut by units at 100 would end inside a pair
-    const cut = auditQueryOf('a' + '\u{1F600}'.repeat(150))!
-    expect(Array.from(cut)).toHaveLength(100)
-    expect(cut).toBe('a' + '\u{1F600}'.repeat(99))
-    // a lone surrogate left by the caller's own 200-unit cut is the 101st code point and goes
-    expect(auditQueryOf('a' + '\u{1F600}'.repeat(99) + '\uD83D')).toBe('a' + '\u{1F600}'.repeat(99))
+    expect(auditQueryOf('\u{1F600}'.repeat(3))).toMatch(/^len=3 h=/)
   })
 
   it('404 reads (missing id and other-domain id) are audited with the requested id, same response', async () => {
