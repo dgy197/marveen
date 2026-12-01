@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { Approval, MemoryRow } from '../db.js'
 import {
   genericBinding, buildGenericApprovalText, formatGenericOutcomeText, fitsGenericButtonMessage,
-  GENERIC_TEXT_LIMIT, GENERIC_TOO_LONG_LINE, GENERIC_OUTCOME_RESERVE,
+  genericTextLimit, GENERIC_TOO_LONG_LINE, GENERIC_OUTCOME_RESERVE,
   genericMemoryDeleteAnchor, genericMemoryVersion, genericVisible, genericFramed,
 } from '../web/approval-generic-buttons.js'
 import { memoryDeleteAnchor, memoryVersion } from '../web/routes/memories.js'
@@ -114,6 +114,24 @@ describe('generic text', () => {
     expect(t).toContain(`Kérés: ${ID.slice(0, 8)}, tartalom-hash: ${HASH}`)
   })
 
+  it('payment with a hash: description and payload both shown, framed, as stored', () => {
+    const payload = '{"amount":"125000.00","currency":"HUF","beneficiary":"Teszt Kft.","account":"11111111-22222222"}'
+    const a = approval({ category: 'payment', action_description: 'Számla kifizetése: X', action_payload: payload })
+    const t = text(a)!
+    const lines = t.split('\n')
+    expect(lines[0]).toBe('[JÓVÁHAGYÁS KELL] marveen | payment')
+    expect(lines).toContain('┊ Számla kifizetése: X')
+    expect(lines).toContain(`┊ ${payload}`)
+    for (const field of ['125000.00', 'HUF', 'Teszt Kft.', '11111111-22222222']) expect(t).toContain(field)
+    expect(lines.indexOf('A kérés leírása (a kérő szövege):')).toBeLessThan(lines.indexOf('A kérés adata (a kérő szövege):'))
+  })
+
+  it('payment without a hash is not bound (today\'s plain path)', () => {
+    const a = approval({ category: 'payment', content_hash: null })
+    expect(genericBinding(a, noMemory)).toEqual({ bound: false, reason: 'no_content_hash' })
+    expect(text(a)).toBeNull()
+  })
+
   it('says when there is no payload', () => {
     expect(text(approval({ action_payload: null }))).toContain('A kérés adata: nincs')
   })
@@ -174,9 +192,14 @@ describe('data_delete text (Brainy S4)', () => {
 describe('length, too-long line and outcome text', () => {
   it('the budget is 4096 minus the test-run prefix minus the outcome reserve', () => {
     expect(GENERIC_OUTCOME_RESERVE).toBe(300)
-    expect(GENERIC_TEXT_LIMIT).toBe(4096 - TEST_RUN_PREFIX.length - 300)
-    expect(fitsGenericButtonMessage('x'.repeat(GENERIC_TEXT_LIMIT))).toBe(true)
-    expect(fitsGenericButtonMessage('x'.repeat(GENERIC_TEXT_LIMIT + 1))).toBe(false)
+    expect(genericTextLimit()).toBe(4096 - TEST_RUN_PREFIX.length - 300)
+    expect(fitsGenericButtonMessage('x'.repeat(genericTextLimit()))).toBe(true)
+    expect(fitsGenericButtonMessage('x'.repeat(genericTextLimit() + 1))).toBe(false)
+  })
+
+  it('a bound request too long for one message does not fit (the caller sends the dashboard line, no nonce)', () => {
+    const a = approval({ category: 'payment', action_payload: JSON.stringify({ amount: '1.00', note: 'z'.repeat(5000) }) })
+    expect(fitsGenericButtonMessage(text(a)!)).toBe(false)
   })
 
   it('the too-long line is not the letter wording', () => {
@@ -207,6 +230,11 @@ describe('module boundaries', () => {
 
   it('never names the owner-verified trace table', () => {
     expect(src).not.toContain('approval_owner_resolutions')
+  })
+
+  it('reads TEST_RUN_PREFIX only inside a function (db.ts loads this module; some tests mock the marker without it)', () => {
+    const topLevel = src.split('\n').filter((l) => /^(export )?(const|let|var) /.test(l))
+    for (const l of topLevel) expect(l).not.toContain('TEST_RUN_PREFIX')
   })
 
   it('imports nothing from the route modules (they will import it), and only types from db.ts', () => {

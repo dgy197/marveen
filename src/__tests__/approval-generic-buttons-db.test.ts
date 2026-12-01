@@ -93,19 +93,20 @@ beforeEach(() => {
 })
 
 describe('the generic category list (Brainy S3, v1)', () => {
-  it('is exactly the S3 list, frozen', () => {
+  it('is exactly the S3 list plus payment (Gyuri), frozen', () => {
     expect([...GENERIC_BUTTON_CATEGORIES]).toEqual([
       'data_delete', 'kanban_archive_done', 'kanban_stuck_nudge', 'kanban_restructure', 'memory_maintenance',
-      'routine_trivial_fix', 'deploy_retry', 'skill_patch', 'external_skill_adoption',
+      'routine_trivial_fix', 'deploy_retry', 'skill_patch', 'external_skill_adoption', 'payment',
     ])
     expect(Object.isFrozen(GENERIC_BUTTON_CATEGORIES)).toBe(true)
+    expect(isGenericButtonCategory('payment')).toBe(true)
   })
 
   it('is disjoint from every path of its own and from the categories left out on purpose', () => {
     const excluded = [
       ...TELEGRAM_BUTTON_CATEGORIES, ...STANDING_DECISION_CATEGORIES, ...CREDIT_GATE_APPROVAL_CATEGORIES,
       'email_send', 'email_standing_recipient', 'external_message', 'update_rebase', 'second_review',
-      'payment', 'publish_content', 'permission_change', 'email_standing_templates', 'credential_alias',
+      'publish_content', 'permission_change', 'email_standing_templates', 'credential_alias',
     ]
     for (const c of excluded) {
       expect(GENERIC_BUTTON_CATEGORIES, c).not.toContain(c)
@@ -176,7 +177,8 @@ describe('setGenericButtonBinds', () => {
     generic('mail', { category: 'email_send' })
     generic('unknown', { category: 'uj_kategoria_x' })
     generic('standing', { category: 'email_standing_recipient' })
-    generic('payment', { category: 'payment' })
+    generic('publish', { category: 'publish_content' })
+    generic('payment-nohash', { category: 'payment', hash: null })
     generic('expired', { timeoutAt: NOW - 1 })
     generic('atdeadline', { timeoutAt: NOW })
     generic('nodeadline', { timeoutAt: null })
@@ -184,7 +186,7 @@ describe('setGenericButtonBinds', () => {
     expect(resolveApproval('decided', 'rejected', 'dashboard')).toBe(true)
     generic('stamped')
     expect(setApprovalTelegramMessageId('stamped', 77)).toBe(true)
-    for (const id of ['nohash', 'mail', 'unknown', 'standing', 'payment', 'expired', 'atdeadline', 'nodeadline', 'decided', 'stamped']) {
+    for (const id of ['nohash', 'mail', 'unknown', 'standing', 'publish', 'payment-nohash', 'expired', 'atdeadline', 'nodeadline', 'decided', 'stamped']) {
       // A bind hash computed as if the row were listed: the refusal must not depend on the caller.
       const r = getApproval(id)!
       const fake = genericBinding({ ...r, category: 'skill_patch', content_hash: r.content_hash ?? HASH }, getMemoryById)
@@ -438,6 +440,25 @@ describe('resolveGenericApprovalFromTelegram', () => {
       expect(press('d1', approveHash).ok).toBe(true)
       getDb().prepare('DELETE FROM memories WHERE id = ?').run(m)
       expect(press('d1', approveHash)).toMatchObject({ ok: false, reason: 'already_resolved', approval: { status: 'approved' } })
+    })
+  })
+
+  describe('payment (Gyuri: bound like the other generic categories)', () => {
+    const PAY = '{"amount":"125000.00","currency":"HUF","beneficiary":"Teszt Kft."}'
+
+    it('with a content_hash it gets buttons and the approve button decides it', () => {
+      generic('p1', { category: 'payment', description: 'Számla kifizetése: X', payload: PAY })
+      const { approveHash } = issue('p1')
+      expect(press('p1', approveHash)).toMatchObject({ ok: true, approval: { status: 'approved', category: 'payment' } })
+      expect(traceCount()).toBe(0)
+    })
+
+    it('a payload changed after the buttons went out is not decided (bad_nonce, still pending)', () => {
+      generic('p1', { category: 'payment', description: 'Számla kifizetése: X', payload: PAY })
+      const { approveHash } = issue('p1')
+      getDb().prepare('UPDATE approvals SET action_payload = ? WHERE id = ?')
+        .run('{"amount":"999999.00","currency":"HUF","beneficiary":"Más Kft."}', 'p1')
+      expect(press('p1', approveHash)).toMatchObject({ ok: false, reason: 'bad_nonce', approval: { status: 'pending' } })
     })
   })
 

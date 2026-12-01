@@ -32,10 +32,11 @@ import type { Approval, MemoryRow } from '../db.js'
 import { OWNER_TEXT, formatExpiry, type ApprovalLang } from './approval-texts.js'
 import { TEST_RUN_PREFIX } from '../test-run-marker.js'
 
-// The categories a generic button may decide (Brainy S3, v1, exact). Fail
-// closed: a category not named here (a new one, a made-up one, payment,
-// email_send, credit_gate_*, email_standing_recipient, external_message, ...)
-// never gets a generic button.
+// The categories a generic button may decide (Brainy S3, v1, exact; payment
+// added by Gyuri's decision, bound like the others). Fail closed: a category
+// not named here (a new one, a made-up one, email_send, credit_gate_*,
+// email_standing_recipient, external_message, publish_content, ...) never gets
+// a generic button.
 export const GENERIC_BUTTON_CATEGORIES: readonly string[] = Object.freeze([
   'data_delete',
   'kanban_archive_done',
@@ -46,6 +47,7 @@ export const GENERIC_BUTTON_CATEGORIES: readonly string[] = Object.freeze([
   'deploy_retry',
   'skill_patch',
   'external_skill_adoption',
+  'payment',
 ])
 
 export function isGenericButtonCategory(c: unknown): boolean {
@@ -229,12 +231,17 @@ export function buildGenericApprovalText(approval: Approval, binding: GenericBin
 
 // Telegram's 4096, minus the test-run prefix sendTelegramMessage may add, minus
 // the room the plugin needs to append the outcome line (the same budget as the
-// email_send button message, routes/approvals.ts).
+// email_send button message, routes/approvals.ts). Read at call time, not at
+// load: db.ts imports this module, and tests that mock test-run-marker without
+// TEST_RUN_PREFIX would otherwise fail on load.
 export const GENERIC_OUTCOME_RESERVE = 300
-export const GENERIC_TEXT_LIMIT = 4096 - TEST_RUN_PREFIX.length - GENERIC_OUTCOME_RESERVE
+
+export function genericTextLimit(): number {
+  return 4096 - TEST_RUN_PREFIX.length - GENERIC_OUTCOME_RESERVE
+}
 
 export function fitsGenericButtonMessage(text: string): boolean {
-  return text.length <= GENERIC_TEXT_LIMIT
+  return text.length <= genericTextLimit()
 }
 
 // The line under the plain notification of a bound generic request too long for
