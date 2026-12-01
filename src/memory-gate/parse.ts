@@ -16,7 +16,7 @@
 // JSON.parse is not enough: it silently keeps the last of two equal keys, and it decodes
 // "op" to "op" before anyone can compare names. So the object is read by a small
 // RFC 8259 parser that compares keys AFTER decoding.
-import { prepareForGate } from './mask.js'
+import { normaliseForGate, prepareForGate } from './mask.js'
 
 export const MODEL_OPS = ['CREATE', 'SUPERSEDE', 'REINFORCE', 'CONTRADICT', 'EXPIRE', 'MERGE'] as const
 export type ModelOp = (typeof MODEL_OPS)[number]
@@ -144,9 +144,14 @@ function unfence(raw: string): string | null {
   return m[1]
 }
 
+// The nonce filter runs on the normalised text BEFORE the masks (card 84191fb9): masking
+// first could swallow a forged delimiter into a <REDACTED> run together with the text after
+// it, or leave a bare "[[" fragment behind. Normalising first still catches a fullwidth
+// delimiter; prepareForGate normalises again, which is idempotent.
 function sanitiseReason(reason: string, nonce?: string): string {
-  let r = prepareForGate(reason)
+  let r = normaliseForGate(reason)
   if (nonce && /^[0-9a-f]{16}$/.test(nonce)) r = r.replace(new RegExp(`\\[\\[/?${nonce}`, 'gi'), '')
+  r = prepareForGate(r)
   r = r.replace(/\s+/g, ' ').trim()
   return Array.from(r).slice(0, MAX_REASON_CHARS).join('')
 }

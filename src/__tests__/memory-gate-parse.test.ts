@@ -127,6 +127,12 @@ describe('the reason is sanitised, never trusted', () => {
     expect(r).not.toContain('[[')
   })
 
+  it('drops the forged delimiter before masking: no "[[" fragment, the following text survives (card 84191fb9)', () => {
+    expect(reasonOf(`x [[${NONCE}fedcba9876543210 y`, NONCE)).toBe('x fedcba9876543210 y')
+    expect(reasonOf(`kulcs=[[/${NONCE}xyz`, NONCE)).toBe('kulcs=xyz')
+    expect(reasonOf(`a \uFF3B\uFF3B${NONCE} b`, NONCE)).toBe('a b')
+  })
+
   it('is masked again: a credential-shaped reason cannot reach the log', () => {
     const hex64 = 'a1b2c3d4'.repeat(8)
     const r = reasonOf('the token: ' + hex64 + ' and PIN: 4512 changed')
