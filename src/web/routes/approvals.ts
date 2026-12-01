@@ -8,6 +8,7 @@ import {
   createApproval, getApproval, resolveApproval, listApprovals, expireTimedOutApprovals, clearSpentEmailPayloads,
   createAgentMessage, setApprovalTelegramMessageId, resolveApprovalFromTelegram,
   setApprovalCallbackNonceHashes, getDb, isOwnerVerified, PAYLOAD_MISMATCH_RESOLVER,
+  getMemoryById, setGenericButtonBinds, resolveGenericApprovalFromTelegram, isGenericButtonIssued,
   type Approval, type ApprovalTelegramRefusal,
 } from '../../db.js'
 import { logger } from '../../logger.js'
@@ -26,6 +27,10 @@ import { sendTelegramMessage, type TelegramInlineKeyboard } from '../telegram.js
 import { envelopeBinding, type EnvelopeUnboundReason, type EnvelopeV1 } from '../../approval-envelope.js'
 import { boundSmsEnvelope, parseSmsPayload, smsTextBlock, EXTERNAL_MESSAGE_CATEGORY } from '../external-message-payload.js'
 import { buildCallbackData, isCallbackNonce, newCallbackNonce, nonceHash } from '../approval-callback-data.js'
+import {
+  isGenericButtonCategory, genericBinding, buildGenericApprovalText, fitsGenericButtonMessage,
+  formatGenericOutcomeText, GENERIC_TOO_LONG_LINE,
+} from '../approval-generic-buttons.js'
 import {
   buildBoundApprovalMessages, formatOutcomeText,
   buildCreditGateApprovalText, buildCreditGatePlainText, formatCreditGateOutcomeText,
@@ -371,7 +376,7 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
             }, 'approval owner notification skipped: decided, expired or gone while it waited in the queue')
             return
           }
-          const sent = await sendOwnerNotification(token, ownerChat, current)
+          const sent = isGenericButtonCategory(current.category) ? await sendGenericOwnerNotification(token, ownerChat, current, lang, serverFiled) : await sendOwnerNotification(token, ownerChat, current)
           const messageId = sent.messageId
           if (messageId != null && !setApprovalTelegramMessageId(approval.id, messageId)) {
             // First stamp wins (N2): the row is gone, or something stamped it first.
@@ -1220,6 +1225,131 @@ function handleTelegramDecision(res: RouteContext['res'], rawId: string, body: u
   json(res, out, httpStatus)
 }
 
+// --- Generic approval buttons (card 5f6677b1, N2) ---------------------------------
+//
+// The owner's buttons on a GENERIC_BUTTON_CATEGORIES approval
+// (approval-generic-buttons.ts), next to the email_send / credit-gate path above
+// and apart from it: their own binds (approval_generic_buttons, db.ts), the same
+// callback_data, button labels and endpoint. notifyOwner hands a listed category
+// to sendGenericOwnerNotification; the press endpoint asks
+// handleGenericTelegramDecision first. Whatever is not a bound generic request
+// goes back to the unchanged path above, so its message and withheld reason
+// stay what they were:
+//   - a data_delete the server did not file itself (Brainy S1-A: any token
+//     holder may POST a memory-shaped data_delete with a live anchor and word
+//     it as it likes; only fileServerApproval's own rows get buttons);
+//   - a row without a content_hash (Brainy S2-b), or one genericBinding does not
+//     bind (not the memory-delete shape, the memory changed or is gone);
+//   - a malformed id.
+// A bound row gets the plain notification (in the request's language) when the
+// owner/bot/state-dir preconditions fail, or with GENERIC_TOO_LONG_LINE when its
+// whole bound content does not fit one button message; no nonce is made for
+// either. Otherwise, as on the letter path: two nonces -> setGenericButtonBinds
+// (bound to the very content shown) -> the one button message -> the message id
+// stamp (by the caller). The nonces exist only here and in the buttons'
+// callback_data: never in a log line, an error, or a message text.
+async function sendGenericOwnerNotification(
+  token: string, ownerChat: string, approval: Approval, lang: ApprovalLang, serverFiled: boolean,
+): Promise<OwnerSendResult> {
+  if (approval.category === 'data_delete' && !serverFiled) return sendOwnerNotification(token, ownerChat, approval)
+  const binding = genericBinding(approval, getMemoryById)
+  if (!binding.bound || !APPROVAL_ID_RE.test(approval.id)) return sendOwnerNotification(token, ownerChat, approval)
+  const text = buildGenericApprovalText(approval, binding, lang)
+  if (text == null) return sendOwnerNotification(token, ownerChat, approval)
+
+  const plain = async (withheld: ApprovalButtonsWithheld, tail = ''): Promise<OwnerSendResult> => {
+    logger.warn({ approvalId: approval.id, reason: withheld }, 'approval owner notification goes out WITHOUT buttons -- decide on the dashboard')
+    const messageId = await sendTelegramMessage(token, ownerChat, buildOwnerApprovalText(approval, lang) + tail)
+    return { messageId, buttons: false, withheld }
+  }
+  const refusal = buttonPreconditionRefusal(token, ownerChat)
+  if (refusal) return plain(refusal)
+  if (!fitsGenericButtonMessage(text)) return plain('too_long', `\n${GENERIC_TOO_LONG_LINE[lang]}`)
+
+  const approveNonce = newCallbackNonce()
+  const rejectNonce = newCallbackNonce()
+  if (!setGenericButtonBinds(approval.id, {
+    approved: nonceHash(approveNonce), rejected: nonceHash(rejectNonce), bindHash: binding.bindHash,
+  })) {
+    // Decided, swept, changed or already issued in the meantime: no button can win.
+    return plain('nonce_not_bound')
+  }
+  const keyboard = approvalButtons(approval.id, approveNonce, rejectNonce)
+  let messageId: number | null
+  try {
+    messageId = await sendButtonMessage(token, ownerChat, text, approval.id, keyboard)
+  } catch (err) {
+    await sendPlainAfterFailure(token, ownerChat, approval)
+    // The request carried the nonces: only a scrubbed message travels on.
+    throw new Error(`approval button message failed: ${scrubbedErrorText(err, [approveNonce, rejectNonce])}`)
+  }
+  return { messageId, buttons: true }
+}
+
+// The outcome line for a press on a generic approval that was ALREADY decided:
+// the generic wording (no letter, no send window), led by "not by button" when
+// the decision was not this owner's press.
+function genericAlreadyResolvedText(a: Approval, ownerId: string, nowS: number): string | undefined {
+  if ((a.status !== 'approved' && a.status !== 'rejected') || a.resolved_at == null) return undefined
+  const lead = a.resolved_by === `${TELEGRAM_OWNER_PREFIX}${ownerId}` ? '' : 'Már eldöntve, nem gombbal: '
+  if (a.status === 'approved' && a.consumed_at != null) {
+    return `${lead}✅ Jóváhagyva: ${budapestTime(a.resolved_at)} (Budapest). A jóváhagyást már felhasználták.`
+  }
+  if (a.status === 'approved' && a.category === 'data_delete' && nowS >= a.resolved_at + approvalWindowSeconds()) {
+    return `${lead}✅ Jóváhagyva: ${budapestTime(a.resolved_at)} (Budapest). A törlési ablak lejárt.`
+  }
+  return `${lead}${formatGenericOutcomeText(a.category, a.status, a.resolved_at, Math.floor(approvalWindowSeconds() / 60))}`
+}
+
+// The press on a generic button. Shape, owner and chat are checked in the order
+// and by the rules of handleTelegramDecision, but a failure here answers
+// NOTHING: it returns false, and handleTelegramDecision gives its own refusal,
+// byte for byte, without anything having read the approval. Only a press that
+// passes all three, on a row whose generic buttons were issued, is taken over;
+// every other row (email_send, credit-gate, a generic row that went out plain)
+// goes to handleTelegramDecision unchanged. A generic decision writes no
+// owner-verified trace (db.ts).
+function handleGenericTelegramDecision(res: RouteContext['res'], rawId: string, body: unknown): boolean {
+  const parsed = parseTelegramDecision(rawId, body)
+  if ('badField' in parsed) return false
+  const ownerId = telegramOwnerUserId()
+  if (ownerId == null || parsed.fromId !== ownerId) return false
+  if (parsed.chatType !== 'private' || parsed.chatId !== parsed.fromId) return false
+  if (!isGenericButtonIssued(parsed.id)) return false
+
+  const { id, status } = parsed
+  const result = resolveGenericApprovalFromTelegram({
+    id,
+    status,
+    ownerId: parsed.fromId,
+    messageId: parsed.messageId,
+    nonceHash: nonceHash(parsed.nonce),
+  })
+  const nowS = Math.floor(Date.now() / 1000)
+  if (result.ok) {
+    const approval = result.approval ?? getApproval(id)
+    const resolvedAt = approval?.resolved_at ?? nowS
+    logger.info({ id, status }, 'Generic approval resolved from the owner\'s Telegram button')
+    json(res, {
+      ok: true,
+      approval,
+      outcome_text: formatGenericOutcomeText(approval?.category ?? '', status, resolvedAt, Math.floor(approvalWindowSeconds() / 60)),
+    })
+    return true
+  }
+
+  const reason: ApprovalTelegramRefusal = result.reason ?? 'bad_request'
+  const out: Record<string, unknown> = { ok: false, reason }
+  if (reason === 'already_resolved' && result.approval) {
+    out.status = result.approval.status
+    const outcome = genericAlreadyResolvedText(result.approval, ownerId, nowS)
+    if (outcome) out.outcome_text = outcome
+  }
+  logger.warn({ id, reason }, 'Generic approval Telegram decision refused')
+  json(res, out, TELEGRAM_REFUSAL_HTTP[reason] ?? 400)
+  return true
+}
+
 export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
   const { req, res, path, method, url } = ctx
 
@@ -1543,6 +1673,7 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
       json(res, { ok: false, reason: 'bad_request' }, 400)
       return true
     }
+    if (handleGenericTelegramDecision(res, telegramMatch[1], body)) return true
     handleTelegramDecision(res, telegramMatch[1], body)
     return true
   }
