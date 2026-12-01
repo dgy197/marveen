@@ -23,7 +23,7 @@ A memóriák **salience decay**-en mennek át: ami sokáig nincs használva, hal
 
 ### Tárolás és tier-ek
 
-SQLite (`store/`), FTS5 indexszel. Minden emlék: tartalom + tier + kulcsszavak + időbélyegek + opcionális 768-dimenziós embedding.
+SQLite (`store/`), FTS5 indexszel. Minden emlék: tartalom + tier + kulcsszavak + időbélyegek + opcionális embedding (a dimenziót az `EMBED_MODEL` adja, lásd lent).
 
 | Tier | Mikor | Példa |
 |------|-------|-------|
@@ -39,7 +39,7 @@ Réteg-választás automatikus: feladat kész → hot-ból törlés + napi napl�
 A keresés két párhuzamos csatornán fut, majd fúzionál:
 
 - **FTS5** — SQLite natív full-text, pontos szóegyezés, gyors.
-- **Vektor** — minden emlék mentéskor kap egy 768-dim embedding-et (Ollama `nomic-embed-text`); cosine similarity rangsorol, a jelentést érti, nem csak a szavakat.
+- **Vektor** — minden emlék mentéskor kap egy embedding-et az `EMBED_MODEL` modellel (alapértelmezés: Ollama `nomic-embed-text`, 768 dimenzió; `bge-m3`-mal 1024, az `EMBED_DIMS` levághatja); cosine similarity rangsorol, a jelentést érti, nem csak a szavakat. Modellváltás után minden emléket újra kell embeddelni.
 - **RRF (Reciprocal Rank Fusion, k=60)** — a két lista összefésülése: `score(d) = Σ 1/(k + rank)`. Előnye: nem kell a pontszámokat normalizálni, csak a rangsor számít.
 - **Frissesség (opcionális)** — `MEMORY_HYBRID_RECENCY_WEIGHT` > 0 esetén a pontszámhoz `súly * exp(-kor / τ)` adódik, a kor a `created_at`-ből; két közel egyforma emlék közül a frissebb kerül előre. Alapból 0 (kikapcsolva). Részletek: [config-reference.md](config-reference.md).
 
@@ -138,7 +138,7 @@ Az új `POST /api/memories` mentésekre egy kis modell (Haiku) minden engedélye
 ```bash
 POST /api/memories                       # mentés (agent_id, content, tier, keywords)
 GET  /api/memories?agent=&q=&tier=        # keresés (kulcsszó); &date= | &since=&until= időszakra szűr
-GET  /api/memories/search?agent=&q=&hybrid=true   # hibrid (FTS5 + vektor)
+GET  /api/memories?agent=&q=&mode=hybrid         # hibrid (FTS5 + vektor)
 GET  /api/memories/:id                    # egy emlék (version, length, has_embedding)
 PUT|PATCH /api/memories/:id               # szerkesztés (content, keywords, category/tier, agent_id, prepend, if_version)
 POST /api/daily-log                       # napi napló (append-only)
