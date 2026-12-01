@@ -4645,6 +4645,7 @@ const CONSUMER_STEPS = 16
 const SHELL_VAR_WORD = /^\$(?:(?:BASH|0|SHELL)|\{(?:BASH|0|SHELL)(?::?[-=?+][^}]*)?\})$/
 const CONSUMER_WORD = /[^\s\x1c-\x1f\x85﻿]+/g
 const CONSUMER_SEG_END = /[|;&<>]/g
+const FD_WORD = /^(?:[0-9]+|\{[A-Za-z_]\w*\})$/
 const CONSUMER_REDIR = /^(?:[0-9]+|\{[A-Za-z_]\w*\})?[<>]|^&>/
 const shellVarWord = (w) => SHELL_VAR_WORD.test(w)
 // The consumer at words[k] itself (no wrapper step): [program, index after it] or null.
@@ -4755,8 +4756,16 @@ function consumerWalk(words) {
 // 42d8f042 (N2): the arguments of the shell that a heredoc opened on this line feeds (`$BASH <<EOF`, `sudo -s <<EOF`,
 // `su - user <<EOF`), or null. One linear pass over the segments of the text before the heredoc, read by consumerWalk.
 function heredocHeadConsumer(head) {
-  for (const seg of head.split(/[|;&<>]/)) {
+  const segs = []
+  let at = 0
+  for (const m of head.matchAll(/[|;&<>]/g)) { // a fresh regex: matchAll would start at the shared CONSUMER_SEG_END's lastIndex
+    segs.push([head.slice(at, m.index), m[0]])
+    at = m.index + 1
+  }
+  segs.push([head.slice(at), ''])
+  for (const [seg, sep] of segs) {
     const ws = seg.match(CONSUMER_WORD) ?? []
+    if (ws.length && (sep === '<' || sep === '>') && !/\s$/.test(seg) && FD_WORD.test(ws[ws.length - 1])) ws.pop() // E1: the fd of a redirection glued to its operator (`2>&1`, `{fd}>f`) is no argument of the program
     const found = ws.length ? consumerWalk(ws) : null
     if (found && WRAPPER_SHELL.test(found[0])) return ws.slice(found[1]).join(' ')
   }

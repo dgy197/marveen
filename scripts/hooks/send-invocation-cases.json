@@ -15757,6 +15757,51 @@
       "name": "card 42d8f042 N2: `$BASH -c 'ls' <<< 'ls'` is no send",
       "cmd": "$BASH -c 'ls' <<< 'ls'",
       "expected": false
+    },
+    {
+      "name": "card 42d8f042 N2 E1: `sudo -s 2>&1 <<EOF` with a sender body reads like `bash <<EOF`",
+      "cmd": "sudo -s 2>&1 <<EOF\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2 E1: `sudo -s 2>/dev/null <<EOF` with a sender body reads like `bash <<EOF`",
+      "cmd": "sudo -s 2>/dev/null <<EOF\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2 E1: `sudo -s -u u 2>&1 <<EOF` with a sender body reads like `bash <<EOF`",
+      "cmd": "sudo -s -u u 2>&1 <<EOF\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2 E1: `su 2>/dev/null <<EOF` with a sender body reads like `bash <<EOF`",
+      "cmd": "su 2>/dev/null <<EOF\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 42d8f042 N2 E1: `sudo -s 2>&1 <<EOF` with a benign body is no send",
+      "cmd": "sudo -s 2>&1 <<EOF\nls\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N2 E1: `sudo -s 2>/dev/null <<EOF` with a benign body is no send",
+      "cmd": "sudo -s 2>/dev/null <<EOF\nls\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N2 E1: `sudo -s -u u 2>&1 <<EOF` with a benign body is no send",
+      "cmd": "sudo -s -u u 2>&1 <<EOF\nls\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N2 E1: `su 2>/dev/null <<EOF` with a benign body is no send",
+      "cmd": "su 2>/dev/null <<EOF\nls\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 42d8f042 N2 E1: `sudo -s 2>&1 <<< 'ls'` is no send",
+      "cmd": "sudo -s 2>&1 <<< 'ls'",
+      "expected": false
     }
   ]
 }

@@ -5594,6 +5594,7 @@ _CONSUMER_STEPS = 16
 _SHELL_VAR_WORD = re.compile(r"\$(?:(?:BASH|0|SHELL)|\{(?:BASH|0|SHELL)(?::?[-=?+][^}]*)?\})")
 _CONSUMER_WORD = re.compile(r"[^\s\x1c-\x1f\x85﻿]+")
 _CONSUMER_SEG_END = re.compile(r"[|;&<>]")
+_FD_WORD = re.compile(r"(?:[0-9]+|\{[A-Za-z_]\w*\})\Z")
 _CONSUMER_REDIR = re.compile(r"(?:[0-9]+|\{[A-Za-z_]\w*\})?[<>]|&>")
 
 
@@ -5721,8 +5722,15 @@ def _consumer_walk(words):
 def _heredoc_head_consumer(head: str):
     """42d8f042 (N2): the arguments of the shell that a heredoc opened on this line feeds (`$BASH <<EOF`, `sudo -s <<EOF`,
     `su - user <<EOF`), or None. One linear pass over the segments of the text before the heredoc, read by _consumer_walk."""
-    for seg in _CONSUMER_SEG_END.split(head):
+    segs, at = [], 0
+    for m in _CONSUMER_SEG_END.finditer(head):
+        segs.append((head[at:m.start()], m.group()))
+        at = m.end()
+    segs.append((head[at:], ""))
+    for seg, sep in segs:
         ws = _CONSUMER_WORD.findall(seg)
+        if ws and sep in ("<", ">") and not seg[-1:].isspace() and _FD_WORD.match(ws[-1]):
+            ws.pop()   # E1: the fd of a redirection glued to its operator (`2>&1`, `{fd}>f`) is no argument of the program
         found = _consumer_walk(ws) if ws else None
         if found and _WRAPPER_SHELL.match(found[0]):
             return " ".join(ws[found[1]:])
