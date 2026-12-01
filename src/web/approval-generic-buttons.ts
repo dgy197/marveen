@@ -72,6 +72,7 @@ export function genericMemoryDeleteAnchor(id: number, version: string): string {
 
 export type GenericUnboundReason =
   | 'not_generic' | 'no_content_hash' | 'not_memory_shape' | 'memory_missing' | 'memory_changed'
+  | 'no_payload' | 'payload_hash_mismatch'
 
 export type GenericBinding =
   | { bound: true; bindHash: string; memoryDelete: { memoryId: number; version: string; memory: MemoryRow } | null }
@@ -112,6 +113,15 @@ export function genericBinding(
     || (approval.action_payload !== null && typeof approval.action_payload !== 'string')) {
     return { bound: false, reason: 'not_memory_shape' }
   }
+  // B1: outside data_delete (its payload is bound by the memory-delete anchor
+  // below) the shown payload must be what the content_hash names: the hash is
+  // the sha256 of exactly the stored payload string. Otherwise the owner would
+  // approve a payload while a consumer holding another hash executes something
+  // else. No payload or a different hash: no button, today's plain path.
+  if (approval.category !== 'data_delete') {
+    if (approval.action_payload === null || approval.action_payload === '') return { bound: false, reason: 'no_payload' }
+    if (sha256(approval.action_payload) !== approval.content_hash) return { bound: false, reason: 'payload_hash_mismatch' }
+  }
   let memoryDelete: { memoryId: number; version: string; memory: MemoryRow } | null = null
   if (approval.category === 'data_delete') {
     const shape = memoryDeleteShape(approval)
@@ -142,7 +152,11 @@ export function genericBinding(
 
 const FRAME_PREFIX = '┊ '
 const LINE_BREAK = /\r\n|[\n\r\u000b\u000c\u0085\u2028\u2029]/
-const UNSAFE_CHAR = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u
+// Zs (every space but the plain U+0020) and the letters that render empty
+// (Hangul fillers, Braille blank, Mongolian vowel separator, which is Cf in
+// newer Unicode tables but Zs in older ones) are shown too: a "Lejárat:" line
+// padded with them must not pass as a clean line.
+const UNSAFE_CHAR = /(?!\u0020)\p{Zs}|[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u00a0\u1680\u180e\u2000-\u200a\u202f\u205f\u3000\u115f\u1160\u3164\uffa0\u2800]/u
 
 function hex(ch: string): string {
   return (ch.codePointAt(0) as number).toString(16).toUpperCase().padStart(4, '0')

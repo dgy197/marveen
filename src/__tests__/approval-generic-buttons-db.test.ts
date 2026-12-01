@@ -30,13 +30,15 @@ const newNonce = () => randomBytes(16).toString('base64url')
 function generic(id: string, opts: {
   category?: string; hash?: string | null; payload?: string | null; description?: string; timeoutAt?: number | null
 } = {}) {
+  const payload = opts.payload === undefined ? '{"skill":"x"}' : opts.payload
   return createApproval({
     id,
     agent_id: 'marveen',
     category: opts.category ?? 'skill_patch',
     action_description: opts.description ?? 'Skill javítás: a buktatók szakasza',
-    action_payload: opts.payload === undefined ? '{"skill":"x"}' : opts.payload,
-    content_hash: opts.hash === undefined ? HASH : opts.hash,
+    action_payload: payload,
+    // B1: a generic row is bound only when its content_hash is the sha256 of its payload.
+    content_hash: opts.hash === undefined ? (typeof payload === 'string' ? sha(payload) : HASH) : opts.hash,
     timeout_at: opts.timeoutAt === undefined ? NOW + 600 : opts.timeoutAt,
   })
 }
@@ -189,7 +191,7 @@ describe('setGenericButtonBinds', () => {
     for (const id of ['nohash', 'mail', 'unknown', 'standing', 'publish', 'payment-nohash', 'expired', 'atdeadline', 'nodeadline', 'decided', 'stamped']) {
       // A bind hash computed as if the row were listed: the refusal must not depend on the caller.
       const r = getApproval(id)!
-      const fake = genericBinding({ ...r, category: 'skill_patch', content_hash: r.content_hash ?? HASH }, getMemoryById)
+      const fake = genericBinding({ ...r, category: 'skill_patch', content_hash: r.content_hash ?? sha(r.action_payload ?? '') }, getMemoryById)
       const bindHash = fake.bound ? fake.bindHash : OTHER_HASH
       expect(setGenericButtonBinds(id, { approved: sha('a'), rejected: sha('r'), bindHash, nowS: NOW }), id).toBe(false)
       expect(isGenericButtonIssued(id), id).toBe(false)
@@ -462,11 +464,48 @@ describe('resolveGenericApprovalFromTelegram', () => {
     })
   })
 
+  // B1 (BE on 96360717): the owner approves the payload he sees, so outside
+  // data_delete the content_hash must be the sha256 of that very payload.
+  describe('the content_hash must be the sha256 of the payload (B1)', () => {
+    const PAY = '{"amount":"10 000 HUF","beneficiary":"A"}'
+    const OTHER_PAY = '{"amount":"1 000 000 HUF","beneficiary":"B"}'
+
+    it.each(['payment', 'skill_patch'])('%s with the hash of ANOTHER payload: not bound, no button can be issued', (category) => {
+      generic('m1', { category, payload: PAY, hash: sha(OTHER_PAY) })
+      expect(genericBinding(getApproval('m1')!, getMemoryById)).toEqual({ bound: false, reason: 'payload_hash_mismatch' })
+      expect(setGenericButtonBinds('m1', { approved: sha('a'), rejected: sha('r'), bindHash: OTHER_HASH, nowS: NOW })).toBe(false)
+      expect(isGenericButtonIssued('m1')).toBe(false)
+      expect(binds('m1')).toBeUndefined()
+      expect(press('m1', sha('a'))).toMatchObject({ ok: false, reason: 'not_bound', approval: { status: 'pending' } })
+    })
+
+    it.each(['payment', 'skill_patch'])('%s without a payload (null or empty): not bound', (category) => {
+      generic('n1', { category, payload: null, hash: sha('') })
+      generic('n2', { category, payload: '', hash: sha('') })
+      expect(genericBinding(getApproval('n1')!, getMemoryById)).toEqual({ bound: false, reason: 'no_payload' })
+      expect(genericBinding(getApproval('n2')!, getMemoryById)).toEqual({ bound: false, reason: 'no_payload' })
+      expect(isGenericButtonIssued('n1')).toBe(false)
+      expect(isGenericButtonIssued('n2')).toBe(false)
+    })
+
+    it.each(['payment', 'skill_patch'])('%s with sha256(payload): bound, and the approve button decides it', (category) => {
+      generic('ok1', { category, payload: PAY, hash: sha(PAY) })
+      expect(genericBinding(getApproval('ok1')!, getMemoryById).bound).toBe(true)
+      const { approveHash } = issue('ok1')
+      expect(press('ok1', approveHash)).toMatchObject({ ok: true, approval: { status: 'approved', category } })
+    })
+
+    it('the hash is taken over the stored bytes: a re-spelled payload does not match', () => {
+      generic('b1', { category: 'payment', payload: ' ' + PAY, hash: sha(PAY) })
+      expect(genericBinding(getApproval('b1')!, getMemoryById)).toEqual({ bound: false, reason: 'payload_hash_mismatch' })
+    })
+  })
+
   it('a generic approval is consumed by its requester once (the generic consume)', () => {
     generic('g1')
     const { approveHash } = issue('g1')
     expect(press('g1', approveHash).ok).toBe(true)
-    const consume = () => consumeCategoryApproval({ id: 'g1', category: 'skill_patch', contentHash: HASH, consumer: 'test', windowSeconds: 3600 })
+    const consume = () => consumeCategoryApproval({ id: 'g1', category: 'skill_patch', contentHash: sha('{"skill":"x"}'), consumer: 'test', windowSeconds: 3600 })
     expect(consume().ok).toBe(true)
     expect(consume()).toMatchObject({ ok: false, reason: 'already_consumed' })
   })

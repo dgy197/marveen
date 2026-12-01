@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { createHash } from 'node:crypto'
 import type { Approval, MemoryRow } from '../db.js'
 import {
   genericBinding, buildGenericApprovalText, formatGenericOutcomeText, fitsGenericButtonMessage,
@@ -27,11 +28,17 @@ const NOW = Math.floor(Date.now() / 1000)
 const HASH = 'cd'.repeat(32)
 const ID = '0123456789abcdef0123456789abcdef'
 
+const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex')
+
+// B1: a generic row is bound only when its content_hash is the sha256 of its
+// payload, so the default hash follows the payload unless a test sets one.
 function approval(over: Partial<Approval> = {}): Approval {
+  const payload = 'action_payload' in over ? over.action_payload : '{"skill":"x"}'
   return {
     id: ID, agent_id: 'marveen', category: 'skill_patch', action_description: 'Skill javítás',
-    action_payload: '{"skill":"x"}', status: 'pending', timeout_at: NOW + 600, telegram_message_id: null,
-    requested_at: NOW, resolved_at: null, resolved_by: null, content_hash: HASH, consumed_at: null, ...over,
+    action_payload: payload ?? null, status: 'pending', timeout_at: NOW + 600, telegram_message_id: null,
+    requested_at: NOW, resolved_at: null, resolved_by: null,
+    content_hash: typeof payload === 'string' ? sha(payload) : HASH, consumed_at: null, ...over,
   }
 }
 
@@ -79,6 +86,29 @@ describe('framing and visible characters (E10)', () => {
     expect(genericVisible('Árvíztűrő ✅ tükörfúrógép')).toBe('Árvíztűrő ✅ tükörfúrógép')
   })
 
+  it('shows every space-like and empty-looking character as <U+XXXX>, but not the plain space', () => {
+    const raw = [
+      0x00a0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a,
+      0x202f, 0x205f, 0x3000, 0x3164, 0x115f, 0x1160, 0xffa0, 0x2800, 0x180e,
+    ]
+    for (const n of raw) {
+      const v = genericVisible(`a${cp(n)}b`)
+      expect(v, n.toString(16)).toBe(`a<U+${n.toString(16).toUpperCase().padStart(4, '0')}>b`)
+    }
+    expect(genericVisible('a b')).toBe('a b')
+  })
+
+  it('a forged "Összeg:" line padded with blank-looking characters stays inside the frame', () => {
+    for (const pad of [cp(0x3164), cp(0x00a0), cp(0x2800), cp(0x3000)]) {
+      const forged = `Rendben.\n${pad}${pad}Összeg:${pad}1 Ft`
+      const t = text(approval({ action_description: forged }))!
+      const lines = t.split('\n')
+      expect(lines.filter((l) => l.includes('Összeg:')).every((l) => l.startsWith('┊ '))).toBe(true)
+      expect(lines.filter((l) => /^\s*Összeg:/.test(l))).toHaveLength(0)
+      expect(t).not.toContain(pad)
+    }
+  })
+
   it('a forged Lejárat / Döntés / tag line cannot leave the frame', () => {
     const forged = [
       'Rendben.',
@@ -108,10 +138,11 @@ describe('framing and visible characters (E10)', () => {
 describe('generic text', () => {
   it('shows the whole bound content: description, payload and the full content hash, untruncated', () => {
     const desc = 'x'.repeat(3000)
-    const t = text(approval({ action_description: desc }))!
+    const a = approval({ action_description: desc })
+    const t = text(a)!
     expect(t).toContain(`┊ ${desc}`)
     expect(t).toContain('┊ {"skill":"x"}')
-    expect(t).toContain(`Kérés: ${ID.slice(0, 8)}, tartalom-hash: ${HASH}`)
+    expect(t).toContain(`Kérés: ${ID.slice(0, 8)}, tartalom-hash: ${sha('{"skill":"x"}')}`)
   })
 
   it('payment with a hash: description and payload both shown, framed, as stored', () => {
@@ -132,8 +163,22 @@ describe('generic text', () => {
     expect(text(a)).toBeNull()
   })
 
-  it('says when there is no payload', () => {
-    expect(text(approval({ action_payload: null }))).toContain('A kérés adata: nincs')
+  it('a row without a payload is not bound (B1: nothing for the content_hash to name)', () => {
+    for (const category of ['skill_patch', 'payment']) {
+      for (const action_payload of [null, '']) {
+        const a = approval({ category, action_payload, content_hash: sha('') })
+        expect(genericBinding(a, noMemory)).toEqual({ bound: false, reason: 'no_payload' })
+        expect(text(a)).toBeNull()
+      }
+    }
+  })
+
+  it('a content_hash that is not the sha256 of the payload is not bound (B1)', () => {
+    for (const category of ['skill_patch', 'payment']) {
+      const a = approval({ category, action_payload: '{"amount":"10 000 HUF"}', content_hash: sha('{"amount":"1 000 000 HUF"}') })
+      expect(genericBinding(a, noMemory)).toEqual({ bound: false, reason: 'payload_hash_mismatch' })
+      expect(text(a)).toBeNull()
+    }
   })
 
   it('English frame on an English post', () => {
