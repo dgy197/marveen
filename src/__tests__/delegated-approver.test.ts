@@ -34,6 +34,7 @@ import { _setTotpStorePathForTest, _resetTotpStateForTest } from '../web/dashboa
 import { hotp, base32Decode, totpStepAt } from '../web/totp.js'
 import { hashPassword } from '../web/password-hash.js'
 import { approverGateDecision } from '../web/approver-gate.js'
+import { ownerSessionFromCookie, upgradeTokenToSession } from '../web/owner-session.js'
 import { DELEGABLE_APPROVAL_CATEGORIES, isOwnerOnlyCategory, mayApprove } from '../web/approver-access.js'
 import { UPDATE_REBASE_CATEGORY } from '../update-rebase-plan.js'
 import { SECOND_REVIEW_CATEGORY } from '../web/routes/review-action.js'
@@ -476,5 +477,38 @@ describe('a cached cookie whose access row is gone is never the owner (DELEGAPPR
     const c = createSession({ userId: owner.id, username: 'owner' })
     expect(resolveAs(c)).toEqual({ kind: 'session', user: 'owner' })
     expect(ownerCookieSession(reqWithCookie(c))).toBe('owner')
+  })
+})
+
+describe('owner-session.ts gives the owner only on role owner (DELEGAPPROVER1123, GO5 B1)', () => {
+  const ownerCookie = (): string => createSession({ userId: getDashboardUser('owner')!.id, username: 'owner' })
+
+  it('ownerSessionFromCookie: an approver cookie is null', async () => {
+    const c = await signIn('anna', await createApprover('anna'))
+    expect(ownerSessionFromCookie(reqWithCookie(c))).toBeNull()
+  })
+
+  it('upgradeTokenToSession: the shared token + an approver cookie stays kind token', async () => {
+    const c = await signIn('anna', await createApprover('anna'))
+    expect(upgradeTokenToSession({ kind: 'token' }, reqWithCookie(c))).toEqual({ kind: 'token' })
+  })
+
+  it('upgradeTokenToSession: the shared token + the owner cookie becomes the owner session (regression)', () => {
+    const c = ownerCookie()
+    expect(ownerSessionFromCookie(reqWithCookie(c))).toEqual({ username: 'owner' })
+    expect(upgradeTokenToSession({ kind: 'token' }, reqWithCookie(c))).toEqual({ kind: 'session', user: 'owner' })
+  })
+
+  it("upgradeTokenToSession: a sub-agent's own token (tokenAgent) is never lifted, even beside the owner cookie", () => {
+    const sub: Auth = { kind: 'token', agent: 'samu', tokenAgent: 'samu' }
+    expect(upgradeTokenToSession(sub, reqWithCookie(ownerCookie()))).toEqual(sub)
+  })
+
+  it('ownerSessionFromCookie: an owner whose row is deleted behind the session cache is null', () => {
+    const c = ownerCookie()
+    getDb().prepare('DELETE FROM dashboard_users WHERE id = ?').run(getDashboardUser('owner')!.id)
+    expect(resolveSession(c)).not.toBeNull()
+    expect(ownerSessionFromCookie(reqWithCookie(c))).toBeNull()
+    expect(upgradeTokenToSession({ kind: 'token' }, reqWithCookie(c))).toEqual({ kind: 'token' })
   })
 })
