@@ -30,10 +30,15 @@
 // an else-branch.
 
 import type http from 'node:http'
+import { isIP } from 'node:net'
 import { readBody, json } from '../http-helpers.js'
 import { logger } from '../../logger.js'
-import { notifySecurityEvent } from '../../notify.js'
-import { parseCookies, SESSION_COOKIE_NAME } from '../auth-gate.js'
+import { getEffectiveSettingValue } from '../../settings-store.js'
+import { notifySecurityEvent, sendOwnerPrivate } from '../../notify.js'
+import { parseCookies, SESSION_COOKIE_NAME, messengerNameTaken, companionRecipientInvalid } from '../auth-gate.js'
+import { isKnownAgent } from '../agent-config.js'
+import { MAIN_AGENT_ID, RESERVED_AGENT_IDS, SYSTEM_SENDER_IDS, parseSystemSenderIds, DASHBOARD_PUBLIC_URL } from '../../config.js'
+import { sanitizeAgentIdent } from '../../prompt-safety.js'
 import {
   hashPassword,
   verifyPassword,
@@ -59,11 +64,15 @@ import {
   listDeviceKeys,
   revokeDeviceKey,
   getDeviceKey,
+  getCompanionKeyLimits,
   DEVICE_KEY_SCOPES,
   FULL_KEY_DEFAULT_EXPIRY_DAYS,
   FULL_KEY_MAX_EXPIRY_DAYS,
   OPERATOR_KEY_DEFAULT_EXPIRY_DAYS,
   OPERATOR_KEY_MAX_EXPIRY_DAYS,
+  COMPANION_KEY_DEFAULT_EXPIRY_DAYS,
+  COMPANION_KEY_MAX_EXPIRY_DAYS,
+  type CompanionKeyLimits,
   type DeviceKeyScope,
 } from '../auth-device-keys.js'
 import { removeBridgeSshAccess, sshDirOverride } from '../bridge-enroll.js'
@@ -74,14 +83,49 @@ import {
   countDashboardUsers,
   updateDashboardUserPassword,
   deleteDashboardUser,
+  setDashboardUserTotpEnabled,
   logConfigChange,
+  getDashboardUserAccess,
+  disableApproverUser,
+  listApproverScopes,
+  addApproverScope,
+  removeApproverScope,
+  countConfigChangesSince,
 } from '../../db.js'
 import { admitBearerCredentialAdmin, recordBearerCredentialMint } from '../credential-admin.js'
 import { supportPasswordGate } from '../support-password.js'
+import {
+  getTotpForUser,
+  saveTotpRecord,
+  removeTotpRecord,
+  createPendingLogin,
+  getPendingLogin,
+  consumePendingLogin,
+  setPendingSetup,
+  getPendingSetup,
+  clearPendingSetup,
+  PENDING_LOGIN_TTL_S,
+  PENDING_SETUP_TTL_S,
+  TotpStoreError,
+  type TotpRecord,
+} from '../dashboard-totp.js'
+import {
+  matchTotp,
+  findBackupCode,
+  generateTotpSecret,
+  generateBackupCodes,
+  hashBackupCode,
+  otpauthUri,
+} from '../totp.js'
+import { isPublicRequest, redeemSetupCode, setupCodeAvailable, setupSessionCookie } from '../public-access.js'
 import { takeSupportAccessDown } from '../support-standby-runtime.js'
+import { issueResetCode, checkResetCode, countResetFailure, dropResetCode, RESET_CODE_TTL_MS, RESET_REQUESTS_PER_HOUR } from '../password-reset-code.js'
 import type { RouteContext } from './types.js'
+import { DELEGABLE_APPROVAL_CATEGORIES, isOwnerOnlyCategory, isScopeAgent, isScopeCategory } from '../approver-access.js'
 
 const LOGIN_BODY_MAX_BYTES = 8 * 1024
+/** DOCKERHTTPS1119: the login throttle's key for setup-code attempts (no username can contain a space). */
+const SETUP_CODE_THROTTLE_KEY = 'setup code'
 const USERNAME_RE = /^[a-zA-Z0-9._-]{1,64}$/
 const INVALID_CREDENTIALS = { error: 'Invalid credentials' }
 
@@ -90,6 +134,8 @@ const INVALID_CREDENTIALS = { error: 'Invalid credentials' }
 // unconditional Secure attribute would make Safari drop the cookie (Chrome
 // exempts 127.0.0.1 as trustworthy; Safari's behavior there is inconsistent).
 export function isHttps(req: http.IncomingMessage): boolean {
+  // DOCKERHTTPS1119: the public listener sits behind Caddy's HTTPS only, so its cookies are always Secure.
+  if (isPublicRequest(req)) return true
   const xf = req.headers['x-forwarded-proto']
   const v = Array.isArray(xf) ? xf[0] : xf
   return typeof v === 'string' && v.split(',')[0]!.trim().toLowerCase() === 'https'
@@ -162,7 +208,11 @@ export function carriesOwnerSessionCookie(req?: http.IncomingMessage): boolean {
 export function ownerCookieSession(req?: http.IncomingMessage): string | null {
   const cookie = req ? parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME] : undefined
   if (!cookie) return null
-  return resolveSession(cookie)?.username ?? null
+  const session = resolveSession(cookie)
+  if (!session) return null
+  // DELEGAPPROVER1123: an approver's cookie is never the owner's proof, beside the shared token or a Bridge key either.
+  if (getDashboardUserAccess(session.userId)?.role === 'approver') return null
+  return session.username
 }
 
 /** OWNERGATE4-1104: the owner gate of every owner action. It needs the owner's proof on every request: a session
@@ -176,6 +226,9 @@ export function ownerCookieSession(req?: http.IncomingMessage): string | null {
  *  the first login it refuses everything (refuseOwner then says to create one), except the closed list of paths a
  *  fresh install needs, which call mayActAsOwnerOrFirstRun instead. */
 export function mayActAsOwner(auth: RouteContext['auth'], req?: http.IncomingMessage): boolean {
+  // DELEGAPPROVER1123: an approver session is never the owner (fail closed). Its one decision path is mayApprove
+  // (approver-access.ts) on the approval decide route; ownerCookieSession refuses its cookie beside a token or key.
+  if (auth?.kind === 'approver') return false
   if (auth?.kind === 'session') return true
   if (auth?.kind === 'token') return !auth.tokenAgent && ownerCookieSession(req) !== null
   return bridgeOwnerAudited(auth, req)
@@ -248,6 +301,10 @@ function firstRunSharedToken(auth: RouteContext['auth']): boolean {
 export function mayActAsOwnerOrFirstRun(auth: RouteContext['auth'], req: http.IncomingMessage | undefined, why: FirstRunPath): boolean {
   if (mayActAsOwner(auth, req)) return true
   let firstRun = firstRunSharedToken(auth)
+  // DOCKERHTTPS1119: a redeemed setup code (public listener) creates the FIRST LOGIN only, while no dashboard user
+  // exists (the gate checked both, the count is repeated so this never outlives the first login). The wizard signs in
+  // right after it, and every later step runs on that session; the other first-run paths refuse a setup session.
+  if (!firstRun && auth?.kind === 'setup' && why === 'first-login') firstRun = countDashboardUsers(true) === 0
   if (!firstRun && why === 'first-login') {
     firstRun = auth?.kind === 'device' && auth.scope === 'full' && countDashboardUsers(true) === 0
   }
@@ -276,6 +333,43 @@ export function bareTokenNeedsSwitch(auth: RouteContext['auth'], req?: http.Inco
   // BE-B2 (c3c32903): the local switch applies at first run too; upstream's rule adds the
   // owner-session requirement once a user exists (mayActAsOwner), it does not replace the switch.
   return auth?.kind === 'token' && !carriesOwnerSessionCookie(req)
+}
+
+/** DOCKERHTTPS1119: the owner ping when the second factor is turned off on the web (password + code). */
+export function totpDisabledNotice(username: string): string {
+  return `🔑 Kétlépcsős belépés kikapcsolva a dashboardon (jelszóval és kóddal): "${username}". ` +
+    'Ha nem te voltál, a jelszavad és egy kódod mással is megvan: változtasd meg a jelszót, és kapcsold vissza a kétlépcsős belépést.'
+}
+
+// DASHUSERGATE1123: the reset code's audit key (also the hourly cap's counter) and texts.
+export const RESET_REQUESTED_KEY = 'security.password_reset_requested'
+export const RESET_CODE_INVALID = { error: 'Wrong or expired reset code.', code: 'reset_code_invalid' }
+export const RESET_CODE_LOCKED = { error: 'Too many wrong attempts: this reset code no longer works. Ask for a new one.', code: 'reset_code_locked' }
+
+/** The owner's private message with the code. The link only where the server knows its own outside address. */
+export function resetCodeMessage(username: string, code: string, lang: 'hu' | 'en', publicUrl: string = DASHBOARD_PUBLIC_URL): string {
+  const base = publicUrl.replace(/\/+$/, '')
+  const link = base ? `${base}/#jelszo-visszaallitas=${code}&u=${encodeURIComponent(username)}` : ''
+  if (lang === 'en') {
+    return `🔑 A password reset was requested for the dashboard login "${username}".\n` +
+      `Reset code: ${code}\n` +
+      'If it was you: open the dashboard (on the machine, in the Bridge or remotely), click "I have a reset code" in the sign-in window ' +
+      '(in the Bridge also under Settings, Security, Dashboard login), and enter the code with your new password.\n' +
+      (link ? `Or open: ${link}\n` : '') +
+      'The code works for 15 minutes, once. If it was not you, do nothing: your current password stays valid.'
+  }
+  return `🔑 Jelszó-visszaállítást kértek a(z) "${username}" dashboard-belépéshez.\n` +
+    `Visszaállító kód: ${code}\n` +
+    'Ha te kérted: nyisd meg a dashboardot (a gépen, a Bridge-ben vagy távolról), a belépő ablakban kattints a "Visszaállító kódom van" gombra ' +
+    '(a Bridge-ben a Beállítások, Biztonság, Dashboard belépés kártyán is ott van), és add meg a kódot és az új jelszavad.\n' +
+    (link ? `Vagy nyisd meg: ${link}\n` : '') +
+    'A kód 15 percig él, és egyszer használható. Ha nem te kérted, ne csinálj semmit: a mostani jelszavad érvényes marad.'
+}
+
+export function resetDoneNotice(username: string, lang: 'hu' | 'en'): string {
+  return lang === 'en'
+    ? `🔑 The dashboard password of "${username}" was changed with a reset code; every sign-in of it was logged out. If it was not you, act now: use the panic button on the machine (security:reset), then set a new password.`
+    : `🔑 A(z) "${username}" dashboard-jelszava megváltozott (visszaállító kóddal), és minden bejelentkezése kijelentkezett. Ha nem te voltál, azonnal lépj: a gépen a pánikgomb (security:reset), utána új jelszó.`
 }
 
 export const CLI_RECOVERY_ONLY = {
@@ -317,10 +411,18 @@ const DEVICE_KEY_NAME_RE = /^[\p{L}\p{N} ._-]{1,64}$/u
 // session principal, or a valid owner cookie beside the bearer). A bool only (no id, no expiry), and only for a caller
 // that could hold one: absent for an anonymous caller, an operator key and a sub-agent token. The Bridge reads it to
 // offer the password login once per run.
+/** HOSTINGERI18N1122: the dashboard language the sign-in page should show. DASHBOARD_LANG is not a secret, and before a
+ *  login the page cannot read it from /api/settings (401), so a Docker install set to en showed its login in Hungarian. */
+export function dashboardLang(read: () => unknown = () => getEffectiveSettingValue('DASHBOARD_LANG')): 'hu' | 'en' {
+  let v: unknown
+  try { v = read() } catch { v = null }
+  return v === 'en' ? 'en' : 'hu'
+}
+
 function statusPayload(auth: RouteContext['auth'], req?: http.IncomingMessage) {
-  const authenticated = auth?.kind === 'token' || auth?.kind === 'session' || auth?.kind === 'device'
+  const authenticated = auth?.kind === 'token' || auth?.kind === 'session' || auth?.kind === 'device' || auth?.kind === 'setup' || auth?.kind === 'approver'
   const method = authenticated ? auth!.kind : null
-  const user = auth?.kind === 'session' ? auth.user ?? null : null
+  const user = auth?.kind === 'session' || auth?.kind === 'approver' ? auth.user ?? null : null
   const device = auth?.kind === 'device' ? auth.device ?? null : null
   const mayHoldOwner = auth?.kind === 'session' || (auth?.kind === 'token' && !auth.tokenAgent) || (auth?.kind === 'device' && auth.scope === 'full')
   return {
@@ -330,8 +432,86 @@ function statusPayload(auth: RouteContext['auth'], req?: http.IncomingMessage) {
     device,
     ...(mayHoldOwner ? { owner_session: auth?.kind === 'session' || ownerCookieSession(req) !== null } : {}),
     login_available: countDashboardUsers(false) >= 1,
+    lang: dashboardLang(),
     setup_required: countDashboardUsers(true) === 0,
+    // DOCKERHTTPS1119: the public listener before the first login: the page asks for the one-time setup code.
+    ...(isPublicRequest(req) ? { setup_code: auth?.kind !== 'setup' && countDashboardUsers(true) === 0 && setupCodeAvailable() } : {}),
   }
+}
+
+// ---- DOCKERHTTPS1119: the optional second factor (TOTP) of the owner's password login ----------------------------
+//
+// Off by default (no record in store/.dashboard-totp.json, see ../dashboard-totp.ts). With it on, POST
+// /api/auth/login answers a right password with 401 totp_required and a pending token, and POST
+// /api/auth/login/totp takes that token and a code (6 digits, or a backup code) and issues the session exactly as the
+// password login would. Setup, enable and disable take the owner's session (mayActAsOwner: a session principal, or
+// the shared token or a full Bridge key WITH the owner's session cookie beside it); never the bare shared token, a
+// sub-agent token, a bare device key or the first-run pass (mayActAsOwnerOrFirstRun is not called here on purpose).
+
+export const TOTP_REQUIRED = { error: 'Two-step sign-in: enter the code from your authenticator app.', code: 'totp_required' }
+export const TOTP_INVALID = { error: 'Invalid code', code: 'totp_invalid' }
+export const TOTP_PENDING_EXPIRED = { error: 'The sign-in step expired. Sign in again with your password.', code: 'totp_pending_expired' }
+export const TOTP_STORE_UNAVAILABLE = { error: 'Two-step sign-in is unavailable: its store on the server cannot be read. Repair it on the machine (docs/dashboard-auth-recovery.md).', code: 'totp_store_unavailable' }
+export const TOTP_ALREADY_ENABLED = { error: 'Two-step sign-in is already on.', code: 'totp_already_enabled' }
+export const TOTP_NOT_ENABLED = { error: 'Two-step sign-in is off.', code: 'totp_not_enabled' }
+export const TOTP_SETUP_MISSING = { error: 'Start the setup first (or again: it expired).', code: 'totp_setup_missing' }
+export const TOTP_CODE_REQUIRED = { error: 'A code is required.', code: 'totp_code_required' }
+export const APPROVER_TOTP_REQUIRED = { error: 'An approver login signs in only with two-step sign-in, and it is not set up for this login. Ask the owner to create the approver again.', code: 'approver_totp_required' }
+
+function noStoreJson(res: http.ServerResponse, body: unknown, status: number): void {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-store' })
+  res.end(JSON.stringify(body))
+}
+
+function tooManyAttempts(res: http.ServerResponse, retryAfterS: number): void {
+  res.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8', 'Retry-After': String(retryAfterS), 'Cache-Control': 'private, no-store' })
+  res.end(JSON.stringify({ error: 'Too many attempts', retry_after_s: retryAfterS }))
+}
+
+/** The end of every successful sign-in, with or without the second factor: the support-password locks end, any
+ *  presented session is revoked (fixation defence) and a fresh session cookie is issued. */
+function finishLogin(req: http.IncomingMessage, res: http.ServerResponse, user: { id: number; username: string }, body: Record<string, unknown>): void {
+  // SUPPORTKULCS1109 (Dani 78357, Q4): a successful password login ends every lock of the support password
+  // bucket, the hard one too (the third lock of a day holds until exactly this).
+  supportPasswordGate().ownerLoggedIn()
+  // Session fixation defence: if a (valid) session cookie accompanied the
+  // login, revoke it -- login always mints a fresh id.
+  const presented = parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME]
+  if (presented) revokeSession(presented)
+  const token = createSession(
+    { userId: user.id, username: user.username },
+    { userAgent: str(req.headers['user-agent']) || null, remoteNote: isHttps(req) ? 'https' : 'loopback' },
+  )
+  res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Set-Cookie': sessionCookie(token, req), 'Cache-Control': 'private, no-store' })
+  res.end(JSON.stringify(body))
+}
+
+/** A TOTP code (strictly after the last accepted step, +-1 step) or an unused backup code. Returns the record to save
+ *  (last_step moved, or the backup code's hash removed), or null. Synchronous: no await between this and the save. */
+export function checkSecondFactor(rec: TotpRecord, rawCode: string, now: number = Date.now()): { rec: TotpRecord; backupUsed: boolean } | null {
+  const code = rawCode.replace(/\s/g, '')
+  if (/^\d{6}$/.test(code)) {
+    const step = matchTotp(rec.secret, code, now, rec.last_step)
+    return step === null ? null : { rec: { ...rec, last_step: step }, backupUsed: false }
+  }
+  const i = findBackupCode(rec.backup, code)
+  if (i < 0) return null
+  return { rec: { ...rec, backup: rec.backup.filter((_, j) => j !== i) }, backupUsed: true }
+}
+
+/** The owner's own dashboard user for the setup/enable/disable/status routes, or null after answering 403. */
+function totpOwner(auth: RouteContext['auth'], req: http.IncomingMessage, res: http.ServerResponse): ReturnType<typeof getDashboardUser> | null {
+  if (!mayActAsOwner(auth, req)) {
+    refuseOwner(res, 'Two-step sign-in can be changed only with the dashboard login (an owner session).')
+    return null
+  }
+  const name = auth?.kind === 'session' ? auth.user : ownerCookieSession(req)
+  const user = name ? getDashboardUser(name) : undefined
+  if (!user || user.disabled) {
+    refuseOwner(res, 'Two-step sign-in can be changed only with the dashboard login (an owner session).')
+    return null
+  }
+  return user
 }
 
 export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
@@ -339,6 +519,34 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
 
   if (path === '/api/auth/status' && method === 'GET') {
     json(res, statusPayload(auth, req))
+    return true
+  }
+
+  // DOCKERHTTPS1119: redeem the one-time setup code (public-access.ts), on the public listener only, before the first
+  // login exists. The code rides in the body, never in a URL. Throttled like the login, under its own key.
+  if (path === '/api/auth/setup-code' && method === 'POST') {
+    if (!isPublicRequest(req)) { json(res, { error: 'Not found' }, 404); return true }
+    if (countDashboardUsers(true) > 0) { json(res, { error: 'The dashboard password is already set: log in with it.', code: 'setup_done' }, 409); return true }
+    const throttle = checkThrottle(SETUP_CODE_THROTTLE_KEY)
+    if (throttle.locked) {
+      res.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8', 'Retry-After': String(throttle.retryAfterS), 'Cache-Control': 'private, no-store' })
+      res.end(JSON.stringify({ error: 'Too many attempts', retry_after_s: throttle.retryAfterS }))
+      return true
+    }
+    let body: Record<string, unknown>
+    try { body = await parseJsonBody(req) } catch { json(res, { error: 'Invalid JSON' }, 400); return true }
+    const code = typeof body.code === 'string' ? body.code.slice(0, 128) : ''
+    const session = code ? redeemSetupCode(code) : null
+    if (!session) {
+      recordFailure(SETUP_CODE_THROTTLE_KEY)
+      logger.warn('setup code: refused')
+      json(res, { error: 'Wrong or expired setup code. Restart the container for a new one.', code: 'setup_code_invalid' }, 401)
+      return true
+    }
+    recordSuccess(SETUP_CODE_THROTTLE_KEY)
+    logger.info('setup code: redeemed, setup session started')
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Set-Cookie': setupSessionCookie(session), 'Cache-Control': 'private, no-store' })
+    res.end(JSON.stringify({ ok: true }))
     return true
   }
 
@@ -380,19 +588,270 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
     }
 
     recordSuccess(usernameLc)
-    // SUPPORTKULCS1109 (Dani 78357, Q4): a successful password login ends every lock of the support password
-    // bucket, the hard one too (the third lock of a day holds until exactly this).
-    supportPasswordGate().ownerLoggedIn()
-    // Session fixation defence: if a (valid) session cookie accompanied the
-    // login, revoke it -- login always mints a fresh id.
-    const presented = parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME]
-    if (presented) revokeSession(presented)
-    const token = createSession(
-      { userId: user.id, username: user.username },
-      { userAgent: str(req.headers['user-agent']) || null, remoteNote: isHttps(req) ? 'https' : 'loopback' },
-    )
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Set-Cookie': sessionCookie(token, req), 'Cache-Control': 'private, no-store' })
-    res.end(JSON.stringify({ ok: true, user: user.username }))
+    // DOCKERHTTPS1119: with the second factor on, the right password gives no session, only a pending sign-in that
+    // POST /api/auth/login/totp completes with a code. A damaged store refuses (fail closed), never logs in on the
+    // password alone, for a user whose database flag is on. With the flag off the password is enough (the flag is the
+    // source of truth, see ../dashboard-totp.ts), so a damaged file does not lock out every user.
+    let totp: TotpRecord | undefined
+    try {
+      totp = getTotpForUser(user)
+    } catch (err) {
+      if (user.totp_enabled || !(err instanceof TotpStoreError)) {
+        logger.error({ err: (err as Error).message }, 'login: the two-step sign-in store is unreadable, login refused')
+        noStoreJson(res, TOTP_STORE_UNAVAILABLE, 503)
+        return true
+      }
+      logger.warn({ err: err.message, username: user.username }, 'login: the two-step sign-in store is unreadable; the flag is off, password login allowed')
+    }
+    // DELEGAPPROVER1123: an approver signs in only with the second factor. Without one enrolled (or with its store
+    // unreadable and the flag off) the right password gives no session.
+    if (!totp && user.role === 'approver') {
+      logger.warn({ username: user.username }, 'login: an approver without two-step sign-in, refused')
+      noStoreJson(res, APPROVER_TOTP_REQUIRED, 403)
+      return true
+    }
+    if (totp) {
+      const pending = createPendingLogin(user.id, user.username)
+      noStoreJson(res, { ...TOTP_REQUIRED, pending, expires_in_s: PENDING_LOGIN_TTL_S }, 401)
+      return true
+    }
+    finishLogin(req, res, user, { ok: true, user: user.username })
+    return true
+  }
+
+  if (path === '/api/auth/login/totp' && method === 'POST') {
+    let body: Record<string, unknown>
+    try {
+      body = await parseJsonBody(req)
+    } catch {
+      json(res, { error: 'Invalid JSON' }, 400)
+      return true
+    }
+    const pendingToken = str(body.pending)
+    const pending = getPendingLogin(pendingToken)
+    if (!pending) {
+      noStoreJson(res, TOTP_PENDING_EXPIRED, 401)
+      return true
+    }
+    // The code guesses have their own bucket of the shared login throttle (the username plus ':totp', which no
+    // username can be: USERNAME_RE has no colon), and they count toward its global cap too.
+    const totpKey = pending.username.toLowerCase() + ':totp'
+    const throttle = checkThrottle(totpKey)
+    if (throttle.locked) {
+      if (throttle.global) logger.warn('login code: global failure cap reached -- all logins throttled')
+      tooManyAttempts(res, throttle.retryAfterS)
+      return true
+    }
+    const user = getDashboardUser(pending.username)
+    let rec: TotpRecord | undefined
+    try {
+      rec = user && !user.disabled && user.id === pending.userId ? getTotpForUser(user) : undefined
+    } catch (err) {
+      logger.error({ err: (err as Error).message }, 'login code: the two-step sign-in store is unreadable, login refused')
+      noStoreJson(res, TOTP_STORE_UNAVAILABLE, 503)
+      return true
+    }
+    if (!user || !rec) {
+      // The user was removed or disabled, or turned the second factor off, after the password step: sign in again.
+      consumePendingLogin(pendingToken)
+      noStoreJson(res, TOTP_PENDING_EXPIRED, 401)
+      return true
+    }
+    const checked = checkSecondFactor(rec, str(body.code))
+    if (!checked) {
+      recordFailure(totpKey)
+      noStoreJson(res, TOTP_INVALID, 401)
+      return true
+    }
+    saveTotpRecord(user.id, checked.rec)
+    recordSuccess(totpKey)
+    consumePendingLogin(pendingToken)
+    finishLogin(req, res, user, {
+      ok: true,
+      user: user.username,
+      ...(checked.backupUsed ? { backup_code_used: true, backup_codes_left: checked.rec.backup.length } : {}),
+    })
+    return true
+  }
+
+  if (path === '/api/auth/totp' && method === 'GET') {
+    const user = totpOwner(auth, req, res)
+    if (!user) return true
+    let rec: TotpRecord | undefined
+    try {
+      rec = getTotpForUser(user)
+    } catch {
+      noStoreJson(res, TOTP_STORE_UNAVAILABLE, 503)
+      return true
+    }
+    noStoreJson(res, { enabled: rec !== undefined, backup_codes_left: rec ? rec.backup.length : 0 }, 200)
+    return true
+  }
+
+  if (path === '/api/auth/totp/setup' && method === 'POST') {
+    const user = totpOwner(auth, req, res)
+    if (!user) return true
+    try {
+      if (getTotpForUser(user)) {
+        noStoreJson(res, TOTP_ALREADY_ENABLED, 409)
+        return true
+      }
+    } catch {
+      noStoreJson(res, TOTP_STORE_UNAVAILABLE, 503)
+      return true
+    }
+    const secret = generateTotpSecret()
+    setPendingSetup(user.id, secret)
+    logger.info({ username: user.username }, 'two-step sign-in: setup started')
+    // The one response the secret is ever in (for the QR and for typing it in by hand).
+    noStoreJson(res, { secret, otpauth_uri: otpauthUri(user.username, secret), expires_in_s: PENDING_SETUP_TTL_S }, 200)
+    return true
+  }
+
+  if (path === '/api/auth/totp/enable' && method === 'POST') {
+    const user = totpOwner(auth, req, res)
+    if (!user) return true
+    let body: Record<string, unknown>
+    try {
+      body = await parseJsonBody(req)
+    } catch {
+      json(res, { error: 'Invalid JSON' }, 400)
+      return true
+    }
+    try {
+      if (getTotpForUser(user)) {
+        noStoreJson(res, TOTP_ALREADY_ENABLED, 409)
+        return true
+      }
+    } catch {
+      noStoreJson(res, TOTP_STORE_UNAVAILABLE, 503)
+      return true
+    }
+    if (!getPendingSetup(user.id)) {
+      noStoreJson(res, TOTP_SETUP_MISSING, 409)
+      return true
+    }
+    // Dani 81107 B1: the current password too, under the login's own bucket (as disable and the password change do).
+    // A stolen session cookie alone must not turn the second factor on with the thief's secret: enabling signs out the
+    // owner's other sessions, and the owner could not sign in again without the thief's code.
+    const usernameLc = user.username.toLowerCase()
+    const pwThrottle = checkThrottle(usernameLc)
+    if (pwThrottle.locked) {
+      tooManyAttempts(res, pwThrottle.retryAfterS)
+      return true
+    }
+    if (!(await verifyPassword(str(body.password), user.password_hash))) {
+      recordFailure(usernameLc)
+      noStoreJson(res, INVALID_CREDENTIALS, 401)
+      return true
+    }
+    recordSuccess(usernameLc)
+    // Read again after the KDF await: a parallel enable may have finished, or the pending setup expired meanwhile.
+    try {
+      if (getTotpForUser(getDashboardUser(user.username) ?? user)) {
+        noStoreJson(res, TOTP_ALREADY_ENABLED, 409)
+        return true
+      }
+    } catch {
+      noStoreJson(res, TOTP_STORE_UNAVAILABLE, 503)
+      return true
+    }
+    const secret = getPendingSetup(user.id)
+    if (!secret) {
+      noStoreJson(res, TOTP_SETUP_MISSING, 409)
+      return true
+    }
+    const step = matchTotp(secret, str(body.code).replace(/\s/g, ''), Date.now(), -1)
+    if (step === null) {
+      noStoreJson(res, TOTP_INVALID, 400)
+      return true
+    }
+    const backupCodes = generateBackupCodes()
+    // The file first, then the database flag: a failure between them leaves a record without the flag, which still
+    // reads as ON (getTotpForUser), never as off.
+    saveTotpRecord(user.id, { secret, last_step: step, backup: backupCodes.map(hashBackupCode), enabled_at: Math.floor(Date.now() / 1000) })
+    setDashboardUserTotpEnabled(user.id, true)
+    clearPendingSetup(user.id)
+    // The sessions signed in before the second factor existed did not pass it: end them, keep the caller's own.
+    revokeAllForUser(user.id, parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME] ?? undefined)
+    logConfigChange('security.totp_enable', null, user.username, auth!.kind)
+    logger.info({ username: user.username }, 'two-step sign-in: enabled')
+    // The one response the backup codes are ever in; only their hashes are kept.
+    noStoreJson(res, { ok: true, enabled: true, backup_codes: backupCodes }, 200)
+    return true
+  }
+
+  if (path === '/api/auth/totp/disable' && method === 'POST') {
+    const user = totpOwner(auth, req, res)
+    if (!user) return true
+    let body: Record<string, unknown>
+    try {
+      body = await parseJsonBody(req)
+    } catch {
+      json(res, { error: 'Invalid JSON' }, 400)
+      return true
+    }
+    let rec: TotpRecord | undefined
+    try {
+      rec = getTotpForUser(user)
+    } catch {
+      noStoreJson(res, TOTP_STORE_UNAVAILABLE, 503)
+      return true
+    }
+    if (!rec) {
+      noStoreJson(res, TOTP_NOT_ENABLED, 409)
+      return true
+    }
+    const code = str(body.code)
+    if (!code.trim()) {
+      noStoreJson(res, TOTP_CODE_REQUIRED, 400)
+      return true
+    }
+    // The password, under the login's own bucket (as the password change does), then the code under ':totp'.
+    const usernameLc = user.username.toLowerCase()
+    const pwThrottle = checkThrottle(usernameLc)
+    if (pwThrottle.locked) {
+      tooManyAttempts(res, pwThrottle.retryAfterS)
+      return true
+    }
+    if (!(await verifyPassword(str(body.password), user.password_hash))) {
+      recordFailure(usernameLc)
+      noStoreJson(res, INVALID_CREDENTIALS, 401)
+      return true
+    }
+    recordSuccess(usernameLc)
+    const totpKey = usernameLc + ':totp'
+    const codeThrottle = checkThrottle(totpKey)
+    if (codeThrottle.locked) {
+      tooManyAttempts(res, codeThrottle.retryAfterS)
+      return true
+    }
+    // Re-read after the KDF await: a concurrent sign-in may have moved last_step or used a backup code.
+    try {
+      rec = getTotpForUser(user)
+    } catch {
+      noStoreJson(res, TOTP_STORE_UNAVAILABLE, 503)
+      return true
+    }
+    if (!rec) {
+      noStoreJson(res, TOTP_NOT_ENABLED, 409)
+      return true
+    }
+    if (!checkSecondFactor(rec, code)) {
+      recordFailure(totpKey)
+      noStoreJson(res, TOTP_INVALID, 401)
+      return true
+    }
+    recordSuccess(totpKey)
+    // The flag first, then the record: a failure between them leaves a record without the flag, which still reads as
+    // ON, never a flag without a record (that would be a 503 lockout).
+    setDashboardUserTotpEnabled(user.id, false)
+    removeTotpRecord(user.id)
+    logConfigChange('security.totp_disable', null, user.username, auth!.kind)
+    logger.info({ username: user.username }, 'two-step sign-in: disabled')
+    // The same owner ping as the machine break-glass (dashboard-user totp:off).
+    void notifySecurityEvent(totpDisabledNotice(user.username))
+    noStoreJson(res, { ok: true, enabled: false }, 200)
     return true
   }
 
@@ -510,6 +969,136 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
     return true
   }
 
+  // ---- DASHUSERGATE1123: a forgotten password, reset with a one-time code (../password-reset-code.ts) ----------------
+  // The request is made by an agent (or the owner) and sends the code ONLY to the owner's private chat; the answer
+  // never carries it. The member types it into the dashboard's sign-in window, which reaches the second route.
+  if (path === '/api/auth/password-reset/request' && method === 'POST') {
+    if (!(auth?.kind === 'token' || auth?.kind === 'session' || (auth?.kind === 'device' && auth.scope === 'full'))) {
+      json(res, FORBIDDEN_KIND, 403)
+      return true
+    }
+    let body: Record<string, unknown>
+    try { body = await parseJsonBody(req) } catch { json(res, { error: 'Invalid JSON' }, 400); return true }
+    let username = str(body.username).trim()
+    if (!username) {
+      // A single-login install (the usual case): the agent need not know the name.
+      const enabled = listDashboardUsers().filter((u) => !u.disabled)
+      if (enabled.length !== 1) {
+        json(res, { error: 'Name the dashboard user (username).', code: 'username_required' }, 400)
+        return true
+      }
+      username = enabled[0].username
+    }
+    const user = USERNAME_RE.test(username) ? getDashboardUser(username) : undefined
+    if (!user || user.disabled) {
+      json(res, { error: 'No such dashboard user.', code: 'user_not_found' }, 404)
+      return true
+    }
+    const nowS = Math.floor(Date.now() / 1000)
+    if (countConfigChangesSince(RESET_REQUESTED_KEY, user.username, nowS - 3600) >= RESET_REQUESTS_PER_HOUR) {
+      noStoreJson(res, { error: `At most ${RESET_REQUESTS_PER_HOUR} reset codes an hour. Try again later.`, code: 'reset_rate_limited' }, 429)
+      return true
+    }
+    const actor = auth.kind === 'token'
+      ? `token:${auth.tokenAgent ?? auth.agent ?? 'shared'}`
+      : auth.kind === 'session' ? `session:${auth.user ?? '?'}` : `device:${auth.device}`
+    // Logged before the send, so a failed delivery counts toward the hourly cap too.
+    logConfigChange(RESET_REQUESTED_KEY, null, user.username, actor)
+    const { code } = issueResetCode(user.id)
+    const sent = await sendOwnerPrivate(resetCodeMessage(user.username, code, dashboardLang()))
+    if (!sent.sent) {
+      // Only THIS request's code: a newer request may have issued (and delivered) another one meanwhile.
+      dropResetCode(user.id, code)
+      logConfigChange('security.password_reset_not_delivered', null, user.username, sent.reason)
+      if (sent.reason === 'no_private_channel') {
+        json(res, { error: 'No private chat with the owner is set up (Slack DM or Telegram), so the code cannot be sent. Use the recovery on the machine: docs/dashboard-auth-recovery.md.', code: 'no_private_channel' }, 409)
+      } else {
+        json(res, { error: 'The code could not be sent to the owner\'s private chat. Nothing changed; try again later.', code: 'delivery_failed' }, 502)
+      }
+      return true
+    }
+    logger.info({ via: sent.via }, 'password reset code sent to the owner\'s private chat')
+    noStoreJson(res, { ok: true, sent: true, via: sent.via, username: user.username, expires_in_s: RESET_CODE_TTL_MS / 1000 }, 200)
+    return true
+  }
+
+  if (path === '/api/auth/password-reset/complete' && method === 'POST') {
+    let body: Record<string, unknown>
+    try { body = await parseJsonBody(req) } catch { json(res, { error: 'Invalid JSON' }, 400); return true }
+    const username = str(body.username).trim()
+    const newPassword = str(body.new_password)
+    // Its own bucket of the login throttle (no username has a colon), counting toward the global cap too.
+    const key = username.toLowerCase() + ':reset'
+    const throttle = checkThrottle(key)
+    if (throttle.locked) {
+      if (throttle.global) logger.warn('password reset code: global failure cap reached -- all logins throttled')
+      tooManyAttempts(res, throttle.retryAfterS)
+      return true
+    }
+    try {
+      assertPasswordPolicy(newPassword)
+    } catch (err) {
+      json(res, { error: err instanceof PasswordPolicyError ? err.message : 'Invalid password', code: 'password_policy' }, 400)
+      return true
+    }
+    const user = USERNAME_RE.test(username) ? getDashboardUser(username) : undefined
+    if (!user || user.disabled) {
+      recordFailure(key)
+      noStoreJson(res, RESET_CODE_INVALID, 401)
+      return true
+    }
+    const checked = checkResetCode(user.id, str(body.code))
+    if (!checked.ok) {
+      recordFailure(key)
+      if (checked.reason === 'expired') logConfigChange('security.password_reset_code_expired', null, user.username, 'reset_code')
+      if (checked.reason === 'locked') logConfigChange('security.password_reset_code_locked', null, user.username, 'reset_code')
+      noStoreJson(res, checked.reason === 'locked' ? RESET_CODE_LOCKED : RESET_CODE_INVALID, 401)
+      return true
+    }
+    // The second factor is not skipped: with it on, the code alone does not reset the password.
+    let rec: TotpRecord | undefined
+    try {
+      rec = getTotpForUser(user)
+    } catch (err) {
+      if (user.totp_enabled || !(err instanceof TotpStoreError)) {
+        logger.error({ err: (err as Error).message }, 'password reset code: the two-step sign-in store is unreadable, refused')
+        noStoreJson(res, TOTP_STORE_UNAVAILABLE, 503)
+        return true
+      }
+    }
+    if (rec) {
+      const totpCode = str(body.totp_code)
+      if (!totpCode) {
+        noStoreJson(res, TOTP_REQUIRED, 401)
+        return true
+      }
+      const second = checkSecondFactor(rec, totpCode)
+      if (!second) {
+        recordFailure(key)
+        if (countResetFailure(user.id)) {
+          logConfigChange('security.password_reset_code_locked', null, user.username, 'reset_code')
+          noStoreJson(res, RESET_CODE_LOCKED, 401)
+          return true
+        }
+        noStoreJson(res, TOTP_INVALID, 401)
+        return true
+      }
+      saveTotpRecord(user.id, second.rec)
+    }
+    // Used up BEFORE the first await, so a second request with the same code cannot pass the check meanwhile.
+    dropResetCode(user.id)
+    recordSuccess(key)
+    const hash = await hashPassword(newPassword)
+    updateDashboardUserPassword(user.id, hash)
+    revokeAllForUser(user.id)
+    logConfigChange('security.password_reset_by_code', null, user.username, 'reset_code')
+    // SUPPORTKULCS1109 (terv-v7 3.9): a password change takes support access off this machine (after the revoke).
+    await takeSupportAccessDown('password_change')
+    void notifySecurityEvent(resetDoneNotice(user.username, dashboardLang()))
+    noStoreJson(res, { ok: true, user: user.username }, 200)
+    return true
+  }
+
   if (path === '/api/auth/users' && method === 'GET') {
     if (!kindAllowed(auth, USER_ADMIN_KINDS) && !bridgeOwner(auth, req)) {
       json(res, FORBIDDEN_KIND, 403)
@@ -529,7 +1118,9 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
     // OWNERGATE4-1104: before the first login a FULL device key may create it (the Bridge window the first pairing
     // opened holds no token); the kind check lets it through to the owner gate, which decides ('first-login').
     const firstLoginKey = auth?.kind === 'device' && auth.scope === 'full' && countDashboardUsers(true) === 0
-    if (!kindAllowed(auth, USER_ADMIN_KINDS) && !bridgeOwner(auth, req) && !firstLoginKey) {
+    // DOCKERHTTPS1119: the public listener's setup session creates the first login the same way (the owner gate decides).
+    const firstLoginSetup = auth?.kind === 'setup'
+    if (!kindAllowed(auth, USER_ADMIN_KINDS) && !bridgeOwner(auth, req) && !firstLoginKey && !firstLoginSetup) {
       json(res, FORBIDDEN_KIND, 403)
       return true
     }
@@ -605,12 +1196,158 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
     return true
   }
 
+  // ---- DELEGAPPROVER1123: delegated approvers, the owner's alone (mayActAsOwner; never the first-run pass) ----------
+  // An approver is a login with role 'approver' that may decide approval requests within its scopes, and nothing else
+  // (../approver-access.ts). The owner creates it with a password; its TOTP second factor is enrolled in the same step
+  // and handed to the owner once (an approver never signs in without one). Disabling it or removing a scope deletes
+  // its sessions in the same step, so the change holds from the next request on.
+
+  if (path === '/api/auth/approvers' && method === 'GET') {
+    if (!mayActAsOwner(auth, req)) {
+      refuseOwner(res, 'Listing the approvers needs the dashboard login (an owner session).')
+      return true
+    }
+    const approvers = listDashboardUsers().filter((u) => u.role === 'approver')
+      .map((u) => ({ ...u, scopes: listApproverScopes(u.id).map((s) => ({ category: s.category, agent: s.agent, created_at: s.created_at })) }))
+    json(res, { approvers, delegable_categories: DELEGABLE_APPROVAL_CATEGORIES })
+    return true
+  }
+
+  if (path === '/api/auth/approvers' && method === 'POST') {
+    if (!mayActAsOwner(auth, req)) {
+      refuseOwner(res, 'Creating an approver needs the dashboard login (an owner session).')
+      return true
+    }
+    let body: Record<string, unknown>
+    try {
+      body = await parseJsonBody(req)
+    } catch {
+      json(res, { error: 'Invalid JSON' }, 400)
+      return true
+    }
+    const username = str(body.username).trim()
+    const password = str(body.password)
+    if (!USERNAME_RE.test(username)) {
+      json(res, { error: 'Invalid username (1-64 chars: letters, digits, . _ -)' }, 400)
+      return true
+    }
+    if (getDashboardUser(username)) {
+      json(res, { error: 'User already exists' }, 409)
+      return true
+    }
+    try {
+      assertPasswordPolicy(password)
+    } catch (err) {
+      json(res, { error: err instanceof PasswordPolicyError ? err.message : 'Invalid password' }, 400)
+      return true
+    }
+    const hash = await hashPassword(password)
+    let created: ReturnType<typeof createDashboardUser>
+    try {
+      created = createDashboardUser(username, hash, 'approver')
+    } catch (err) {
+      if ((err as { code?: string })?.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+        json(res, { error: 'User already exists' }, 409)
+        return true
+      }
+      throw err
+    }
+    // The second factor, enrolled now: the file first, then the flag (as /api/auth/totp/enable does).
+    const secret = generateTotpSecret()
+    const backupCodes = generateBackupCodes()
+    saveTotpRecord(created.id, { secret, last_step: -1, backup: backupCodes.map(hashBackupCode), enabled_at: Math.floor(Date.now() / 1000) })
+    setDashboardUserTotpEnabled(created.id, true)
+    logConfigChange('security.approver_create', null, created.username, auth!.kind)
+    logger.info({ username: created.username }, 'approver created')
+    // The one response the secret and the backup codes are ever in; the owner hands them to the approver.
+    noStoreJson(res, {
+      ok: true,
+      user: { id: created.id, username: created.username, role: created.role },
+      totp: { secret, otpauth_uri: otpauthUri(created.username, secret), backup_codes: backupCodes },
+    }, 201)
+    return true
+  }
+
+  const approverMatch = path.match(/^\/api\/auth\/approvers\/([^/]+)\/(disable|scopes)$/)
+  if (approverMatch && (method === 'POST' || method === 'DELETE')) {
+    if (!mayActAsOwner(auth, req)) {
+      refuseOwner(res, 'Changing an approver needs the dashboard login (an owner session).')
+      return true
+    }
+    let name: string
+    try { name = decodeURIComponent(approverMatch[1]!) } catch { name = '' }
+    const user = USERNAME_RE.test(name) ? getDashboardUser(name) : undefined
+    if (!user || user.role !== 'approver') {
+      json(res, { error: 'Approver not found' }, 404)
+      return true
+    }
+    const action = approverMatch[2]
+    if (action === 'disable' && method === 'POST') {
+      disableApproverUser(user.id)
+      revokeAllForUser(user.id)
+      logConfigChange('security.approver_disable', null, user.username, auth!.kind)
+      logger.info({ username: user.username }, 'approver disabled, its sessions revoked')
+      json(res, { ok: true, disabled: true })
+      return true
+    }
+    if (action === 'scopes') {
+      let category: unknown
+      let agent: unknown
+      if (method === 'POST') {
+        let body: Record<string, unknown>
+        try {
+          body = await parseJsonBody(req)
+        } catch {
+          json(res, { error: 'Invalid JSON' }, 400)
+          return true
+        }
+        category = body.category
+        agent = body.agent
+      } else {
+        category = ctx.url.searchParams.get('category')
+        agent = ctx.url.searchParams.get('agent')
+      }
+      if (!isScopeCategory(category) || !isScopeAgent(agent)) {
+        json(res, { error: 'category (a category key) and agent (an agent id, or * for every agent) are required' }, 400)
+        return true
+      }
+      if (method === 'POST') {
+        if (isOwnerOnlyCategory(category)) {
+          json(res, { error: `${category} is decided by the owner only`, code: 'owner_only_category' }, 400)
+          return true
+        }
+        const added = addApproverScope(user.id, category, agent, auth?.kind === 'session' ? auth.user ?? null : ownerCookieSession(req))
+        logConfigChange('security.approver_scope_add', null, `${user.username} ${category}:${agent}`, auth!.kind)
+        json(res, { ok: true, added }, added ? 201 : 200)
+        return true
+      }
+      const removed = removeApproverScope(user.id, category, agent)
+      // Revoked at once: the approver signs in again, and from then on decides without this scope.
+      revokeAllForUser(user.id)
+      logConfigChange('security.approver_scope_remove', null, `${user.username} ${category}:${agent}`, auth!.kind)
+      json(res, { ok: true, removed })
+      return true
+    }
+    json(res, { error: 'Method not allowed' }, 405)
+    return true
+  }
+
   if (path === '/api/auth/device-keys' && method === 'GET') {
     if (!kindAllowed(auth, DEVICE_KEY_ADMIN_KINDS) && !bridgeOwner(auth, req)) {
       json(res, FORBIDDEN_KIND, 403)
       return true
     }
-    json(res, { keys: listDeviceKeys() })
+    // FIGURAKULCS1125: a companion key's row also names its recipients (the main agent when none are stored) and its
+    // bound address, so the owner sees whom the key can write to. The bound address is the owner's machine: it goes to
+    // an owner session only, not to the shared token every agent can read (Dani's note on #3124).
+    const owner = mayActAsOwner(auth, req)
+    json(res, {
+      keys: listDeviceKeys().map((k) => {
+        if (k.scope !== 'companion') return k
+        const limits = getCompanionKeyLimits(k.id)
+        return { ...k, recipients: limits?.recipients ?? [MAIN_AGENT_ID], ...(owner ? { bound_ip: limits?.boundIp ?? null } : {}) }
+      }),
+    })
     return true
   }
 
@@ -646,16 +1383,84 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
       json(res, { error: `Invalid scope (${DEVICE_KEY_SCOPES.join(' | ')})` }, 400)
       return true
     }
-    // Card 053f4e66 B (E1-E5): a full key must expire too -- 90 days unless set,
-    // at most 365. null/0 used to mean "lives until revoked"; that meaning is
-    // refused outright, for both scopes, rather than read as "use the default".
-    // Keys stored before this rule are untouched (no retroactive change).
-    if (body.expires_in_days === 0 || body.expires_in_days === null) {
-      json(res, { error: scope === 'operator' ? 'An operator key must expire' : 'A full key must expire' }, 400)
+    // MVDKSCOPE917: a 'messenger' key (sends as itself, reads its own conversation) is the owner's alone, never the
+    // first-run path; its name is its sender id, so it must be a canonical id that names nobody else, and the owner
+    // lists it in SYSTEM_SENDER_IDS first (the messages route accepts it as `from` only then; not added here).
+    if (scope === 'messenger') {
+      if (!mayActAsOwner(auth, req)) {
+        refuseOwner(res, 'Issuing a messenger key needs the dashboard login (an owner session).')
+        return true
+      }
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) {
+        json(res, { error: 'A messenger key name is its sender id: lowercase a-z, 0-9 and single dashes' }, 400)
+        return true
+      }
+      const taken = messengerNameTaken(name, MAIN_AGENT_ID) ?? (RESERVED_AGENT_IDS.includes(name) ? 'a reserved system id' : null)
+      if (taken) {
+        json(res, { error: `A messenger key cannot be named like ${taken}` }, 400)
+        return true
+      }
+      if (!parseSystemSenderIds(SYSTEM_SENDER_IDS, sanitizeAgentIdent).has(name)) {
+        json(res, { error: `'${name}' is not in SYSTEM_SENDER_IDS: add it to .env and restart the dashboard first, then issue the key` }, 400)
+        return true
+      }
+    }
+    // FIGURAKULCS1125: a 'companion' key (the desktop companion) is the owner's alone too. Its name is a label (the
+    // sender id is a code constant); it may list the agents it sends to (default: the main agent only) and bind
+    // itself to one source address (default: off).
+    let companion: Partial<CompanionKeyLimits> | undefined
+    if (scope === 'companion') {
+      if (!mayActAsOwner(auth, req)) {
+        refuseOwner(res, 'Issuing a companion key needs the dashboard login (an owner session).')
+        return true
+      }
+      let recipients: string[] | null = null
+      if (body.recipients !== undefined && body.recipients !== null) {
+        if (!Array.isArray(body.recipients) || body.recipients.length > 50) {
+          json(res, { error: 'recipients must be a list of at most 50 agent ids' }, 400)
+          return true
+        }
+        const seen = new Set<string>()
+        for (const r of body.recipients) {
+          const invalid = companionRecipientInvalid(r)
+          if (invalid) {
+            json(res, { error: `Invalid recipient: ${invalid}` }, 400)
+            return true
+          }
+          if (r !== sanitizeAgentIdent(r as string) || (r !== MAIN_AGENT_ID && !isKnownAgent(r as string))) {
+            json(res, { error: `Invalid recipient '${String(r)}': not a fleet agent id` }, 400)
+            return true
+          }
+          seen.add(r as string)
+        }
+        recipients = seen.size > 0 ? [...seen] : null
+      }
+      let boundIp: string | null = null
+      if (body.bound_ip !== undefined && body.bound_ip !== null && body.bound_ip !== '') {
+        if (typeof body.bound_ip !== 'string' || isIP(body.bound_ip) === 0) {
+          json(res, { error: 'bound_ip must be an IPv4 or IPv6 address' }, 400)
+          return true
+        }
+        boundIp = body.bound_ip
+      }
+      companion = { recipients, boundIp }
+    } else if (body.recipients !== undefined || body.bound_ip !== undefined) {
+      json(res, { error: 'recipients and bound_ip are for a companion key only' }, 400)
       return true
     }
-    const maxDays = scope === 'operator' ? OPERATOR_KEY_MAX_EXPIRY_DAYS : FULL_KEY_MAX_EXPIRY_DAYS
-    let expiresInDays = scope === 'operator' ? OPERATOR_KEY_DEFAULT_EXPIRY_DAYS : FULL_KEY_DEFAULT_EXPIRY_DAYS
+    // A messenger key expires under the operator key's rule (MVDKSCOPE917); a companion key too, sooner.
+    const mustExpire = scope === 'operator' || scope === 'messenger' || scope === 'companion'
+    // Card 053f4e66 B (E1-E5): a full key must expire too -- 90 days unless set,
+    // at most 365. null/0 used to mean "lives until revoked"; that meaning is
+    // refused outright, for every scope, rather than read as "use the default".
+    // Keys stored before this rule are untouched (no retroactive change).
+    if (body.expires_in_days === 0 || body.expires_in_days === null) {
+      json(res, { error: scope === 'full' ? 'A full key must expire' : `An ${scope} key must expire` }, 400)
+      return true
+    }
+    // A companion key has its own, shorter ceiling (FIGURAKULCS1125); operator and messenger keys share the operator's.
+    const maxDays = scope === 'companion' ? COMPANION_KEY_MAX_EXPIRY_DAYS : mustExpire ? OPERATOR_KEY_MAX_EXPIRY_DAYS : FULL_KEY_MAX_EXPIRY_DAYS
+    let expiresInDays = scope === 'companion' ? COMPANION_KEY_DEFAULT_EXPIRY_DAYS : mustExpire ? OPERATOR_KEY_DEFAULT_EXPIRY_DAYS : FULL_KEY_DEFAULT_EXPIRY_DAYS
     if (body.expires_in_days !== undefined) {
       const n = Number(body.expires_in_days)
       // Below one day (0.5, 1e-9) is out of range too, not a key that expires at once.
@@ -672,14 +1477,17 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
       json(res, { error: 'Internal error' }, 500)
       return true
     }
-    const minted = createDeviceKey(name, { expiresInDays, scope: scope as DeviceKeyScope })
+    const minted = createDeviceKey(name, { expiresInDays, scope: scope as DeviceKeyScope, ...(companion ? { companion } : {}) })
     logger.info({ id: minted.id, name: minted.name, expiresAt: minted.expiresAt, scope: minted.scope }, 'device key minted')
     if (admission) {
       const expires = minted.expiresAt === null ? 'never' : new Date(minted.expiresAt * 1000).toISOString()
       recordBearerCredentialMint('auth.device_keys.create', admission, `key="${minted.name}" id=${minted.id} scope=${minted.scope} expires_at=${expires}`)
     }
     // `key` is the one and only disclosure of the raw credential.
-    json(res, { ok: true, id: minted.id, name: minted.name, key: minted.key, created_at: minted.createdAt, expires_at: minted.expiresAt, scope: minted.scope }, 201)
+    json(res, {
+      ok: true, id: minted.id, name: minted.name, key: minted.key, created_at: minted.createdAt, expires_at: minted.expiresAt, scope: minted.scope,
+      ...(companion ? { recipients: companion.recipients ?? [MAIN_AGENT_ID], bound_ip: companion.boundIp ?? null } : {}),
+    }, 201)
     return true
   }
 
@@ -742,6 +1550,9 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
     }
     deleteDashboardUser(username)
     revokeAllForUser(user.id)
+    // DOCKERHTTPS1119: the removed login's second-factor secret goes with it. A damaged store is not a reason to
+    // keep the login: logged, the deletion stands.
+    try { removeTotpRecord(user.id) } catch (err) { logger.warn({ err: (err as Error).message }, 'dashboard user deleted, its two-step record could not be removed') }
     // SUPPORTKULCS1109 (terv-v7 3.9): removing a dashboard login takes support access off this machine.
     await takeSupportAccessDown('user_delete')
     // Deleting the last user is the documented way to return to token-only mode.

@@ -21,7 +21,7 @@ import { validateAgentEngine, preflightCodexHome, syncCodexInstructions, omitDef
 import { agentTextLang } from './agent-text-lang.js'
 import { snapshotPersonaFile, writePersonaFileIfUnchanged } from './persona-write-guard.js'
 import { atomicWriteFileSync } from './atomic-write.js'
-import { sanitizeAgentName } from './sanitize.js'
+import { sanitizeAgentName, isServicePrincipalId, SERVICE_PREFIX_RESERVED_MESSAGE } from './sanitize.js'
 import { launchableInstallDefault } from './default-model-guard.js'
 import { isAgentRunning } from './agent-process.js'
 import { loadProfileTemplate } from './profiles.js'
@@ -228,7 +228,16 @@ here.
 // route by agent-create-characterization.test.ts and agent-create-characterization-second-half.test.ts.
 export interface AgentCreateResult { status: number; body: Record<string, unknown> }
 
-export async function createAgentFromSpec(data: Record<string, unknown>, engine?: { engineConfig: AgentEngineConfig; explicit: boolean }): Promise<AgentCreateResult> {
+export async function createAgentFromSpec(
+  data: Record<string, unknown>,
+  engine?: {
+    engineConfig: AgentEngineConfig; explicit: boolean
+    /** fec6335f (I-02): the owner route's refusal of an api-key request under INTERACTIVE_ANTHROPIC_KEY_POLICY=forbid,
+     *  given the sanitized name and the resolved model; a non-null result is the 422 body. Called after checkAgentCreatable
+     *  and before anything is written. The approved agent_create consumer passes none (its spec carries no key fields). */
+    keyRefusal?: (name: string, model: string) => Record<string, unknown> | null
+  },
+): Promise<AgentCreateResult> {
   const engineConfig: AgentEngineConfig = engine?.engineConfig ?? validateAgentEngine({})
   const { description, model: rawModel, profile: rawProfile } = data as { name: string; description: string; model?: string; profile?: string }
   // A custom provider is stored apart from the model id, as the editor's PUT does. The wizard used to send its
@@ -245,11 +254,17 @@ export async function createAgentFromSpec(data: Record<string, unknown>, engine?
   const model = resolveModelId(rawModel || (engineConfig.engine === 'codex' ? DEFAULT_MODEL : await launchableInstallDefault('agent-create', { fresh: true })))
   const profileId = (rawProfile || 'default').trim() || 'default'
 
+  // The svc- prefix is the service send-key principal namespace (service-keys.ts); a real agent under it
+  // would re-mint and own a service identity at launch. Refused before anything is created, on both create paths.
+  if (name && isServicePrincipalId(name)) return { status: 400, body: { error: SERVICE_PREFIX_RESERVED_MESSAGE } }
   // Every refusal (name, model id, custom provider, the CLI gate, description, the main agent's id, a
   // reserved id, an existing directory), in that order and before anything is created: agent-create.ts.
   // The engine is passed so the CLI launch gate can skip a codex-engine agent (it never runs the Claude CLI).
   const refusal = await checkAgentCreatable(name, model, customProvider, { requireDescription: true, description, engine: engineConfig.engine })
   if (refusal) return { status: refusal.status, body: refusal.body }
+  // fec6335f (I-02): an api-key request is refused up front under forbid (the create path writes no authMode).
+  const keyRefusal = engine?.keyRefusal?.(name, model)
+  if (keyRefusal) return { status: 422, body: keyRefusal }
 
   // The codex preflight (inherited MCP shape, CODEX_HOME) is a refusal like the ones above: it runs
   // before anything is created, so a rejected create leaves no agent directory behind.

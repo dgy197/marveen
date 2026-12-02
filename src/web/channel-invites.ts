@@ -308,10 +308,14 @@ export function runInviteMonitorTick(mainAgentId: string, agentsRoot: string): v
       // install switch, like every other main-channel write. Nothing is changed
       // while it is off; the owner can still pair by hand (/telegram:access).
       if (name === mainAgentId && !isMainChannelAdminEnabled()) {
-        const key = `${accessPath}\0${pCode}`
-        if (!refusedMainPending.has(key)) {
-          refusedMainPending.add(key)
-          logger.warn({ name, provider, at: new Date().toISOString() }, 'invite-monitor: main-agent auto-approval refused: MAIN_CHANNEL_ADMIN_ENABLED is off')
+        // Upstream's monitor matches several pending entries per tick (token-bound), so the once-per-code WARN
+        // is keyed per matched code; nothing of the matches is approved.
+        for (const m of matches) {
+          const key = `${accessPath}\0${m.pCode}`
+          if (!refusedMainPending.has(key)) {
+            refusedMainPending.add(key)
+            logger.warn({ name, provider, at: new Date().toISOString() }, 'invite-monitor: main-agent auto-approval refused: MAIN_CHANNEL_ADMIN_ENABLED is off')
+          }
         }
         continue
       }
