@@ -209,16 +209,17 @@ describe('the coordinator\'s own insert', () => {
   })
 })
 
+async function getOne(id: number): Promise<any> {
+  const req = new EventEmitter() as unknown as RouteContext['req']
+  ;(req as unknown as { headers: Record<string, string> }).headers = {}
+  const state = { body: '' }
+  const res = { writeHead() { return res }, end(d?: unknown) { state.body = String(d ?? '') }, setHeader() {} } as unknown as RouteContext['res']
+  const path = `/api/messages/${id}`
+  expect(await tryHandleMessages({ req, res, path, method: 'GET', url: new URL(`http://localhost${path}`), fedPeer: null } as RouteContext)).toBe(true)
+  return JSON.parse(state.body)
+}
+
 describe('GET /api/messages/<id> says sig_ok (the directive-verify recipe reads it)', () => {
-  async function getOne(id: number): Promise<any> {
-    const req = new EventEmitter() as unknown as RouteContext['req']
-    ;(req as unknown as { headers: Record<string, string> }).headers = {}
-    const state = { body: '' }
-    const res = { writeHead() { return res }, end(d?: unknown) { state.body = String(d ?? '') }, setHeader() {} } as unknown as RouteContext['res']
-    const path = `/api/messages/${id}`
-    expect(await tryHandleMessages({ req, res, path, method: 'GET', url: new URL(`http://localhost${path}`), fedPeer: null } as RouteContext)).toBe(true)
-    return JSON.parse(state.body)
-  }
   it('a system row the server wrote: sig_ok true; the same written raw: sig_ok false', async () => {
     const real = dbm.createAgentMessage('system', 'worker', 'context-guard: hand off')
     const fake = rawInsert('system', 'worker', 'context-guard: hand off')
@@ -234,6 +235,71 @@ describe('GET /api/messages/<id> says sig_ok (the directive-verify recipe reads 
     expect(dbm.markMessageDelivered(d.id)).toBe(true)
     const twice = await getOne(d.id)
     expect([twice.sig_ok, twice.replayed]).toEqual([false, true])
+  })
+})
+
+// F2 (card 31fbe508, U6 b): every path that closes a PENDING signed row without delivering it counts it in the delivery
+// log in the same transaction, so a raw UPDATE back to pending finds it spent, exactly as after closeMessagesWithoutDelivery.
+describe('a pending signed row closed without delivery is spent (F2)', () => {
+  const FED = 'peer/agent'
+  const closers: Array<{ name: string; to: string; close: (id: number) => unknown }> = [
+    { name: 'closeOpenMessage done', to: MAIN_AGENT_ID, close: (id) => dbm.closeOpenMessage(id, 'done', 'r') },
+    { name: 'closeOpenMessage failed', to: MAIN_AGENT_ID, close: (id) => dbm.closeOpenMessage(id, 'failed', 'r') },
+    { name: 'closeMessageAsRecipient', to: MAIN_AGENT_ID, close: (id) => dbm.closeMessageAsRecipient(id, MAIN_AGENT_ID, 'done', 'r') },
+    { name: 'markMessageDone', to: MAIN_AGENT_ID, close: (id) => dbm.markMessageDone(id, 'r') },
+    { name: 'markMessageFailed', to: MAIN_AGENT_ID, close: (id) => dbm.markMessageFailed(id, 'e') },
+    { name: 'markPendingMessageFailed', to: MAIN_AGENT_ID, close: (id) => dbm.markPendingMessageFailed(id, 'e') },
+    { name: 'markPendingFederatedFailed', to: FED, close: (id) => dbm.markPendingFederatedFailed(id, 'e') },
+    { name: 'failPendingFederatedMessages (every peer)', to: FED, close: () => dbm.failPendingFederatedMessages(undefined, 'off') },
+    { name: 'failPendingFederatedMessages (one peer)', to: FED, close: () => dbm.failPendingFederatedMessages('PEER', 'removed') },
+    { name: 'closeOutboundByFederatedReceipt', to: FED, close: (id) => dbm.closeOutboundByFederatedReceipt(id, 'peer', 'done', 9001) },
+  ]
+
+  for (const c of closers) {
+    it(`${c.name}: a raw UPDATE back to pending finds the row spent (replayed, sig_ok false)`, async () => {
+      const m = dbm.createAgentMessage(COORD, c.to, 'owner message closed unseen')
+      expect(dbm.signedRowReplayed(m.id)).toBe(false)
+      expect(row(m.id).status).toBe('pending')
+      c.close(m.id)
+      expect(['done', 'failed']).toContain(row(m.id).status)
+      expect(dbm.signedRowReplayed(m.id)).toBe(true)
+      db().prepare("UPDATE agent_messages SET status = 'pending' WHERE id = ?").run(m.id)
+      expect(dbm.signedRowReplayed(m.id)).toBe(true)
+      if (c.to === MAIN_AGENT_ID) expect(category(m.id)).toBe('untrusted')
+      expect(dbm.markMessageDelivered(m.id)).toBe(true)
+      const served = await getOne(m.id)
+      expect([served.sig_ok, served.replayed]).toEqual([false, true])
+    })
+  }
+
+  it('control: a row that was DELIVERED and is closed afterwards is counted once, not twice (still verifies)', async () => {
+    const m = dbm.createAgentMessage(COORD, MAIN_AGENT_ID, 'delivered, then answered')
+    expect(dbm.markMessageDelivered(m.id)).toBe(true)
+    expect(dbm.closeOpenMessage(m.id, 'done', 'r')).toBe(true)
+    const log = db().prepare('SELECT delivered, allowed FROM inbound_sig_log WHERE msg_id = ?').get(m.id)
+    expect(log).toEqual({ delivered: 1, allowed: 1 })
+    const served = await getOne(m.id)
+    expect([served.sig_ok, served.replayed]).toEqual([true, false])
+  })
+
+  it('control: a close that changed nothing (already closed, wrong recipient) counts nothing', () => {
+    const m = dbm.createAgentMessage(COORD, MAIN_AGENT_ID, 'wrong recipient')
+    expect(dbm.closeMessageAsRecipient(m.id, 'someone-else', 'done', 'r')).toBe(false)
+    expect(dbm.signedRowReplayed(m.id)).toBe(false)
+    expect(dbm.closeOpenMessage(m.id, 'done', 'r')).toBe(true)
+    expect(dbm.closeOpenMessage(m.id, 'failed', 'again')).toBe(false)
+    expect(db().prepare('SELECT delivered, allowed FROM inbound_sig_log WHERE msg_id = ?').get(m.id)).toEqual({ delivered: 1, allowed: 1 })
+  })
+
+  it('control: an abandoned row the server re-queues speaks once more (granted), and no more after a raw UPDATE', () => {
+    const m = dbm.createAgentMessage(COORD, MAIN_AGENT_ID, 'owner message, target absent')
+    expect(dbm.markPendingMessageFailed(m.id, dbm.ABANDONED_SESSION_ABSENT)).toBe(true)
+    expect(dbm.requeueAbandonedForAgent(MAIN_AGENT_ID)).toEqual([m.id])
+    expect(dbm.signedRowReplayed(m.id)).toBe(false)
+    expect(category(m.id)).toBe('channel-inbound')
+    expect(dbm.markMessageDelivered(m.id)).toBe(true)
+    db().prepare("UPDATE agent_messages SET status = 'pending' WHERE id = ?").run(m.id)
+    expect(category(m.id)).toBe('untrusted')
   })
 })
 

@@ -5826,6 +5826,18 @@ export function markMessageDelivered(id: number): boolean {
   })()
 }
 
+// HMACINBOUND1125: run a close of a row that may be pending or already delivered. Only a row that was PENDING when
+// the close started is used up by it (a delivered one was counted at its delivery), and the log write shares the
+// transaction with the UPDATE, so a raw UPDATE back to pending finds the row spent (signedRowReplayed).
+function closeCountingPending(id: number, run: () => boolean): boolean {
+  return db.transaction(() => {
+    const was = db.prepare('SELECT status FROM agent_messages WHERE id = ?').get(id) as { status: string } | undefined
+    const changed = run()
+    if (changed && was?.status === 'pending') recordSignedDeliveryIfSigned(id)
+    return changed
+  })()
+}
+
 function recordSignedDeliveryIfSigned(id: number): void {
   db.prepare(
     `INSERT INTO inbound_sig_log (msg_id, delivered, allowed)
@@ -6098,19 +6110,23 @@ export function setMessageResult(id: number, result: string): boolean {
 // id charset is [a-zA-Z0-9_-]).
 export function failPendingFederatedMessages(peerId: string | undefined, reason: string): number[] {
   const now = Math.floor(Date.now() / 1000)
-  const rows = peerId === undefined
-    ? db.prepare(
-        `UPDATE agent_messages SET status = 'failed', result = ?, completed_at = ?
-           WHERE status = 'pending' AND instr(to_agent, '/') > 0
-         RETURNING id`,
-      ).all(reason, now) as Array<{ id: number }>
-    : db.prepare(
-        `UPDATE agent_messages SET status = 'failed', result = ?, completed_at = ?
-           WHERE status = 'pending' AND instr(to_agent, '/') > 0
-             AND lower(substr(to_agent, 1, instr(to_agent, '/') - 1)) = lower(?)
-         RETURNING id`,
-      ).all(reason, now, peerId) as Array<{ id: number }>
-  return rows.map((r) => r.id)
+  return db.transaction(() => {
+    const rows = peerId === undefined
+      ? db.prepare(
+          `UPDATE agent_messages SET status = 'failed', result = ?, completed_at = ?
+             WHERE status = 'pending' AND instr(to_agent, '/') > 0
+           RETURNING id`,
+        ).all(reason, now) as Array<{ id: number }>
+      : db.prepare(
+          `UPDATE agent_messages SET status = 'failed', result = ?, completed_at = ?
+             WHERE status = 'pending' AND instr(to_agent, '/') > 0
+               AND lower(substr(to_agent, 1, instr(to_agent, '/') - 1)) = lower(?)
+           RETURNING id`,
+        ).all(reason, now, peerId) as Array<{ id: number }>
+    // HMACINBOUND1125: a signed row failed while pending is used up (see closeCountingPending).
+    for (const r of rows) recordSignedDeliveryIfSigned(r.id)
+    return rows.map((r) => r.id)
+  })()
 }
 
 // Atomically CLAIM (pending -> delivered) the oldest `limit` pending messages
@@ -6143,12 +6159,12 @@ export function markMessageDone(id: number, result?: string): boolean {
   // COALESCE: some done-transitions skip the delivered step entirely (e.g. a
   // still-pending row marked done directly via PUT), so backfill delivered_at
   // only when it was never set -- don't clobber a real earlier delivery time.
-  return db.prepare("UPDATE agent_messages SET status = 'done', result = ?, completed_at = ?, delivered_at = COALESCE(delivered_at, ?) WHERE id = ?").run(result ?? null, now, now, id).changes > 0
+  return closeCountingPending(id, () => db.prepare("UPDATE agent_messages SET status = 'done', result = ?, completed_at = ?, delivered_at = COALESCE(delivered_at, ?) WHERE id = ?").run(result ?? null, now, now, id).changes > 0)
 }
 
 export function markMessageFailed(id: number, error?: string): boolean {
   const now = Math.floor(Date.now() / 1000)
-  return db.prepare("UPDATE agent_messages SET status = 'failed', result = ?, completed_at = ? WHERE id = ?").run(error ?? null, now, id).changes > 0
+  return closeCountingPending(id, () => db.prepare("UPDATE agent_messages SET status = 'failed', result = ?, completed_at = ? WHERE id = ?").run(error ?? null, now, id).changes > 0)
 }
 
 // The result text the router stores when it abandons a message because the
@@ -6223,12 +6239,19 @@ export function requeueAbandonedForAgent(agent: string, opts: RequeueAbandonedOp
     const skip = db.prepare(
       "UPDATE agent_messages SET requeue_skipped_at = ? WHERE id = ? AND status = 'failed' AND result = ? AND requeued_at IS NULL AND requeue_skipped_at IS NULL AND delivered_at IS NULL"
     )
+    const grantSignedRedelivery = db.prepare('UPDATE inbound_sig_log SET allowed = allowed + 1 WHERE msg_id = ?')
     return {
       rows,
       // an anchor-blocked row is neither revived nor marked: the cap must
       // count only rows the sender has NOT moved on from
       exclude: (m) => cardAnchors(m.content).some(a => anchorSentOn.get(m.from_agent, m.id, m.since_ts, a)),
-      revive: (m) => revive.run(now, m.id, ABANDONED_SESSION_ABSENT).changes === 1,
+      // HMACINBOUND1125: the abandon failed the row while pending, which used it up; this server re-queue is a granted
+      // redelivery, exactly as in requeueDeliveredOpenForAgent.
+      revive: (m) => {
+        if (revive.run(now, m.id, ABANDONED_SESSION_ABSENT).changes !== 1) return false
+        grantSignedRedelivery.run(m.id)
+        return true
+      },
       skip: (m) => skip.run(now, m.id, ABANDONED_SESSION_ABSENT).changes === 1,
     }
   })
@@ -6351,7 +6374,7 @@ export function closeOpenMessage(id: number, status: 'done' | 'failed', result?:
     : "UPDATE agent_messages SET status = 'failed', result = ?, completed_at = ?, closer_auth = ? WHERE id = ? AND status NOT IN ('done', 'failed')"
   const closer = closerAuth ?? null
   const args = status === 'done' ? [result ?? null, now, now, closer, id] : [result ?? null, now, closer, id]
-  return db.prepare(sql).run(...args).changes > 0
+  return closeCountingPending(id, () => db.prepare(sql).run(...args).changes > 0)
 }
 
 // The close a SUB-AGENT token may perform (auth-gate.ts, AGENT_TOKENS),
@@ -6371,7 +6394,7 @@ export function closeMessageAsRecipient(id: number, recipient: string, status: '
     : "UPDATE agent_messages SET status = 'failed', result = ?, completed_at = ?, closer_auth = ? WHERE id = ? AND to_agent = ? AND status NOT IN ('done', 'failed')"
   const closer = closerAuth ?? null
   const args = status === 'done' ? [result ?? null, now, now, closer, id, recipient] : [result ?? null, now, closer, id, recipient]
-  return db.prepare(sql).run(...args).changes > 0
+  return closeCountingPending(id, () => db.prepare(sql).run(...args).changes > 0)
 }
 
 // The close a PEER'S completion receipt performs on the row WE sent it (routes/federation.ts,
@@ -6401,7 +6424,7 @@ export function closeOutboundByFederatedReceipt(id: number, peerId: string, stat
   const args = status === 'done'
     ? [pointer, pointer, now, now, id, prefix.length, prefix]
     : [pointer, pointer, now, id, prefix.length, prefix]
-  return db.prepare(sql).run(...args).changes > 0
+  return closeCountingPending(id, () => db.prepare(sql).run(...args).changes > 0)
 }
 
 // Status-guarded fail for the federation bridge's terminal branches: it must
@@ -6413,7 +6436,7 @@ export function closeOutboundByFederatedReceipt(id: number, peerId: string, stat
 // fails an already-delivered row).
 export function markPendingFederatedFailed(id: number, error: string): boolean {
   const now = Math.floor(Date.now() / 1000)
-  return db.prepare("UPDATE agent_messages SET status = 'failed', result = ?, completed_at = ? WHERE id = ? AND status = 'pending'").run(error, now, id).changes > 0
+  return closeCountingPending(id, () => db.prepare("UPDATE agent_messages SET status = 'failed', result = ?, completed_at = ? WHERE id = ? AND status = 'pending'").run(error, now, id).changes > 0)
 }
 
 // The same status guard for the router's ABANDONED write: it may only fail a
@@ -6426,7 +6449,7 @@ export function markPendingFederatedFailed(id: number, error: string): boolean {
 // THIS call performed.
 export function markPendingMessageFailed(id: number, error: string): boolean {
   const now = Math.floor(Date.now() / 1000)
-  return db.prepare("UPDATE agent_messages SET status = 'failed', result = ?, completed_at = ? WHERE id = ? AND status = 'pending'").run(error, now, id).changes > 0
+  return closeCountingPending(id, () => db.prepare("UPDATE agent_messages SET status = 'failed', result = ?, completed_at = ? WHERE id = ? AND status = 'pending'").run(error, now, id).changes > 0)
 }
 
 export function listAgentMessages(limit = 50): AgentMessage[] {
