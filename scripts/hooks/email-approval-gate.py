@@ -2494,8 +2494,14 @@ def main():
     # A call that names its original (a connector reply, reply_all or forward) is
     # never a standing-list send, whatever `to` says (PR #2098): decided on the call.
     # card f2d5627b (N2, E10): a gog letter never goes the standing route, only with a per-letter approval.
+    # APPROVALPRECHECK1122 (v1.54.0 port): at level 2 the copy audit runs inside authorize() BEFORE the
+    # standing trace and before find_and_consume (run_qa), so a letter the parallel copy gate refuses leaves
+    # its approval unused. Only for a readable letter with a text: the unreadable / no_text denials below
+    # keep their own, more precise messages; level 3 stays with the copy hook (our own condition kept).
+    qa_before_consume = level == 2 and not env.get("unreadable_reason") and bool(str(env.get("text") or "").strip())
     res = authorize(env, mode, level_info=(level, note), bare_recipients=graph_mail,
-                    no_standing=bool(tool_input.get("messageId")) or gog_kind == "send")
+                    no_standing=bool(tool_input.get("messageId")) or gog_kind == "send",
+                    run_qa=qa_before_consume)
     reason, hit, anchor = res["reason"], res["standing"], res["anchor"]
     prefix = res["note"] or prefix
     detail = res["approval_id"] or res["detail"]
@@ -2508,6 +2514,9 @@ def main():
              "aztan kuldd ujra.")
     if reason == "no_text":
         deny(prefix + "A hivasbol nem nyerheto ki level-szoveg -- fail-closed.")
+    if reason == "qa_failed":
+        deny(prefix + "KIMENO-SZOVEG ELLENORZES (masolat-ellenorzes): " + str(res["detail"]) + "\n"
+             "A jovahagyas NEM lett felhasznalva: a javitott level uj horgonyt kap, arra kell jovahagyas.")
     if reason == "no_recipient":
         deny(prefix +
              "A hivasbol nem nyerheto ki cimzett (a horgony a cimzettet is fedi).\n"
