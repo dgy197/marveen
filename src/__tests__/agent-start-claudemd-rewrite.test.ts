@@ -73,6 +73,7 @@ const BLOCKS = [
   'system-directive-auth',
   'agent-id-header',
   'memory-search-label',
+  'memory-fact-change',
   'fleet-auth',
   'evidence-rule',
   'mcp-list-channel',
@@ -81,6 +82,8 @@ const BLOCKS = [
   'background-checkpoint',
   'pane-at-escape',
 ]
+
+const tgEnv = (agent: string) => join(tmpRoot, 'agents', agent, '.claude', 'channels', 'telegram', '.env')
 
 afterAll(() => rmSync(tmpRoot, { recursive: true, force: true }))
 
@@ -111,5 +114,54 @@ describe('rewriteAgentClaudeMdOnStart on an agent directory', () => {
     const at = BLOCKS.indexOf('memory-search-label')
     expect(blocks(withOptIn)).toEqual([...BLOCKS.slice(0, at), 'thin-chief-handoff', ...BLOCKS.slice(at)])
     expect(blocks(first)).not.toContain('thin-chief-handoff')
+  })
+})
+
+// The full mcp-list-channel warning is for a session whose channel state dir holds a bot token; a channel-less
+// agent gets the short form in the same block (review on #3082: a cleared-environment child still hits the main bot).
+describe('rewriteAgentClaudeMdOnStart and the mcp-list warning', () => {
+  const FULL = /bot\.pid/
+  const SHORT = /## Gyerek-`claude` csatorna nélküli ügynökben/
+  it('an agent with a Telegram token gets the full block in its place; twice is once', () => {
+    setup('agent-t')
+    mkdirSync(join(tmpRoot, 'agents', 'agent-t', '.claude', 'channels', 'telegram'), { recursive: true })
+    writeFileSync(tgEnv('agent-t'), 'TELEGRAM_BOT_TOKEN=123:test\n', 'utf-8')
+    rewriteAgentClaudeMdOnStart('agent-t', PROFILE)
+    const once = read('agent-t')
+    expect(blocks(once)).toEqual(BLOCKS)
+    expect(once).toMatch(FULL)
+    expect(once).not.toMatch(SHORT)
+    rewriteAgentClaudeMdOnStart('agent-t', PROFILE)
+    expect(read('agent-t')).toBe(once)
+  })
+
+  it('when the token goes, the short form replaces the full one, and the file is what a channel-less start writes', () => {
+    rmSync(tgEnv('agent-t'))
+    rewriteAgentClaudeMdOnStart('agent-t', PROFILE)
+    const after = read('agent-t')
+    expect(blocks(after)).toEqual(BLOCKS)
+    expect(after).toMatch(SHORT)
+    expect(after).not.toMatch(FULL)
+    setup('agent-u')
+    rewriteAgentClaudeMdOnStart('agent-u', PROFILE)
+    expect(after).toBe(read('agent-u').replaceAll('agent-u', 'agent-t'))
+  })
+})
+
+// MIOAGENTINSTALL1114 (plan 10.3, first test; M5, 7.5): a package agent's shell survives the whole start rewrite.
+describe('rewriteAgentClaudeMdOnStart on a package agent', () => {
+  it('the CLAUDE.md still starts with the shell prefix byte for byte, then the fleet base rules block; twice is once', async () => {
+    const { PACKAGE_SHELL_PREFIX_TEXT, startsWithPackageShell } = await import('../web/agent-package/marker.js')
+    const dir = join(tmpRoot, 'agents', 'agent-p')
+    mkdirSync(join(dir, '.package'), { recursive: true })
+    writeFileSync(join(dir, '.package', 'manifest.json'), '{"schema":1}\n')
+    writeFileSync(file('agent-p'), PACKAGE_SHELL_PREFIX_TEXT, 'utf-8')
+    rewriteAgentClaudeMdOnStart('agent-p', PROFILE)
+    const once = readFileSync(file('agent-p'))
+    expect(startsWithPackageShell(once)).toBe(true)
+    expect(once.toString('utf8').startsWith(PACKAGE_SHELL_PREFIX_TEXT + '\n<!-- BEGIN GENERATED: fleet-base-rules ')).toBe(true)
+    expect(blocks(once.toString('utf8'))).toEqual(['fleet-base-rules', ...BLOCKS])
+    rewriteAgentClaudeMdOnStart('agent-p', PROFILE)
+    expect(readFileSync(file('agent-p')).equals(once)).toBe(true)
   })
 })

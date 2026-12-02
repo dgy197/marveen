@@ -9,6 +9,7 @@
  "_renderApprovalsTable>cb:tbody.innerHTML = page.map(a => {::attr:data-timeout::a.timeout_at": "SAFE-NUM [n=1]: integer from computeTimeoutAt (src/web/routes/approvals.ts)",
  "_renderApprovalsTable>cb:tbody.innerHTML = page.map(a => {::attr:id::a.id": "SAFE-CONST [n=1]: id = randomUUID() (approvals.ts), TEXT PK db.ts",
  "_sshKeyBadge::text::icons[status] || ''": "SAFE-CONST [n=1]: literal / fixed map / t() string",
+ "agentCatalogCard::.src=::src": "SAFE-CONST [n=1]: src comes only from agentPkgAvatarUrl: an https URL whose origin equals the publishing origin the server names (catalog answer), else null and no img (MIOAGENTB4-1122; pinned in agent-catalog-ui.test.ts)",
  "agentActivityBodyHtml::attr:class::metaRaw.cls": "SAFE-CONST [n=2]: metaRaw.cls from fixed ACTIVITY_STATE_META map, lookup falls back to .unknown",
  "attachTmuxCopyButtons>cb:btn.addEventListener('click', (e) => {>cb:navigator.clipboard.writeText(cmd).then(() => {::builder::btn.innerHTML": "SAFE-PRE [n=1]: orig = btn.innerHTML captured just before: the button's own fixed markup restored",
  "buildBubbleHtml::attr:class::statusMeta.cls": "SAFE-CONST [n=3]: cls from fixed MSG_STATUS_META map or literal \"badge\"",
@@ -85,6 +86,8 @@
  "makeScheduleRow::url:src::agent.avatar": "SAFE-PRE [n=1]: scheduleAgents come from /api/schedules/agents built server-side as /api/agents/<encodeURIComponent(n)>/avatar or /api/marveen/avatar (src/web/routes/schedules.ts); fallback literal . Optional hardening: escape",
  "mdInline::concat::c": "SAFE-PRE [n=1]: operates on escapeHtml(text) output; inserts only static tags around already-escaped text",
  "mdInline>cb:s = s.replace(/\\[([^\\]]+)\\]\\(([^)\\s]+)\\)/g, (m, txt, url) => {::concat::txt": "SAFE-PRE [n=1]: txt is a slice of the escapeHtml()ed text plus generated <code>/<strong>/<em> tags from; no raw markup from the source",
+ "mountTotpSetup>renderCodes>cb:host.querySelector('[data-totp=\"downloadCodes\"]').addEventListener('click', () =::.href=::url": "SAFE-CONST [n=1]: url = URL.createObjectURL(blob) of the backup codes text, client-side (DOCKERHTTPS1119)",
+ "mountTotpSetup>renderScan::innerHTML=::qr.createSvgTag({ cellSize: 5, margin: 2, scalable: true })": "SAFE-PRE [n=1]: the same qrcode-generator@2.0.4 as the mobile-login QR (web/index.html:14); createSvgTag gets fixed numeric options only, the otpauth URI goes to addData and is rendered as QR modules (DOCKERHTTPS1119)",
  "openAgentDetail>onclick#2::.href=::objectUrl": "SAFE-CONST [n=1]: objectUrl = URL.createObjectURL(blob)",
  "openBuiltinDetail::innerHTML=::item.detailHtml": "SAFE-PRE [n=1]: item is one of the two fixed BUILTIN entries whose detailHtml getter returns tHtml('connectors.builtin.*_html'): brand tokens and params escaped",
  "openConnectorDetail::style::statusColors[detail.status] || ''": "SAFE-CONST [n=1]: value from fixed map or literal empty string (style attr)",
@@ -174,5 +177,6 @@
  "tuFormatLocalShort::text::String(d.getMonth()+1).padStart(2,'0')": "SAFE-NUM [n=1]: d = new Date(ts * 1000): Date getters return numbers",
  "tuFormatTokens::return::String(n)": "SAFE-NUM [n=8]: isNaN(n) returns '0' first, so only a value that converts to a number reaches String(n)",
  "tuGetColor::style::TU_COLORS[agent] || tuAssignedColors[agent] || '#64748b'": "SAFE-CONST [n=4]: color = tuGetColor(a): TU_COLORS / tuAssignedColors palette (hex or generated hsl()) or \"#64748b\"; agent name is only a lookup key. A key like \"constructor\" would yield native-fun",
- "tuGetModelColor::style::TU_MODEL_COLORS[idx % TU_MODEL_COLORS.length]": "SAFE-CONST [n=1]: fixed TU_MODEL_COLORS palette indexed by a number"
+ "tuGetModelColor::style::TU_MODEL_COLORS[idx % TU_MODEL_COLORS.length]": "SAFE-CONST [n=1]: fixed TU_MODEL_COLORS palette indexed by a number",
+ "runOutcomeCell::attr:class::RUN_OUTCOME_CLASS[run.outcome] || 'badge-paused'": "SAFE-CONST [n=1]: RUN_OUTCOME_CLASS map or literal 'badge-paused'; outcome values are server-written TaskRunOutcome strings"
 }

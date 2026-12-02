@@ -606,7 +606,7 @@ export async function tryHandleMemories(ctx: RouteContext): Promise<boolean> {
           .all(agentId, ...(searchCategory ? [searchCategory] : []), ...(tsRange ? [tsRange.fromTs, tsRange.toTs] : []), pattern, pattern, limit) as Memory[]
       }
     } else if (q) {
-      results = searchMemories(q, ALLOWED_CHAT_ID, limit, !strictOnly, searchCategory, searchTrace, tsRange)
+      results = searchMemories(q, limit, !strictOnly, searchCategory, searchTrace, tsRange)
       keywordMatchKind = searchTrace.relaxed ? 'relaxed' : 'strict'
       if (results.length === 0) {
         keywordMatchKind = 'substring'
@@ -629,7 +629,7 @@ export async function tryHandleMemories(ctx: RouteContext): Promise<boolean> {
       results = getAgentMemories(agentId, limit, tier || undefined, offset, tsRange, staleBefore)
     } else {
       // Category goes into the query here too, not a post-filter: see getMemoriesForChat.
-      results = getMemoriesForChat(ALLOWED_CHAT_ID, limit, offset, tier || undefined, tsRange, staleBefore)
+      results = getMemoriesForChat(limit, offset, tier || undefined, tsRange, staleBefore)
     }
 
     if (wantTiming && mode !== 'hybrid') stageTimes.fts = performance.now() - tSearch

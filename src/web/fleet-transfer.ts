@@ -17,12 +17,13 @@ import {
 } from 'node:crypto'
 import { PROJECT_ROOT, STORE_DIR, MAIN_AGENT_ID, BOT_NAME, BRAND_NAME, OWNER_NAME, CHANNEL_PROVIDER, RESERVED_AGENT_IDS } from '../config.js'
 import { channelStateDir, readChannelToken, type ChannelProviderType } from '../channel-provider.js'
-import { atomicWriteFileSync } from './atomic-write.js'
+import { atomicWriteFileSync, MCP_JSON_MODE } from './atomic-write.js'
 import { updateEnvFile } from '../env.js'
 import { envEntryProblem } from '../env-entry.js'
 import { isAdminSwitchKey } from './admin-switch.js'
-import { AGENTS_BASE_DIR, listAgentNames, readJsonObjectForWrite } from './agent-config.js'
+import { AGENTS_BASE_DIR, agentDir, listAgentNames, readJsonObjectForWrite } from './agent-config.js'
 import { applyKeptConfigKeys, readExistingConfigForKeep } from './package-config-keys.js'
+import { isPackageAgentDir } from './agent-package/marker.js'
 import { safeJoin, sanitizeAgentName, isServicePrincipalId, SERVICE_PREFIX_RESERVED_MESSAGE } from './sanitize.js'
 import { importedLabelColor } from '../css-color.js'
 import { SCHEDULED_TASKS_DIR, type ScheduledTaskWritten } from './scheduled-tasks-io.js'
@@ -814,7 +815,9 @@ export const _exportVaultForTest = exportVault
 // The enc field signals the import side to decrypt before parsing.
 export const ENCRYPTED_FLEET_VERSION = 1
 
-export type ExportedFleet = { data: string; exportedAt: string }
+// skippedPackageAgents (MIOAGENTINSTALL1114, plan 4.2): the package agents left out of the export; the owner
+// installs them again from the catalog on the new machine (the JSON would carry only their shell).
+export type ExportedFleet = { data: string; exportedAt: string; skippedPackageAgents: string[] }
 
 export function exportFleet(options: { vaultPassword?: string } = {}): ExportedFleet {
   if (options.vaultPassword !== undefined && options.vaultPassword.length < MIN_VAULT_PASSWORD_LEN) {
@@ -826,7 +829,9 @@ export function exportFleet(options: { vaultPassword?: string } = {}): ExportedF
   const bindingLookup = withSecrets ? new Map() : buildBindingLookup()
 
   const mainAgent = exportMainAgent(bindingLookup, withSecrets)
-  const agents = listAgentNames().map(name => exportAgent(name, bindingLookup, withSecrets))
+  const allNames = listAgentNames()
+  const skippedPackageAgents = allNames.filter((name) => isPackageAgentDir(agentDir(name)))
+  const agents = allNames.filter((name) => !skippedPackageAgents.includes(name)).map(name => exportAgent(name, bindingLookup, withSecrets))
   const skills = listSkillsInDir(join(homedir(), '.claude', 'skills'))
   const scheduledTasks = exportScheduledTasks()
 
@@ -886,10 +891,10 @@ export function exportFleet(options: { vaultPassword?: string } = {}): ExportedF
     // Encrypt the entire JSON -- vault secrets, MCP tokens, settings.env all protected as a unit
     const blob = encryptWithPassword(normalized, options.vaultPassword!)
     const data = JSON.stringify({ enc: ENCRYPTED_FLEET_VERSION, blob })
-    return { data, exportedAt: fleet.exportedAt }
+    return { data, exportedAt: fleet.exportedAt, skippedPackageAgents }
   }
 
-  return { data: normalized, exportedAt: fleet.exportedAt }
+  return { data: normalized, exportedAt: fleet.exportedAt, skippedPackageAgents }
 }
 
 // ---------------------------------------------------------------------------
@@ -1183,7 +1188,7 @@ function writeMainAgentFiles(ma: MainAgentExport, tracker: WriteTracker): void {
     )
     trackedWrite(mainCfgPath, JSON.stringify(mainConfig, null, 2), tracker)
   }
-  trackedWrite(join(PROJECT_ROOT, '.mcp.json'), JSON.stringify(deplaceholderMcp(ma.mcp), null, 2), tracker)
+  trackedWrite(join(PROJECT_ROOT, '.mcp.json'), JSON.stringify(deplaceholderMcp(ma.mcp), null, 2), tracker, { mode: MCP_JSON_MODE })
   trackedWrite(join(claudeDir, 'settings.json'), JSON.stringify(ma.settings, null, 2), tracker)
 
   // Main agent channel access: written into the #915-resolved state dir for
@@ -1264,7 +1269,7 @@ function writeAgentFiles(agent: AgentExport, tracker: WriteTracker): string[] | 
   if (agent.soulMd) trackedWrite(join(dir, 'SOUL.md'), agent.soulMd, tracker)
 
   // .mcp.json: de-placeholder vault refs (path denormalization happens at fleet level)
-  trackedWrite(join(dir, '.mcp.json'), JSON.stringify(deplaceholderMcp(agent.mcp), null, 2), tracker)
+  trackedWrite(join(dir, '.mcp.json'), JSON.stringify(deplaceholderMcp(agent.mcp), null, 2), tracker, { mode: MCP_JSON_MODE })
 
   // Card 24e137ef D4: agent.settings is never written. An existing agent keeps its
   // own settings.json; a new agent gets one generated from the default profile

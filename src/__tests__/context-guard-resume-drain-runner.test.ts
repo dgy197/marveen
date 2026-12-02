@@ -73,6 +73,8 @@ vi.mock('../web/agent-config.js', () => ({
   agentDir: (n: string) => join(ROOT, 'agents', n),
   readAgentModel: () => null,
   readAgentRemoteHost: () => null,
+  readAgentEngineConfig: () => ({ engine: 'claude', codexConfigDir: null }),
+  readAgentEngineConfigSafe: () => ({ engine: 'claude', codexConfigDir: null }),
   isKnownAgent: () => false,
   readAgentChannelProvider: () => null,
 }))
@@ -82,6 +84,7 @@ vi.mock('../web/active-model.js', () => ({
   readActiveModelFromProjectDir: () => null,
   readTranscriptMtimeFromProjectDir: () => null,
   readTranscriptTailFromProjectDir: () => null,
+  readLastTurnActivityMs: () => null,
 }))
 vi.mock('../web/main-agent.js', () => ({ MAIN_CHANNELS_SESSION: 'main-channels' }))
 vi.mock('../notify.js', () => ({ notifyChannel: async () => {} }))

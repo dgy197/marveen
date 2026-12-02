@@ -248,6 +248,17 @@ const CASES: Case[] = [
     },
   },
   {
+    label: 'POST /api/agents/:name/pane/size', handler: tryHandleAgentTerminal, method: 'POST', path: `/api/agents/${AGENT}/pane/size`,
+    body: { cols: 180, rows: 48 },
+    // Past the gate, the size check and the running check: the resize-window call is made (the mock fails it: 500),
+    // then the window-size unset is retried on its own.
+    ownerCheck: (r) => {
+      expect(r.status).toBe(500)
+      expect(execFileMock).toHaveBeenCalledTimes(2)
+      expect((execFileMock.mock.calls[0][1] as string[])).toContain('resize-window')
+    },
+  },
+  {
     label: 'POST /api/terminal-input (off)', handler: tryHandleAgentTerminal, method: 'POST', path: '/api/terminal-input',
     body: { enabled: false },
     ownerCheck: (r) => { expect(r.status).toBe(200); expect(r.body.enabled).toBe(false); expect(readTerminalInputEnabled()).toBe(false) },
@@ -316,6 +327,12 @@ const CASES: Case[] = [
     label: 'PUT /api/skills/:name?agent=<unknown agent>', handler: tryHandleSkills as Handler, method: 'PUT', path: `/api/skills/${SKILL}?agent=__og3-no-such-agent`,
     body: { content: 'x' },
     ownerCheck: (r) => { expect(r.status).toBe(404) },
+  },
+  {
+    // #2751 review: on ?agent=<main agent> a non-owner must not learn whether a skill name exists (404 only for the owner).
+    label: 'PUT /api/skills/:name?agent=<main agent>, unknown skill', handler: tryHandleSkills as Handler, method: 'PUT', path: `/api/skills/__og3-no-such-skill?agent=${MAIN_AGENT_ID}`,
+    body: { content: 'x' },
+    ownerCheck: (r) => { expect(r.status).toBe(404); expect(r.body.error).toBe('Skill not found') },
   },
   {
     // An unknown key: the owner lanes stop at the field check (400) right after the gate, so store/ stays as it is.

@@ -24,6 +24,7 @@ describe('checkAgentPutFields', () => {
     expect(checkAgentPutFields('laci', { claudePlan: '' }).ok).toBe(true)
     expect(checkAgentPutFields('laci', { authMode: 'shared' }).ok).toBe(true)
     expect(checkAgentPutFields('laci', { memoryIsolation: true }).ok).toBe(true)
+    expect(checkAgentPutFields('laci', { codeMode: true }).ok).toBe(true)
     expect(checkAgentPutFields('laci', {}).ok).toBe(true)
   })
 
@@ -63,9 +64,10 @@ describe('checkAgentPutFields', () => {
     // A field added to this list widens what the endpoint can change, so the
     // list is pinned: growing it should require editing this test too.
     expect([...AGENT_PUT_WRITABLE_FIELDS]).toEqual([
+      'engine', 'codexConfigDir',
       'claudeMd', 'soulMd', 'mcpJson', 'model',
       'authMode', 'apiKey', 'claudePlan', 'memoryIsolation',
-      'modelProfile', 'customProvider', 'advisorModel',
+      'modelProfile', 'customProvider', 'advisorModel', 'codeMode', 'skillOverrides', 'displayName',
     ])
     expect(AGENT_PUT_WRITABLE_FIELDS).not.toContain('securityProfile')
   })

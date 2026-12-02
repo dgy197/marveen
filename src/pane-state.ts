@@ -75,7 +75,28 @@ export type PaneState = 'idle' | 'busy' | 'typing' | 'unknown' | 'error'
 // scrollback still will not match; it needs the shift+tab hint or a `·`
 // separated idle action, which is UI chrome that prose does not carry.
 // `← for agents` is the FleetView tail on current builds; older tails kept.
-const IDLE_FOOTER_RX = /(?:[A-Za-z][\w-]* ){1,3}on(?: \(shift\+tab to cycle\)| · [^\n]*?(?:ctrl\+t|↓ to manage|← for agents))|\? for shortcuts/
+// THE TAIL IS NOT ALWAYS THERE, AND A FOOTER WITHOUT ONE IS STILL A FOOTER
+// (measured 2026-10-24 on agent-helga, a strict-profile agent). Her live footer
+// read exactly `  ⏸ manual mode on` -- no shift+tab hint, no `·`-separated
+// action -- so every branch above missed it, the pane read 'unknown', and the
+// router refused to deliver. The hole is not cosmetic and not transient: the
+// agent launches without `--dangerously-skip-permissions` BECAUSE its security
+// profile is strict (agent-process.ts: `permissionMode === 'strict'` drops the
+// flag), so this footer shape is what that agent renders ALWAYS. A restart does
+// not fix it; her last successful delivery was 2026-09-23.
+// The fix keeps the anti-prose guard but moves the anchor from the TAIL to the
+// MODE GLYPH: `⏸` / `⏵` is UI chrome that scrollback prose does not carry, and
+// Claude Code renders it immediately before the mode phrase. A quoted
+// "bypass permissions on" in a log line still does not match, because it has no
+// glyph. Same reasoning as the tails, different piece of chrome.
+// The glyph branch requires the mode to END THE LINE. Without that it also
+// swallowed the half-rendered shells footer (`⏵⏵ bypass permissions on · 1 shell`),
+// which the suite pins as 'unknown' on purpose: a truncated tail is a mid-render
+// frame, not an idle surface. Caught by that very test on the first run of this
+// change. So: glyph + mode + end of line = tail-less footer; glyph + mode + a
+// PARTIAL tail stays rejected, and a COMPLETE tail is matched by the branches above.
+const IDLE_FOOTER_GLYPH_MODE_RX = /[⏸⏵]+ ((?:[A-Za-z][\w-]* ){1,3})on[ \t]*(?:\r?\n|$)/
+const IDLE_FOOTER_RX = /(?:[A-Za-z][\w-]* ){1,3}on(?: \(shift\+tab to cycle\)| · [^\n]*?(?:ctrl\+t|↓ to manage|← for agents))|[⏸⏵]+ (?:[A-Za-z][\w-]* ){1,3}on[ \t]*(?:\r?\n|$)|\? for shortcuts/
 
 // tmux clips the footer to the pane width and marks the cut with `…`, so on a
 // narrow pane the required tail arrives as `← for agen…` and IDLE_FOOTER_RX
@@ -434,6 +455,13 @@ export function pastePlaceholderLocation(pane: string | null): PastePlaceholderW
   if (!pane) return null
   const region = pastePlaceholderRegion(pane)
   return PENDING_PASTE_RX.test(region.text) ? region.where : null
+}
+
+// The live input box's text (between its two separators), or null when the separators are not on screen.
+export function inputBoxText(pane: string | null): string | null {
+  if (!pane) return null
+  const region = pastePlaceholderRegion(pane)
+  return region.where === 'box' ? region.text : null
 }
 
 // A placeholder pane is identified by the `[Pasted text #N]` stub IN THE LIVE
@@ -1617,6 +1645,11 @@ export function detectPermissionMode(pane: string): string | null {
     /((?:[A-Za-z][\w'-]* ){1,3})on(?: \(shift\+tab to cycle\)| · [^\n]*?(?:ctrl\+t|↓ to manage|← for agents|\? for shortcuts))/,
   )
   if (m) return m[1].trim()
+  // Tail-less footer (strict-profile agents, see IDLE_FOOTER_GLYPH_MODE_RX):
+  // the mode is still named, just without a trailing action area. Read from the
+  // live footer line only (PANEFOOTERQUOTE1114).
+  const g = footer.match(IDLE_FOOTER_GLYPH_MODE_RX)
+  if (g) return g[1].trim()
   return /\? for shortcuts/.test(footer) ? 'default' : null
 }
 
@@ -1667,6 +1700,15 @@ export function detectPaneState(
   // below. A placeholder must read 'busy' so the scheduler/router/keepalive
   // defer rather than pile a second prompt on.
   if (detectsPastePlaceholder(pane)) return 'busy'
+
+  // The chevron prompt and context footer are also used by terminal agents
+  // without Claude's framed input box. Keep delivery independent of engine.
+  // The footer must be the last non-blank line of the pane.
+  const terminalPrompt = /(?:^|\n)›([^\n]*)\n(?:(?!›)[^\n]*\n){0,3}[^\n]*\d+% (?:context left|left)[^\n]*\s*$/.exec(pane)
+  if (terminalPrompt) {
+    if (terminalPrompt[1].trim()) return opts.mergeTypingAsBusy ? 'busy' : 'typing'
+    return 'idle'
+  }
 
   if (!hasIdleFooter(paneLines)) {
     // Footer-less fresh-session / welcome-screen: a PARKED \u276F input box still
@@ -1772,7 +1814,9 @@ export function idleConsideringDimGhost(plain: string, dimStripped: string | nul
 // Anchor on the LAST TWO box separators (/^\u2500{10,}/) and treat the span
 // between them as the input box ONLY when its first non-empty row starts with
 // the \u276F prompt -- otherwise a pair of scrollback rules would be mis-read.
-function liveInputBoxFooterless(lines: string[]): string | null {
+interface InputBoxBounds { topSep: number; bottomSep: number }
+
+function liveInputBoxBoundsFooterless(lines: string[]): InputBoxBounds | null {
   const seps: number[] = []
   for (let i = 0; i < lines.length; i++) {
     if (BOX_SEP_RX.test(lines[i])) seps.push(i)
@@ -1783,13 +1827,14 @@ function liveInputBoxFooterless(lines: string[]): string | null {
   const inner = lines.slice(topSep + 1, bottomSep)
   const firstNonEmpty = inner.find(l => l.trim().length > 0)
   if (firstNonEmpty == null || !/^\s*\u276F/.test(firstNonEmpty)) return null
-  return inner.join('\n')
+  return { topSep, bottomSep }
 }
 
-function liveInputBox(pane: string): string | null {
-  const lines = pane.split('\n')
+// The live input box as separator-line indices -- the one place the box is
+// located; liveInputBox() and paneTurnInFlight() both read it.
+function liveInputBoxBounds(lines: string[]): InputBoxBounds | null {
   const footerIdx = idleFooterIndex(lines)
-  if (footerIdx < 0) return liveInputBoxFooterless(lines)
+  if (footerIdx < 0) return liveInputBoxBoundsFooterless(lines)
   let bottomSep = -1
   for (let i = footerIdx - 1; i >= 0; i--) {
     if (BOX_SEP_RX.test(lines[i])) { bottomSep = i; break }
@@ -1800,7 +1845,13 @@ function liveInputBox(pane: string): string | null {
     if (BOX_SEP_RX.test(lines[i])) { topSep = i; break }
   }
   if (topSep < 0) return null
-  return lines.slice(topSep + 1, bottomSep).join('\n')
+  return { topSep, bottomSep }
+}
+
+function liveInputBox(pane: string): string | null {
+  const lines = pane.split('\n')
+  const box = liveInputBoxBounds(lines)
+  return box == null ? null : lines.slice(box.topSep + 1, box.bottomSep).join('\n')
 }
 
 // Marker strings from prompt-safety.ts preambles. We do NOT import them
@@ -2132,6 +2183,41 @@ export function stuckInputSignature(pane: string): string | null {
   if (box == null) return null
   const sig = box.replace(/\s+/g, ' ').trim()
   return sig.length > 0 ? sig : null
+}
+
+// Is a turn in flight on this pane, judged with the input box's HEIGHT taken
+// out of the measurement?
+//
+// detectPaneState() looks for the live spinner / token counter in a window
+// counted from the BOTTOM of the pane (BUSY_LIVE_REGION_LINES). The spinner
+// renders just ABOVE the input box, so every row the box grows pushes it one
+// line further up -- and a parked multi-row message pushes it out of the
+// window. The pane then reads 'typing' while the agent is working. Measured
+// 2026-09-11 on agent-cortex-router: the turn counter 13 lines from the
+// bottom, the pane classified 'typing' (parked inter-agent notices there
+// render 6-7 box rows).
+//
+// This scans the same window, for the same indicators, on a copy of the pane
+// with the input box collapsed to its first row -- exactly what
+// detectPaneState would see if the parked text were one line long. It widens
+// nothing a one-row box does not already have: a stale counter scrolled above
+// real output stays outside, as before.
+//
+// Deliberately NOT folded into detectPaneState: that verdict routes delivery
+// and scheduling for every agent. This answers the stuck-input watchers' own
+// question -- is the parked text waiting out a live turn? -- and gates only
+// their recovery and their alerts.
+export function paneTurnInFlight(pane: string): boolean {
+  if (!pane || !pane.trim()) return false
+  if (detectPaneState(pane) === 'busy') return true
+  const lines = pane.split('\n')
+  const box = liveInputBoxBounds(lines)
+  // One row (or none) inside the box: nothing to collapse, and detectPaneState
+  // already saw exactly this geometry.
+  if (box == null || box.bottomSep - box.topSep <= 2) return false
+  const collapsed = [...lines.slice(0, box.topSep + 2), ...lines.slice(box.bottomSep)]
+  const busyRegion = liveTailRegion(collapsed, BUSY_LIVE_REGION_LINES)
+  return BUSY_INDICATORS.some(rx => rx.test(busyRegion))
 }
 
 // A stable signature of a PARKED `[Pasted text #N]` placeholder sitting in the
@@ -2528,12 +2614,15 @@ const NO_STUCK_INPUT: StuckInputState = {
  * @param prev        Previously persisted state for this session.
  * @param now         Current clock (ms).
  * @param thresholds  Confirm / dedup / maxAttempts knobs.
+ * @param opts        turnInFlight: the parked text is waiting out a live turn
+ *                    (paneTurnInFlight) -- hold without spending an attempt.
  */
 export function decideStuckInputRecovery(
   parkedSig: string | null,
   prev: StuckInputState,
   now: number,
   thresholds: StuckInputThresholds,
+  opts: { turnInFlight?: boolean } = {},
 ): StuckInputDecision {
   // Nothing parked: end any active spell.
   if (parkedSig === null) {
@@ -2548,6 +2637,14 @@ export function decideStuckInputRecovery(
   // now would drive the deltas negative and stall. Restart the spell.
   if (now < prev.firstSeenAt || (prev.lastRecoverAt !== null && now < prev.lastRecoverAt)) {
     return { recover: false, next: { parkedSig, firstSeenAt: now, lastRecoverAt: null, attempts: 0 } }
+  }
+  // Parked behind a live turn (paneTurnInFlight): the text is waiting for the
+  // turn to end, not wedged. Hold the spell exactly as it is -- no keystroke
+  // into a working pane, and no attempt spent, so the retry budget (and the
+  // give-up alerts that read it) counts real recovery moves only. firstSeenAt
+  // is kept, so how long the text has waited stays measurable.
+  if (opts.turnInFlight) {
+    return { recover: false, next: { ...prev } }
   }
   // Retry budget spent: hold without acting.
   if (prev.attempts >= thresholds.maxAttempts) {

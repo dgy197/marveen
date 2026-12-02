@@ -72,6 +72,11 @@ export default defineConfig({
     //    fails the test that made it. Suite runs reached the live Ollama
     //    unnoticed, because the embedding path swallows its own failures (MT1,
     //    card d4e7fea7, 2026-10-17).
+    //  - embed-endpoint-seam: any fetch to an /api/embeddings or /api/embed path
+    //    fails like a dead port, so no test run drives the operator's real
+    //    embedding server (EMBEDSEAM1123). A test that stubs fetch itself
+    //    (vi.stubGlobal) still gets its stub; MARVEEN_TEST_REAL_EMBED=1 turns
+    //    the seam off.
     setupFiles: [
       './src/__tests__/setup/keychain-spawn-guard.ts',
       './src/__tests__/setup/assert-not-live-install.ts',
@@ -79,6 +84,7 @@ export default defineConfig({
       './src/__tests__/setup/assert-supported-node.ts',
       './src/__tests__/setup/default-ssh-dir-seam.ts',
       './src/__tests__/setup/no-live-ollama.ts',
+      './src/__tests__/setup/embed-endpoint-seam.ts',
     ],
   },
 })

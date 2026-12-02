@@ -11,8 +11,8 @@
 ## 🎯 What it does / why it matters
 
 - **One heavy job at a time**, host-wide, in arrival order (a FIFO queue in front
-  of a global lock). A late arrival never barges in. (The opt-in side lane, off by
-  default, lets one small job run beside it: see "Side lane" below.)
+  of a global lock). A late arrival never barges in. (The side lane, on by default,
+  lets one small job run beside it: see "Side lane" below.)
 - **Memory floor:** a job starts only when `MemAvailable` is at least
   `max(--min-mb, cap + reserve)`, so even its worst case (its whole cap) leaves the
   reserve for everything else. It waits for that up to `--wait-sec`.
@@ -96,7 +96,14 @@ are system errors: report them to the main agent.
    processes (or of a reused pid) are removed by whoever sees them, so a crashed
    waiter never blocks the queue.
 2. **Memory floor.** After the lock it waits for `MemAvailable >= floor`. The lock
-   wait and the memory wait share one deadline (`--wait-sec`).
+   wait and the memory wait share one deadline (`--wait-sec`). The lock stays held
+   during the memory wait, so the jobs behind it wait too, even when their own floor
+   is met (#2832). The holder's lock record says so (`phase=memory`, its floor and
+   cap), and a queued job's `wait` line names it: `holder_phase: "memory"`,
+   `holder_need_mb` (its floor), `holder_max_mb` (its cap), `holder_mem_mb: 0` (its
+   job has not started) next to `mem_avail_mb`, and on stderr "the holder's job has
+   not started, it is waiting for memory (floor X MB, available Y MB)". A holder
+   whose job runs is `holder_phase: "run"`.
 3. **Scope.** `systemd-run --user --scope --collect -p MemoryMax=<cap>M
    -p MemorySwapMax=<swap>M -p TimeoutStopSec=5s`. Before anything else the gate
    verifies that a cap really takes effect: a probe scope gets `MemoryMax=64M`, and
@@ -111,7 +118,12 @@ are system errors: report them to the main agent.
 4. **Teardown.** When the main process ends: `systemctl --user stop <unit>.scope`,
    then a bounded check that the cgroup is empty, `cgroup.kill` as the last resort.
 5. **Log.** One JSON line per event in `store/heavy-job-log.jsonl`: `wait`, `start`,
-   `finish` (exit code, duration, peak memory, OOM kills, scope stop result),
+   `finish` (exit code, duration, peak memory, OOM kills, scope stop result; a capped
+   main-lane job that exited 0 also gets `max_mem_hint`, twice the peak rounded up to
+   256M and at least 256M, plus a stderr note "lowers the memory floor X -> Y MB", only
+   if that hint lowers the floor `max(--min-mb, cap + reserve)` by at least 256M, which
+   also means it is below the cap. The peak is sampled every 0.5 s, so a spike in the
+   job's last half second can be missed),
    `refuse` (with a `reason`), `uncapped`, `ollama_unload`, `nested`,
    `nested_unverified`. The `cmd` field is the program name plus the first 32
    characters of its arguments, never the full argv (a token can be passed in argv).
@@ -136,7 +148,7 @@ are system errors: report them to the main agent.
 | `--agent NAME` | `HEAVY_JOB_AGENT` | none | fairness tag (below) |
 | `--allow-uncapped` | | off | run without the cap if no scope can be created (logged, warned) |
 | | `HEAVY_JOB_STORE` | `<install root>/store` | directory of the lock, the queue and the log |
-| | `HEAVY_JOB_SIDE_LANE=1` | off | the side lane (below); any other value: off |
+| | `HEAVY_JOB_SIDE_LANE` | `1` (on) | the side lane (below); `0` or any value other than `1`: off |
 | | `HEAVY_JOB_OLLAMA_UNLOAD=1` | off | when memory is short, unload idle ollama models once (`keep_alive=0`) at `HEAVY_JOB_OLLAMA_URL`, else `OLLAMA_URL`. Leave it off if an agent runs on a local ollama model. |
 
 A flag wins over its environment variable.
@@ -149,8 +161,8 @@ A flag wins over its environment variable.
 - **Short lane (`--max-sec N`, N <= 300):** short jobs go before long ones in the
   same fairness class; at most 3 in a row may pass a waiting long job. `--max-sec`
   makes the claim honest: a "short" job that runs longer is stopped (76).
-- **Side lane (`--max-mem` <= 1G), off by default:** only with `HEAVY_JOB_SIDE_LANE=1`
-  (unset or any other value: off, the gate behaves as without it). A side-lane job
+- **Side lane (`--max-mem` <= 1G), on by default:** `HEAVY_JOB_SIDE_LANE=0` (or any
+  value other than `1`) turns it off, and the gate behaves as without it. A side-lane job
   is **not exclusive** with the main job: both run at once, and the gate measures
   only memory (not CPU, ports, profile or build directories). One small capped job
   may run beside the main one, holding a second lock (`store/.heavy-job.lock.side`),
@@ -158,10 +170,10 @@ A flag wins over its environment variable.
   headroom + 1000)`, the headroom being the main scope's `memory.max - (memory.current
   - file)`. Anything unreadable admits nothing. While it runs, the main lane's floor
   adds its headroom (1024 when unmeasurable). Calls with a larger cap (the default
-  2G) never use it. Its start line carries `side_lane: true` and `beside`. Set the
-  switch for every gate caller on the host, and turn it on only when no older gate
-  process is still queued: a gate without the switch (or an older version) does not
-  count a side job's headroom in its floor.
+  2G) never use it. Its start line carries `side_lane: true` and `beside`. Turn it
+  off for every gate caller on the host or for none: a gate with the lane off (or a
+  version before it existed, still queued across an update) does not count a side
+  job's headroom in its floor.
 
 ### Nested calls
 

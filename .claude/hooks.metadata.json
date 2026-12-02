@@ -1,6 +1,9 @@
 {
   "version": 1,
   "_comment": "Sidecar for the hooks block of settings.json (HOOKDRIFT926). One entry per matcher group, same event and index. After editing hooks run: python3 scripts/hook-metadata.py --update, review the printed diff, fix any TODO purpose, commit both files. Optional top-level 'non_disableable': extra hook names (this install's own gates / audit ledgers) that MARVEEN_DISABLED_HOOKS may never switch off; it can only add to the built-in list in scripts/hooks/hook_switches.py.",
+  "non_disableable": [
+    "test-run-gate"
+  ],
   "hooks": {
     "UserPromptSubmit": [
       {
@@ -147,7 +150,7 @@
         "hook": "browser-content-notice",
         "gate": false,
         "purpose": "PostToolUse hook: envelope browser / search payloads as untrusted content.",
-        "fingerprint": "53b134909e6878b70e957df21a1f6336c5efae334b527d8624cc0ea5f8560e64"
+        "fingerprint": "74c8d80111ef1f89ac14e26067480bb102122d5964f2acc092e14e70bdb03669"
       },
       {
         "index": 5,
@@ -199,7 +202,7 @@
         "hook": "fleet-freeze-gate",
         "gate": true,
         "purpose": "PreToolUse hook (matcher \"*\"), KILLSWITCH1022: while the fleet is frozen (store/fleet-freeze.json exists), every tool call is denied with exit 2.",
-        "fingerprint": "e83e478547d089ac67e2183b0eb99986d30958973f219e6f33d3beed99706381"
+        "fingerprint": "d7834fdca9c98ff16d87fe6a84a8612d8d02f5901c798fcf547e1d434cf86bcc"
       },
       {
         "index": 1,
@@ -267,6 +270,14 @@
       },
       {
         "index": 9,
+        "id": "pre-tool-use/outgoing-copy-gate/slack-reply",
+        "hook": "outgoing-copy-gate",
+        "gate": true,
+        "purpose": "Copy QA gate on outgoing Slack reply / edit_message text.",
+        "fingerprint": "b302db311086b707ae68fe0e9931235f03b8d00c2eceba3dba835508b2b2dbf0"
+      },
+      {
+        "index": 10,
         "id": "pre-tool-use/outgoing-copy-gate/discord-reply",
         "hook": "outgoing-copy-gate",
         "gate": true,
@@ -274,7 +285,7 @@
         "fingerprint": "856dbf9455b542f1b69ae5e94b5896f77d3e78fd68a2020bf9ab63a49ebda7b4"
       },
       {
-        "index": 10,
+        "index": 11,
         "id": "pre-tool-use/email-approval-gate",
         "hook": "email-approval-gate",
         "gate": true,
@@ -282,7 +293,7 @@
         "fingerprint": "b8e715403038c87e2f645a7d60ef37998583802e20e9b599d899bd1c0420a3d2"
       },
       {
-        "index": 11,
+        "index": 12,
         "id": "pre-tool-use/email-approval-gate/send-email",
         "hook": "email-approval-gate",
         "gate": true,
@@ -290,7 +301,7 @@
         "fingerprint": "4713487fe45062f8fb4f137759e56b0704d3195a0c10fb6d9cbf4e40fdb2f1ac"
       },
       {
-        "index": 12,
+        "index": 13,
         "id": "pre-tool-use/email-approval-gate/manage-email",
         "hook": "email-approval-gate",
         "gate": true,
@@ -298,7 +309,7 @@
         "fingerprint": "845119e528be15dce5206995761f5775695172414ad73c04fee2282796b956e0"
       },
       {
-        "index": 13,
+        "index": 14,
         "id": "pre-tool-use/email-approval-gate/messages",
         "hook": "email-approval-gate",
         "gate": true,
@@ -306,7 +317,7 @@
         "fingerprint": "23b1337000d1f46aaedc283b60bcc39bb48fe8933af7d3dcec65b3b2a859c80f"
       },
       {
-        "index": 14,
+        "index": 15,
         "id": "pre-tool-use/email-approval-gate/gmail",
         "hook": "email-approval-gate",
         "gate": true,
@@ -314,7 +325,7 @@
         "fingerprint": "d0e3e6216021aadbf893165d1d56b3352f0d9644b19649eae1b915f1a429c470"
       },
       {
-        "index": 15,
+        "index": 16,
         "id": "pre-tool-use/email-approval-gate/draft-email",
         "hook": "email-approval-gate",
         "gate": true,
@@ -322,7 +333,7 @@
         "fingerprint": "6bc93f86351c9c11ad97b6110f4225cac7fe7ff925f7407851baa060e202d324"
       },
       {
-        "index": 16,
+        "index": 17,
         "id": "pre-tool-use/email-approval-gate/mail-tool-family",
         "hook": "email-approval-gate",
         "gate": true,
@@ -330,7 +341,7 @@
         "fingerprint": "2bfd324afa2150ce7f97944116da7dc9d8d3978d7bff24a65099ee3a4a020a44"
       },
       {
-        "index": 17,
+        "index": 18,
         "id": "pre-tool-use/channel-image-resize",
         "hook": "channel-image-resize",
         "gate": false,
@@ -338,7 +349,7 @@
         "fingerprint": "6470bb700bcc630a5566246b081d408a8816d9e2380bd7a34569cd1a76afefb6"
       },
       {
-        "index": 18,
+        "index": 19,
         "id": "pre-tool-use/egress-gate",
         "hook": "egress-gate",
         "gate": true,
@@ -346,7 +357,7 @@
         "fingerprint": "8971e3a464a651de46cdc440df74295eccd39fec3b0fef27ec9745df23c493a8"
       },
       {
-        "index": 19,
+        "index": 20,
         "id": "pre-tool-use/memory-frontmatter-gate",
         "hook": "memory-frontmatter-gate",
         "gate": true,
@@ -354,7 +365,7 @@
         "fingerprint": "8fb3c47be81f397747a88bbf892cea7df2cd92b0cfd1fadf90a0a9a8e9f5379b"
       },
       {
-        "index": 20,
+        "index": 21,
         "id": "pre-tool-use/memory-frontmatter-bash-gate",
         "hook": "memory-frontmatter-bash-gate",
         "gate": true,
@@ -362,15 +373,15 @@
         "fingerprint": "4c2cc281846835bbf1614c13aeabd202f7e9f8f51b0d054b0611c5e791c088c6"
       },
       {
-        "index": 21,
+        "index": 22,
         "id": "pre-tool-use/test-run-gate",
         "hook": "test-run-gate",
-        "gate": false,
+        "gate": true,
         "purpose": "PreToolUse hook (Bash): the test-run gate (card d6d2d686).",
         "fingerprint": "e1a2fdefeb49c0817cf9af0c36ba83e0c4d31ce34c7efd3fc510083ab15ac2b4"
       },
       {
-        "index": 22,
+        "index": 23,
         "id": "pre-tool-use/egress-gate-shadow",
         "hook": "egress-gate-shadow",
         "gate": false,
@@ -378,7 +389,7 @@
         "fingerprint": "842cea962bd4400aa6f59d23de5db1956aaabaa745680aabe95a4c236770b340"
       },
       {
-        "index": 23,
+        "index": 24,
         "id": "pre-tool-use/db-write-gate",
         "hook": "db-write-gate",
         "gate": true,
@@ -386,7 +397,7 @@
         "fingerprint": "e2ef4685f97205698d5a1697a9fe6abcda7557e5541d7ad346c0ce792e567adb"
       },
       {
-        "index": 24,
+        "index": 25,
         "id": "pre-tool-use/shell-rescan-guard",
         "hook": "shell-rescan-guard",
         "gate": true,
@@ -394,12 +405,20 @@
         "fingerprint": "c57da1ed93fdc70ed0ede7bf1eb03c19d7a9de601178c97f0a5f4ce777c54342"
       },
       {
-        "index": 25,
+        "index": 26,
         "id": "pre-tool-use/googlechat-thread-guard",
         "hook": "googlechat-thread-guard",
         "gate": true,
         "purpose": "PreToolUse half of the Google Chat thread guard (PELENKAGCHAT1113): stops a reply that would not land in the thread of the question it answers, and names the thread to use.",
         "fingerprint": "d226afbb836e3ae6011082173f34c2f2746906a8aabed55bfce8305373379e8b"
+      },
+      {
+        "index": 27,
+        "id": "pre-tool-use/woo-webhook-egress-gate",
+        "hook": "woo-webhook-egress-gate",
+        "gate": true,
+        "purpose": "PreToolUse hook: a WooCommerce webhook is a standing data export, so its delivery URL goes through a host allowlist.",
+        "fingerprint": "b177d8b74184f7b53e9c4c5f0926ef9ed1dbea8a6ea9b240862192aeb2d58718"
       }
     ],
     "Stop": [
@@ -434,6 +453,14 @@
         "gate": false,
         "purpose": "Slash-command bookkeeping at turn end (--stop).",
         "fingerprint": "aa25f7fe40defbe59ed2604249a067c1ba4bfeabbe4f4b5adf9cfcd0208138e4"
+      },
+      {
+        "index": 4,
+        "id": "stop/login-lost-alert",
+        "hook": "login-lost-alert",
+        "gate": false,
+        "purpose": "Stop / StopFailure hook: tell the owner at once when an agent's Claude login is gone (LOGINKIESES1119).",
+        "fingerprint": "606eca0eac2b1f07146ac316c8750ded2aa4a14e3cd73649b9849b5dc3525702"
       }
     ],
     "StopFailure": [
@@ -444,6 +471,14 @@
         "gate": true,
         "purpose": "StopFailure hook: leave a trace when a turn that owed a channel reply died on an API error.",
         "fingerprint": "72c49e0bbe60a63c975bd34ed2470088d575555d8bc7e823ad9e3fc631b14e73"
+      },
+      {
+        "index": 1,
+        "id": "stop-failure/login-lost-alert",
+        "hook": "login-lost-alert",
+        "gate": false,
+        "purpose": "Stop / StopFailure hook: tell the owner at once when an agent's Claude login is gone (LOGINKIESES1119).",
+        "fingerprint": "8d939560a312db181c7c68b70f658790c28739d7a9ee275da30466c17a4a67fb"
       }
     ],
     "SessionStart": [

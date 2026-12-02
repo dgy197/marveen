@@ -319,11 +319,25 @@ describe("the dashboard's own Claude calls and the worker session", () => {
     const twice = withFleetFreezeGate(once)
     const pre = (twice.hooks as any).PreToolUse
     expect(pre).toHaveLength(2)
-    expect(pre[0]).toEqual({ matcher: '*', hooks: [{ type: 'command', command: WORKER_FREEZE_GATE_CMD, timeout: 5 }] })
+    expect(pre[0]).toEqual({ matcher: '*', hooks: [{ type: 'command', command: WORKER_FREEZE_GATE_CMD, timeout: 15 }] })
     expect(pre[1]).toEqual(other)
     expect((twice.hooks as any).Stop).toEqual([{ hooks: [] }])
     expect(twice.enabledPlugins).toEqual({ x: false })
     expect(WORKER_FREEZE_GATE_CMD).toContain(join('scripts', 'hooks', 'fleet-freeze-gate.sh'))
+  })
+
+  it('the fleet-freeze gate waits 15 s in the project settings and the sub-agent template (owner decision 2026-11-19)', () => {
+    // Code Mode runs many tool calls at once; at 5 s the gate itself timed out under load, and a timed-out gate denies.
+    const repo = join(__dirname, '..', '..')
+    const project = JSON.parse(readFileSync(join(repo, '.claude', 'settings.json'), 'utf8'))
+    const template = JSON.parse(readFileSync(join(repo, 'templates', 'settings.json.template'), 'utf8'))
+    for (const settings of [project, template]) {
+      const gates = (settings.hooks.PreToolUse as Array<{ hooks: Array<{ command: string; timeout?: number }> }>)
+        .flatMap((g) => g.hooks)
+        .filter((h) => h.command.includes('fleet-freeze-gate.sh'))
+      expect(gates).toHaveLength(1)
+      expect(gates[0].timeout).toBe(15)
+    }
   })
 
   it('ensureWorkerCwd writes the worker settings through withWorkerGates, which applies withFleetFreezeGate first', () => {
@@ -373,6 +387,31 @@ describe('the tool-call hook', () => {
     writeFileSync(FLEET_FREEZE_PATH, '{}')
     expect(run(cmd, { CLAUDE_PROJECT_DIR: REPO }).status).toBe(2)
     expect(existsSync(FLEET_FREEZE_PATH)).toBe(true)
+  })
+
+  // A gate that cannot run (file missing: bash exits 127; the template's old form exited 0) must block, not let every
+  // call through while the fleet is frozen: all three wirings carry the fail-closed tail.
+  it('a missing gate file blocks (exit 2, fail-closed) in the template, the project settings and the worker settings', async () => {
+    const { WORKER_FREEZE_GATE_CMD } = await import('../web/agent-worker.js')
+    const { GATE_FAIL_CLOSED_TAG } = await import('../web/agent-scaffold.js')
+    const real = join(REPO, 'scripts', 'hooks', 'fleet-freeze-gate.sh')
+    const missing = join(ROOT, 'nincs', 'fleet-freeze-gate.sh')
+    const template = hookCommandFrom(readFileSync(join(REPO, 'templates', 'settings.json.template'), 'utf-8').split('{{PROJECT_ROOT}}').join(REPO))
+    const project = hookCommandFrom(readFileSync(join(REPO, '.claude', 'settings.json'), 'utf-8')).split('$CLAUDE_PROJECT_DIR').join(REPO)
+    const worker = WORKER_FREEZE_GATE_CMD.split(join(ROOT, 'scripts', 'hooks', 'fleet-freeze-gate.sh')).join(real)
+    rmSync(FLEET_FREEZE_PATH, { force: true })
+    for (const cmd of [template, project, worker]) {
+      expect(cmd).toContain(real)
+      expect(run(cmd).status).toBe(0)
+      const r = run(cmd.split(real).join(missing))
+      expect(r.status, cmd).toBe(2)
+      expect(r.stderr).toContain(GATE_FAIL_CLOSED_TAG)
+    }
+    writeFileSync(FLEET_FREEZE_PATH, '{}')
+    const r = run(worker)
+    expect(r.status).toBe(2)
+    expect(r.stderr).toMatch(/FLOTTA FAGYASZTVA/)
+    expect(r.stderr).not.toContain(GATE_FAIL_CLOSED_TAG)
   })
 
   it('without the override the gate watches <install>/store/fleet-freeze.json', () => {
