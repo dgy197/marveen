@@ -149,6 +149,52 @@ function mailProgSends(rest) {
   return false
 }
 
+// KNOWNLIMITS1127 (card 31fbe508, U1b): mail clients outside mail / mailx. mutt / neomutt send unless the WHOLE line is
+// exactly `mutt -f <literal mailbox>` as a command's first word (nothing that could feed or wrap it); himalaya,
+// gws and osascript (Mail + send) read the words. The line's texts (this one and every outer one of a nested string)
+// are in muaCtx; each entry caches its two verdicts, so a line costs one linear scan however many heads it has.
+const MUA_PROG = /^(mutt|neomutt)$/i
+const MUA_PLAIN = /^[^\s$`(){}[\]*?;&|<>\\'"]+$/
+const MUA_INPUT = /[|<(){}'"`#]|\b(?:xargs|exec|env|command)\b/i // a quote too: the words come dequoted
+const MUA_WORD = /(?:neo)?mutt/gi
+const MUA_FIRST_TAIL = /mutt[ \t]+-f[ \t]+(?!-)[^\s$`(){}[\]*?;&|<>\\'"#]+[ \t]*(?:$|;|\n|&&|\|\|)/y
+const OSA_MAIL = /\bMail\b/i
+const OSA_SEND = /\bsend\b/i
+let muaCtx = null // { texts: [{ t, input, first }] }
+function muaFirstWordOk(s) {
+  MUA_WORD.lastIndex = 0
+  for (const m of s.matchAll(MUA_WORD)) {
+    let k = m.index
+    while (k > 0 && (s[k - 1] === ' ' || s[k - 1] === '\t')) k--
+    const c = k > 0 ? s[k - 1] : '\n'
+    if (!(c === '\n' || c === ';' || (k > 1 && ((c === '&' && s[k - 2] === '&') || (c === '|' && s[k - 2] === '|'))))) return false
+    MUA_FIRST_TAIL.lastIndex = m.index
+    if (!MUA_FIRST_TAIL.test(s)) return false
+  }
+  return true
+}
+function muaHeadSends(prog, rest) {
+  const p = prog.toLowerCase()
+  const entries = muaCtx ? muaCtx.texts : []
+  if (MUA_PROG.test(p)) {
+    if (rest.length !== 2 || rest[0] !== '-f' || !MUA_PLAIN.test(rest[1]) || rest[1].startsWith('-')) return true
+    for (const e of entries) {
+      if (e.first === undefined) e.first = muaFirstWordOk(e.t)
+      if (!e.first) return true
+      if (e.input === undefined) e.input = MUA_INPUT.test(e.t)
+      if (e.input) return true
+    }
+    return false
+  }
+  if (p === 'himalaya') return rest.includes('send')
+  if (p === 'gws') return rest.some((w) => w === 'send' || w === '+send')
+  if (p === 'osascript') {
+    const texts = [rest.join(' '), ...entries.map((e) => e.t)]
+    return texts.some((s) => OSA_MAIL.test(s)) && texts.some((s) => OSA_SEND.test(s))
+  }
+  return false
+}
+
 // card f2d5627b (N1): the `gog` Gmail CLI sends mail from the command line (`gog gmail send`, the top-level alias
 // `gog send`, `gog gmail drafts send|post <id>`) and also reads calendars, Drive and mail, so the verdict reads
 // the command path. Mirrors _GOG_PROG / _gog_sends in hooks/outgoing-copy-gate.py (the python twin, which holds
@@ -379,7 +425,7 @@ const GRAPHMAIL_RUNNER = /^(node|nodejs|tsx|ts-node|deno|bun|bunx|npx|pnpx|npm|p
 // Shared by the `-c` rule, the heredoc-to-shell rules and the pipe rule (card 11f53410: ksh, mksh,
 // csh, tcsh and fish were not shells to the gate). Mirrors _WRAPPER_SHELL in outgoing-copy-gate.py.
 const WRAPPER_SHELL = /^(sh|bash|zsh|dash|ksh|mksh|csh|tcsh|fish)$/i
-const CURLISH = /^(curl|wget|https?)$/i // `https` is httpie's alias too (card bea25259 HT)
+const CURLISH = /^(curl|wget|https?|xhs?)$/i // `https` is httpie's alias too (card bea25259 HT); xh / xhs take the same shape (CURLMAILAPI1118)
 const RESEND_TARGET = /^(https?:\/\/)?([^/@\s]*\.)?api\.resend\.com(\/|$)/i
 // RESENDGETTWIN1010: port of the python twin's method verdict (RESENDGATE826,
 // outgoing-copy-gate.py :: _curl_resend_verdict). Until now this copy was
@@ -389,7 +435,7 @@ const RESEND_TARGET = /^(https?:\/\/)?([^/@\s]*\.)?api\.resend\.com(\/|$)/i
 // (variable, truncated flag, config file) stays a send. httpie (`http`) takes
 // its method positionally and its body as `key=value` items, none of which this
 // flag scan reads, so it is undecidable too and stays a send in both twins.
-const HTTPIE = /^https?$/i
+const HTTPIE = /^(?:https?|xhs?)$/i
 const CURL_BODY_OPTS = new Set([
   '-d', '--data', '--data-raw', '--data-binary', '--data-urlencode',
   '--data-ascii', '-F', '--form', '--form-string', '--json',
@@ -762,6 +808,124 @@ function curlRerouteTarget(crest) {
     const dec = path.replace(/%([0-9a-f]{2})/gi, (_, x) => String.fromCharCode(parseInt(x, 16)))
     return CURL_ANY_HOST.test(t) || [path, dec].some((p) => CURL_SEND_PATH.test(p))
   })
+}
+// CURLMAILAPI1118 (card 31fbe508, U1b): the URL operands of an HTTP client (curl, wget, httpie, xh), read as the client
+// reads them: option values skipped, the scheme with one to many slashes or backslashes, the authority normalised (percent
+// escapes, ideographic dots, soft hyphen, NFKC, userinfo, port, blanks). On a mail-only API host (MAIL_API_HOSTS) a
+// non-read call is a send whatever the path, a read only when the path is a plain read path with no glob or variable; a
+// variable URL on a line that names a mail host (lineHasMailHost) cannot be told and counts as a send unless the call is a
+// plain read. Twin: _inline_mail_api_sends in hooks/outgoing-copy-gate.py. Every pattern below is anchored or class-bounded.
+const SEG = String.raw`(?:\/[^/]+)`
+const GMAIL_READ = new RegExp(String.raw`^\/gmail\/v1\/users\/[^/]+` + SEG + '*$')
+const MAIL_API_HOSTS = [
+  [/^gmail\.googleapis\.com$/, null, GMAIL_READ, /\/users\/[^/]+\/(?:messages|drafts)\/send$|\/batch\/gmail(?:\/v1)?$/],
+  [/^(?:www\.)?googleapis\.com$/, /^\/(?:upload\/|batch\/)?gmail(?:\/|$)/, GMAIL_READ, /\/users\/[^/]+\/(?:messages|drafts)\/send$|\/batch\/gmail(?:\/v1)?$/],
+  [/^api\.resend\.com$/, null, new RegExp('^' + SEG + '+$'), /\/emails(?:\/batch)?$/],
+  [/^api(?:\.[a-z0-9-]+)?\.sendgrid\.com$/, null, new RegExp(String.raw`^\/v3` + SEG + '*$'), /\/v3\/mail\/send$/],
+  [/^(?:[a-z0-9-]+\.)*mailgun\.net$/, null, new RegExp(String.raw`^\/v[345]` + SEG + '*$'), /\/v3\/[^/]+\/messages(?:\.mime)?$/],
+  [/^api\.postmarkapp\.com$/, null, new RegExp('^' + SEG + '+$'), /\/email(?:\/batch|\/withTemplate|\/batchWithTemplates)?$/],
+  [/^email(?:-fips)?\.[a-z0-9-]+\.amazonaws\.com$/, null, new RegExp(String.raw`^\/v2\/email` + SEG + '*$'), /\/v2\/email\/outbound-(?:bulk-)?emails$/],
+  [/^api\.mailjet\.com$/, null, new RegExp(String.raw`^\/v3(?:\.1)?` + SEG + '*$'), /\/v3(?:\.1)?\/send$/],
+  [/^api\.(?:brevo|sendinblue)\.com$/, null, new RegExp(String.raw`^\/v3` + SEG + '*$'), /\/v3\/smtp\/email$/],
+]
+// the line names a mail-only API host (a variable URL on it can be that host)
+const MAIL_API_HOST = /gmail\.googleapis\.com|googleapis\.com(?::[0-9]+)?\/(?:upload\/|batch\/)?gmail(?:\/|\b)|api\.resend\.com|api\.(?:[a-z0-9-]+\.)?sendgrid\.com|mailgun\.net|api\.postmarkapp\.com|email(?:-fips)?\.[a-z0-9-]+\.amazonaws\.com|api\.mailjet\.com|api\.(?:brevo|sendinblue)\.com/i
+const URL_SCHEME = /^(?:[Hh][Tt][Tt][Pp][Ss]?(?=:[/\\])|[A-Za-z][A-Za-z0-9+.-]*(?=:\/\/)):[/\\]+/
+const URL_START = /^(?:[Hh][Tt][Tt][Pp][Ss]?:[/\\]|[A-Za-z][A-Za-z0-9+.-]*:\/\/|[$`])/
+const URL_VALUE_SHORT = 'AbcCdDeEFHKmoQrTuUwxXYyz' // curl: -O and -a take no value
+const URL_VALUE_LONG = new Set([
+  '--header', '--data', '--data-raw', '--data-binary', '--data-urlencode', '--data-ascii', '--json', '--form',
+  '--form-string', '--upload-file', '--user', '--output', '--output-document', '--user-agent', '--referer',
+  '--cookie', '--cookie-jar', '--config', '--write-out', '--max-time', '--connect-timeout', '--request',
+  '--method', '--oauth2-bearer', '--proxy', '--cacert', '--cert', '--key', '--post-data', '--post-file',
+  '--body-data', '--body-file', '--auth', '--password', '--http-user', '--http-password'])
+const WGET_VALUE_SHORT = 'oaeiBtOTwQPUlARDIXn'
+const WGET_VALUE_LONG = new Set([
+  '--output-document', '--output-file', '--append-output', '--post-data', '--post-file', '--body-data', '--body-file',
+  '--input-file', '--directory-prefix', '--tries', '--timeout', '--wait', '--execute', '--base', '--header',
+  '--user-agent', '--method', '--referer', '--user', '--password', '--http-user', '--http-password', '--load-cookies',
+  '--save-cookies', '--ca-certificate', '--certificate', '--private-key'])
+const HTTPIE_VALUE_SHORT = 'aAops'
+const HTTPIE_VALUE_LONG = new Set([
+  '--auth', '--auth-type', '--output', '--print', '--pretty', '--style', '--session', '--session-read-only',
+  '--timeout', '--max-redirects', '--cert', '--cert-key', '--verify', '--proxy', '--format-options',
+  '--response-charset', '--response-mime', '--boundary', '--ssl', '--ciphers', '--default-scheme'])
+const nonliteralValue = (val) => val.includes('$') || val.includes('`')
+function valueWordIn(prev, longs, shorts) {
+  if (prev.startsWith('--')) return longs.has(prev)
+  if (prev.length < 2 || !prev.startsWith('-')) return false
+  // a short cluster: the first letter that takes a value takes the rest of the word (-XPOST) or, last, the next word
+  let k = -1
+  for (let j = 1; j < prev.length; j++) if (shorts.includes(prev[j])) { k = j; break }
+  return k === prev.length - 1
+}
+// the word after `prev` is that option's value (a header, a body, a user, an output file), not a URL; wget, httpie and xh
+// take a value only when BOTH the curl list and their own list say so
+function optionValueWord(prev, prog) {
+  const p = prog.toLowerCase()
+  const shared = valueWordIn(prev, URL_VALUE_LONG, URL_VALUE_SHORT)
+  if (p === 'wget') return shared && valueWordIn(prev, WGET_VALUE_LONG, WGET_VALUE_SHORT)
+  if (HTTPIE.test(p)) return shared && valueWordIn(prev, HTTPIE_VALUE_LONG, HTTPIE_VALUE_SHORT)
+  return shared
+}
+// the host as the client resolves it: blanks trimmed (EVALXARGSMAIL1126, M3)
+const normHost = (auth) => auth.replace(/%([0-9A-Fa-f]{2})/g, (_m, h) => String.fromCharCode(parseInt(h, 16)))
+  .replace(/[。．｡]/g, '.').replace(/­/g, '').normalize('NFKC')
+  .split('@').pop().trim().replace(/:[0-9]*$/, '').toLowerCase().replace(/\.+$/, '')
+// %-escapes decoded once, empty and `.` segments dropped, `..` resolved
+function normPath(path) {
+  const decoded = path.replace(/%([0-9A-Fa-f]{2})/g, (_m, h) => String.fromCharCode(parseInt(h, 16)))
+  const segs = []
+  for (const s of decoded.split('/')) {
+    if (s === '..') segs.pop()
+    else if (s !== '' && s !== '.') segs.push(s)
+  }
+  return '/' + segs.join('/')
+}
+function mailApiProvider(host, path) {
+  for (const row of MAIL_API_HOSTS) if (row[0].test(host) && (row[1] === null || row[1].test(path))) return row
+  return null
+}
+function wordsMailHost(cmd) {
+  try { return segmentsTokens(cmd).some((seg) => seg.some((w) => MAIL_API_HOST.test(w))) } catch { return false }
+}
+// a mail-only API host in any text of the line (the raw text, or a word once the quotes are resolved)
+function lineHasMailHost() {
+  if (!muaCtx) return false
+  for (const e of muaCtx.texts) {
+    if (e.mailHost === undefined) e.mailHost = MAIL_API_HOST.test(e.t) || wordsMailHost(e.t)
+    if (e.mailHost) return true
+  }
+  return false
+}
+function mailApiUrlSends(prog, rest) {
+  let plainRead = null // the method verdict, asked once and only when a URL operand needs it
+  const isRead = () => (plainRead ??= curlResendVerdict(prog, rest) === 'read')
+  let cannotTell = false
+  for (let i = 0; i < rest.length; i++) {
+    if (i && optionValueWord(rest[i - 1], prog)) continue
+    const t = String(rest[i])
+    const u = t.startsWith('--url=') ? t.slice(6) : t
+    if (/\s/.test(u) && !URL_START.test(u)) continue // a header or a sentence; a URL or a variable word may hold a blank
+    const sm = URL_SCHEME.exec(u)
+    const body = sm ? u.slice(sm[0].length) : u
+    let a = 0
+    while (a < body.length && body[a] !== '/' && body[a] !== '?' && body[a] !== '#') a++
+    let b = a
+    while (b < body.length && body[b] !== '?' && body[b] !== '#') b++
+    const auth = body.slice(0, a)
+    const path = body.slice(a, b)
+    const query = body.slice(b)
+    const npath = normPath(path)
+    if (nonliteralValue(auth)) {
+      if ((sm || u.startsWith('$') || u.startsWith('`')) && (lineHasMailHost() || MAIL_API_HOSTS.some((row) => row[3].test(npath)))) cannotTell = true
+      continue
+    }
+    const row = mailApiProvider(normHost(auth), npath)
+    if (row === null) continue
+    if (!isRead() || nonliteralValue(path) || /[{[]/.test(path + query) || !row[2].test(npath)) return true
+  }
+  return cannotTell && !isRead()
 }
 // MAILGATEHEREDOCFP1027: a send marker that only sits in DATA is no send. The interpreter's code is read with its
 // prose blanked: a string literal whose text holds whitespace and every comment become spaces (length and line
@@ -1648,7 +1812,9 @@ const WRAPPERS = new Map([
   ['builtin', ['', [], 0]],
   ['noglob', ['', [], 0]],
   ['nocorrect', ['', [], 0]],
-  ['xargs', ['ILnPsdEa', ['arg-file', 'delimiter', 'eof', 'replace', 'max-lines', 'max-args',
+  // EVALXARGSMAIL1126: -J is BSD's replace string (a value, like -I); GNU's --replace takes only an attached value
+  // (`--replace=R`), so the word after it is the command
+  ['xargs', ['ILnPsdEaJ', ['arg-file', 'delimiter', 'eof', 'max-lines', 'max-args',
     'max-procs', 'max-chars', 'process-slot-var'], 0]],
   ['timeout', ['sk', ['signal', 'kill-after'], 1]],
   ['setsid', ['', [], 0]],
@@ -2146,7 +2312,17 @@ let knownAgentsOverride = null // the shared conformance list sets it (send-invo
 let lineExemptOk = false // set per top-level isSendInvocation call from the WHOLE command line
 export function setKnownAgentsOverride(list) { knownAgentsOverride = list == null ? null : new Set(list) }
 const tok = (t) => t.replace(/^\n+|\n+$/g, '')
-const recipientFlag = (t) => RECIPIENT_FLAG.test(tok(t))
+// KNOWNLIMITS1127 (K03): one brace group of a flag word (`--t{o,}`) expands to the flag too; the pieces around the group
+// are class-bounded, so the match is linear
+const BRACE_ALT = /^([^{}]*)\{([^{},]*(?:,[^{},]*)*)\}([^{}]*)$/
+function braceRecipientFlag(x) {
+  const m = BRACE_ALT.exec(x)
+  return m !== null && m[2].split(',').some((a) => RECIPIENT_FLAG.test(m[1] + a + m[3]))
+}
+const recipientFlag = (t) => {
+  const x = tok(t)
+  return RECIPIENT_FLAG.test(x) || (x.includes('{') && braceRecipientFlag(x))
+}
 // the agent names of THIS install: <root>/agents/* directories and MAIN_AGENT_ID in <root>/.env (root = one level above this
 // file). Any read error = an empty set, i.e. no exception (fail-closed).
 function knownAgents() {
@@ -3894,6 +4070,17 @@ function headIsSend(toks, depth, names = null) {
   const rest = sliceTok(toks, 1) // sliceTok: the quoted-operator flag goes with the words (GLUEDREDIR1108)
   if (SENDER_PROG.test(prog)) return true
   if (MAIL_PROG.test(prog) && mailProgSends(rest)) return true
+  if (muaHeadSends(prog, rest)) return true // KNOWNLIMITS1127
+  // Revizor 5994 M2: `builtin` / `command` in front of a mail client are the same client
+  let up = prog
+  let ur = rest
+  while ((up === 'builtin' || up === 'command') && ur.length) {
+    while (ur.length && (ur[0] === '--' || ur[0] === '-p')) ur = ur.slice(1)
+    if (!ur.length) break
+    up = basename(ur[0])
+    ur = ur.slice(1)
+  }
+  if (up !== prog && (muaHeadSends(up, ur) || (MAIL_PROG.test(up) && mailProgSends(ur)))) return true
   if (GOG_PROG.test(prog) && gogSends(rest)) return true // card f2d5627b (N1)
   if (gogAnyPositionSends(toks)) return true // card daaae666 (M5): a gog send at any later word of the head
   if (senderAnyPositionSends(toks)) return true // card 1334a061 (M6): sendmail / msmtp / swaks / mail at a later word
@@ -3923,6 +4110,8 @@ function headIsSend(toks, depth, names = null) {
   // eval joins its words with spaces and runs the result as a command string
   if (prog === 'eval' && rest.length) {
     if (depth >= 3 || isSendInvocation(rest.join(' '), depth + 1, names)) return true
+    // EVALXARGSMAIL1126: `eval -- STR` ends the options; the string is what follows
+    if (rest[0] === '--' && rest.length > 1 && isSendInvocation(rest.slice(1).join(' '), depth + 1, names)) return true
   }
   // MEDIUM-2: zsh's `emulate [-LR] SHELL -c STR` evaluates STR like eval does
   if (prog === 'emulate' && rest.length) {
@@ -3970,8 +4159,9 @@ function headIsSend(toks, depth, names = null) {
   // MAILAPICURL1116: the real mail-API hosts join the Resend target; the same verdict decides
   // MAILAPICURL-EV B1 (card bea25259): an undecidable glob authority is a hit too (B3 has no js twin: the tokenizer unescapes)
   if (CURLISH.test(prog) && (crest.some((t) => RESEND_TARGET.test(t)) || curlMailApiTarget(crest) || curlGlobUndecidable(crest) || curlRerouteTarget(crest))) {
-    return curlResendVerdict(prog, crest) !== 'read'
+    if (curlResendVerdict(prog, crest) !== 'read') return true
   }
+  if (CURLISH.test(prog) && mailApiUrlSends(prog, crest)) return true // CURLMAILAPI1118: the operands read as the client reads them
   return false
 }
 
@@ -4379,14 +4569,44 @@ export function isSendInvocation(cmd, depth = 0, inheritedNames = null) {
   // CURLRCDEFAULT1116 (card c1a86f44): the variables / cds of the whole line (and of the lines around a nested string)
   const prevCurlrc = curlrcCtx
   curlrcCtx = curlrcCollect(cmd, prevCurlrc)
+  // KNOWNLIMITS1127: this text joins the texts of the outer lines (a nested string sees the line around it)
+  const prevMua = muaCtx
+  const muaDepth = prevMua ? prevMua.texts.length : 0
+  if (!prevMua) muaCtx = { texts: [] }
+  muaCtx.texts.push({ t: cmd, input: undefined, first: undefined })
   try {
     return isSendInvocationLine(cmd, depth, inheritedNames)
   } finally {
     curlrcCtx = prevCurlrc
+    if (prevMua) muaCtx.texts.length = muaDepth
+    else muaCtx = null
   }
 }
 
+// ANSICQUOTE1127 (card 31fbe508, U1b; upstream rounds 4-5): a command with a $' in it (a backslash-newline between the $
+// and the quote does not hide it) is a send when it also carries a send mark anywhere, read with the quote and backslash
+// characters taken out: an address flag, an e-mail address, a mail host or a sender literal. The way a $'...' closes is
+// held stricter than bash, so a program text hidden inside one still counts. Every scan is a plain search or anchored.
+const ANSI_C_ADDRESS_FLAG = /--(?:to?|cc?|b(?:cc?)?)(?![\w-])/
+const EMAIL_TAIL = /[\w-]+(?:\.[\w-]+)+/y
+function hasEmailShape(s) {
+  for (let i = s.indexOf('@'); i >= 0; i = s.indexOf('@', i + 1)) {
+    if (i === 0 || !/[\w.+-]/.test(s[i - 1])) continue
+    EMAIL_TAIL.lastIndex = i + 1
+    if (EMAIL_TAIL.test(s)) return true
+  }
+  return false
+}
+function ansiCSendMark(cmd) {
+  const flat = cmd.replaceAll('\\\n', '')
+  // `${d}'...` with d=$ is a $' the shell builds at runtime (G08x): a braced reference closed right before a quote counts too
+  if (!flat.includes("$'") && !(flat.includes('${') && flat.includes("}'"))) return false
+  const bare = flat.replace(/["'\\]/g, '')
+  return ANSI_C_ADDRESS_FLAG.test(bare) || hasEmailShape(bare)
+}
+
 function isSendInvocationLine(cmd, depth = 0, inheritedNames = null) {
+  if (ansiCSendMark(cmd)) return true // ANSICQUOTE1127
   // FLEETTOFLAG1025 v4: the fleet-agent exception is decided on the WHOLE line; a wrapper body (depth > 0) can only tighten it.
   // A module-level flag is enough: the hook is one process per tool call, and the evaluation is single-threaded.
   lineExemptOk = (depth === 0 || lineExemptOk) && lineClean(cmd)
@@ -5391,8 +5611,15 @@ function boundIsPlain(bound, expected = new Map()) {
 
 // ISSUE2582 (B): a script written by a heredoc and then run in the same command is judged by its body (see the python
 // twin's _written_scripts for the exact conditions); every other case reads the disk as before.
+// MAILGATEWRITTENAND1123: the one provable conditional write (see the python twin's _written_and_chain_ok). The run is
+// python only: node resolves a missing P to P.js, P.json, P.node or P/index.js (Dani, review of #3090).
+const WRITTEN_AND_CHAIN = /^(?:(?:mkdir(?:[ \t]+-p)?|cd)[ \t]+[A-Za-z0-9_./-]+[ \t]*&&[ \t]*)+$/
+function writtenAndChainOk(pre, lineStart, rest, path) {
+  if (lineStart !== 0 || !WRITTEN_AND_CHAIN.test(pre)) return false
+  return new RegExp(String.raw`^[ \t]*\n[ \t]*python3?[ \t]+` + reEscape(path) + String.raw`(?=[ \t\n;&|]|$)`).test(rest)
+}
 const WRITTEN_OPENER = new RegExp(
-  String.raw`^(?<pre>[^\n'"\x60\\]*;[ \t]*)?[ \t]*(?:cat[ \t]+>[ \t]*(?<p1>[^\s'"<>;&|$\x60]+)[ \t]+<<-?[ \t]*(?<q1>'?)(?<t1>\w+)\k<q1>` +
+  String.raw`^(?<pre>[^\n'"\x60\\]*(?:;|&&)[ \t]*)?[ \t]*(?:cat[ \t]+>[ \t]*(?<p1>[^\s'"<>;&|$\x60]+)[ \t]+<<-?[ \t]*(?<q1>'?)(?<t1>\w+)\k<q1>` +
   String.raw`|cat[ \t]+<<-?[ \t]*(?<q2>'?)(?<t2>\w+)\k<q2>[ \t]+>[ \t]*(?<p2>[^\s'"<>;&|$\x60]+)` +
   String.raw`|tee[ \t]+(?<p3>[^\s'"<>;&|$\x60-][^\s'"<>;&|$\x60]*)(?:[ \t]+>[ \t]*\/dev\/null)?[ \t]+<<-?[ \t]*(?<q3>'?)(?<t3>\w+)\k<q3>` +
   String.raw`)[ \t]*$`)
@@ -5462,6 +5689,8 @@ export function writtenScripts(cmd, cwd) {
     else continue
     // the write runs unconditionally: the line before does not continue into it (&&, ||, |, a backslash)
     if (/(?:&&|\|\||\||\\)\s*$/.test(cmd.slice(0, lineStart))) continue
+    // MAILGATEWRITTENAND1123: a write after `&&` counts only in the one shape that is provable
+    if ((g.pre ?? '').trimEnd().endsWith('&&') && !writtenAndChainOk(g.pre, lineStart, cmd.slice(m.index + m[0].length), path)) continue
     // nothing before the write can have left P there unnamed (so the write does not fail on it)
     if (!writtenSafeBefore(outsideBodies(cmd, 0, lineStart) + (g.pre ?? ''))) continue
     // counted by the FILE NAME, so `./x.py`, `$D/x.py` and `/abs/x.py` are all mentions of x.py
