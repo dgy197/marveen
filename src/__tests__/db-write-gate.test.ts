@@ -796,7 +796,8 @@ describe('4. git: the main checkout and the remote it pulls from', () => {
     expect(bash('git -C @WT@ checkout -q --detach 0123abc', agent)).toEqual(ALLOW)
     expect(bash('cd @WT@ && git checkout -q --detach 0123abc', agent)).toEqual(ALLOW)
     expect(bash('cd @WT@ && git fetch -q origin main && git merge-tree --write-tree origin/main HEAD', agent)).toEqual(ALLOW)
-    expect(bash('W=@WT@; git -C $W checkout -q --detach 0123abc', agent)).toEqual(ALLOW)
+    // ours stricter than upstream, Brainy 16000/16010: VARDEFDB1121 not taken, a variable target stays unknown
+    expect(bash('W=@WT@; git -C $W checkout -q --detach 0123abc', agent)).toEqual(DENY_GIT)
     expect(bash('W=@WT@; x=$(date); git -C $W checkout -q --detach 0123abc', agent)).toEqual(DENY_GIT)
     expect(bash('W=@WT@; W=/tmp/other; git -C $W checkout -q --detach 0123abc', agent)).toEqual(DENY_GIT)
     expect(bash('git -C $(echo @WT@) checkout -q --detach 0123abc', agent).deny).toBe(true)

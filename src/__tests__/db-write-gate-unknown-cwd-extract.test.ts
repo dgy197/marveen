@@ -403,8 +403,8 @@ describe('UNKCWDEXTRACT1121 round 3 X2: a cd to a variable the command itself se
     ['X2h the same, the heredoc body assigns the name again (data, no effect)', () => `S=${sp}/fc; cd $S && python3 - <<'EOF'\nS='/x'\nprint('the tar and patch notes')\nEOF`],
     ['X2i a pipe between the assignment and the use (| tail)', () => `S=${sp}; cd ${sp}/ctx && ls | tail -2; cd $S/fc && tar -x < /tmp/a.tar`],
     ['X2f a real-looking download: curl into the literal directory, unpack there', () => `D=${sp}/fc && curl -sSLo $D/x.tar.gz https://example.org/x.tar.gz && cd $D && tar xzf x.tar.gz -C bin`],
-  ])('%s passes for a sub-agent and the main agent', (_n, c) => {
-    for (const v of both(c())) expect(v, c()).toEqual(PASS)
+  ])('%s is denied for a sub-agent and the main agent (ours stricter than upstream, Brainy 16000/16010)', (_n, c) => {
+    for (const v of both(c())) expect(v, c()).toMatchObject({ deny: true })
   })
   // NEGATIVE TWINS: the literal is a protected place (known, so denied as a known cwd), or the variable is not definitely that literal.
   it.each([
