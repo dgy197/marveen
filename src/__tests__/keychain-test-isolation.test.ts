@@ -93,9 +93,11 @@ describe('keychain.ts: the live item is off limits in a test process', () => {
     expect(k.isKeychainAvailable()).toBe(true)
     k.keychainStore('v')
     expect(exec).toHaveBeenCalledTimes(1)
-    const [bin, argv] = exec.mock.calls[0] as [string, string[]]
+    const [bin, argv, opts] = exec.mock.calls[0] as [string, string[], { input?: string }]
     expect(bin).toBe('/usr/bin/security')
-    expect(argv).toEqual(['add-generic-password', '-U', '-s', 'com.marveen.vault.test-31a6', '-a', 'master-key', '-w', 'v', '-A'])
+    // VAULTKEYARGV1118 (upstream): the add command goes on stdin to `security -i`; the argv holds neither service nor value
+    expect(argv).toEqual(['-i'])
+    expect(String(opts.input)).toBe('add-generic-password -U -s com.marveen.vault.test-31a6 -a master-key -w v -A\n')
     expect(argv).not.toContain(LIVE)
   })
 
@@ -147,7 +149,9 @@ describe('keychain.ts: production behaviour is unchanged (mocked spawn)', () => 
 
     k.keychainStore('v')
     expect(exec.mock.calls[0][0]).toBe('/usr/bin/security')
-    expect(exec.mock.calls[0][1]).toEqual(['add-generic-password', '-U', '-s', LIVE, '-a', 'master-key', '-w', 'v', '-A'])
+    // VAULTKEYARGV1118 (upstream): the add command travels on stdin to `security -i`
+    expect(exec.mock.calls[0][1]).toEqual(['-i'])
+    expect(String((exec.mock.calls[0][2] as { input?: string }).input)).toBe(`add-generic-password -U -s ${LIVE} -a master-key -w v -A\n`)
 
     expect(k.keychainRetrieveStatus()).toEqual({ status: 'ok', value: 'stored-key' })
     expect(exec.mock.calls[1][1]).toEqual(['find-generic-password', '-s', LIVE, '-a', 'master-key', '-w'])

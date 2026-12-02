@@ -87,10 +87,12 @@ describe('closeOpenMessage with closerAuth', () => {
 
   it('writes the status and the verdict in ONE UPDATE (done and failed)', () => {
     const d = getDb()
-    d.exec('CREATE TEMP TABLE upd_log (seq INTEGER PRIMARY KEY AUTOINCREMENT, id INTEGER, status TEXT, closer_auth TEXT)')
-    d.exec("CREATE TEMP TRIGGER upd_probe AFTER UPDATE ON agent_messages BEGIN INSERT INTO upd_log (id, status, closer_auth) VALUES (NEW.id, NEW.status, NEW.closer_auth); END")
+    // v1.54.0 merge (card 31fbe508): createAgentMessage itself runs one UPDATE (inbound_sig, db.ts), so the rows are created
+    // BEFORE the probe is installed: the log then holds only the close writes.
     const a = createAgentMessage(FROM, TO, 'one update done').id
     const b = createAgentMessage(FROM, TO, 'one update failed').id
+    d.exec('CREATE TEMP TABLE upd_log (seq INTEGER PRIMARY KEY AUTOINCREMENT, id INTEGER, status TEXT, closer_auth TEXT)')
+    d.exec("CREATE TEMP TRIGGER upd_probe AFTER UPDATE ON agent_messages BEGIN INSERT INTO upd_log (id, status, closer_auth) VALUES (NEW.id, NEW.status, NEW.closer_auth); END")
     expect(closeOpenMessage(a, 'done', 'r1', 'verified')).toBe(true)
     expect(closeOpenMessage(b, 'failed', 'r2', 'mismatch')).toBe(true)
     const log = d.prepare('SELECT id, status, closer_auth FROM upd_log ORDER BY seq').all()

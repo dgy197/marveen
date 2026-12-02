@@ -13,6 +13,9 @@ vi.mock('node:child_process', async (importOriginal) => {
     execFileSync: (file: string, args: string[], opts: any) => { calls.list.push({ file, args: [...args], opts }); return '' },
   }
 })
+// Local live-item guard (card 31a6e54d): a test process may not address the live Keychain item, so this file names its
+// own test-only service (a test-side env; the guard in src/web/keychain.ts stays as it is).
+process.env.MARVEEN_KEYCHAIN_SERVICE = 'com.marveen.vault.test-offargv'
 const { keychainStore } = await import('../web/keychain.js')
 
 beforeEach(() => { calls.list.length = 0 })
@@ -27,7 +30,7 @@ describe('keychainStore: the stored value is not in the security argument list',
     expect(c.args).toEqual(['-i'])
     expect(JSON.stringify(c.args)).not.toContain(value)
     expect(c.opts.stdio[0]).toBe('pipe')
-    expect(String(c.opts.input)).toBe(`add-generic-password -U -s com.marveen.vault -a master-key -w ${value} -A\n`)
+    expect(String(c.opts.input)).toBe(`add-generic-password -U -s com.marveen.vault.test-offargv -a master-key -w ${value} -A\n`)
     expect(c.opts.timeout).toBeGreaterThan(0)
   })
 

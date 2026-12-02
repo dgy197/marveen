@@ -18,14 +18,15 @@ const TENANT = '11111111-2222-3333-4444-555555555555'
 const CONV = 'a:1ownerPersonalChat'
 const CARD_ACTIVITY = 'card-activity-1'
 const CREDS: TeamsCreds = { appId: 'app-1', secret: 'sec-1', tenant: TENANT }
-const ENV = { to: ['vevo@example.com'], cc: ['masolat@example.com'], bcc: ['titkos@example.com'], text: 'Tárgy: ajánlat\n\nKedves Vevő, ...' }
+// The stored payload IS the strict v1 envelope (approval-envelope.ts parseEnvelopePayload), not an {envelope: ...} wrapper.
+const ENV = { envelope_v: 1 as const, to: ['vevo@example.com'], cc: ['masolat@example.com'], bcc: ['titkos@example.com'], text: 'Tárgy: ajánlat\n\nKedves Vevő, ...' }
 const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex')
 
 let n = 0
 function request(over: Partial<{ category: string; action_payload: string | null; content_hash: string | null; timeout_at: number | null }> = {}): Approval {
   return createApproval({
     id: `appr-${n++}`, agent_id: 'marveen', category: over.category ?? 'email_send', action_description: 'AZ ÜGYNÖK SAJÁT LEÍRÁSA',
-    action_payload: over.action_payload === undefined ? JSON.stringify({ envelope: ENV }) : over.action_payload,
+    action_payload: over.action_payload === undefined ? JSON.stringify(ENV) : over.action_payload,
     timeout_at: over.timeout_at === undefined ? Math.floor(Date.now() / 1000) + 3600 : over.timeout_at,
     content_hash: over.content_hash === undefined ? contentAnchor(ENV) : over.content_hash,
   })

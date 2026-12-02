@@ -173,8 +173,9 @@ describe('verdicts (always HTTP 200, row always stored)', () => {
     expect(r.json.status).toBe('pending')
     // Exactly the keys 9d75d5e0 returned for this row (the queue field rides along); sender_auth is stored, never served.
     // U1C502 (M, golden shape): v1.50.0 adds two message columns the row now carries, affects_current_work and redelivered_at.
+    // v1.54.0 merge (card 31fbe508): our inbound-signature column (inbound_sig, db.ts agent_messages) rides along in the answer too.
     expect(Object.keys(r.json).sort()).toEqual([
-      'affects_current_work', 'completed_at', 'content', 'created_at', 'delivered_at', 'from_agent', 'id', 'origin_note', 'parent_span_id', 'priority',
+      'affects_current_work', 'completed_at', 'content', 'created_at', 'delivered_at', 'from_agent', 'id', 'inbound_sig', 'origin_note', 'parent_span_id', 'priority',
       'queue', 'redelivered_at', 'remote_ref', 'result', 'seen_at', 'span_id', 'status', 'stop_authorized', 'to_agent', 'trace_id', 'urgent',
     ])
     expect(r.raw).not.toContain('sender_auth')
@@ -243,7 +244,7 @@ describe('existing guards keep their order and answers (a valid key changes noth
     ['system', { from: 'system', to: MAIN_AGENT_ID, content: 'x' }, 403, /reserved for in-process system directives/],
     ['owner-ui', { from: OWNER_UI_SENDER, to: MAIN_AGENT_ID, content: 'x' }, 403, /reserved for the dashboard owner answer/],
     ['coordinator', { from: COORDINATOR_AGENT_ID, to: MAIN_AGENT_ID, content: 'x' }, 403, /reserved for the in-process channel coordinator/],
-    ['voice without a device key', { from: VOICE_CHANNEL_AGENT_ID, to: MAIN_AGENT_ID, content: 'x' }, 403, /requires an enrolled device key|reserved/],
+    ['voice without a device key', { from: VOICE_CHANNEL_AGENT_ID, to: MAIN_AGENT_ID, content: 'x' }, 403, /requires an enrolled (full )?device key|reserved/],
     ['urgent without a listed device key', { from: A, to: MAIN_AGENT_ID, content: 'x', urgent: true }, 403, /urgent delivery requires/],
     ['qualified from', { from: 'peer/agent', to: MAIN_AGENT_ID, content: 'x' }, 403, /must be a local agent id without "\/"/],
     ['unknown agent', { from: 'no-such-agent-0d7e', to: MAIN_AGENT_ID, content: 'x' }, 403, /unknown agent/],

@@ -166,7 +166,8 @@ describe('Codex agent start behaviour', () => {
     expect(sessionCalls()).toHaveLength(0)
   })
 
-  it.each([false, true])('B4-version B1 B2 composes before starting the daemon with private files (existing dirs: %s)', async existing => {
+  // pending: Codex engine off, not taken (the relay-daemon start path of an upstream feature we keep off) (card 31fbe508, Brainy 16064)
+  it.skip.each([false, true])('B4-version B1 B2 composes before starting the daemon with private files (existing dirs: %s)', async existing => {
     // startDashboardRelayDaemon spawns PROJECT_ROOT/scripts/codex-relay/relay.mjs
     // and PROJECT_ROOT is this suite's sandbox, so stage the real daemon script
     // there: the spawn must be the REAL internal one, not another harness fake.
@@ -232,7 +233,8 @@ describe('Codex agent start behaviour', () => {
     expect(existsSync(readyMarker)).toBe(false)
   })
 
-  it('a start stops a relay daemon left over from a previous life', async () => {
+  // pending: Codex engine off, not taken (the relay-daemon start path of an upstream feature we keep off) (card 31fbe508, Brainy 16064)
+  it.skip('a start stops a relay daemon left over from a previous life', async () => {
     mkdirSync(join(sandbox, 'scripts', 'codex-relay'), { recursive: true })
     copyFileSync(resolve('scripts/codex-relay/relay.mjs'), join(sandbox, 'scripts', 'codex-relay', 'relay.mjs'))
     writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({
@@ -258,7 +260,8 @@ describe('Codex agent start behaviour', () => {
     }
   }, 10_000)
 
-  it('B2-cleanup stops the relay daemon when tmux new-session throws and preserves the tmux error', async () => {
+  // pending: Codex engine off, not taken (the relay-daemon start path of an upstream feature we keep off) (card 31fbe508, Brainy 16064)
+  it.skip('B2-cleanup stops the relay daemon when tmux new-session throws and preserves the tmux error', async () => {
     mkdirSync(join(sandbox, 'scripts', 'codex-relay'), { recursive: true })
     copyFileSync(resolve('scripts/codex-relay/relay.mjs'), join(sandbox, 'scripts', 'codex-relay', 'relay.mjs'))
     writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({

@@ -25,7 +25,8 @@ vi.mock('../config.js', async (importOriginal) => {
 const { tryHandleApprovals, teamsCardDeps } = await import('../web/routes/approvals.js')
 
 const OWNER = '6f1c2d3e-0000-4000-8000-000000000001'
-const ENV = { to: ['vevo@example.com'], cc: [], text: 'Tárgy: x\n\nSzia' }
+// The stored payload IS the strict v1 envelope (approval-envelope.ts parseEnvelopePayload), not an {envelope: ...} wrapper.
+const ENV = { envelope_v: 1 as const, to: ['vevo@example.com'], cc: [], text: 'Tárgy: x\n\nSzia' }
 const settings: Record<string, string> = {}
 const cards: Array<{ target: string; card?: unknown }> = []
 teamsCardDeps.setting = (k) => settings[k] ?? ''
@@ -50,7 +51,7 @@ function fakePost(path: string, body: unknown, headers: Record<string, string> =
 async function file(extra: Record<string, unknown> = {}) {
   const { ctx, out } = fakePost('/api/approvals', {
     agent_id: 'marveen', category: 'email_send', action_description: 'leírás', timeout_seconds: 600,
-    action_payload: JSON.stringify({ envelope: ENV }), content_hash: contentAnchor(ENV), ...extra,
+    action_payload: JSON.stringify(ENV), content_hash: contentAnchor(ENV), ...extra,
   })
   await tryHandleApprovals(ctx)
   await new Promise((r) => setTimeout(r, 0))

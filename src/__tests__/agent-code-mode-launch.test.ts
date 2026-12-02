@@ -141,7 +141,12 @@ describe('the launch command (startAgentProcess)', () => {
   })
 
   it('the launch line is today\'s plus exactly ${codeModeEnv}, after the unset and before cd/claude', () => {
-    const line = lineAt('const buildLaunchCmd = ').trim()
+    // Local shape (card fec6335f): the command is built into `const cmd` so assertLaunchCmdClean can check it, it
+    // starts with ${keyUnsetPrefix} and carries ${agentKeyEnv} after ${apiKeyEnv}. Those three are taken out here; the rest must be today's.
+    const cmdLine = lineAt('const cmd = `${keyUnsetPrefix}').trim()
+    expect(cmdLine.startsWith('const cmd = ')).toBe(true)
+    const line = 'const buildLaunchCmd = (launchCwd: string) => ' + cmdLine.slice('const cmd = '.length)
+      .replace('`${keyUnsetPrefix}', '`').replace('${agentKeyEnv}', '')
     // ${disallowedToolsFlag()} after --model has its own pin (agent-disallowed-tools.test.ts).
     expect(line.replace('${codeModeEnv}', '').replace('${disallowedToolsFlag()}', '')).toBe(CMD_BEFORE)
     expect(line.split('${codeModeEnv}')).toHaveLength(2)
@@ -168,7 +173,8 @@ describe('the launch command (startAgentProcess)', () => {
     const rec = FN.indexOf('writeAgentCodeModeLaunched(name, codeModeOn)')
     expect(rec).toBeGreaterThan(start)
     expect(FN.slice(start, rec)).toContain('if (codeModeSwitched) {')
-    expect(FN.slice(start, rec).split('\n').length).toBeLessThan(6)
+    // local launchWithStamp wrapper (card acdb8045 K3) adds the closing `}, { ... })` line between the new-session and the record
+    expect(FN.slice(start, rec).split('\n').length).toBeLessThan(8)
   })
 
   it('both launches (normal and the EPERM /tmp fallback) go through buildLaunchCmd', () => {

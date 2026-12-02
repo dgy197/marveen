@@ -56,13 +56,15 @@ vi.mock('../web/atomic-write.js', () => ({
 const S = await import('../web/agent-scaffold.js')
 
 const MAIN = 'agent-a'
-type Sec = { id: string; ensure: (n: string) => void; full: (n: string) => string }
+// `compact`: whether the section goes compact for this agent. Local rule (card bb81ffdf, BE-17): message-close carries the
+// helper recipe for the STRICT profile only, so every other agent keeps the full signed agent-msg-close.sh text in CLAUDE.md.
+type Sec = { id: string; ensure: (n: string) => void; full: (n: string) => string; compact?: (n: string) => boolean }
 const SECTIONS: Sec[] = [
   { id: 'autonomy-wiring', ensure: S.ensureAutonomySection, full: (n) => S.buildAutonomyBody(n, true, false) },
   { id: 'skills-path-trap', ensure: S.ensureSkillsPathTrapSection, full: (n) => S.buildSkillsPathTrapBody(n) },
   { id: 'fleet-auth', ensure: S.ensureFleetAuthSection, full: () => S.buildFleetAuthBody() },
   { id: 'mcp-list-channel', ensure: S.ensureMcpListChannelSection, full: () => S.buildMcpListChannelBody() },
-  { id: 'message-close', ensure: S.ensureMessageCloseSection, full: (n) => S.buildMessageCloseBody(true, n) },
+  { id: 'message-close', ensure: S.ensureMessageCloseSection, full: (n) => S.buildMessageCloseBody(S.agentRunsStrict(n), n), compact: (n) => S.agentRunsStrict(n) },
   { id: 'agent-id-header', ensure: S.ensureAgentIdHeaderSection, full: (n) => S.buildAgentIdHeaderBody(n, true) },
   { id: 'background-checkpoint', ensure: S.ensureBackgroundCheckpointSection, full: () => S.buildBackgroundCheckpointBody() },
   { id: 'pane-at-escape', ensure: S.ensurePaneAtEscapeSection, full: () => S.buildPaneAtEscapeBody() },
@@ -144,6 +146,12 @@ describe('CLAUDEMD_COMPACT on, Hungarian sub-agent', () => {
     for (const s of SECTIONS) {
       const full = s.full(n)
       const block = blockOf(md, s.id)!
+      if (s.compact && !s.compact(n)) {
+        // this agent keeps the full text: no short rule, no details entry
+        expect([s.id, block]).toEqual([s.id, full])
+        expect([s.id, blockOf(details, s.id)]).toEqual([s.id, null])
+        continue
+      }
       const heading = full.split('\n')[0].replace(/^#+\s*/, '')
       expect([s.id, block.split('\n').at(-1)]).toEqual([s.id, `Teljes szöveg: ${detailsPath(n)}, "${heading}" szakasz.`])
       expect([s.id, block.length < full.length]).toEqual([s.id, true])
@@ -171,11 +179,12 @@ describe('CLAUDEMD_COMPACT on, Hungarian sub-agent', () => {
 
   it('a hand-edited details block is restored on the next run', () => {
     const p = detailsPath(n)
-    const id = 'message-close'
+    // message-close is not in the details file of a non-strict agent (local rule, see SECTIONS): use agent-id-header
+    const id = 'agent-id-header'
     const text = readFileSync(p, 'utf-8')
     writeFileSync(p, text.replace(blockOf(text, id)!, 'kezzel atirva'), 'utf-8')
     runAll(n)
-    expect(blockOf(readFileSync(p, 'utf-8'), id)).toBe(S.buildMessageCloseBody(true, n))
+    expect(blockOf(readFileSync(p, 'utf-8'), id)).toBe(S.buildAgentIdHeaderBody(n, true))
   })
 
   it('switch off again: the full body is back in CLAUDE.md', () => {
@@ -195,12 +204,17 @@ describe('CLAUDEMD_COMPACT on, English', () => {
     for (const s of SECTIONS) {
       const full = s.full(n)
       const block = blockOf(md, s.id)!
+      if (s.compact && !s.compact(n)) {
+        expect([s.id, block]).toEqual([s.id, full])
+        expect([s.id, blockOf(readFileSync(detailsPath(n), 'utf-8'), s.id)]).toEqual([s.id, null])
+        continue
+      }
       const heading = full.split('\n')[0].replace(/^#+\s*/, '')
       expect([s.id, block.split('\n').at(-1)]).toEqual([s.id, `Full text: ${detailsPath(n)}, section "${heading}".`])
       expect([s.id, /[áéíóöőúüű]/i.test(block)]).toEqual([s.id, false])
       expect([s.id, blockOf(readFileSync(detailsPath(n), 'utf-8'), s.id)]).toEqual([s.id, full])
     }
-    expect(blockOf(md, 'message-close')).toContain('message-close <id> --no-notify')
+    expect(blockOf(md, 'message-close')).toContain('agent-msg-close.sh <id> done --notify false')
     expect(blockOf(md, 'memory-fact-change')).toContain(`memory-search ${n} KULCSSZO --strict`)
     expect(blockOf(md, 'autonomy-wiring')).toMatch(/email_send and data_delete categories do NOT call `approval-consume`/)
     setLang('hu')

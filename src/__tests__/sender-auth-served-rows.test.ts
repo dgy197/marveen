@@ -62,7 +62,8 @@ describe('served message rows carry no sender_auth', () => {
     expect(r.statusCode).toBe(200)
     expect(r.raw).not.toContain('sender_auth')
     expect(r.raw).not.toContain('mismatch')
-    expect(Object.keys(JSON.parse(r.raw)).sort()).toEqual([...servedColumns(), 'freshness'].sort())
+    // HMACINBOUND1125 (messages.ts:917): the single-row read also answers sig_ok and replayed (the directive-verify verdict).
+    expect(Object.keys(JSON.parse(r.raw)).sort()).toEqual([...servedColumns(), 'freshness', 'sig_ok', 'replayed'].sort())
   })
 
   it('GET /api/messages (all, per-agent, pending) -> no row has the key', async () => {

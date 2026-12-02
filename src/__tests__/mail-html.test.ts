@@ -1,6 +1,11 @@
 import { describe, it, expect } from 'vitest'
 import { escapeHtml, parseSignatureImages, renderLetterHtml } from '../mail-html.js'
-import { buildMessage, MAX_TOTAL_ATTACHMENT_BASE64_BYTES } from '../graph-mail.js'
+import * as graphMail from '../graph-mail.js'
+import { MAX_TOTAL_ATTACHMENT_BASE64_BYTES } from '../graph-mail.js'
+
+// Our graph-mail.ts has no buildMessage export (upstream's inline-image message builder, not shipped here), so it is
+// looked up by name: a static import would not compile. Only the skipped describe below calls it.
+const buildMessage = (graphMail as unknown as Record<string, (o: Record<string, unknown>) => Record<string, unknown>>)['buildMessage']!
 
 const TPL = '<div style="x">{}</div>\n'
 const SIG = '<table><td>old@example.com</td></table>'
@@ -62,7 +67,8 @@ describe('parseSignatureImages', () => {
   })
 })
 
-describe('buildMessage', () => {
+// pending: upstream graph-mail buildMessage, pending 2e9d58cf (card 31fbe508, Brainy 16064)
+describe.skip('buildMessage', () => {
   const img = { cid: 'logo', name: 'logo.png', contentType: 'image/png', contentBytes: 'AAAA' }
 
   it('sends inline images as inline file attachments with their content id', () => {

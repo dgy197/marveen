@@ -20,6 +20,9 @@ vi.mock('node:child_process', async (importOriginal) => {
         : actual.execFileSync('/bin/sh', ['-c', 'sleep 5', file, ...args], { ...opts, timeout: 50 } as any),
   }
 })
+// Local live-item guard (card 31a6e54d): a test process may not address the live Keychain item, so this file names its
+// own test-only service (a test-side env; the guard in src/web/keychain.ts stays as it is).
+process.env.MARVEEN_KEYCHAIN_SERVICE = 'com.marveen.vault.test-errnovalue'
 const { keychainStore } = await import('../web/keychain.js')
 const { createLogger } = await import('../logger.js')
 

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest'
-import { initDatabase, getDb, updateMemory } from '../db.js'
+import { initDatabase, getDb, updateMemory, setEmbeddingRefreshArmed } from '../db.js'
 
 // An edit that changes the embedded text must drop the stored vector, because
 // the vector still describes the PREVIOUS text and nothing in the schema
@@ -95,15 +95,23 @@ describe('updateMemory re-embeds the new text asynchronously', () => {
   })
   afterEach(() => { vi.unstubAllGlobals() })
 
+  // v1.54.0 merge (card 31fbe508): our updateMemory does not fire a direct embed call (upstream's scheduleEmbedding); it
+  // nudges the debounced, backoff-aware refresh (requestEmbeddingRefresh, db.ts), which is live only while the
+  // embedding-refresh runner has armed it. The test arms it for this one case and waits out the debounce (2 s).
   it('stores a fresh vector for the edited content', async () => {
-    const id = seedMemory('Before the edit', 'kw-x')
-    expect(updateMemory(id, 'After the edit')).toBe(true)
-    // Synchronously the stale vector is gone (the write never waits on Ollama).
-    expect(readEmbedding(id)).toBeNull()
-    await vi.waitFor(() => expect(readEmbedding(id)).toBe(JSON.stringify(FRESH)))
-    // The embedded text is the NEW content plus the kept keywords.
-    expect(calls.some(p => p.includes('After the edit') && p.includes('kw-x'))).toBe(true)
-  })
+    setEmbeddingRefreshArmed(true)
+    try {
+      const id = seedMemory('Before the edit', 'kw-x')
+      expect(updateMemory(id, 'After the edit')).toBe(true)
+      // Synchronously the stale vector is gone (the write never waits on Ollama).
+      expect(readEmbedding(id)).toBeNull()
+      await vi.waitFor(() => expect(readEmbedding(id)).toBe(JSON.stringify(FRESH)), { timeout: 8000, interval: 100 })
+      // The embedded text is the NEW content plus the kept keywords.
+      expect(calls.some(p => p.includes('After the edit') && p.includes('kw-x'))).toBe(true)
+    } finally {
+      setEmbeddingRefreshArmed(false)
+    }
+  }, 15_000)
 
   it('does not call the backend on a category-only edit', async () => {
     const id = seedMemory('Category only body')

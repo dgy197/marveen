@@ -367,11 +367,23 @@ describe('no new UPDATE / DELETE / ALTER on the credential tables (R1, static)',
       const hits = readFileSync(p, 'utf8').match(re)
       if (hits) found[relative(SRC, p).split(sep).join('/')] = hits.map(h => h.replace(/\s+/g, ' ').trim())
     }
+    // v1.54.0 merge (card 31fbe508): the upstream statements that came with the merge are pinned too (the second-factor
+    // flag, the approver role and its disable, the companion recipients and bound ip columns, the CLI's session clear).
+    // None of them touches an expiry; the point of the pin (no new statement on the credential tables) is unchanged.
     expect(found).toEqual({
+      'dashboard-user-cli.ts': [
+        'DELETE FROM auth_sessions',
+      ],
       'db.ts': [
+        'ALTER TABLE dashboard_users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0',
+        'ALTER TABLE dashboard_users ADD COLUMN role TEXT NOT NULL DEFAULT',
         'ALTER TABLE device_keys ADD COLUMN install_id TEXT',
         'ALTER TABLE device_keys ADD COLUMN scope TEXT NOT NULL DEFAULT',
+        'ALTER TABLE device_keys ADD COLUMN companion_recipients TEXT',
+        'ALTER TABLE device_keys ADD COLUMN bound_ip TEXT',
         'UPDATE dashboard_users SET password_hash = ?, updated_at = ? WHERE id = ?',
+        'UPDATE dashboard_users SET totp_enabled = ?, updated_at = ? WHERE id = ?',
+        "UPDATE dashboard_users SET disabled = 1, updated_at = ? WHERE id = ? AND role =",
         'DELETE FROM dashboard_users WHERE username = ? COLLATE NOCASE',
       ],
       'web/auth-sessions.ts': [

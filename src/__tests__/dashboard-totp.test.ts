@@ -16,6 +16,19 @@ import { logger } from '../logger.js'
 import { notifySecurityEvent } from '../notify.js'
 import type { RouteContext } from '../web/routes/types.js'
 
+// Our install-level switch BEARER_CREDENTIAL_ADMIN_ENABLED is OFF by default (credential-admin.ts) and also stands in
+// front of the shared token's first-run user creation (POST /api/auth/users). This file seeds its owner that way, so it
+// runs against a throwaway install whose .env opens the switch (CLAUDECLAW_ENV_DIR is read at import: set it first).
+await vi.hoisted(async () => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'totp-env-')))
+  fs.writeFileSync(path.join(dir, '.env'), 'BEARER_CREDENTIAL_ADMIN_ENABLED=1\n')
+  process.env.CLAUDECLAW_ENV_DIR = dir
+  for (const k of ['BEARER_CREDENTIAL_ADMIN_ENABLED', 'BEARER_CREDENTIAL_ADMIN_UNTIL', 'BEARER_CREDENTIAL_ADMIN_NONCE']) delete process.env[k]
+})
+
 vi.mock('../notify.js', () => ({
   notifyChannel: vi.fn(async () => {}),
   notifyTelegram: vi.fn(async () => {}),

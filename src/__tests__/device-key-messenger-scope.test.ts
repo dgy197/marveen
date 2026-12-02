@@ -31,6 +31,20 @@ vi.mock('../config.js', async (importOriginal) => {
 
 process.env.NODE_ENV = 'test'
 
+// Our install-level switch BEARER_CREDENTIAL_ADMIN_ENABLED is OFF by default (credential-admin.ts) and answers the shared
+// token's first-run key mint with bearer_credential_admin_off before the messenger rule is reached. The first-run test
+// below is about that messenger rule, so it runs against a throwaway install whose .env opens the switch
+// (CLAUDECLAW_ENV_DIR is read at import: set it before the app modules load).
+await vi.hoisted(async () => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mvdk-env-')))
+  fs.writeFileSync(path.join(dir, '.env'), 'BEARER_CREDENTIAL_ADMIN_ENABLED=1\n')
+  process.env.CLAUDECLAW_ENV_DIR = dir
+  for (const k of ['BEARER_CREDENTIAL_ADMIN_ENABLED', 'BEARER_CREDENTIAL_ADMIN_UNTIL', 'BEARER_CREDENTIAL_ADMIN_NONCE']) delete process.env[k]
+})
+
 const { initDatabase, createAgentMessage, getDb } = await import('../db.js')
 const { MAIN_AGENT_ID, PROJECT_ROOT, VOICE_CHANNEL_ID } = await import('../config.js')
 const { gateRequest, messengerNameTaken, MESSENGER_ALLOWLIST, MESSENGER_POSTS_PER_HOUR, MESSENGER_MAX_CONTENT_CHARS, resetMessengerRateLimit } = await import('../web/auth-gate.js')
