@@ -5712,6 +5712,12 @@ export function writtenScripts(cmd, cwd) {
 // hook's 8 s alarm). The limit sits far above every measured legitimate command (see the perfmemo test).
 // The deny it gives carries kind 'script-send' like any other script send (Brainy 11918: no separate kind); about
 // 1000 distinct `bash -c "echo N"` lines (19 KB) already reach the cap, so such a batch is split or run as a file.
+// EXACTAPPROVALBIND (card 90a639ef; v1.54.0 card 31fbe508, Brainy 16066): the approval hook command exactly as the
+// scaffold writes it. Keep this byte-identical to EMAIL_APPROVAL_COMMAND in src/web/agent-scaffold.ts; the
+// approval command drift test pins the equality. A constant only: the upstream send-exception gate that reads it
+// (SENDAPPROVALBIND) is not taken here.
+export const EMAIL_APPROVAL_GATE_COMMAND = "if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 python3 -I -S \"$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py\"; elif command -v perl >/dev/null 2>&1; then perl -e 'use POSIX (); $SIG{ALRM}=\"DEFAULT\"; POSIX::sigprocmask(POSIX::SIG_UNBLOCK(), POSIX::SigSet->new(POSIX::SIGALRM())); alarm 8; exec @ARGV or die \"exec failed\\n\"' python3 -I -S \"$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py\"; else python3 -I -S \"$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py\"; fi; rc=$?; [ \"$rc\" = 0 ] || [ \"$rc\" = 2 ] || { echo \"governance-kapu (fail-closed): email-approval-gate.py: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent.\" >&2; exit 2; }; exit \"$rc\""
+
 export const SRS_WORK_LIMIT = 2_000_000
 const SRS_BUDGET = { budget: true }
 let srsWork = 0

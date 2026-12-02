@@ -251,6 +251,8 @@ export function formatQuota(q: QuotaSnapshot): { fiveHour: string; sevenDay: str
 // version that arrived after the start shows up too.
 export const PLUGIN_PATCH_MARKER = 'MARVEEN-PATCH(elsokor922-d4)'
 // The independent patches, each with what the owner loses without it.
+// v1.54.0 (card 31fbe508, Brainy 16066): no invitetext / permapprovers-1130 row. Our patcher (487b5cc3) writes
+// neither marker (upstream plugin features not taken), so the row would read HIÁNYZIK on every live install.
 const PLUGIN_PATCHES = [
   { name: 'd4', marker: PLUGIN_PATCH_MARKER, label: '', fallback: 'a /status és a /help a plugin saját válasza' },
   { name: 'fwd', marker: 'MARVEEN-PATCH(elsokor922-fwd)', label: ' (továbbítás-jelölő)', fallback: 'egy továbbított parancs úgy fut, mint a begépelt' },
@@ -260,9 +262,7 @@ const PLUGIN_PATCHES = [
   { name: 'kbd', marker: 'MARVEEN-PATCH(c67f5f34-kbd)', label: ' (válaszgombok)', fallback: 'a kérdések gomb nélkül mennek ki, a válasz betűvel jön' },
   { name: 'apv', marker: 'MARVEEN-PATCH(345f34e2-apv)', label: ' (jóváhagyás-gombok)', fallback: 'a levél-jóváhagyás gombjai nem működnek, dönts a dashboardon' },
   { name: 'pairtext', marker: 'MARVEEN-PATCH(pairtext)', label: ' (párosítás-szöveg)', fallback: 'a párosításnál a bot Claude Code-ot mond, a jóváhagyás viszont a dashboardon van' },
-  { name: 'invitetext', marker: 'MARVEEN-PATCH(invitetext)', label: ' (meghívó-szöveg)', fallback: 'a meghívó link senkit nem enged be (a monitor csak a saját tokennel érkezőt hagyja jóvá), marad a dashboardos párosító kód' },
   { name: 'invis', marker: 'MARVEEN-PATCH(invis1024)', label: ' (láthatatlan karakterek)', fallback: 'a bejövő szövegben maradnak a láthatatlan karakterek, a modell látja őket' },
-  { name: 'permapprovers', marker: 'MARVEEN-PATCH(permapprovers-1130)', label: ' (jóváhagyók)', fallback: 'minden párosított felhasználó megkapja és megválaszolhatja az engedélykéréseket' },
 ]
 // Switchable (TELEGRAM_TOPICS_ENABLED): expected only when the last channel
 // start ran with the switch on, which the state file records.

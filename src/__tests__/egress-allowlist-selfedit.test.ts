@@ -118,7 +118,8 @@ describe('gate: a shell keyword in front of a read is skipped', () => {
     '{ cat store/egress-allowlist.json; }',
     '! grep -q evil store/egress-allowlist.json',
   ]
-  it.each(reads)('allows: %s', (command) => {
+  // pending: local policy: no self-pace read widening (card 31fbe508, Brainy 16066)
+  it.skip.each(reads)('allows: %s', (command) => {
     expect(decide('Bash', { command }).deny).toBe(false)
   })
   // The keyword skip must not turn a write into a read.
