@@ -5580,10 +5580,6 @@ def _brace_expand_once(cmd: str, budget):
         b = m.end()
         while b < n and cmd[b] not in _BRACE_STOP:
             b += 1
-        if (a > 0 and cmd[a - 1] in "'\"") or (b < n and cmd[b] in "'\""):
-            # a word against a quote is (read as) inside it: bash expands no brace there, and curl's own URL glob
-            # (`-g` turns it off) is judged by the curl reading, not here (MAILAPICURL-EV B1g, Brainy 15961)
-            continue
         k = m.group(1).count(",") + 1
         grew = len(m.group(1)) + k * (m.start() - a + b - m.end()) - (b - a)
         if k > budget[1] or grew > budget[0]:
