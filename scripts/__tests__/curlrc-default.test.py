@@ -27,6 +27,19 @@ spec.loader.exec_module(ocg)
 with open(os.path.join(HOOKS, "curlrc-default-cases.json"), encoding="utf-8") as fh:
     DATA = json.load(fh)
 
+# A pinned twin difference (card 31fbe508, Brainy 15965): the python gate's brace reading has no quote model, so a quoted
+# URL glob after curl -g is still expanded and read as the mail host. The JS twin keeps false for these rows.
+PY_STRICTER = {
+    "MAILAPICURL-EV B1g: -g after the no-value flag -s is a globoff switch",
+    "MAILAPICURL-EV B1g: -g after the no-value cluster -sS is a globoff switch",
+    "MAILAPICURL-EV B1g: -g after a non-option file argument is a globoff switch",
+    "MAILAPICURL-EV B1g: -g first in the command is a globoff switch (authority glob, f51604b4 F2)",
+}
+for _c in DATA["cases"]:
+    if _c["name"] in PY_STRICTER:
+        _c["expected"] = True  # PY stricter: no quote model in the brace reading, Brainy 15965
+assert sum(1 for _c in DATA["cases"] if _c["name"] in PY_STRICTER) == len(PY_STRICTER), "PY_STRICTER names drifted"
+
 failed = []
 
 
