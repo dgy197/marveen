@@ -268,7 +268,8 @@ const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
 // resolve through a gateway, not the literal host). A one-liner reaches all of them through a curl
 // binding (PHP curl_exec, pycurl) or a stream wrapper (PHP ftps://, Perl LWP gopher://), so an
 // http/ftp-only list let `php -r '...curl_init("sftp://host/")...curl_exec(...)'` out untouched.
-const URL_RE = /\b(?:https?|ftps?|sftp|scp|tftp|smbs?|dict|gophers?|imaps?|pop3s?|smtps?|ldaps?|telnet|mqtt|rtsp):\/\/[^\s'"`<>\\)]+/gi
+// CDPSUTI1126 (P2): wss? is a scheme too (a WebSocket to a DevTools port)
+const URL_RE =/\b(?:https?|wss?|ftps?|sftp|scp|tftp|smbs?|dict|gophers?|imaps?|pop3s?|smtps?|ldaps?|telnet|mqtt|rtsp):\/\/[^\s'"`<>\\)]+/gi
 const INTERPRETER = /^(?:python(?:\d+(?:\.\d+)?)?|node(?:js)?|perl|ruby|php|deno|bun|powershell(?:\.exe)?|pwsh(?:\.exe)?)$/
 const CODE_FLAG = new Set(['-c', '-e', '-E', '-r', '--eval', '-p', '--print', 'eval'])
 // PowerShell (WSL reaches the Windows side with powershell.exe): its code flag is -Command (any
@@ -665,6 +666,9 @@ function programFedOnStdin(orig, masked, at, env, lang, here, feedText) {
 }
 // Every literal call target in `text` is local or a vendor host (and there is exactly one destination).
 function literalTargetsAllowed(lang, text, vendorHosts, vendorDomains) {
+  // CDPSUTI1126 (P2): a literal local target on an agent-browser DevTools port is no relaxation: the program is
+  // judged by every destination in it (codeDestinations)
+  if (codeNamesAgentBrowserPort(text)) return false
   const hosts = lang === 'python' ? pythonLiteralDestinations(text) : nodeLiteralDestinations(text)
   return hosts !== null && hosts.length > 0 && hosts.every((h) => isLocalHost(h) || vendorHosts.has(h) || hostInDomains(h, vendorDomains))
 }
@@ -753,7 +757,8 @@ export function commandIndex(mw) {
 // 10 would-be blocks. Browser automation (chromium / playwright / puppeteer) is deliberately NOT in
 // this list: it is the fleet's mandated browser-verify path on its own domains, and an own-domain
 // allowlist is direction (b). Stated as open, measured, and left to the owner.
-const NET_PRIMITIVE = /\b(?:urllib|requests\.|http\.client|httplib|httpx|aiohttp|urlopen|socket\.|fetch\s*\(|https?\.(?:get|request)\s*\(|axios|node-fetch|undici|got\s*\(|LWP::|HTTP::Tiny|Net::HTTP|open-uri|IO::Socket|file_get_contents|curl_exec|Invoke-WebRequest)|-M(?:LWP|HTTP::Tiny|IO::Socket|Net::HTTP)|['"`](?:node:)?https?['"`]\s*\)\s*\.(?:get|request)\s*\(/
+// CDPSUTI1126 (P2): WebSocket / websocket(s). are network primitives (a DevTools port is reached by one)
+const NET_PRIMITIVE =/\b(?:urllib|requests\.|http\.client|httplib|httpx|aiohttp|urlopen|socket\.|fetch\s*\(|https?\.(?:get|request)\s*\(|axios|node-fetch|undici|got\s*\(|LWP::|HTTP::Tiny|Net::HTTP|open-uri|IO::Socket|file_get_contents|curl_exec|Invoke-WebRequest|WebSocket|websockets?\.)|-M(?:LWP|HTTP::Tiny|IO::Socket|Net::HTTP)|['"`](?:node:)?https?['"`]\s*\)\s*\.(?:get|request)\s*\(/
 
 export function hostOf(url) {
   const m = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/?#]*@)?(\[[^\]]*\]|[^/:?#]*)/i.exec(url)
@@ -775,9 +780,42 @@ export function isPrivateTarget(host) {
   return MDNS_NAME.test(h)
 }
 export function isLocalHost(host) { return LOCAL_HOSTS.has(host) || isPrivateTarget(host) }
+// CDPSUTI1126 (P2): the agent browsers' DevTools ports (src/web/agent-browser.ts PORT_FIRST..PORT_LAST). Their CDP
+// endpoint hands every cookie of the logged-in profile, HttpOnly included, to any local process that connects, so a
+// LOOPBACK host on one of these ports is not local here. Decided by the literal port, like the host: a port held in a
+// variable stays unread (http://localhost:$PORT is the dashboard's form). A text fence: a script file is not read.
+const AGENT_BROWSER_PORT_FIRST = 9400
+const AGENT_BROWSER_PORT_LAST = 9499
+function isLoopback(host) { return LOCAL_HOSTS.has(host) || (CANON_IPV4.test(host) && host.startsWith('127.')) }
+// CDPSUTI1126 (P2b): a port a command computes (`$(...)`, a backtick, or a variable assigned from one) reaches this
+// point as liftSubstitutions' `$$...` placeholder. Only the ports file knows an agent browser's port, so a loopback
+// host on a computed port counts as one; a plain variable ($PORT, the dashboard's form) stays unread.
+function isAgentBrowserPort(port) {
+  const p = String(port ?? '')
+  if (/^\$\$+$/.test(p)) return true
+  return /^\d+$/.test(p) && Number(p) >= AGENT_BROWSER_PORT_FIRST && Number(p) <= AGENT_BROWSER_PORT_LAST
+}
+// A loopback host on an agent-browser port is returned as host:port, which no local / private / vendor rule matches.
+function agentBrowserDest(host, port) { return isLoopback(host) && isAgentBrowserPort(port) ? `${host}:${port}` : host }
+// CDPSUTI1126 (P2b): a command line that reads the agent-browser ports file and names a loopback host.
+function readsAgentBrowserPorts(text) {
+  return /\bports\.json\b/.test(text) && /agent-browser/.test(text) && LOOPBACK_NAME.test(text)
+}
+const AGENT_BROWSER_PORTS_FILE = { deny: true, reason: 'agent-browser-ports-file', hosts: ['<agent-browser ports.json>'] }
+const LOOPBACK_NAME = /\blocalhost\b|\b127(?:\.\d{1,3}){3}\b|\[::1\]/i
+const AUTHORITY_PORT = /^(?:[^@/?#]*@)?(?:\[[^\]]*\]|[^/:?#]*):(\d+|\$\$+(?![A-Za-z0-9_{]))/
+// CDPSUTI1126 (P2): does interpreter code name a loopback host on an agent-browser port (`'http://localhost:9471/x'`)?
+const CODE_LOOPBACK_PORT = /:\/\/(?:[^@\s/?#'"`\\<>()]*@)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+):(\d+|\$\$+(?![A-Za-z0-9_{]))/g
+function codeNamesAgentBrowserPort(text) {
+  for (const m of String(text).matchAll(CODE_LOOPBACK_PORT)) if (agentBrowserDest(m[1].toLowerCase(), m[2]) !== m[1].toLowerCase()) return true
+  return false
+}
 export function isExternal(url) {
   const h = hostOf(url)
   if (h === null || h === '') return false
+  // CDPSUTI1126 (P2): a loopback host on an agent-browser port is a destination
+  const port = AUTHORITY_PORT.exec(String(url).replace(/^[a-z][a-z0-9+.-]*:\/\//i, ''))?.[1]
+  if (agentBrowserDest(h, port) !== h) return true
   return !isLocalHost(h)
 }
 
@@ -902,6 +940,13 @@ function scanCode(text, closed, open, shellRaw = false) {
       p = q + 1 + CODE_PORT.exec(text)[0].length
       c = text[p]
       afterPort = true
+    }
+    // CDPSUTI1126 (P2): a loopback host on an agent-browser port (a literal one, or a computed `$$...` placeholder)
+    // is a destination, whatever follows it; it joins the closed hosts, which deny
+    if (afterPort && host !== '') {
+      const port = /^(?:\d+|\$\$+(?![A-Za-z0-9_{]))/.exec(text.slice(q + 1, q + 1 + 40))?.[0]
+      const dest = agentBrowserDest(host.toLowerCase(), port)
+      if (dest !== host.toLowerCase()) { closed.push(dest); continue }
     }
     const ok = authorityCloses(text, p, shellRaw, afterPort)
     if (host === '') {
@@ -1341,7 +1386,8 @@ export function destHost(value) {
   if (authority.includes('\\')) return authority.toLowerCase()
   const m = /^(?:[^@/?#]*@)?(\[[^\]]*\]|[^/:?#]*)/.exec(noScheme)
   const h = m ? m[1].toLowerCase() : ''
-  if (HOSTNAME.test(h)) return h
+  // CDPSUTI1126 (P2): a loopback host on an agent-browser port is returned as host:port, so it is no local host
+  if (HOSTNAME.test(h)) return agentBrowserDest(h, AUTHORITY_PORT.exec(noScheme)?.[1])
   // A host still holding a `$` after this command's own assignments and loops were expanded is
   // computed at run time (the environment, printf -v, a read from a file, a substitution): with the
   // switch on it would go unchecked, so it denies (#1931, round 3).
@@ -1390,6 +1436,9 @@ export function curlPartHosts(name, v) {
   const f = colonFields(s)
   if (f.length !== 4) return [`<unresolved: ${s.toLowerCase()}>`]
   push(f[0]); push(f[2])
+  // CDPSUTI1126 (P2): the connection goes to HOST2:PORT2, so a loopback HOST2 on an agent-browser port is a destination
+  const to = partHost(f[2])
+  if (to && agentBrowserDest(to, f[3]) !== to) out.push(agentBrowserDest(to, f[3]))
   return out
 }
 // Every external destination host in a curl argv (the words AFTER `curl`).
@@ -1567,7 +1616,8 @@ function stdinFeeds(orig, masked, heredocs, herestrings, env) {
   // An operator a function definition blanked out of the masked text is judged with that body, per call.
   for (const h of heredocs) {
     if (!masked.startsWith('<<', h.opStart)) continue
-    feeds.push({ at: h.opStart, text: orig.slice(h.bodyStart, h.bodyEnd), expands: !h.quoted })
+    // start / end: the body's span in the command text (CDPSUTI1126 P2b blanks the bodies that are data)
+    feeds.push({ at: h.opStart, text: orig.slice(h.bodyStart, h.bodyEnd), expands: !h.quoted, start: h.bodyStart, end: h.bodyEnd })
   }
   for (const at of herestrings) {
     const raw = hereStringWord(orig, at + 3)
@@ -2437,6 +2487,8 @@ function classifyCommand(command, depth, vendorHosts, vendorDomains, stdinTainte
   if (masked !== null && masked.length === orig.length && comments.length) orig = blankRanges(orig, comments.map((k) => [k.start, k.end]))
   if (masked === null || masked.length !== orig.length) {
     for (const inner of inners) { const r = classify(inner, depth + 1, vendorHosts, vendorDomains); if (r.deny) return r }
+    // CDPSUTI1126 (P2b): the whole text is read when it cannot be parsed
+    if (depth === 0 && readsAgentBrowserPorts(norm)) return AGENT_BROWSER_PORTS_FILE
     // Since curl https:// and wget can leave the deny list, this hook is their only gate: a command
     // naming either that cannot be parsed denies, like the internal-error path. Anything else keeps
     // the fail-open (#1931 delta review).
@@ -2472,6 +2524,19 @@ function classifyCommand(command, depth, vendorHosts, vendorDomains, stdinTainte
   const env = collectAssignments(orig, masked)
   const loops = collectLoops(orig, masked, env)
   const feeds = stdinFeeds(orig, masked, lifted.heredocs, herestrings, env)
+  // CDPSUTI1126 (P2b): a command line (its pipelines included) that reads the agent-browser ports file and names a
+  // loopback host is reaching an agent browser's DevTools port, however the port travels in between. A heredoc body
+  // counts only when a shell or an interpreter runs it: one written to a file (`cat > f <<EOF`) is data.
+  if (depth === 0) {
+    const data = feeds.filter((f) => {
+      if (f.start === undefined) return false
+      const c = commandWordAt(orig, masked, f.at, env)
+      return c !== null && !SHELL.test(c) && !INTERPRETER.test(c.toLowerCase()) && !/[$*?[{]/.test(c) && !funcs.has(c)
+    })
+    // (the feed offsets are in the lifted text; were its length not the original's, nothing is blanked: more is read)
+    const ranges = lifted.stripped.length === norm.length ? data.map((f) => [f.start, f.end]) : []
+    if (readsAgentBrowserPorts(blankRanges(norm, ranges))) return AGENT_BROWSER_PORTS_FILE
+  }
   // A `while read u; do ...; done <<< "URL"` (or `<<EOF` body, or `read u <<< "URL"`) binds u to
   // the fed lines in the same command, exactly like `for u in URL`: the values join the loop values.
   const reads = collectReads(orig, masked)
