@@ -417,6 +417,22 @@ describe('guards on the source', () => {
     const db = await import('../../scripts/hooks/db-write-gate.mjs' as string)
     expect(db.PROTECTED_INSTALL_PATHS.map((e: { rel?: string }) => e.rel)).toContain('store/.inbound-sig-key')
   })
+  it('card 31fbe508 GO6 N3: a quoted regex is no glob, a find -not operand selects nothing; real globs onto the key stay denied', async () => {
+    const sp = await import('../../scripts/self-pace-gate.mjs' as string)
+    const opts = { projectRoot: TMP, subAgent: true, cwd: TMP }
+    // the sub-agents' everyday reads the upstream reading denied (54 of the 22123-command corpus): stay allowed
+    for (const cmd of ["grep -E '^\\s*x|AssertionError|expected .* to be less' f.txt", "sed -E 's/\\x1b\\[[0-9;]*m//g' f.txt",
+      "find . -maxdepth 3 -name 'deploy.sh' -not -path '*/node_modules/*'", "find . -name '*.py' ! -path './.evidence/*'",
+      "find . -path '*/node_modules/*' -prune -o -print"]) {
+      expect(sp.inboundSigKeyBashSegmentAllowed(cmd), cmd).toBe(true)
+      expect(sp.gateDecision('Bash', { command: cmd }, opts)?.reason, cmd).not.toBe('inbound-sig-key')
+    }
+    // an unquoted glob, a find -path that can reach store/, and an unclosed quote (upstream reading) stay denied
+    for (const cmd of ['cat store/.*', 'ls -a .*', "find . -path '*/store/*'", "find . -path '*'", "find . -wholename '*/*'",
+      "find store -iname '.INB*'", "cat 'x .*"]) {
+      expect(sp.inboundSigKeyBashSegmentAllowed(cmd), cmd).toBe(false)
+    }
+  })
 
   it('the delivery log is a security table of the db-write-gate', async () => {
     const gate = await import('../../scripts/self-pace-gate.mjs' as string)

@@ -520,6 +520,109 @@ export function protectedStoreBashSegmentAllowed(seg, ctx) {
   return readOnlyMentionAllowed(seg, (text) => PROTECTED_MENTION_RX.test(text), ctx?.rgConfigNamed)
 }
 
+// HMACINBOUND1125 (Dani, #3117 review 1; ported from upstream v1.54.0, card 31fbe508 FIX-B): the key the server signs
+// agent_messages rows with is a SECRET, not a setting. A sub-agent that reads it can sign a row in the owner's voice,
+// so a Bash segment that names it is denied even as a plain read (the #2876 secret-store pattern). The native Read tool
+// is stopped by the settings deny (SUBAGENT_INBOUND_SIG_KEY_DENY in agent-scaffold.ts); a write by any agent by
+// db-write-gate's protected paths.
+//
+// #3117 review (Samu): read on the segment as written AND with its shell quoting removed (quotes and backslashes split
+// a name without changing what the shell opens: `.inbound''-sig-key`, `.inbound"-sig"-key`, `.inbound\-sig-key`), and
+// every glob word is matched against the file's name as the shell or find would (`store/.inb*key`, `-name '.inbound*'`).
+// A variable set to a literal earlier in the same command is substituted first (definiteAssignments).
+// THE LIMIT: a text brake, not an OS boundary. A name built at run time in a way the gate cannot resolve (a variable
+// from another command or the environment, a command substitution), a string built inside an interpreter, or a reader
+// that is never told the name (`grep -r . store/`, `xargs`) passes. The same class: a read of the whole store directory
+// without the name carries the key too (`cp -r store/ x`, `grep -ra . store/`, `zip -r x store/`; `tar` is denied, but by
+// db-write-gate, not by this rule). inbound-sig.test.ts lists them as documented passes. The key is a file of the same
+// OS user, as src/inbound-sig.ts says.
+const INBOUND_SIG_KEY_NAME = '.inbound-sig-key'
+const INBOUND_SIG_KEY_MENTION_RX = /\.inbound[-_]?sig[-_]?key\b|\.inbound[-_]?sig[\w.-]*[*?[]/i
+
+/** A shell glob (one path component) as an anchored regex: `*`, `?` and `[...]` classes, case-insensitive. */
+function globComponentRegex(glob) {
+  let rx = ''
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i]
+    if (c === '*') rx += '.*'
+    else if (c === '?') rx += '.'
+    else if (c === '[') {
+      const end = glob.indexOf(']', i + 2)
+      if (end < 0) { rx += '\\['; continue }
+      const body = glob.slice(i + 1, end).replace(/^!/, '^').replace(/\\/g, '\\\\')
+      rx += `[${body}]`
+      i = end
+    } else rx += c.replace(/[.+^${}()|\\]/g, '\\$&')
+  }
+  try { return new RegExp(`^${rx}$`, 'i') } catch { return null }
+}
+
+export function inboundSigKeyBashSegmentAllowed(seg, definite) {
+  // A variable the same command set to a literal earlier (`F=.inbound-sig; cat store/$F-key`) is read as its value,
+  // the definiteAssignments the other protected-file checks use (Dani, #3117 delta).
+  const raw = substituteDefinite(String(seg ?? ''), definite)
+  const unquoted = raw.replace(/\$(?=['"])|["'\\]/g, '')
+  if (INBOUND_SIG_KEY_MENTION_RX.test(raw) || INBOUND_SIG_KEY_MENTION_RX.test(unquoted)) return false
+  // Card 31fbe508 GO6 N3 (ours, narrower than upstream ONLY where the shell does not glob): a QUOTED word is not
+  // expanded by the shell, so a grep/sed regex such as '.*' or '[0-9;]*m' names no file; only find's own -name/-path
+  // operands match quoted patterns. A `-not`/`!` find operand excludes, never selects. A -path pattern whose directory
+  // component names something other than the store (`*/node_modules/*`) does not reach store/.inbound-sig-key.
+  // Unclosed quoting falls back to the upstream reading (every word, quoted or not).
+  const words = inboundSigShellWords(raw)
+  if (words === null) return inboundSigGlobWordsAllowed(unquoted.split(/\s+/).map((value) => ({ value, glob: true })))
+  return inboundSigGlobWordsAllowed(words)
+}
+
+/** The words of one segment with the shell quoting removed; `glob` = an UNQUOTED `*`, `?` or `[` (the only ones the
+ *  shell expands). null when a quote is not closed. */
+function inboundSigShellWords(text) {
+  const words = []
+  let cur = null
+  let q = ''
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (q === "'") { if (c === "'") q = ''; else cur.value += c; continue }
+    if (q === '"') {
+      if (c === '"') { q = ''; continue }
+      if (c === '\\' && i + 1 < text.length && '$`"\\\n'.includes(text[i + 1])) { cur.value += text[++i]; continue }
+      cur.value += c; continue
+    }
+    if (/\s/.test(c)) { if (cur) { words.push(cur); cur = null } continue }
+    if (!cur) cur = { value: '', glob: false }
+    if (c === "'" || c === '"') { q = c; continue }
+    if (c === '\\') { if (i + 1 < text.length) cur.value += text[++i]; continue }
+    if (c === '*' || c === '?' || c === '[') cur.glob = true
+    cur.value += c
+  }
+  if (q) return null
+  if (cur) words.push(cur)
+  return words
+}
+
+function inboundSigGlobWordsAllowed(words) {
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i].value
+    if (!/[*?[]/.test(w)) continue
+    const prev = words[i - 1]?.value ?? ''
+    // find's -name / -iname / -path match the leading dot with any pattern, quoted or not
+    const findOpt = /^-(?:i?name|i?path|i?wholename)$/.test(prev)
+    if (!findOpt && !words[i].glob) continue
+    if (findOpt && /^(?:-not|!)$/.test(words[i - 2]?.value ?? '')) continue
+    const parts = w.replace(/\/+$/, '').split('/')
+    const last = parts.pop() ?? ''
+    // A shell glob reaches a dotfile only when its last component starts with a dot.
+    if (!findOpt && !last.startsWith('.')) continue
+    const rx = globComponentRegex(last)
+    if (!rx || !rx.test(INBOUND_SIG_KEY_NAME)) continue
+    if (/^-i?(?:path|wholename)$/.test(prev) && parts.length) {
+      const dir = parts[parts.length - 1]
+      if (/[a-z]/i.test(dir.replace(/\[[^\]]*\]/g, '')) && !globComponentRegex(dir)?.test('store')) continue
+    }
+    return false
+  }
+  return true
+}
+
 // EGRESSFP1106 (c): `git grep` only reads, except where git runs a program of its choosing:
 //   - -O / --open-files-in-pager[=<pager>] opens the matches in a pager it RUNS (also inside a short-option
 //     cluster, -nO..., and as an abbreviation, --open..., which git's option parser accepts);
@@ -5540,6 +5643,18 @@ function decide(toolName, toolInput, opts = {}) {
     for (const seg of (globSegs ? globSegs.map((g) => g.text) : naiveSegs)) {
       if (!protectedStoreGlobSegmentAllowed(seg, { cdStore })) return { deny: true, reason: 'protected-store-file' }
     }
+    // 2b. The inbound signature key (HMACINBOUND1125): a secret, so not even a read. After 1-2 (card 31fbe508
+    // GO6 N3): a protected-store write that also globs onto the key keeps its own reason; deny either way. Upstream reads it on the
+    // quote-aware segments only; we also read the masked one, and the naive cut too when the quote-aware reading is
+    // missing (card 31fbe508 GO6 N3: the naive cut splits inside quotes, so its quoted regexes looked like globs).
+    // The definite assignments belong to the quote-aware one (the third) only.
+    for (const [r, segs] of nameReadings.entries()) {
+      if (r === 0 && protSplit.quoteAware) continue
+      const byIdx = definite !== null && r === 2 ? definite : null
+      for (const [idx, seg] of segs.entries()) {
+        if (!inboundSigKeyBashSegmentAllowed(seg, byIdx ? byIdx[idx] : undefined)) return { deny: true, reason: 'inbound-sig-key' }
+      }
+    }
     // 3. The egress allowlist and the extra hooks: a plain read only (EGRESSSELFEDIT824).
     for (const [r, segs] of nameReadings.entries()) {
       // each reading follows the cds on its own, from the caller's cwd (protectedCtx.cwds keeps every cwd passed)
@@ -5649,6 +5764,12 @@ const MCP_GATE_MSG =
   'alapertelmezett helyere irna. Adj meg kifejezett, a munkakonyvtaradon beluli celutat es egyszeru fajlnevet; ha vedett ' +
   'fajl kell, kerd a fo agenst.'
 
+const INBOUND_SIG_KEY_GATE_MSG =
+  'Titok TILTOTT (governance hard-gate, HMACINBOUND1125). A store/.inbound-sig-key a dashboard kulcsa, amellyel az ' +
+  'uzenetsor sorait alairja: aki ismeri, a gazda hangjan tud uzenetet alairni. Sub-agentkent se olvasni, se irni, se ' +
+  'masolni nem szabad, egyetlen paranccsal sem. Csak a dashboard-szerver es a csatorna-koordinator olvassa. Ha az ' +
+  'alairassal gond van (sig_ok false, untrusted gazda-sor), szolj a fo agensnek (inter-agent uzenet), ne a fajlt nezd meg.'
+
 const PROTECTED_STORE_GATE_MSG =
   'Vedett store-fajl TILTOTT (governance hard-gate). Sub-agentkent NEM irhatod a ' +
   'store/egress-vendor-hosts.json, store/egress-vendor-hosts-<agent>.json, store/config-overrides.json, store/bash-sandbox-write-paths.json, store/bash-sandbox-hosts.json, ' +
@@ -5747,6 +5868,7 @@ if (!isMainThread && workerData?.selfPaceGateWorker) {
       deny(verdict.reason === 'egress-allowlist' ? ALLOWLIST_GATE_MSG
         : verdict.reason === 'dynamic-command' ? DYNAMIC_COMMAND_GATE_MSG
         : verdict.reason === 'protected-store-file' ? PROTECTED_STORE_GATE_MSG
+        : verdict.reason === 'inbound-sig-key' ? INBOUND_SIG_KEY_GATE_MSG
         : String(verdict.reason ?? '').startsWith('mcp-') ? MCP_GATE_MSG : GATE_MSG)
     }
     allow()
