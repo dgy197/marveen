@@ -416,7 +416,8 @@ describe('the EPERM fallback (plan 4.4; mutant 33)', () => {
 describe('the watchdog shell test is wired (Dani C5; mutant 44)', () => {
   it('runs green from vitest', () => {
     const r = spawnSync('bash', [join(REPO, 'scripts', '__tests__', 'watchdog-scaffold-guard.test.sh')], { encoding: 'utf8', timeout: 120_000 })
-    expect(r.stdout).toMatch(/ [1-9][0-9]* passed, 0 failed/)
+    // stderr rides along in the received text, so a failing run names the shell error instead of only the FAIL lines.
+    expect(r.stdout + (r.stderr ? `\n[stderr]\n${r.stderr}` : '')).toMatch(/ [1-9][0-9]* passed, 0 failed/)
     expect(r.status).toBe(0)
   }, 130_000)
   it('CI runs it', () => {

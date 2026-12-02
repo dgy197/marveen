@@ -944,6 +944,20 @@ describe('(c) compiled Python is code: a planted .pyc is announced, a normal -B 
     expect(r.status, r.stderr).toBe(0)
   }
   const cacheTag = () => py(['-I', '-c', 'import sys; print(sys.implementation.cache_tag)']).stdout.trim()
+  // Whether this host's python3 (the one `sh -c "python3 ..."` finds), run without -I, keeps bytecode in the source's own
+  // __pycache__. Apple's python3 on macOS does not: it sets sys.pycache_prefix to ~/Library/Caches/com.apple.python for a
+  // non-isolated run, so the negative control and a planted local pyc cannot be observed there (Linux CI can).
+  const pycNextToSource = (): boolean => {
+    const d = mkdtempSync(join(tmpdir(), 'pyc-probe-'))
+    try {
+      writeFileSync(join(d, 'm.py'), 'X = 1\n')
+      writeFileSync(join(d, 'main.py'), 'import m\n')
+      py([join(d, 'main.py')])
+      return existsSync(join(d, '__pycache__'))
+    } finally {
+      rmSync(d, { recursive: true, force: true })
+    }
+  }
   let hookCmd: string
   beforeEach(() => {
     mkdirSync(join(root, 'store'), { recursive: true })
@@ -959,7 +973,9 @@ describe('(c) compiled Python is code: a planted .pyc is announced, a normal -B 
     expect(sent).toHaveLength(1)
   })
 
-  it('the rendered -B command runs the hook and writes no __pycache__, so the next sync is silent', () => {
+  // pending: host python3 writes bytecode outside the source dir (Apple pycache_prefix), the control is blind (card 31fbe508, Brainy 16080)
+  it('the rendered -B command runs the hook and writes no __pycache__, so the next sync is silent', (ctx) => {
+    if (!pycNextToSource()) { ctx.skip(); return }
     const r = sh(hookCmd)
     expect(r.status, r.stderr).toBe(0)
     expect(r.stdout.trim()).toBe('clean')
@@ -972,7 +988,9 @@ describe('(c) compiled Python is code: a planted .pyc is announced, a normal -B 
     expect(check().notice).toContain(`local-hooks/__pycache__/helper.${cacheTag()}.pyc új`)
   })
 
-  it('variant 1: a __pycache__/helper.<tag>.pyc with the source\'s mtime/size header runs, and is announced', () => {
+  // pending: host python3 reads and writes bytecode outside the source dir (Apple pycache_prefix), a planted local pyc is never imported (card 31fbe508, Brainy 16080)
+  it('variant 1: a __pycache__/helper.<tag>.pyc with the source\'s mtime/size header runs, and is announced', (ctx) => {
+    if (!pycNextToSource()) { ctx.skip(); return }
     const before = readFileSync(lh('helper.py'))
     const cfile = lh('__pycache__', `helper.${cacheTag()}.pyc`)
     mkdirSync(lh('__pycache__'))

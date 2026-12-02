@@ -1,5 +1,19 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { rmSync } from 'node:fs'
+
+// The worker's home (and so its scratch dir, where the fake worker writes the .out/.done files) is derived from
+// os.homedir() when agent-worker.ts loads. HOME points at a throwaway dir BEFORE that import, so the test never writes
+// into the live ~/.<id>-worker and does not depend on the real home being writable (a read-only home made the fake
+// worker's writes fail silently, and the run ended as "worker timeout after 4s").
+const T = await vi.hoisted(async () => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clear-wait-home-')))
+  process.env.HOME = home
+  return { home }
+})
+afterAll(() => { rmSync(T.home, { recursive: true, force: true }) })
 
 // 0038ce9c: after sending /clear to the interactive worker, the agent-worker
 // must wait for the PANE to return to an empty prompt before delivering the

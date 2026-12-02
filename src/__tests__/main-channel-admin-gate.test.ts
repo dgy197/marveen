@@ -221,13 +221,23 @@ describe('sub-agents keep their own bot routes (053f4e66)', () => {
 })
 
 describe('the invite monitor and the main agent (053f4e66)', () => {
+  // INVITETOKENBIND1120: the monitor approves only a sender whose claim (invite-claims/<senderId>, written by the patched
+  // plugin from the /start invite-<token> payload) holds the sha256 of a live invite's token. The fixtures leave that
+  // claim the way the plugin does; without it a pending code is an ordinary pairing request and is never auto-approved.
+  function seedClaim(stateDir: string, senderId: string, token: string): void {
+    mkdirSync(join(stateDir, 'invite-claims'), { recursive: true })
+    writeFileSync(join(stateDir, 'invite-claims', senderId), createHash('sha256').update(token, 'utf8').digest('hex'))
+  }
+
   function seedSubInvite(): void {
     writeFileSync(join(SUB_TG, 'invites.json'), JSON.stringify({ invites: { subtok: { createdAt: 1, expiresAt: FUTURE, used: false } } }))
+    seedClaim(SUB_TG, '777', 'subtok')
   }
 
   it('switch off: the main pending code is NOT auto-approved (one WARN), the sub-agent one is', () => {
     resetInstall(null)
     seedSubInvite()
+    seedClaim(MAIN_TG, '666', 'maintok')
     const mainAccess = readFileSync(join(MAIN_TG, 'access.json'), 'utf8')
     const mainInvites = readFileSync(join(MAIN_TG, 'invites.json'), 'utf8')
     runInviteMonitorTick('mainbot', AGENTS_ROOT)
@@ -241,6 +251,7 @@ describe('the invite monitor and the main agent (053f4e66)', () => {
 
   it('switch "1": the main pending code is auto-approved as before', () => {
     resetInstall(`${KEY}=1`)
+    seedClaim(MAIN_TG, '666', 'maintok')
     runInviteMonitorTick('mainbot', AGENTS_ROOT)
     expect(readJson(join(MAIN_TG, 'access.json')).allowFrom).toEqual(['111', '666'])
     expect(existsSync(join(MAIN_TG, 'approved', '666'))).toBe(true)

@@ -150,7 +150,7 @@ describe('a valid entry is appended after the built-ins and changes nothing else
       .toBe(scaffold.pythonHookCommand('/x/gate.py').replaceAll('python3 -I -S ', 'python3 -I -S -B '))
   })
 
-  it('end to end: the rendered fail-closed gate imports a local-hooks/ helper and leaves no __pycache__ behind', () => {
+  it('end to end: the rendered fail-closed gate imports a local-hooks/ helper and leaves no __pycache__ behind', (ctx) => {
     writeFileSync(join(PROJECT_ROOT, helperRel), 'OK = 0\n')
     writeFileSync(join(PROJECT_ROOT, gateRel),
       `import os, sys\nsys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))\nimport ${helperMod} as h\nsys.stdin.read()\nsys.exit(h.OK)\n`)
@@ -162,6 +162,9 @@ describe('a valid entry is appended after the built-ins and changes nothing else
     expect(pycacheProbes()).toEqual([])
     // NEGATIVE CONTROL: the same command without -B writes the helper's bytecode
     expect(run(cmd.replaceAll('python3 -I -S -B ', 'python3 -I -S ')).status).toBe(0)
+    // pending: a host that writes no bytecode next to the source here (read-only checkout, sandbox) leaves the control blind;
+    // the -B half above is then unproven, so the test is skipped, not passed (card 31fbe508, Brainy 16080)
+    if (pycacheProbes().length === 0) { ctx.skip(); return }
     expect(pycacheProbes()).toHaveLength(1)
   })
 

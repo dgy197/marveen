@@ -122,7 +122,10 @@ function agent(name: string, cfg: Record<string, unknown>, opts: { channel?: boo
     writeFileSync(join(ch, '.env'), 'TELEGRAM_BOT_TOKEN=000000:FAKE-test-bot-token\n')
   }
   if (opts.prior) {
-    mkdirSync(join(H.root, 'home', '.claude', 'projects', encodeClaudeProjectDir(dir)), { recursive: true })
+    // #3086 M1: a prior session is a *.jsonl file in the project folder, not just the folder (projectDirHasSession).
+    const proj = join(H.root, 'home', '.claude', 'projects', encodeClaudeProjectDir(dir))
+    mkdirSync(proj, { recursive: true })
+    writeFileSync(join(proj, '0b7c.jsonl'), '{}\n')
   }
   return dir
 }
