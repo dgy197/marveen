@@ -22,7 +22,8 @@
     "scripts/build.js": "console.log('build')\n",
     "tool.py": "print('tool')\n",
     "nm_noext.js": "const nodemailer = require('nodemailer')\n",
-    "addon.node": "\u0000\u0001binary\n"
+    "addon.node": "\u0000\u0001binary\n",
+    "fresh.js.js": "const nodemailer = require('nodemailer')\nnodemailer.createTransport({}).sendMail({to: 'b'})\n"
   },
   "executable": ["sender", "harmless", "p_sender", "g_sender"],
   "cases": [
@@ -299,6 +300,7 @@
     {"name": "c811d144 M7b2 BE-4cce85f5 F1 (S): the same, a plain here-string word", "cmd": "python3 -W <<< x -W \"$S\"", "main": true, "sub": true},
     {"name": "c811d144 M7b2 BE-4cce85f5 F1 (S): the same, a missing script (unaddressed: the sub gate passes it, JSCDSEND1104)", "cmd": "python3 -W <<< -x -W /tmp/nope.py", "main": true, "sub": false},
     {"name": "c811d144 M7b2 BE-4cce85f5 F1 (S): the same, a sending script", "cmd": "python3 -W <<< -x -W send.py", "main": true, "sub": true},
-    {"name": "c811d144 M7b2 BE-4cce85f5 F1 (S): the same, a harmless script", "cmd": "python3 -W <<< -x -W plain.py", "main": false, "sub": false}
+    {"name": "c811d144 M7b2 BE-4cce85f5 F1 (S): the same, a harmless script", "cmd": "python3 -W <<< -x -W plain.py", "main": false, "sub": false},
+    {"name": "MAILGATEWRITTENAND1123: the same shape with a sending body is a send", "cmd": "mkdir -p okdir && cat > fresh.py <<'EOF'\nimport smtplib\nsmtplib.SMTP('x')\nEOF\npython3 fresh.py", "main": true, "sub": true}
   ]
 }
