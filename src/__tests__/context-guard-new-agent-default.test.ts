@@ -98,7 +98,8 @@ describe('the creation path actually calls it', () => {
     expect(seed, 'guard seed call not found').toBeGreaterThan(scaffold)
     // AGENTCREATEPR2-1119: the route's body is createAgentFromSpec (agent-create.ts); the route only calls it; since #2652 it passes the validated engine config as the second argument.
     const create = createSrc.slice(createSrc.indexOf('export async function createAgentFromSpec('))
-    expect(routeSrc).toContain('const result = await createAgentFromSpec(data, { engineConfig, explicit: data.engine !== undefined || data.codexConfigDir !== undefined })')
+    // U4 (v1.54.0): the call also passes keyRefusal (the interactive-key refusal, run before any write).
+    expect(routeSrc).toContain('const result = await createAgentFromSpec(data, { engineConfig, explicit: data.engine !== undefined || data.codexConfigDir !== undefined, keyRefusal })')
     const write = create.indexOf('writeAgentBase(name, {')
     const generate = create.indexOf("'Generating agent CLAUDE.md and SOUL.md...'")
     expect(write, 'writeAgentBase call not found').toBeGreaterThan(-1)

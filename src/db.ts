@@ -9369,7 +9369,7 @@ export function createApproval(params: {
 const APPROVAL_PUBLIC_COLUMNS = [
   'id', 'agent_id', 'category', 'action_description', 'action_payload', 'status',
   'timeout_at', 'telegram_message_id', 'requested_at', 'resolved_at', 'resolved_by',
-  'content_hash', 'consumed_at', 'consumed_by', 'consumed_ref', 'for_agent',
+  'content_hash', 'consumed_at', 'notified_at', 'consumed_by', 'consumed_ref', 'for_agent',
 ].join(', ')
 
 export function getApproval(id: string): Approval | undefined {

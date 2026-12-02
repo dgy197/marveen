@@ -71,6 +71,7 @@ const readJsonObjectForWriteMock = vi.fn((_path: string): Record<string, unknown
 const listAgentNamesMock = vi.hoisted(() => vi.fn((): string[] => []))
 vi.mock('../web/agent-config.js', () => ({
   AGENTS_BASE_DIR: '/mock/agents',
+  agentDir: (name: string) => `/mock/agents/${name}`,
   listAgentNames: () => listAgentNamesMock(),
   readJsonObjectForWrite: (path: string) => readJsonObjectForWriteMock(path),
 }))

@@ -185,8 +185,10 @@ describe('schedules.ts / agents.ts: the exec-field and .mcp.json writers are gat
 
   it('the only writer of a .mcp.json under web/routes/ is the agents PUT, behind the gate', () => {
     const writers = routeFiles().flatMap(f =>
-      codeLines(f.text).filter(l => /\.mcp\.json/.test(l) && /atomicWriteFileSync|writeFileSync|renameSync|copyFileSync/.test(l)).map(l => `${f.rel}: ${l.trim()}`))
-    expect(writers).toEqual(["web/routes/agents.ts: if (data.mcpJson !== undefined) atomicWriteFileSync(join(agentDir(name), '.mcp.json'), data.mcpJson)"])
+      codeLines(f.text).filter(l => /\.mcp\.json/.test(l) && /atomicWriteFileSync|writeMcpJsonFile|writeFileSync|renameSync|copyFileSync/.test(l)).map(l => `${f.rel}: ${l.trim()}`))
+    // U4: upstream's writer is writeMcpJsonFile (atomicWriteFileSync with MCP_JSON_MODE 0o600); the detector now
+    // names it too, so a second writer through either helper still fails this pin.
+    expect(writers).toEqual(["web/routes/agents.ts: if (data.mcpJson !== undefined) writeMcpJsonFile(join(agentDir(name), '.mcp.json'), data.mcpJson)"])
   })
 
   it('the agents PUT gates mcpJson once, before the first write of the handler', () => {
@@ -198,7 +200,7 @@ describe('schedules.ts / agents.ts: the exec-field and .mcp.json writers are gat
     const keyRefusal = idx(/interactiveKeyRefusalForAgentChange\(name, data\)/)
     const gate = idx(/admitCodeExecAdmin\(ctx, 'agents\.mcp_json'\)/)
     const firstWrite = idx(/writeAgentMemoryIsolation\(name, data\.memoryIsolation === true\)/)
-    const mcpWrite = idx(/atomicWriteFileSync\(join\(agentDir\(name\), '\.mcp\.json'\)/)
+    const mcpWrite = idx(/(atomicWriteFileSync|writeMcpJsonFile)\(join\(agentDir\(name\), '\.mcp\.json'\)/)
     expect(fields).toBeGreaterThan(-1)
     expect(keyRefusal).toBeGreaterThan(-1)
     expect(gate).toBeGreaterThan(fields)

@@ -55,7 +55,9 @@ describe('POST /api/agents refuses the main agent id', () => {
   const checks = create.slice(create.indexOf('export async function checkAgentCreatable('), create.indexOf('export interface AgentBase'))
   // AGENTCREATEPR2-1119: the route's body is createAgentFromSpec (agent-create.ts); the route calls it; since #2652 it passes the validated engine config as the second argument.
   const routeRunsChecksBeforeWrites = () => {
-    expect(src).toContain('const result = await createAgentFromSpec(data, { engineConfig, explicit: data.engine !== undefined || data.codexConfigDir !== undefined })')
+    // U4 (v1.54.0, fec6335f I-02): the call also passes keyRefusal, the interactive-key refusal that createAgentFromSpec
+    // runs right after checkAgentCreatable and before writeAgentBase (agent-create.ts).
+    expect(src).toContain('const result = await createAgentFromSpec(data, { engineConfig, explicit: data.engine !== undefined || data.codexConfigDir !== undefined, keyRefusal })')
     const post = create.indexOf('export async function createAgentFromSpec(')
     const callCheck = create.indexOf('await checkAgentCreatable(name, model, customProvider,', post)
     const callWrite = create.indexOf('writeAgentBase(name, {', post)

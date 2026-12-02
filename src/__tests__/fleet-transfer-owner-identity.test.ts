@@ -39,7 +39,7 @@ vi.mock('node:fs', async (importOriginal) => {
     readdirSync: () => [],
   }
 })
-vi.mock('../web/atomic-write.js', () => ({ atomicWriteFileSync: vi.fn() }))
+vi.mock('../web/atomic-write.js', () => ({ atomicWriteFileSync: vi.fn(), MCP_JSON_MODE: 0o600 }))
 vi.mock('../web/scheduled-tasks-io.js', () => ({ SCHEDULED_TASKS_DIR: '/mock/tasks' }))
 // RESERVED_AGENT_IDS: fleet-transfer.ts reads it since v1.45.0 (the voice channel id); the fixed list is enough here.
 vi.mock('../config.js', async () => ({

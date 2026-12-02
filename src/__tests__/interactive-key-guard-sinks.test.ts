@@ -71,7 +71,11 @@ export const INVENTORY: Entry[] = [
   // ---- N3b: the main agent ----
   {
     file: 'src/web/channel-monitor.ts', match: "execFileSync(tmuxBin(), ['respawn-pane', '-k', '-t', exactTmuxTarget(MAIN_CHANNELS_SESSION), claudeCmd]", count: 3, status: 'n3b',
-    guard: ['const claudeCmd = buildMainSessionRespawnCmd({', 'config: mainRespawnConfigWithAuth(),'], window: 30,
+    // U4 (v1.54.0): upstream hoists the settings-scan decision into `const respawnConfig = mainRespawnConfigWithAuth()`
+    // at the top of each respawn function (it also feeds mainCustomProviderLaunchEnv), and the builder gets
+    // `config: respawnConfig,`. Both lines are pinned, so the config is still exactly that decision; the window
+    // grew from 30 to 60 because the hoist sits up to 50 lines before the sink (site 2: 1513 -> 1563).
+    guard: ['const respawnConfig = mainRespawnConfigWithAuth()', 'const claudeCmd = buildMainSessionRespawnCmd({', 'config: respawnConfig,'], window: 60,
     note: 'main-session respawn (fresh, continue, keep-alive/stuck recovery) via buildMainSessionRespawnCmd (unset + assert inside, checked below); resolveMainConfigDecision runs the settings scan',
   },
   {
@@ -97,9 +101,14 @@ export const INVENTORY: Entry[] = [
   // ---- no claude started ----
   { file: 'scripts/monitor_agents.sh', match: 'tmux new-session -d -s "$SESSION" -n _placeholder', status: 'no-claude', note: 'iTerm monitor: placeholder window, agent windows are link-window' },
   { file: 'scripts/rembrandt.sh', match: 'tmux new-session -d -s "$SESSION" -c "$WORKDIR" "$RUNNER"', status: 'no-claude', note: 'codex review runner' },
+  // U4 (v1.54.0): the Codex-engine branch of startAgentProcess (engine === 'codex': scripts/codex-agent.sh prints
+  // the codex launcher, no claude, no channel bindings; the key guard concerns claude's ANTHROPIC_* keys).
+  { file: 'src/web/agent-process.ts', match: "runTmux(agentTmuxTarget(name), ['new-session', '-d', '-s', session, command]", status: 'no-claude', note: 'Codex-engine agent start (relay/native sandbox), codex runner only' },
   // ---- message text ----
-  { file: 'src/web/channel-monitor.ts', match: 'Kézi ellenőrzés javasolt: \\`tmux attach', status: 'text', note: 'operator alert text' },
-  { file: 'src/web/channel-monitor.ts', match: "error: 'hard restart failed: tmux respawn-pane failed'", status: 'text', note: 'error message' },
+  // U4 (v1.54.0): the old "Kézi ellenőrzés javasolt" alert text is gone upstream; the stuck-input alert names the command instead.
+  { file: 'src/web/channel-monitor.ts', match: 'A \\`tmux respawn-pane -k\\` kerülendő', status: 'text', note: 'operator alert text (stuck-input alert, says NOT to use respawn-pane)' },
+  { file: 'src/web/channel-monitor.ts', match: "'hard restart failed: tmux respawn-pane failed'", status: 'text', note: 'error message' },
+  { file: 'src/web/agent-process.ts', match: "'failed to stop the relay daemon after tmux new-session failed'", status: 'text', note: 'log message' },
 ]
 
 const SINK_RX = [
