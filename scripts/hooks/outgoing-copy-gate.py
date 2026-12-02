@@ -5564,6 +5564,37 @@ _BRACE_CLOSE = re.compile(r"\{([^\s'\"{}]*)\}")
 _BRACE_STOP = " \t\n\r'\""
 
 
+def _quoted_positions(cmd: str) -> bytearray:
+    """1 at every position inside a bash '...' or "..." span (the quote characters themselves are 0), one linear pass:
+    outside quotes a backslash escapes the next character; inside "..." a backslash keeps the next one inside."""
+    n = len(cmd)
+    inq = bytearray(n + 1)
+    q, i = None, 0
+    while i < n:
+        c = cmd[i]
+        if q is None:
+            if c == "\\":
+                i += 2
+                continue
+            if c == "#" and (i == 0 or cmd[i - 1] in " \t\n;&|()"):
+                # a comment runs to the end of the line; a quote in it opens nothing (KNOWNLIMITS1127 J02)
+                nl = cmd.find("\n", i)
+                i = n if nl < 0 else nl
+                continue
+            if c == "'" or c == '"':
+                q = c
+        elif c == q:
+            q = None
+        else:
+            inq[i] = 1
+            if q == '"' and c == "\\" and i + 1 < n:
+                inq[i + 1] = 1
+                i += 2
+                continue
+        i += 1
+    return inq
+
+
 def _brace_expand_once(cmd: str, budget):
     """Every `{a,b}` word (no blank, quote or brace inside, at least one comma) expanded as bash does, prefix and suffix
     kept (`x{a,b}y` -> `xay xby`). Linear: a match starts at a `{` and reads one brace-free class; the prefix walks back no
@@ -5571,8 +5602,13 @@ def _brace_expand_once(cmd: str, budget):
     words left] for the whole expansion, checked before a group is joined; a group over it stays as written (the readings
     so far are kept) and the second value is True."""
     out, cur, n = [], 0, len(cmd)
+    inq = _quoted_positions(cmd)
     for m in _BRACE_CLOSE.finditer(cmd):
         if m.start() < cur or "," not in m.group(1):
+            continue
+        if inq[m.start()]:
+            # a brace INSIDE a '...' or "..." span: bash expands none there, and a quoted URL glob is curl's, judged by
+            # the curl reading (MAILAPICURL-EV B1g, Brainy 15963). A word only AGAINST a quote is still expanded.
             continue
         a = m.start()
         while a > cur and cmd[a - 1] not in _BRACE_STOP and cmd[a - 1] not in "{}":
