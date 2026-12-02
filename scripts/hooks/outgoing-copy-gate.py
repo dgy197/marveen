@@ -170,6 +170,58 @@ def _mail_prog_sends(rest) -> bool:
     return False
 
 
+# KNOWNLIMITS1127 (card 2104b499; backfill card 31fbe508): mail clients that passed in plain form. mutt / neomutt send or
+# open the composer, except for exactly `mutt -f <one literal mailbox word>` on a line with no pipe, `<`, quote, `#`,
+# parenthesis, brace, xargs / exec / env / command word, and with mutt at a command start; himalaya with a `send`
+# word; gws with a `send` or `+send` word; osascript whose own words or whole line name `Mail` and `send`.
+# _MUA_CTX holds the texts of the whole line (the text of every nested -c / eval string too), set in _is_send_invocation_line.
+# Every pattern is anchored or a single-class scan: linear.
+_MUA_CTX = [[]]
+_MUA_SCAN = {}   # text -> (first word ok, has input chars), reset with _MUA_CTX at the start of a line
+_MUA_PROG = re.compile(r"^(mutt|neomutt)$", re.I)
+_MUA_INPUT = re.compile(r"""[|<(){}'"`#]|\b(?:xargs|exec|env|command)\b""", re.I)
+_MUA_PLAIN = re.compile(r"[^\s$`(){}\[\]*?;&|<>\\'\"]+")
+_MUA_WORD = re.compile(r"(?:neo)?mutt", re.I)
+_MUA_FIRST_TAIL = re.compile(r"mutt[ \t]+-f[ \t]+(?!-)[^\s$`(){}\[\]*?;&|<>\\'\"#]+[ \t]*(?:$|;|\n|&&|\|\|)")
+_OSA_MAIL = re.compile(r"\bMail\b", re.I)
+_OSA_SEND = re.compile(r"\bsend\b", re.I)
+
+
+def _mua_first_word_ok(texts) -> bool:
+    for s in texts:
+        for m in _MUA_WORD.finditer(s):
+            j = m.start()
+            while j > 0 and s[j - 1] in " \t":   # no slice per match: a line of many mutt words stays linear
+                j -= 1
+            if not (j == 0 or s[j - 1] in ";\n" or s[max(0, j - 2):j] in ("&&", "||")):
+                return False
+            if not _MUA_FIRST_TAIL.match(s, m.start()):
+                return False
+    return True
+
+
+def _mua_head_sends(prog: str, rest) -> bool:
+    p = prog.lower()
+    if _MUA_PROG.match(p):
+        # exactly `-f <literal mailbox>`; anything else, or a line text that could feed it, is a send
+        if len(rest) != 2 or rest[0] != "-f" or not _MUA_PLAIN.fullmatch(rest[1]) or rest[1].startswith("-"):
+            return True
+        for s in _MUA_CTX[0]:   # each text is scanned once per line (_MUA_SCAN): k heads stay linear
+            r = _MUA_SCAN.get(s)
+            if r is None:
+                r = _MUA_SCAN[s] = (_mua_first_word_ok([s]), bool(_MUA_INPUT.search(s)))
+            if not r[0] or r[1]:
+                return True
+        return False
+    if p == "himalaya":
+        return "send" in rest
+    if p == "gws":   # gog has its own path reader (_gog_sends)
+        return any(w in ("send", "+send") for w in rest)
+    if p == "osascript":
+        return any(_OSA_MAIL.search(s) and _OSA_SEND.search(s) for s in [" ".join(rest)] + list(_MUA_CTX[0]))
+    return False
+
+
 # card f2d5627b (N1): the `gog` Gmail CLI sends mail from the command line (`gog gmail send`, the top-level alias
 # `gog send`, `gog gmail drafts send|post <id>`), and it also reads calendars, Drive and mail, so it is NOT a
 # _SENDER_PROG: the verdict reads the command path, like _mail_prog_sends reads the arguments. Mirrored in
@@ -576,7 +628,7 @@ _GRAPHMAIL_RUNNER = re.compile(r"^(node|nodejs|tsx|ts-node|deno|bun|bunx|npx|pnp
 # The shell set is shared by the `-c` rule, the heredoc-to-shell rules and the pipe rule below
 # (card 11f53410: ksh, mksh, csh, tcsh and fish were not shells to the gate).
 _WRAPPER_SHELL = re.compile(r"^(sh|bash|zsh|dash|ksh|mksh|csh|tcsh|fish)$", re.I)
-_CURLISH = re.compile(r"^(curl|wget|https?)$", re.I)   # `https` is httpie's alias too (card bea25259 HT)
+_CURLISH = re.compile(r"^(curl|wget|https?|xhs?)$", re.I)   # `https` is httpie's alias too (card bea25259 HT); xh / xhs take the same shape (CURLMAILAPI1118)
 # Interpreter kod-string argumentum (python -c / node -e): az interpreternek
 # atadott kod MUVELET, nem tartalom -- a kod-szintu kuldes-hivasokra szurunk.
 #
@@ -1021,7 +1073,7 @@ _SAFE_METHODS = {"GET", "HEAD"}
 # a torzse `kulcs=ertek` / `kulcs:=json` elem -- egyiket sem ismeri az alabbi
 # curl/wget flag-olvaso, ezert a `http POST .../emails to=...` "read" lett, es a
 # kapu atengedte. A httpie-re a metodus itt nem dontheto: fail-closed.
-_HTTPIE = re.compile(r"^https?$", re.I)
+_HTTPIE = re.compile(r"^(?:https?|xhs?)$", re.I)
 
 
 def _curl_unexpand(t):
@@ -1211,6 +1263,176 @@ def _curl_reroute_target(crest):
         if _CURL_ANY_HOST.search(t) or any(_CURL_SEND_PATH.search(p) for p in (path, dec)):
             return True
     return False
+
+
+# CURLMAILAPI1118 (card 31fbe508, U1b): the URL operands of an HTTP client (curl, wget, httpie, xh), read as the client
+# reads them: option values skipped, the scheme with one to many slashes or backslashes, the authority normalised (percent
+# escapes, ideographic dots, soft hyphen, NFKC, userinfo, port, blanks). On a mail-only API host (_MAIL_API_HOSTS) a
+# non-read call is a send whatever the path, a read only when the path is a plain read path with no glob or variable; a
+# variable URL on a line that names a mail host (_line_has_mail_host) cannot be told and counts as a send unless the call is
+# a plain read. Twin: mailApiUrlSends in email-send-gate.mjs. Every pattern below is anchored or class-bounded; the host,
+# path and port are cut by str methods and one-class scans, not by a scan per opener.
+_SEG = r"(?:/[^/]+)"
+_GMAIL_READ = re.compile(r"^/gmail/v1/users/[^/]+" + _SEG + r"*\Z")
+_GMAIL_SEND = re.compile(r"/users/[^/]+/(?:messages|drafts)/send\Z|/batch/gmail(?:/v1)?\Z")
+# (host, path precondition or None, a plain read path, a send path)
+_MAIL_API_HOSTS = (
+    (re.compile(r"gmail\.googleapis\.com\Z"), None, _GMAIL_READ, _GMAIL_SEND),
+    (re.compile(r"(?:www\.)?googleapis\.com\Z"), re.compile(r"/(?:upload/|batch/)?gmail(?:/|\Z)"), _GMAIL_READ, _GMAIL_SEND),
+    (re.compile(r"api\.resend\.com\Z"), None, re.compile("^" + _SEG + r"+\Z"), re.compile(r"/emails(?:/batch)?\Z")),
+    (re.compile(r"api(?:\.[a-z0-9-]+)?\.sendgrid\.com\Z"), None, re.compile("^/v3" + _SEG + r"*\Z"), re.compile(r"/v3/mail/send\Z")),
+    (re.compile(r"(?:[a-z0-9-]+\.)*mailgun\.net\Z"), None, re.compile("^/v[345]" + _SEG + r"*\Z"), re.compile(r"/v3/[^/]+/messages(?:\.mime)?\Z")),
+    (re.compile(r"api\.postmarkapp\.com\Z"), None, re.compile("^" + _SEG + r"+\Z"),
+     re.compile(r"/email(?:/batch|/withTemplate|/batchWithTemplates)?\Z")),
+    (re.compile(r"email(?:-fips)?\.[a-z0-9-]+\.amazonaws\.com\Z"), None, re.compile("^/v2/email" + _SEG + r"*\Z"),
+     re.compile(r"/v2/email/outbound-(?:bulk-)?emails\Z")),
+    (re.compile(r"api\.mailjet\.com\Z"), None, re.compile(r"^/v3(?:\.1)?" + _SEG + r"*\Z"), re.compile(r"/v3(?:\.1)?/send\Z")),
+    (re.compile(r"api\.(?:brevo|sendinblue)\.com\Z"), None, re.compile("^/v3" + _SEG + r"*\Z"), re.compile(r"/v3/smtp/email\Z")),
+)
+# the line names a mail-only API host (a variable URL on it can be that host)
+_MAIL_API_HOST = re.compile(
+    r"gmail\.googleapis\.com|googleapis\.com(?::[0-9]+)?/(?:upload/|batch/)?gmail(?:/|\b)|api\.resend\.com"
+    r"|api\.(?:[a-z0-9-]+\.)?sendgrid\.com|mailgun\.net|api\.postmarkapp\.com|email(?:-fips)?\.[a-z0-9-]+\.amazonaws\.com"
+    r"|api\.mailjet\.com|api\.(?:brevo|sendinblue)\.com", re.I | re.A)
+_URL_SCHEME = re.compile(r"(?:[Hh][Tt][Tt][Pp][Ss]?(?=:[/\\])|[A-Za-z][A-Za-z0-9+.-]*(?=://)):[/\\]+")
+_URL_START = re.compile(r"(?:[Hh][Tt][Tt][Pp][Ss]?:[/\\]|[A-Za-z][A-Za-z0-9+.-]*://|[$`])")
+_URL_BLANK = re.compile(r"\s")
+_URL_PATH_START = re.compile(r"[/?#]")
+_URL_QUERY_START = re.compile(r"[?#]")
+_URL_PCT = re.compile(r"%([0-9A-Fa-f]{2})")
+_URL_VALUE_SHORT = "AbcCdDeEFHKmoQrTuUwxXYyz"   # curl: -O and -a take no value
+_URL_VALUE_LONG = frozenset((
+    "--header", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--data-ascii", "--json", "--form",
+    "--form-string", "--upload-file", "--user", "--output", "--output-document", "--user-agent", "--referer",
+    "--cookie", "--cookie-jar", "--config", "--write-out", "--max-time", "--connect-timeout", "--request",
+    "--method", "--oauth2-bearer", "--proxy", "--cacert", "--cert", "--key", "--post-data", "--post-file",
+    "--body-data", "--body-file", "--auth", "--password", "--http-user", "--http-password"))
+_WGET_VALUE_SHORT = "oaeiBtOTwQPUlARDIXn"
+_WGET_VALUE_LONG = frozenset((
+    "--output-document", "--output-file", "--append-output", "--post-data", "--post-file", "--body-data", "--body-file",
+    "--input-file", "--directory-prefix", "--tries", "--timeout", "--wait", "--execute", "--base", "--header",
+    "--user-agent", "--method", "--referer", "--user", "--password", "--http-user", "--http-password", "--load-cookies",
+    "--save-cookies", "--ca-certificate", "--certificate", "--private-key"))
+_HTTPIE_VALUE_SHORT = "aAops"
+_HTTPIE_VALUE_LONG = frozenset((
+    "--auth", "--auth-type", "--output", "--print", "--pretty", "--style", "--session", "--session-read-only",
+    "--timeout", "--max-redirects", "--cert", "--cert-key", "--verify", "--proxy", "--format-options",
+    "--response-charset", "--response-mime", "--boundary", "--ssl", "--ciphers", "--default-scheme"))
+# U+3002, U+FF0E, U+FF61 (the dots of IDN input) and U+00AD (the soft hyphen), written as code points
+_URL_DOTS = {0x3002: ".", 0xFF0E: ".", 0xFF61: ".", 0xAD: None}
+
+
+def _value_word_in(prev, longs, shorts):
+    if prev.startswith("--"):
+        return prev in longs
+    if len(prev) < 2 or not prev.startswith("-"):
+        return False
+    # a short cluster: the first letter that takes a value takes the rest of the word (-XPOST) or, last, the next word
+    for j in range(1, len(prev)):
+        if prev[j] in shorts:
+            return j == len(prev) - 1
+    return False
+
+
+def _option_value_word(prev, p):
+    """The word after `prev` is that option's value (a header, a body, a user, an output file), not a URL; wget, httpie and
+    xh take a value only when BOTH the curl list and their own list say so. p: the lower-cased program name."""
+    shared = _value_word_in(prev, _URL_VALUE_LONG, _URL_VALUE_SHORT)
+    if p == "wget":
+        return shared and _value_word_in(prev, _WGET_VALUE_LONG, _WGET_VALUE_SHORT)
+    if _HTTPIE.match(p):
+        return shared and _value_word_in(prev, _HTTPIE_VALUE_LONG, _HTTPIE_VALUE_SHORT)
+    return shared
+
+
+def _norm_host(auth):
+    """The host as the client resolves it: escapes decoded, IDN dots, NFKC, userinfo and port off, blanks trimmed."""
+    h = _URL_PCT.sub(lambda m: chr(int(m.group(1), 16)), auth).translate(_URL_DOTS)
+    h = unicodedata.normalize("NFKC", h).rsplit("@", 1)[-1].strip()
+    k = h.rfind(":")
+    if k >= 0 and (h[k + 1:] == "" or (h[k + 1:].isascii() and h[k + 1:].isdigit())):
+        h = h[:k]
+    return h.lower().rstrip(".")
+
+
+def _norm_path(path):
+    """%-escapes decoded once, empty and `.` segments dropped, `..` resolved."""
+    segs = []
+    for s in _URL_PCT.sub(lambda m: chr(int(m.group(1), 16)), path).split("/"):
+        if s == "..":
+            if segs:
+                segs.pop()
+        elif s != "" and s != ".":
+            segs.append(s)
+    return "/" + "/".join(segs)
+
+
+def _mail_api_provider(host, path):
+    for row in _MAIL_API_HOSTS:
+        if row[0].match(host) and (row[1] is None or row[1].match(path)):
+            return row
+    return None
+
+
+# the texts of the line (_MUA_CTX) are read for a mail-only host once each: [how many are done, one of them has it]
+_MUA_HOST = [0, False]
+
+
+def _words_mail_host(cmd):
+    try:
+        return any(_MAIL_API_HOST.search(str(w)) for seg in _segments_tokens(cmd) for w in seg)
+    except ValueError:
+        return False
+
+
+def _line_has_mail_host():
+    """A mail-only API host in any text of the line (the raw text, or a word once the quotes are resolved)."""
+    st, texts = _MUA_HOST, _MUA_CTX[0]
+    while not st[1] and st[0] < len(texts):
+        t = texts[st[0]]
+        st[0] += 1
+        st[1] = bool(_MAIL_API_HOST.search(t)) or _words_mail_host(t)
+    return st[1]
+
+
+def _mail_api_url_sends(prog, rest):
+    p = prog.lower()
+    verdict = None   # the method verdict, asked once and only when a URL operand needs it
+    cannot_tell = False
+    for i, raw in enumerate(rest):
+        if i and _option_value_word(str(rest[i - 1]), p):
+            continue
+        t = str(raw)
+        u = t[6:] if t.startswith("--url=") else t
+        if _URL_BLANK.search(u) and not _URL_START.match(u):
+            continue   # a header or a sentence; a URL or a variable word may hold a blank
+        sm = _URL_SCHEME.match(u)
+        body = u[sm.end():] if sm else u
+        m = _URL_PATH_START.search(body)
+        a = m.start() if m else len(body)
+        m = _URL_QUERY_START.search(body, a)
+        b = m.start() if m else len(body)
+        auth, path, query = body[:a], body[a:b], body[b:]
+        npath = _norm_path(path)
+        if "$" in auth or "`" in auth:
+            if (sm or u.startswith(("$", "`"))) and (_line_has_mail_host() or any(r[3].search(npath) for r in _MAIL_API_HOSTS)):
+                cannot_tell = True
+            continue
+        row = _mail_api_provider(_norm_host(auth), npath)
+        if row is None:
+            continue
+        if verdict is None:
+            verdict = _curl_resend_verdict(prog, rest)
+        if (verdict != "read" or "$" in path or "`" in path or "{" in path or "[" in path or "{" in query or "[" in query
+                or not row[2].match(npath)):
+            return True
+    if cannot_tell:
+        if verdict is None:
+            verdict = _curl_resend_verdict(prog, rest)
+        return verdict != "read"
+    return False
+
+
 # A tovabbi kuldes-jellegu literalok, amikre a parse-hiba eseten (es CSAK
 # akkor) konzervativan visszaesunk -- lasd is_send_invocation vegen.
 # graph-forward T3 (Brainy 2958, measured 2026-10-18): graph-mail was NOT here, so
@@ -1929,8 +2151,10 @@ _WRAPPERS = {
     "builtin": ("", (), 0),
     "noglob": ("", (), 0),
     "nocorrect": ("", (), 0),
-    "xargs": ("ILnPsdEa", ("arg-file", "delimiter", "eof", "replace", "max-lines", "max-args",
-                           "max-procs", "max-chars", "process-slot-var"), 0),
+    # EVALXARGSMAIL1126: -J is BSD's replace string (a value, like -I); GNU's --replace takes only an attached value
+    # (`--replace=R`), so the word after it is the command
+    "xargs": ("ILnPsdEaJ", ("arg-file", "delimiter", "eof", "max-lines", "max-args",
+                            "max-procs", "max-chars", "process-slot-var"), 0),
     "timeout": ("sk", ("signal", "kill-after"), 1),
     # setsid: for future use and symmetry. NOT measured local traffic: the hits the
     # first count found all sat inside quoted remote (ssh) command strings or heredoc
@@ -4686,6 +4910,8 @@ def _head_is_send(toks, depth: int, names=None) -> bool:
         return True
     if _MAIL_PROG.match(prog) and _mail_prog_sends(rest):
         return True
+    if _mua_head_sends(prog, rest):   # KNOWNLIMITS1127
+        return True
     if _GOG_PROG.match(prog) and _gog_sends(rest):   # card f2d5627b (N1)
         _GOG_SEEN[0] = True   # N2: the record gog_send_invocation reads
         return True
@@ -4721,6 +4947,14 @@ def _head_is_send(toks, depth: int, names=None) -> bool:
     # eval joins its words with spaces and runs the result as a command string
     if prog == "eval" and rest:
         if depth >= 3 or is_send_invocation(" ".join(rest), _depth=depth + 1, _names=names):
+            return True
+        # EVALXARGSMAIL1126: `eval -- STR` ends the options; the string is what follows
+        if rest[0] == "--" and len(rest) > 1 and is_send_invocation(" ".join(rest[1:]), _depth=depth + 1, _names=names):
+            return True
+        # KNOWNLIMITS1127 (Marveen 5924): an eval whose words hold an expansion runs text made at run time, which cannot be
+        # read here; it is a send when the words also carry a send mark (the quote / backslash characters taken out too)
+        ej = " ".join(rest)
+        if ("$" in ej or "`" in ej) and (_send_mark_text(ej) or _send_mark_text(_ANSI_C_STRIP.sub("", ej))):
             return True
     # MEDIUM-2: zsh's `emulate [-LR] SHELL -c STR` evaluates STR like eval does
     if prog == "emulate" and rest:
@@ -4779,8 +5013,10 @@ def _head_is_send(toks, depth: int, names=None) -> bool:
     tgt = crest + [re.sub(r'\\([$`"\\\n])', r"\1", t) for t in crest if "\\" in t]
     if _CURLISH.match(prog) and (any(_RESEND_TARGET.match(t) for t in tgt) or _curl_mail_api_target(tgt)
                                  or _curl_glob_undecidable(crest) or _curl_reroute_target(tgt)):
-        return _curl_resend_verdict(prog, crest) != "read"
-    return False
+        if _curl_resend_verdict(prog, crest) != "read":
+            return True
+    # CURLMAILAPI1118: a read above falls through to the operand reading (a mail-only host with a send path, a glob, a variable)
+    return bool(_CURLISH.match(prog)) and _mail_api_url_sends(prog, crest)
 
 
 def _both_readings(cmd: str):
@@ -5256,16 +5492,130 @@ def is_send_invocation(cmd: str, _depth: int = 0, _names=None) -> bool:
     # CURLRCDEFAULT1116 (card c1a86f44): the variables / cds of the whole line (and of the lines around a nested string)
     prev = _curlrc_ctx[0]
     _curlrc_ctx[0] = _curlrc_collect(cmd, prev)
+    mua_mark = len(_MUA_CTX[0])   # a nested level's texts leave the line context when it exits
     try:
-        return _is_send_invocation_line(cmd, _depth, _names)
+        if _depth == 0 and _ansi_c_send_mark(cmd):
+            return True
+        if _is_send_invocation_line(cmd, _depth, _names):
+            return True
+        # KNOWNLIMITS1127 (K03, backfill card 31fbe508): the same line with its simple brace words expanded is one more reading
+        # (`--t{o,}` is --to); a send in it counts. Judged one level down, so the line-level state only tightens.
+        if _depth == 0 and "{" in cmd:
+            exp, capped = _brace_expand(cmd)
+            if capped:   # the expansion hit its bound: a brace word that cannot be read in full is a deny, not a pass
+                return True
+            if exp != cmd:
+                return is_send_invocation(exp, _depth=1, _names=_names)
+        return False
     finally:
         _curlrc_ctx[0] = prev
+        if _depth:
+            del _MUA_CTX[0][mua_mark:]
+
+
+# ANSICQUOTE1127 (card 41df3b8a, backfill card 31fbe508): where a bash $'...' string ends can be read wrong in more than one
+# way at once (a quote in a comment or heredoc body, a backslash-escaped quote, a continuation between `$` and `'`), and
+# then every reading misses the send behind it. So a line with a $' in it (once its backslash-newlines are removed) is a
+# send when it also carries a send mark anywhere: an address flag (--to / --cc / --bcc or an argparse prefix) or an `@domain.tld`
+# (a sender literal alone is no mark: `echo $'sendmail'` stays a read). Looked for in the text as written, with the quote / backslash / # characters taken out,
+# and with each $'...' decoded on its own. Only ever adds sends. Regexes: every one is anchored on a literal (`--`, `@`),
+# the host / literal ones are the existing patterns.
+_ANSI_C_ADDRESS_FLAG = re.compile(r"--(?:to?|cc?|b(?:cc?)?)(?![\w-])", re.A)
+_ANSI_C_DOMAIN = re.compile(r"@[\w-]+(?:\.[\w-]+)+", re.A)
+_ANSI_C_STRIP = re.compile(r"[\"'\\#]")
+
+
+def _ansi_c_views(flat: str):
+    """the bare texts the mark is looked for in: as written, quote / backslash / # characters taken out, each $'...'
+    decoded on its own (up to its own closing quote) with the pieces joined, and the line with them decoded in place."""
+    each, inplace = [], []
+    cur, i = 0, flat.find("$'")
+    starts = 0
+    while i >= 0 and starts < 128:
+        starts += 1
+        e = _ansi_c_end(flat, i)
+        body = _ansi_c_decode(flat[i + 2:e if e >= 0 else len(flat)])
+        each.append(body)
+        if i >= cur:
+            inplace.append(flat[cur:i])
+            inplace.append(body)
+            cur = e + 1 if e >= 0 else len(flat)
+        i = flat.find("$'", i + 2)
+    inplace.append(flat[cur:])
+    return (flat, _ANSI_C_STRIP.sub("", flat), _ANSI_C_STRIP.sub("", " ".join(each)), _ANSI_C_STRIP.sub("", "".join(inplace)))
+
+
+def _ansi_c_send_mark(cmd: str) -> bool:
+    if "$" not in cmd:
+        return False
+    flat = cmd.replace("\\\n", "")
+    if "$'" not in flat:
+        return False
+    return any(_ANSI_C_ADDRESS_FLAG.search(t) or _ANSI_C_DOMAIN.search(t) for t in _ansi_c_views(flat))
+
+
+def _send_mark_text(t: str) -> bool:
+    return bool(_ANSI_C_ADDRESS_FLAG.search(t) or _ANSI_C_DOMAIN.search(t) or _FALLBACK_LITERALS.search(t)
+                or _CURL_ANY_HOST.search(t))
+
+
+_BRACE_CLOSE = re.compile(r"\{([^\s'\"{}]*)\}")
+_BRACE_STOP = " \t\n\r'\""
+
+
+def _brace_expand_once(cmd: str, budget):
+    """Every `{a,b}` word (no blank, quote or brace inside, at least one comma) expanded as bash does, prefix and suffix
+    kept (`x{a,b}y` -> `xay xby`). Linear: a match starts at a `{` and reads one brace-free class; the prefix walks back no
+    further than the cursor, the suffix forward to a blank or quote and the cursor jumps over it. budget = [bytes left,
+    words left] for the whole expansion, checked before a group is joined; a group over it stays as written (the readings
+    so far are kept) and the second value is True."""
+    out, cur, n = [], 0, len(cmd)
+    for m in _BRACE_CLOSE.finditer(cmd):
+        if m.start() < cur or "," not in m.group(1):
+            continue
+        a = m.start()
+        while a > cur and cmd[a - 1] not in _BRACE_STOP and cmd[a - 1] not in "{}":
+            a -= 1
+        b = m.end()
+        while b < n and cmd[b] not in _BRACE_STOP:
+            b += 1
+        k = m.group(1).count(",") + 1
+        grew = len(m.group(1)) + k * (m.start() - a + b - m.end()) - (b - a)
+        if k > budget[1] or grew > budget[0]:
+            out.append(cmd[cur:])
+            return "".join(out), True
+        budget[0] -= grew
+        budget[1] -= k
+        out.append(cmd[cur:a])
+        pre, suf = cmd[a:m.start()], cmd[m.end():b]
+        out.append(" ".join(pre + alt + suf for alt in m.group(1).split(",")))
+        cur = b
+    out.append(cmd[cur:])
+    return "".join(out), False
+
+
+def _brace_expand(cmd: str):
+    """(the text with its brace words expanded, whether the bound was hit)"""
+    budget = [4 * len(cmd) + 4096, 4096]   # bytes the text may grow by, words that may be produced
+    for _ in range(4):   # nested or chained words: a few rounds
+        new, capped = _brace_expand_once(cmd, budget)
+        if capped:
+            return new, True
+        if new == cmd:
+            break
+        cmd = new
+    return cmd, False
 
 
 def _is_send_invocation_line(cmd: str, _depth: int = 0, _names=None) -> bool:
     # FLEETTOFLAG1025 v4: the fleet-agent exception is decided on the WHOLE line; a wrapper body (depth > 0) can only tighten it.
     # A module-level flag is enough: the hook is one process per tool call, and the evaluation is single-threaded.
     _LINE_EXEMPT_OK[0] = (_depth == 0 or _LINE_EXEMPT_OK[0]) and _line_clean(cmd)
+    if _depth == 0:
+        _MUA_CTX[0] = []   # KNOWNLIMITS1127: the texts of the whole line, nested strings included
+        _MUA_SCAN.clear()
+        _MUA_HOST[0], _MUA_HOST[1] = 0, False   # CURLMAILAPI1118: and what is read of them so far
+    _MUA_CTX[0].append(cmd)
     # CCDA9C57 (N3): the name environment of the WHOLE line (a copy of the one around a nested string),
     # built before any segment is judged -- see the block at _ASSIGN_PREFIX.
     readings = []
