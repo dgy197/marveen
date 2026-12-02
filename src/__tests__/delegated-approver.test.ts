@@ -25,7 +25,7 @@ import {
   initDatabase, getDb, createDashboardUser, getDashboardUser, createApproval, getApproval, listApprovalEvents,
   addApproverScope,
 } from '../db.js'
-import { tryHandleAuth, mayActAsOwner, mayActAsOwnerOrFirstRun, FIRST_RUN_PATHS } from '../web/routes/auth.js'
+import { tryHandleAuth, mayActAsOwner, mayActAsOwnerOrFirstRun, ownerCookieSession, FIRST_RUN_PATHS } from '../web/routes/auth.js'
 import { tryHandleApprovals } from '../web/routes/approvals.js'
 import { resolveAuth, parseCookies, SESSION_COOKIE_NAME } from '../web/auth-gate.js'
 import { createSession, resolveSession, _clearSessionCacheForTest } from '../web/auth-sessions.js'
@@ -441,5 +441,40 @@ describe('the delegable categories are an allowlist (DELEGAPPROVER1123, B1)', ()
     expect(OWNER_ONLY_SAMPLE).toContain('skill_patch')
     expect(OWNER_ONLY_SAMPLE).toContain('external_skill_adoption')
     for (const c of OWNER_ONLY_SAMPLE) expect(isOwnerOnlyCategory(c), c).toBe(true)
+  })
+})
+
+describe('a cached cookie whose access row is gone is never the owner (DELEGAPPROVER1123, F3)', () => {
+  // The CLI removes a login in another process: the dashboard_users row is gone, the in-memory session cache entry
+  // lives on (LAST_SEEN_DEBOUNCE_SEC). The cache is deliberately NOT cleared here.
+  it('an approver whose row is deleted behind the cache resolves to none, and is no owner cookie', async () => {
+    const secret = await createApprover('anna')
+    const c = await signIn('anna', secret)
+    const id = getDashboardUser('anna')!.id
+    expect(resolveAs(c)).toEqual({ kind: 'approver', user: 'anna' })
+    getDb().prepare('DELETE FROM dashboard_users WHERE id = ?').run(id)
+    expect(resolveSession(c)).not.toBeNull()
+    expect(resolveAs(c)).toEqual({ kind: 'none' })
+    expect(ownerCookieSession(reqWithCookie(c))).toBeNull()
+  })
+
+  it('an owner whose row is deleted behind the cache resolves to none, and is no owner cookie', () => {
+    const owner = getDashboardUser('owner')!
+    const c = createSession({ userId: owner.id, username: 'owner' })
+    getDb().prepare('DELETE FROM dashboard_users WHERE id = ?').run(owner.id)
+    expect(resolveSession(c)).not.toBeNull()
+    expect(resolveAs(c)).toEqual({ kind: 'none' })
+    expect(ownerCookieSession(reqWithCookie(c))).toBeNull()
+  })
+
+  it('the role column only allows owner and approver, so a third-role row cannot be built (case skipped)', () => {
+    expect(() => getDb().prepare("INSERT INTO dashboard_users (username, password_hash, created_at, updated_at, role) VALUES ('zed', 'x', 1, 1, 'viewer')").run()).toThrow()
+  })
+
+  it('an owner session still resolves to a session and an owner cookie (regression)', () => {
+    const owner = getDashboardUser('owner')!
+    const c = createSession({ userId: owner.id, username: 'owner' })
+    expect(resolveAs(c)).toEqual({ kind: 'session', user: 'owner' })
+    expect(ownerCookieSession(reqWithCookie(c))).toBe('owner')
   })
 })

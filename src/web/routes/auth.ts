@@ -211,7 +211,8 @@ export function ownerCookieSession(req?: http.IncomingMessage): string | null {
   const session = resolveSession(cookie)
   if (!session) return null
   // DELEGAPPROVER1123: an approver's cookie is never the owner's proof, beside the shared token or a Bridge key either.
-  if (getDashboardUserAccess(session.userId)?.role === 'approver') return null
+  // A missing row (login removed in another process, session still cached) fails closed too: only 'owner' counts.
+  if (getDashboardUserAccess(session.userId)?.role !== 'owner') return null
   return session.username
 }
 

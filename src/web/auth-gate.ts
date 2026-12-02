@@ -276,11 +276,15 @@ function resolveCookieAuth(req: http.IncomingMessage, publicListener: boolean): 
     if (session) {
       // DELEGAPPROVER1123: an approver's session is never the owner's. Read on every request, so a disable or a
       // missing second factor ends it at once (the revocation also deletes the session rows, routes/auth.ts).
+      // A missing access row (the login was removed by the CLI in another process; the session cache lives on up
+      // to LAST_SEEN_DEBOUNCE_SEC) fails closed: only a row with role 'owner' is the owner.
       const access = getDashboardUserAccess(session.userId)
-      if (access?.role === 'approver') {
+      if (!access) return { kind: 'none' }
+      if (access.role === 'approver') {
         return access.disabled || !access.totp_enabled ? { kind: 'none' } : { kind: 'approver', user: session.username }
       }
-      return { kind: 'session', user: session.username }
+      if (access.role === 'owner') return { kind: 'session', user: session.username }
+      return { kind: 'none' }
     }
   }
 
