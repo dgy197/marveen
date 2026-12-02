@@ -14544,6 +14544,31 @@
       "name": "31fbe508 U1b review E1: the same with a short word (no cap), still a send",
       "cmd": "$X --t{o,} a@example.{com,} --body B; echo AAAA{1,2,3,4}",
       "expected": true
+    },
+    {
+      "name": "31fbe508 U1b quote-adjacent brace 1 (Brainy 15963): a brace word against a quote, not inside it, is expanded by bash: a send",
+      "cmd": "echo a ; $X --t{o,}\"\" a@example.{com,} --body B",
+      "expected": true
+    },
+    {
+      "name": "31fbe508 U1b quote-adjacent brace 2 (Brainy 15963): a brace word against a quote, not inside it, is expanded by bash: a send",
+      "cmd": "echo a ; $X \"\"--t{o,} a@example.{com,} --body B",
+      "expected": true
+    },
+    {
+      "name": "31fbe508 U1b quote-adjacent brace 3 (Brainy 15963): a brace word against a quote, not inside it, is expanded by bash: a send",
+      "cmd": "echo a ; $X --t{o,}'' a@example.{com,}'' --body B",
+      "expected": true
+    },
+    {
+      "name": "31fbe508 U1b quote-adjacent brace 4 (Brainy 15963): a brace word against a quote, not inside it, is expanded by bash: a send",
+      "cmd": "echo a ; $X ''--t{o,}'' ''a@example.{com,}'' --body B",
+      "expected": true
+    },
+    {
+      "name": "31fbe508 U1b quote-adjacent brace 5 (Brainy 15963): a brace word against a quote, not inside it, is expanded by bash: a send",
+      "cmd": "echo a ; $X \"--t\"{o,} a@example.{com,} --body B",
+      "expected": true
     }
   ]
 }
