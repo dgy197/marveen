@@ -224,6 +224,9 @@ describe('POST /api/auth/password-reset/request', () => {
 describe('POST /api/auth/password-reset/complete', () => {
   it('the right code sets the new password, logs every session out, is used up, and tells the owner', async () => {
     await seedUser()
+    // ours stricter: seeding with the shared token is a bearer credential mint, which tells the owner too
+    // (recordBearerCredentialMint); this test counts only the reset notice, so it starts after the seed.
+    vi.mocked(notifySecurityEvent).mockClear()
     const s = await login(PW)
     const cookie = parseCookies(String(s.res.headers['Set-Cookie']).split(';')[0])[SESSION_COOKIE_NAME] ?? ''
     expect(resolveSession(cookie)).not.toBeNull()

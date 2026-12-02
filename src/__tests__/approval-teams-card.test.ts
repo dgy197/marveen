@@ -77,7 +77,9 @@ describe('teamsCardRoute: only a verifiable email_send, to an explicit owner, wi
 describe('renderApprovalCard: the server renders the stored envelope, never the agent description', () => {
   it('shows recipients, cc, bcc, the text and the anchor; buttons carry the reserved verb, the id and the nonce', () => {
     const a = request()
-    const card = renderApprovalCard(a, ENV, contentAnchor(ENV), 'holnap 10:00', 'ab'.repeat(32), 'hu')
+    const anchor = contentAnchor(ENV)
+    expect(anchor).toMatch(/^[0-9a-f]{64}$/)
+    const card = renderApprovalCard(a, ENV, anchor as string, 'holnap 10:00', 'ab'.repeat(32), 'hu')
     const json = JSON.stringify(card)
     for (const s of ['vevo@example.com', 'masolat@example.com', 'titkos@example.com', 'Kedves Vevő', contentAnchor(ENV), 'holnap 10:00']) expect(json).toContain(s)
     expect(json).not.toContain('AZ ÜGYNÖK SAJÁT LEÍRÁSA')

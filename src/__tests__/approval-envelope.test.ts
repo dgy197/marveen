@@ -336,7 +336,8 @@ const UP_VECTORS: Record<string, Vec> = {
 }
 
 // Upstream's harder-mail vector: the gate hashes account, reply_to, body_format and render; the strict module holds none of them.
-const HARDER_MAIL: Vec = { to: ['a@example.com'], cc: [], text: 'x', account: 'info@example.hu', reply_to: ['INBOX', 4242], body_format: 'html' }
+// reply_to keeps upstream's numeric uid (the python gate hashes it as given); the strict type says string[], hence the cast.
+const HARDER_MAIL: Vec = { to: ['a@example.com'], cc: [], text: 'x', account: 'info@example.hu', reply_to: ['INBOX', 4242] as unknown as string[], body_format: 'html' }
 
 describe('upstream surface (v1.46.1): contentAnchor agrees with the python gate', () => {
   it('every shared vector gives the same anchor on both sides', () => {
