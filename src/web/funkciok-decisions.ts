@@ -70,11 +70,13 @@ const INPUT_KEYS: readonly string[] = ['quote_short', 'tg_chat', 'tg_msg_id', 'm
 // ---------------------------------------------------------------------------
 
 type AuthLike = {
-  kind: 'token' | 'session' | 'federation' | 'device'
+  // v1.54.0 (card 31fbe508 U5): Auth also has setup/colleague/approver; decisionActor returns null for them (no write)
+  kind: 'token' | 'session' | 'federation' | 'device' | 'setup' | 'colleague' | 'approver'
   user?: string
   device?: string
   agent?: string
-  scope?: 'full' | 'operator'
+  // v1.54.0 adds messenger/companion device scopes: only full (or the legacy unset) may write, see decisionActor
+  scope?: string
 } | undefined | null
 
 /**
@@ -87,7 +89,7 @@ export function decisionActor(auth: AuthLike): DecisionActor | null {
   if (!auth) return null
   const cut = (s: string) => Array.from(s).slice(0, ACTOR_MAX_CHARS).join('')
   if (auth.kind === 'token') return { via: 'token', by: cut(auth.agent || 'token') }
-  if (auth.kind === 'device' && auth.scope !== 'operator') return { via: 'device', by: cut(`device:${auth.device ?? 'unknown'}`) }
+  if (auth.kind === 'device' && (auth.scope === undefined || auth.scope === 'full')) return { via: 'device', by: cut(`device:${auth.device ?? 'unknown'}`) }
   if (auth.kind === 'session') return { via: 'session', by: cut(`session:${auth.user ?? 'unknown'}`) }
   return null
 }

@@ -1,7 +1,8 @@
+import { postAgentCreateToGromzo } from '../agent-create-gromzo.js'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { PROJECT_ROOT, MAIN_AGENT_ID, TELEGRAM_BOT_TOKEN, CHANNEL_PROVIDER, DASHBOARD_PUBLIC_URL, WEB_PORT } from '../../config.js'
+import { PROJECT_ROOT, MAIN_AGENT_ID, TELEGRAM_BOT_TOKEN, CHANNEL_PROVIDER, CHANNEL_TOKEN, DASHBOARD_PUBLIC_URL, WEB_PORT } from '../../config.js'
 import {
   consumeApproval, consumeCategoryApproval,
   CATEGORY_CONSUME_DEFAULT_WINDOW_S, CATEGORY_CONSUME_MAX_WINDOW_S,
@@ -9,10 +10,11 @@ import {
   createAgentMessage, setApprovalTelegramMessageId, resolveApprovalFromTelegram,
   setApprovalCallbackNonceHashes, getDb, isOwnerVerified, PAYLOAD_MISMATCH_RESOLVER,
   getMemoryById, setGenericButtonBinds, resolveGenericApprovalFromTelegram, isGenericButtonIssued,
+  decideApproval, markApprovalNotified,
   type Approval, type ApprovalTelegramRefusal,
 } from '../../db.js'
 import { logger } from '../../logger.js'
-import { readBody, json } from '../http-helpers.js'
+import { readBody, readBodyOrRefuse, json } from '../http-helpers.js'
 import { approvalGranteeOf, approvalNotGrantedReason, identityDenialBody } from '../auth-gate.js'
 import { ownerAlertChatOverride, resolveOwnerChatId, resolveAlertOwnerChat } from '../../owner-chat.js'
 import { sendOwnerMessage, sendOwnerSlackDm, slackTargetFor, noticeTargetDrift } from '../../notify.js'
@@ -21,7 +23,9 @@ import { mainBotToken, ownerDmVerdict, SLACK_CHUNK } from '../../slack-notify.js
 import { reactionRoute, reactionsOn, repliesOn, dashboardOnlyLine, postReactionPrompt, startApprovalSlackSweeper, type RouteDeps } from '../approval-slack-route.js'
 import { OWNER_TEXT, formatExpiry, type ApprovalLang } from '../approval-texts.js'
 import { approvalTextLang } from '../agent-text-lang.js'
-import { channelStateDir, readChannelToken } from '../../channel-provider.js'
+import { channelStateDir, readChannelToken, readTeamsCreds } from '../../channel-provider.js'
+import { teamsCardRoute, teamsCardsOn, postApprovalCard, handleTeamsCardAction, type TeamsCardDeps } from '../approval-teams-card.js'
+import { sendTeamsMessage } from '../../teams-send.js'
 import { TEST_RUN_PREFIX } from '../../test-run-marker.js'
 import { sendTelegramMessage, type TelegramInlineKeyboard } from '../telegram.js'
 import { envelopeBinding, type EnvelopeUnboundReason, type EnvelopeV1 } from '../../approval-envelope.js'
@@ -46,7 +50,10 @@ import {
   type CreditGateUnboundReason, type ReservationVoidPayload,
 } from '../credit-gate/approval-payload.js'
 import { mayActAsOwner, OWNER_SESSION_REQUIRED, refuseOwner } from './auth.js'
+import { approverScopeFor, mayApprove } from '../approver-access.js'
 import type { RouteContext } from './types.js'
+import { fileAgentSpecRequest, AGENT_CREATE_CATEGORY } from '../agent-create-approval.js'
+import { readVaultAcl, isAgentReadableDecodedVaultId, claimedAgentOf } from '../vault-acl.js'
 
 // Kanban 80d0e3c6: APPROVING is the owner's decision, so the two routes that make a row approved
 // (the born-approved POST and PATCH status=approved) take an owner credential. Measured before:
@@ -290,8 +297,42 @@ export const reactionDeps: RouteDeps = {
   lang: () => approvalTextLang(),
 }
 
+// TEAMSAPPROVECARD1118: what the Teams approval card reads, in one place (tests replace it).
+export const teamsCardDeps: TeamsCardDeps = {
+  setting: (key) => String(getEffectiveSettingValue(key) ?? ''),
+  creds: () => (CHANNEL_PROVIDER === 'teams' && CHANNEL_TOKEN ? readTeamsCreds(CHANNEL_TOKEN) : null),
+  stateDir: () => channelStateDir('teams'),
+  send: sendTeamsMessage,
+  alert: (text) => { void sendOwnerMessage(text) },
+}
+
+/** AGENTCREATEPR3-1119: the owner's channel ask of a filed agent_create request (a server-filed request: the text is the
+ *  server's). A seam for the test that a failing delivery leaves the request pending. */
+const notifyAgentCreateDefault = (approval: Approval, lang: ApprovalLang): void => {
+  notifyOwner(approval, null, true, lang)
+  // AGENTCREATEPR3-1119: also on the owner's Gromzo app when mxd can take decisions (never blocks; logged when not)
+  void postAgentCreateToGromzo(approval, lang)
+}
+let agentCreateNotifier = notifyAgentCreateDefault
+function notifyAgentCreateOwner(approval: Approval, lang: ApprovalLang): void { agentCreateNotifier(approval, lang) }
+/** Test seam: the owner's channel ask of one request, as a server-filed one. */
+export function _notifyOwnerForTest(approval: Approval, lang: ApprovalLang): void { notifyOwner(approval, null, true, lang) }
+/** Test seam: the agent_create notifier in force (the default asks the channels and the Gromzo app). */
+export function _runAgentCreateNotifierForTest(approval: Approval, lang: ApprovalLang): void { agentCreateNotifier(approval, lang) }
+export function _setAgentCreateNotifierForTest(fn: ((approval: Approval, lang: ApprovalLang) => void) | null): void {
+  agentCreateNotifier = fn ?? notifyAgentCreateDefault
+}
+
 function notifyOwner(approval: Approval, chatApprovedMessageId: number | string | null = null, serverFiled = false, filedLang?: ApprovalLang): void {
   const informative = chatApprovedMessageId != null
+  // the delivery leaves a mark ON THE ROW, not only in the log. A log
+  // line is not queryable state -- the row is what every later reader
+  // (dashboard, sub-agent, audit) actually sees. Only the request itself counts:
+  // an informative after-the-fact notice is not the request reaching the owner.
+  const delivered = (): void => {
+    if (informative) return
+    try { markApprovalNotified(approval.id) } catch (err) { logger.warn({ err, approvalId: approval.id }, 'approval notified_at stamp failed') }
+  }
   // APPROVALTAGEN1108: the language is read ONCE per request: the text, the Slack DM, its expiry and the language
   // stored with the post (the words its replies are checked with) are the same one. A server-filed request passes the
   // language its description was worded in (Samu 73350), so the description and the post never differ.
@@ -305,19 +346,30 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
     // APPROVALSLACK1030 (2): the owner decides with a Slack reaction the server itself checks, when this request may
     // (approval-slack-route.ts); otherwise the normal DM below, saying the decision is on the dashboard.
     // APPROVALSLACK1030 B: with APPROVAL_SLACK_REPLIES on, the same one-message path, and the owner's typed reply decides.
+    // TEAMSAPPROVECARD1118: on a Teams install with the card switch on, an email_send request whose envelope the server
+    // can verify goes out as the server-rendered card; anything else gets the normal message saying where to decide.
+    if (!informative && CHANNEL_PROVIDER === 'teams' && teamsCardsOn(teamsCardDeps.setting)) {
+      const route = teamsCardRoute(approval, teamsCardDeps)
+      if (route.ok && await postApprovalCard(approval, route, formatExpiry(approval.timeout_at, lang), lang, teamsCardDeps)) { delivered(); return }
+      text += '\n' + OWNER_TEXT[lang].teamsCardOnly(route.ok ? 'teams_post_failed' : route.reason)
+    }
     if (!informative && (reactionsOn(reactionDeps.setting) || repliesOn(reactionDeps.setting))) {
       const expires = formatExpiry(approval.timeout_at, lang)
       const route = await reactionRoute(approval, serverFiled, reactionDeps, expires, approvalsPageUrl(), lang)
-      if (route.ok && await postReactionPrompt(approval, route)) return
+      if (route.ok && await postReactionPrompt(approval, route)) { delivered(); return }
       text += '\n' + dashboardOnlyLine(route.ok ? 'slack_post_failed' : route.reason, lang)
     }
     // APPROVALSLACK1030: an owner who moved to Slack (NOTIFY_SLACK_TARGET set) while the channel provider stays
     // Telegram got the request on Telegram (measured 2026-10-30: both of the day's requests logged this function's
     // Telegram branch, its messageId and no provider). The owner asked for Slack only: the request goes to the owner's
     // Slack DM, and a miss falls back in-band, never to Telegram.
+    // AGENTCREATEPR3-1119 (Samu 81756, 2): an agent_create text longer than one Slack message is never split; the DM is a
+    // short pointer to the dashboard (no post row: no reply to it approves anything).
+    if (approval.category === 'agent_create' && text.length > reactionDeps.chunk) text = OWNER_TEXT[lang].agentCreateTooLong(approval.id, approvalsPageUrl())
     const slack = await sendOwnerSlackDm(text)
     if (slack.attempted) {
       if (slack.sent) {
+        delivered()
         logger.info({ approvalId: approval.id, provider: 'slack', informative }, 'approval owner notification sent')
         return
       }
@@ -360,6 +412,7 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
             // Already approved in the chat: a plain informative note, no buttons,
             // no nonce, no message-id stamp, no in-band fallback on failure.
             const noteId = await sendTelegramMessage(token, ownerChat, buildOwnerChatApprovedText(approval, chatApprovedMessageId, lang))
+            delivered()
             logger.info({ approvalId: approval.id, messageId: noteId, informative }, 'approval owner notification sent')
             return
           }
@@ -385,6 +438,7 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
           if (sent.buttons && messageId == null) {
             logger.warn({ approvalId: approval.id }, 'approval button message sent without a message_id: NOT bound, every press will be refused (not_bound) -- decide on the dashboard')
           }
+          delivered()
           logger.info({
             approvalId: approval.id,
             messageId,
@@ -411,6 +465,7 @@ function notifyOwner(approval: Approval, chatApprovedMessageId: number | string 
     // caught exactly that when this branch first used a template string.
     const r = await sendOwnerMessage(text)
     if (r.sent) {
+      delivered()
       logger.info({ approvalId: approval.id, provider: CHANNEL_PROVIDER, informative }, 'approval owner notification sent')
       return
     }
@@ -536,7 +591,7 @@ export type ApprovalButtonsWithheld =
   | EnvelopeUnboundReason
   | CreditGateUnboundReason
   | 'bad_id' | 'bad_agent_id' | 'incident_unknown' | 'reservation_unknown_row' | 'reservation_mismatch' | 'reservation_not_voidable' | 'owner_unresolved' | 'owner_chat_mismatch' | 'state_dir_not_install_scoped'
-  | 'bot_mismatch' | 'too_long' | 'nonce_not_bound'
+  | 'bot_mismatch' | 'too_long' | 'nonce_not_bound' | 'envelope_fields_unshown'
 
 // The everyday reasons (not an email, or a requester that sent no envelope)
 // ride on the "sent" line; everything else is a misconfiguration, a payload
@@ -725,6 +780,10 @@ function planButtonNotification(approval: Approval, sendToken: string, ownerChat
   if (isCreditGateCategory(approval.category)) return planCreditGateButtons(approval, sendToken, ownerChat)
   const binding = envelopeBinding(approval)
   if (!binding.bound) return { ok: false, reason: binding.reason }
+  // The anchor covers account / reply_to / render / body_format too (v1.54.0 envelope), but this message's
+  // text view does not show them: a button must never decide a letter the owner was not shown in full.
+  const e = binding.envelope
+  if (e.account || e.render || e.body_format || (e.reply_to && e.reply_to.length > 0)) return { ok: false, reason: 'envelope_fields_unshown' }
   if (!APPROVAL_ID_RE.test(approval.id)) return { ok: false, reason: 'bad_id' }
   const refusal = buttonPreconditionRefusal(sendToken, ownerChat)
   if (refusal) return { ok: false, reason: refusal }
@@ -1353,6 +1412,60 @@ function handleGenericTelegramDecision(res: RouteContext['res'], rawId: string, 
 export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
   const { req, res, path, method, url } = ctx
 
+  // POST /api/approvals/teams-card-action -- TEAMSAPPROVECARD1118: an approval-card click forwarded by the Teams
+  // plugin. No dashboard token is taken here (auth-gate requiresAuth): the handler checks the Bot Framework channel
+  // token itself, and only a click on the server-posted card by the owner decides (web/approval-teams-card.ts).
+  if (path === '/api/approvals/teams-card-action' && method === 'POST') {
+    const raw = await readBodyOrRefuse(req, res, { maxBytes: 64 * 1024 })
+    if (!raw) return true
+    let activity: unknown
+    try { activity = JSON.parse(raw.toString()) } catch { json(res, { error: 'Invalid JSON' }, 400); return true }
+    const auth = req.headers.authorization
+    const answer = await handleTeamsCardAction(typeof auth === 'string' ? auth : undefined, activity, teamsCardDeps)
+    json(res, answer.body, answer.status)
+    return true
+  }
+
+  // POST /api/agent-specs -- AGENTCREATEPR2-1119: an agent files an agent_create REQUEST (the shared token too: nothing
+  // is created here). The server validates and stores the spec, and opens an approval bound to its hash. Off unless
+  // AGENT_CREATE_VIA_APPROVAL=on. Who asked is informational (a per-agent token's name, else the self-declared header).
+  if (path === '/api/agent-specs' && method === 'POST') {
+    const raw = await readBodyOrRefuse(req, res, { maxBytes: 64 * 1024 })
+    if (!raw) return true
+    let body: unknown
+    try { body = JSON.parse(raw.toString()) } catch { json(res, { error: 'Invalid JSON' }, 400); return true }
+    const header = req.headers['x-agent-id']
+    const declared = typeof header === 'string' && /^[a-z0-9_-]{1,64}$/i.test(header) ? header : 'unknown'
+    const requestedBy = ctx.auth?.kind === 'token' ? (ctx.auth.tokenAgent ?? claimedAgentOf(ctx.auth) ?? declared) : declared
+    // Dani #2922 B1: the requester may name only a vault entry it may read (the floor and the allowlist, strictly)
+    const auth = ctx.auth
+    const reader = auth?.kind === 'token' ? (auth.tokenAgent ?? claimedAgentOf(auth)) : null
+    const acl = readVaultAcl()
+    const vaultReadable = (id: string): boolean => {
+      // the floor holds for the owner's session too: SSH material or a vault sub-resource is never a bot token (Dani 81221)
+      if (!isAgentReadableDecodedVaultId(id)) return false
+      if (auth?.kind === 'session') return true
+      if (!reader) return false
+      const listed = Object.prototype.hasOwnProperty.call(acl, id) && Array.isArray(acl[id]) ? acl[id] : []
+      return listed.includes(reader)
+    }
+    const lang = approvalTextLang()
+    const r = await fileAgentSpecRequest(body, requestedBy, { setting: (k) => String(getEffectiveSettingValue(k) ?? ''), lang, vaultReadable })
+    // AGENTCREATEPR3-1119 (Samu 81756, 1): the owner is asked on the channels, as for any server-filed request (the text
+    // is the server's rendering of the stored spec). A delivery that fails does not undo the filing: the request stays
+    // pending and can be decided on the dashboard; the failure is logged loudly.
+    if (r.status === 201 && typeof r.body.approvalId === 'string') {
+      try {
+        const approval = getApproval(r.body.approvalId)
+        if (approval) notifyAgentCreateOwner(approval, lang)
+      } catch (err) {
+        logger.error({ approvalId: r.body.approvalId, err: err instanceof Error ? err.message : String(err) }, 'agent_create request filed, but the owner could NOT be notified on a channel: it is on the dashboard only')
+      }
+    }
+    json(res, r.body, r.status)
+    return true
+  }
+
   // POST /api/approvals -- create new approval request
   if (path === '/api/approvals' && method === 'POST') {
     let body: { agent_id?: unknown; category?: unknown; action_description?: unknown; action_payload?: unknown; timeout_seconds?: unknown; content_hash?: unknown; owner_approved_message_id?: unknown; for_agent?: unknown }
@@ -1682,6 +1795,11 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
   const idMatch = path.match(/^\/api\/approvals\/([^/]+)$/)
   if (idMatch && method === 'GET') {
     const approval = getApproval(idMatch[1])
+    // DELEGAPPROVER1123: an approver reads only a request it may decide; anything else is not found for it.
+    if (ctx.auth?.kind === 'approver' && !mayApprove(ctx.auth, approval, req)) {
+      json(res, { error: 'Not found' }, 404)
+      return true
+    }
     if (!approval) {
       json(res, { error: 'Not found' }, 404)
       return true
@@ -1692,7 +1810,7 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
 
   // PATCH /api/approvals/:id -- resolve (approve/reject/timeout)
   if (idMatch && method === 'PATCH') {
-    let body: { status?: unknown; resolved_by?: unknown; telegram_message_id?: unknown }
+    let body: { status?: unknown; resolved_by?: unknown; telegram_message_id?: unknown; content_hash?: unknown }
     try {
       body = JSON.parse((await readBody(req)).toString())
     } catch {
@@ -1728,6 +1846,45 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     }
     const msgId = typeof telegram_message_id === 'number' ? telegram_message_id : null
 
+    // DELEGAPPROVER1123: a delegated approver decides (approve or reject) through the decision core only, within a
+    // live, non-owner-only scope (mayApprove), never as the owner: the evidence names the mode 'approver' and the login,
+    // and the same transaction writes an approval_events 'decided' row (who, which scope, which content hash).
+    if (ctx.auth?.kind === 'approver') {
+      const approverName = ctx.auth.user ?? ''
+      const target = getApproval(idMatch[1])
+      if (status === 'timeout') {
+        json(res, { error: 'An approver approves or rejects; it does not time a request out' }, 400)
+        return true
+      }
+      if (!mayApprove(ctx.auth, target, req)) {
+        logger.warn({ id: idMatch[1], approver: approverName, category: target?.category, agent: target?.agent_id }, 'approval decision refused: outside the approver scope')
+        json(res, { error: 'This request is outside your approver scope', code: 'approver_scope' }, 403)
+        return true
+      }
+      const scope = approverScopeFor(ctx.auth, target)
+      if (!target || !scope) {
+        json(res, { error: 'This request is outside your approver scope', code: 'approver_scope' }, 403)
+        return true
+      }
+      // A request bound to content is decided on the hash the approver was shown, never without it.
+      const shown = body.content_hash
+      if (target.content_hash && (typeof shown !== 'string' || !/^[0-9a-f]{64}$/.test(shown))) {
+        json(res, { error: 'content_hash (the hash you were shown) is required to decide this request' }, 400)
+        return true
+      }
+      const d = decideApproval({
+        approvalId: target.id,
+        status,
+        evidence: { channel: 'dashboard', mode: 'approver', trail: [approverName] },
+        expectedContentHash: target.content_hash ? (shown as string) : undefined,
+        decidedEvent: { actor: approverName, reason: `${status} scope=${scope.category}:${scope.agent}`, ref: target.content_hash ? (shown as string) : null },
+      })
+      if (d.outcome !== 'decided') { json(res, { error: `Not decided: ${d.outcome}` }, 409); return true }
+      logger.info({ id: target.id, status, approver: approverName, scope: `${scope.category}:${scope.agent}` }, 'approval decided by a delegated approver')
+      json(res, d.approval)
+      return true
+    }
+
     // Approving takes the owner (see OWNER_ONLY); rejecting or timing out does not, since
     // an agent that cancels a request gains nothing by it.
     if (status === 'approved' && !mayActAsOwner(ctx.auth, req)) {
@@ -1742,6 +1899,21 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     // It catches naive/accidental self-approvals; the real control lives on the
     // main-agent side (approval-request-handling skill).
     const target = getApproval(idMatch[1])
+    // AGENTCREATEPR2-1119 (Samu 81167): an agent_create request is approved here only by the owner's session (the owner
+    // gate above), and only through the decision core with the hash the dashboard showed the owner: never by a plain
+    // status write. Rejecting it stays a status write.
+    if (target?.category === AGENT_CREATE_CATEGORY && status === 'approved') {
+      const shown = body.content_hash
+      if (typeof shown !== 'string' || !/^[0-9a-f]{64}$/.test(shown)) {
+        json(res, { error: 'content_hash (the hash the owner was shown) is required to approve an agent_create request' }, 400)
+        return true
+      }
+      const d = decideApproval({ approvalId: target.id, status: 'approved', evidence: { channel: 'dashboard', mode: 'owner' }, expectedContentHash: shown })
+      if (d.outcome !== 'decided') { json(res, { error: `Not approved: ${d.outcome}` }, 409); return true }
+      logger.info({ id: target.id }, 'agent_create approved by the owner on the dashboard')
+      json(res, d.approval)
+      return true
+    }
     if (target && resolved_by.trim() === target.agent_id) {
       json(res, { error: 'The requesting agent cannot approve its own request' }, 403)
       return true

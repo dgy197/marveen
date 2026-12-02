@@ -48,6 +48,13 @@ export interface EnvelopeV1 {
   html_sha256?: string
   // Present only when non-empty; order is kept as sent (the extractor sorts).
   attachments?: EnvelopeAttachment[]
+  // The gate's anchor covers these four too, ONLY when set (email-approval-gate.py content_anchor): the render
+  // mode, the harder-mail account (the From), a reply's original [folder, uid] and a non-plain body format.
+  // Present only when non-empty.
+  render?: string
+  account?: string
+  reply_to?: string[]
+  body_format?: string
 }
 
 // What the anchor covers. EnvelopeV1 is assignable to it.
@@ -58,11 +65,16 @@ export interface AnchorFields {
   bcc?: readonly string[] | null
   html_sha256?: string | null
   attachments?: readonly EnvelopeAttachment[] | null
+  render?: string | null
+  account?: string | null
+  reply_to?: readonly string[] | null
+  body_format?: string | null
 }
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
-const ENVELOPE_KEYS = new Set(['envelope_v', 'to', 'cc', 'bcc', 'text', 'subject', 'html_sha256', 'attachments'])
+const ENVELOPE_KEYS = new Set(['envelope_v', 'to', 'cc', 'bcc', 'text', 'subject', 'html_sha256', 'attachments',
+  'render', 'account', 'reply_to', 'body_format'])
 const ATTACHMENT_KEYS = new Set(['name', 'sha256', 'size'])
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -144,6 +156,20 @@ export function parseEnvelopePayload(raw: string | null | undefined): EnvelopeV1
     if (parsed.length > 0) env.attachments = parsed
   }
 
+  // render / account / body_format: well-formed strings; an empty one is absent (the gate adds them only when truthy).
+  for (const k of ['render', 'account', 'body_format'] as const) {
+    const v = obj[k]
+    if (v === undefined || v === null) continue
+    if (!isWellFormedString(v)) return null
+    if (v !== '') env[k] = v
+  }
+  const replyTo = obj['reply_to']
+  if (replyTo !== undefined && replyTo !== null) {
+    const list = stringList(replyTo)
+    if (!list) return null
+    if (list.length > 0) env.reply_to = list
+  }
+
   return env
 }
 
@@ -208,6 +234,8 @@ function isAnchorShape(env: AnchorFields): boolean {
   if (!isStringList(env.to) || !isStringList(env.cc) || typeof env.text !== 'string') return false
   if (env.bcc != null && !isStringList(env.bcc)) return false
   if (env.html_sha256 != null && typeof env.html_sha256 !== 'string') return false
+  for (const s of [env.render, env.account, env.body_format]) if (s != null && typeof s !== 'string') return false
+  if (env.reply_to != null && !isStringList(env.reply_to)) return false
   if (env.attachments != null) {
     if (!Array.isArray(env.attachments)) return false
     for (const a of env.attachments as unknown[]) {
@@ -225,6 +253,10 @@ export function canonicalAnchorJson(env: AnchorFields): string | null {
   if (env.bcc && env.bcc.length > 0) fields['bcc'] = env.bcc
   if (env.html_sha256) fields['html_sha256'] = env.html_sha256
   if (env.attachments && env.attachments.length > 0) fields['attachments'] = env.attachments
+  if (env.render) fields['render'] = env.render
+  if (env.account) fields['account'] = env.account
+  if (env.reply_to && env.reply_to.length > 0) fields['reply_to'] = env.reply_to
+  if (env.body_format) fields['body_format'] = env.body_format
   return pyCanonical(fields)
 }
 
@@ -337,6 +369,10 @@ export function envelopeText(env: MailEnvelope, contentHash: string, lang: 'hu' 
   const l = ENVELOPE_LABELS[lang]
   const lines = [`${l.to}: ${env.to.join(', ') || l.none}`, `${l.cc}: ${env.cc.join(', ') || '-'}`]
   if (env.bcc && env.bcc.length > 0) lines.push(`${l.bcc}: ${env.bcc.join(', ')}`)
+  if (env.account) lines.push(`${l.account}: ${env.account}`)
+  if (env.reply_to && env.reply_to.length > 0) lines.push(`${l.replyTo}: ${env.reply_to.join(' / ')}`)
+  if (env.render) lines.push(`${l.render}: ${env.render}`)
+  if (env.body_format) lines.push(`${l.format}: ${env.body_format}`)
   if (env.html_sha256) lines.push(`HTML sha256: ${env.html_sha256}`)
   if (env.attachments && env.attachments.length > 0) {
     lines.push(`${l.attachment}: ${env.attachments.map(a => `${a.name} (sha256 ${a.sha256}, ${a.size} ${l.bytes})`).join(', ')}`)

@@ -24,6 +24,17 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 // The marker list lives in live-install-markers.ts, shared with the globalSetup
 // gate (global-live-install-gate.ts), which refuses the run once, up front; this
 // per-worker copy is the second layer.
+//
+// DISPOSABLECLOUD1126 (upstream v1.54.0): a Claude Code cloud session's VM is a throwaway clone, so upstream
+// ignores the database marker there (CLAUDE_CODE_REMOTE=true + CLAUDE_CODE_REMOTE_SESSION_ID). liveMarkersFound
+// keeps that rule for the helper's own test (disposable-cloud-gates.test.ts), but THIS gate does not use it:
+// our gate refuses on every marker, cloud variables or not (the variables are easy to set by hand; a relaxation
+// is never taken here).
+export function liveMarkersFound(root: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const cloud = env.CLAUDE_CODE_REMOTE === 'true' && Boolean(env.CLAUDE_CODE_REMOTE_SESSION_ID)
+  return findLiveMarkers(root).filter((m) => !(cloud && m === join('store', 'claudeclaw.db')))
+}
+
 const found = findLiveMarkers(repoRoot)
 if (found.length > 0) {
   throw new Error(
