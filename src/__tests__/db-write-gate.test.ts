@@ -479,9 +479,11 @@ describe('3. this install\'s gate wiring and autonomy levels', () => {
     ['-c code that lists the parent', `sh -c 'ls scripts'`],
     ['-c code with a cd into the install and git status', `sh -c 'cd @ROOT@ && git status'`],
     ['a heredoc into a shell that lists', `sh <<'E'\nls scripts\nE`],
-    ['a heredoc that is a script\'s stdin', `bash /tmp/x.sh <<'E'\nrm -rf scripts\nE`],
   ])('shell code from %s passes', (_, cmd) => {
     expect(bash(cmd)).toEqual(ALLOW)
+  })
+  it('shell code from a heredoc that is a script\'s stdin is denied (ours stricter than upstream, Brainy 16000)', () => {
+    expect(bash(`bash /tmp/x.sh <<'E'\nrm -rf scripts\nE`)).toEqual(DENY_FILE)
   })
   // a name an earlier segment assigned a protected path to, used in the text that runs
   it.each([

@@ -690,7 +690,7 @@ const SHELL_NAME_RX = /^(?:(?:ba|z|da|k)?sh|ash)$/
 // protectedSegments plus what the definite-assignment rule needs: the separator after each segment ('' after the
 // last) and the mask. `quoteAware` false = the naive fallback, where no separator is known.
 function protectedSplitUp(command) {
-  const src = String(command ?? '').replace(/\\\r?\n/g, ' ')
+  const src = joinShellLines(String(command ?? '')) // our shared continuation collapse (Brainy 16000)
   const heredocs = []
   const masked = maskInertLiterals(src, heredocs)
   if (masked == null || masked.length !== src.length || heredocs.length) {
@@ -916,7 +916,7 @@ function nameSetIndirectly(src, name) {
   return assigns !== 1
 }
 export function substituteDefiniteCommand(command) {
-  const src = String(command ?? '').replace(/\\\r?\n/g, ' ')
+  const src = joinShellLines(String(command ?? '')) // our shared continuation collapse (Brainy 16000)
   // a command that names IFS may split the value: no replacement at all
   if (/(?<![\w$])IFS(?!\w)/.test(src)) return String(command ?? '')
   // a line continuation joins names (`"$W\<newline>X"` is $WX) and $'...' has its own escapes (`$'\'$W'`): no

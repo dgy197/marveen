@@ -130,6 +130,7 @@ describe('Bash is fail-closed on the protected files', () => {
     'bash-sandbox-hosts.json': ['bash-sa*hosts.json', '*sandbox-hosts.json', 'bash-sandbox-ho?ts.json'],
     'email-standing-recipients.json': ['email-s*', '*standing-recipients.json', 'email-standing-rec*.json'],
     'email-standing-templates.json': ['email-standing-t*', '*standing-templates.json', 'email-standing-templ?tes.json'],
+    'agent-send-exceptions.json': ['agent-send-e*', '*send-exceptions.json', 'agent-send-exc?ptions.json', 'agent-send-exception[s].json'],
     '.approval-bot-token': ['.appr*', '.approval-bot-t*', '.approval-b?t-token', '.approval-bot-[t]oken'],
     '.approval-bot-key': ['.approval-bot-k*', '.appr*-key', '.approval-bot-ke?'],
     'seeme-internal-numbers.json': ['seeme-in*', 'see?e-internal-numbers.json', '*internal-numbers.json', 'seeme-{internal,x}-numbers.json'],

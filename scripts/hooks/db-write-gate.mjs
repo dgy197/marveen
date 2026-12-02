@@ -2014,6 +2014,8 @@ function withoutHeredocs(text) {
 // Returns segment index -> the segment text with the literal in place (`cd '<dir>'`); the other segments are read as written.
 function literalCdSegments(cmd, segs) {
   const out = new Map()
+  // Brainy 16010: UNKCWDEXTRACT1121 not taken (definite-var cd let a git fetch to an external host through)
+  return out
   if (!cmd.includes('$') || !cmd.includes('=')) return out
   const bare = withoutHeredocs(cmd)
   if (bare === null) return out
@@ -3232,8 +3234,8 @@ function decide(toolName, toolInput, opts = {}, depth = 0) {
     if (subOnly() && claudePluginWrite(command)) return { deny: true, reason: 'subagent-file' }
     if (scheduleSurfaceDeny(command, { surface: 'security', projectRoot: opts.root ?? INSTALL_ROOT })) return { deny: true, reason: 'db' }
     scriptDetail = null
-    // VARDEFDB1121: a variable that is definitely a literal here is read as that literal (W=/abs; git -C $W)
-    const paths = substituteDefiniteCommand(command)
+    // Brainy 16000: VARDEFDB1121 not taken (it allowed a git fetch to an external host)
+    const paths = command
     const file = installFileDeny(paths, opts)
     // a git denied only for a sub-agent (PLUGINDIRGIT1125: its work tree holds a named plugin folder) is that list's deny
     if ((file === true || file === 'git') && subOnly() && !installFileDeny(paths, { ...opts, subAgent: false })) return { deny: true, reason: 'subagent-file' }
@@ -3355,7 +3357,8 @@ export function caughtItem(toolName, toolInput, opts = {}, reason = '') {
     return [...new Set(gits)].slice(0, 3).join(' | ') || CAUGHT_FALLBACK
   }
   if (opts.subAgent === true && (claudeMcpListWrite(cmd) || claudePluginWrite(cmd))) return 'claude mcp / claude plugin iro parancs'
-  const text = substituteDefiniteCommand(cmd)
+  // Brainy 16000: VARDEFDB1121 not taken (it allowed a git fetch to an external host)
+  const text = cmd
   const hits = hitsIn(text, strictCtx(text, opts))
   // a protected path itself (or an unresolvable one) names the catch better than a directory that only contains one
   const strong = hits.filter((h) => h.kind !== 'ancestor')
