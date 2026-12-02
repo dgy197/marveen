@@ -130,16 +130,17 @@ működés, a kapcsolók és a konfiguráció részletes leírása az
 - **Konfiguráció környezeti változókkal** (a kapcsoló erősebb): `HEAVY_JOB_MIN_MB`
   (2500), `HEAVY_JOB_MAX_MEM` (2G), `HEAVY_JOB_SWAP_MAX` (256M), `HEAVY_JOB_WAIT_SEC`
   (300), `HEAVY_JOB_RESERVE_MB` (500), `HEAVY_JOB_AGENT`, `HEAVY_JOB_STORE`
-  (alapból `<telepítés gyökere>/store`), `HEAVY_JOB_SIDE_LANE=0` (kikapcsolja a
-  mellék-sávot, amely alapból be van kapcsolva, lásd lent), `HEAVY_JOB_OLLAMA_UNLOAD=1` (memóriahiánynál
+  (alapból `<telepítés gyökere>/store`), `HEAVY_JOB_SIDE_LANE=1` (bekapcsolja a
+  mellék-sávot, amely ebben a forkban alapból KI van kapcsolva, lásd lent), `HEAVY_JOB_OLLAMA_UNLOAD=1` (memóriahiánynál
   egyszer kiüríti a betöltött ollama-modelleket; alapból ki van kapcsolva, és maradjon
   is, ha egy ügynök helyi ollama-modellen fut).
 - **Sorrend a FIFO felett:** `--agent` (méltányosság: ugyanaz az ügynök nem veheti el
   kétszer egymás után a zárat, amíg más vár) és `--max-sec N`, N <= 300 (rövid sáv: a
   rövid feladat előzhet, de legfeljebb három egymás után egy várakozó hosszút).
-- **Mellék-sáv (`--max-mem` <= 1G), alapból bekapcsolva:** a
-  `HEAVY_JOB_SIDE_LANE=0` (vagy bármely `1`-től eltérő érték) kikapcsolja, és akkor a
-  kapu úgy működik, mintha nem is létezne. A mellék-sávos feladat **nem kizárólagos** a fő
+- **Mellék-sáv (`--max-mem` <= 1G), ebben a forkban alapból KIKAPCSOLVA:** a
+  `HEAVY_JOB_SIDE_LANE=1` kapcsolja be; ha nincs beállítva vagy bármely más érték van, a
+  kapu úgy működik, mintha nem is létezne. Az upstream alapértelmezése a bekapcsolt; ebben a forkban az alapérték
+  szándékosan 0, Gyuri döntése (tg 9263), mert erre a telepítésre a mellék-sáv nem kell. A mellék-sávos feladat **nem kizárólagos** a fő
   feladattal: egyszerre futnak, és a kapu csak a memóriát méri (a CPU-t, portot,
   profil- vagy build-könyvtárat nem). Egy kis, keretes feladat futhat a fő feladat
   mellett, egy második záron (`store/.heavy-job.lock.side`), az ilyen hívások

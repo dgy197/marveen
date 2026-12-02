@@ -332,8 +332,8 @@ def side_lock_path():
 
 
 def side_lane_on():
-    """The side lane is on by default: unset or HEAVY_JOB_SIDE_LANE=1; any other value (0) is off."""
-    return os.environ.get("HEAVY_JOB_SIDE_LANE", "1") == "1"
+    """The side lane is OFF by default in this fork (Gyuri, tg 9263): only HEAVY_JOB_SIDE_LANE=1 turns it on; unset or any other value is off."""
+    return os.environ.get("HEAVY_JOB_SIDE_LANE", "0") == "1"
 
 
 def log_path():

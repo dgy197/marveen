@@ -198,7 +198,7 @@ class Env:
                   "HEAVY_JOB_LOG": self.log,
                   "PATH": self.bin + os.pathsep + os.environ.get("PATH", ""),
                   "HEAVY_JOB_POLL_SEC": "0.1",
-                  # the side lane is on by default; a case that is about it sets the switch (None = unset)
+                  # the side lane is OFF by default in this fork (tg 9263); a case that is about it sets the switch (None = unset)
                   "HEAVY_JOB_SIDE_LANE": "0",
                   # never touch a real ollama from a test (the unload is opt-in;
                   # the cases that enable it point it at a local stand-in)
@@ -1219,9 +1219,9 @@ def main():
             check("LIVE: side lane off (HEAVY_JOB_SIDE_LANE=0): a 200M call beside the live holder is refused 73, "
                   "no side lock file", p.returncode == 73 and not os.path.exists(E.lock + ".side")
                   and outer.poll() is None, (p.returncode, outer.poll()))
-            # side lane against a REAL scope, switch unset (on by default): memory.current/max/stat of the live holder are read
+            # side lane against a REAL scope, switch ON (the fork default is off, tg 9263): memory.current/max/stat of the live holder are read
             p = E.run(small + ["--wait-sec", "2", "--label", "side-live", "--", "true"],
-                      HEAVY_JOB_SIDE_LANE=None)
+                      HEAVY_JOB_SIDE_LANE="1")
             st = [e for e in E.events() if e["event"] == "start" and e.get("label") == "side-live"]
             check("LIVE: a 200M call runs beside the live holder (side lane, real cgroup headroom read)",
                   p.returncode == 0 and st and st[-1].get("side_lane") is True
@@ -2444,7 +2444,8 @@ def side_lane():
          "as before, no 'side' ticket field, no side lock file", sl_switch_off, ()),
         ("side lane: HEAVY_JOB_SIDE_LANE=yes is not 1: off as well", sl_switch_off, ("yes",)),
         ("side lane: switch 0: the main floor does not read a held side lock", sl_off_main_floor, ()),
-        ("side lane: switch unset (on by default): a 1G job runs BESIDE the holder", sl_admit, (None,)),
+        ("side lane: switch unset (the fork default is OFF, tg 9263): the same job waits for the main lock as before", sl_switch_off, (None,)),
+        ("side lane: HEAVY_JOB_SIDE_LANE=1 (on): a 1G job runs BESIDE the holder", sl_admit, ("1",)),
         ("side lane: a 1G job runs BESIDE the holder (need 1024+1600+1000=3624 <= 5000); "
          "an older default job still waits for the main lock", sl_admit, ()),
         ("side lane: headroom short (3000 < 3624): not beside, runs in its main-lane turn", sl_short, ()),
@@ -2469,10 +2470,10 @@ def side_lane():
         ("sl-main-ignores-side", 'cap_mb + reserve + side_hr["mb"])', "cap_mb + reserve)",
          sl_main_counts_side, ()),
         ("sl-boundary", "cap_mb <= SIDE_MAX_MB", "cap_mb < SIDE_MAX_MB", sl_admit, ()),
-        ("sl-switch-ignored", 'return os.environ.get("HEAVY_JOB_SIDE_LANE", "1") == "1"', "return True",
+        ("sl-switch-ignored", 'return os.environ.get("HEAVY_JOB_SIDE_LANE", "0") == "1"', "return True",
          sl_switch_off, ()),
-        ("sl-default-off", 'os.environ.get("HEAVY_JOB_SIDE_LANE", "1")', 'os.environ.get("HEAVY_JOB_SIDE_LANE")',
-         sl_admit, (None,)),
+        ("sl-default-on", 'os.environ.get("HEAVY_JOB_SIDE_LANE", "0")', 'os.environ.get("HEAVY_JOB_SIDE_LANE", "1")',
+         sl_switch_off, (None,)),
         ("sl-cache-as-usage", "max(0, mx - max(0, cur - file_b))", "max(0, mx - cur)", sl_admit, ()),
     )
     with tempfile.TemporaryDirectory() as mtd:
