@@ -301,6 +301,62 @@ describe('a pending signed row closed without delivery is spent (F2)', () => {
     db().prepare("UPDATE agent_messages SET status = 'pending' WHERE id = ?").run(m.id)
     expect(category(m.id)).toBe('untrusted')
   })
+
+  // GO6 node 2 (card 31fbe508): the revive grants a signed redelivery only on the credit the server's abandon close left,
+  // never on the agent_messages column shape (a raw UPDATE can fake that shape).
+  const credit = (id: number) => (db().prepare('SELECT abandon_credit FROM inbound_sig_log WHERE msg_id = ?').get(id) as { abandon_credit: number }).abandon_credit
+  const allowed = (id: number) => (db().prepare('SELECT allowed FROM inbound_sig_log WHERE msg_id = ?').get(id) as { allowed: number }).allowed
+  const forgeAbandonedShape = (id: number) => db().prepare(
+    "UPDATE agent_messages SET status = 'failed', result = ?, delivered_at = NULL, requeued_at = NULL, requeue_skipped_at = NULL WHERE id = ?"
+  ).run(dbm.ABANDONED_SESSION_ABSENT, id)
+
+  it('abandon credit: the server abandon close sets it (1), the revive consumes it (0) and grants one redelivery', () => {
+    const m = dbm.createAgentMessage(COORD, MAIN_AGENT_ID, 'owner message, target absent')
+    expect(dbm.markPendingMessageFailed(m.id, dbm.ABANDONED_SESSION_ABSENT)).toBe(true)
+    expect([credit(m.id), allowed(m.id)]).toEqual([1, 1])
+    expect(dbm.requeueAbandonedForAgent(MAIN_AGENT_ID)).toEqual([m.id])
+    expect([credit(m.id), allowed(m.id)]).toEqual([0, 2])
+    expect(dbm.signedRowReplayed(m.id)).toBe(false)
+  })
+
+  it('abandon credit: a spent (delivered) signed row forged into the abandoned shape is revived but gets no grant (replay)', () => {
+    const m = dbm.createAgentMessage(COORD, MAIN_AGENT_ID, 'owner message, delivered')
+    expect(dbm.markMessageDelivered(m.id)).toBe(true)
+    forgeAbandonedShape(m.id)
+    expect(dbm.requeueAbandonedForAgent(MAIN_AGENT_ID)).toEqual([m.id])
+    expect([credit(m.id), allowed(m.id)]).toEqual([0, 1])
+    expect(dbm.signedRowReplayed(m.id)).toBe(true)
+  })
+
+  it('abandon credit: a signed row closed for another reason, then forged into the abandoned result, gets no grant (replay)', () => {
+    for (const close of [(id: number) => dbm.markPendingMessageFailed(id, 'x'), (id: number) => dbm.markMessageFailed(id, 'x')]) {
+      const m = dbm.createAgentMessage(COORD, MAIN_AGENT_ID, 'owner message, closed otherwise')
+      expect(close(m.id)).toBe(true)
+      expect(credit(m.id)).toBe(0)
+      db().prepare('UPDATE agent_messages SET result = ? WHERE id = ?').run(dbm.ABANDONED_SESSION_ABSENT, m.id)
+      expect(dbm.requeueAbandonedForAgent(MAIN_AGENT_ID)).toEqual([m.id])
+      expect([credit(m.id), allowed(m.id)]).toEqual([0, 1])
+      expect(dbm.signedRowReplayed(m.id)).toBe(true)
+    }
+  })
+
+  it('abandon credit: one credit is one grant (a second forged abandoned shape after a legit revive gets nothing)', () => {
+    const m = dbm.createAgentMessage(COORD, MAIN_AGENT_ID, 'owner message, target absent')
+    expect(dbm.markPendingMessageFailed(m.id, dbm.ABANDONED_SESSION_ABSENT)).toBe(true)
+    expect(dbm.requeueAbandonedForAgent(MAIN_AGENT_ID)).toEqual([m.id])
+    expect(dbm.markMessageDelivered(m.id)).toBe(true)
+    forgeAbandonedShape(m.id)
+    expect(dbm.requeueAbandonedForAgent(MAIN_AGENT_ID)).toEqual([m.id])
+    expect([credit(m.id), allowed(m.id)]).toEqual([0, 2])
+    expect(dbm.signedRowReplayed(m.id)).toBe(true)
+  })
+
+  it('abandon credit: an unsigned row abandoned and revived needs no log row (no-op, still revived)', () => {
+    const id = rawInsert('alice', MAIN_AGENT_ID, 'unsigned, target absent')
+    expect(dbm.markPendingMessageFailed(id, dbm.ABANDONED_SESSION_ABSENT)).toBe(true)
+    expect(dbm.requeueAbandonedForAgent(MAIN_AGENT_ID)).toEqual([id])
+    expect(db().prepare('SELECT 1 FROM inbound_sig_log WHERE msg_id = ?').get(id)).toBeUndefined()
+  })
 })
 
 describe('guards on the source', () => {

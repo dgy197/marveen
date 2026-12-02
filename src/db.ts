@@ -1315,6 +1315,9 @@ export function initDatabase(dbPathOverride?: string): void {
       allowed INTEGER NOT NULL DEFAULT 1
     )
   `)
+  // HMACINBOUND1125: set only by the server's abandon close (markPendingMessageFailed, same transaction) and consumed
+  // by requeueAbandonedForAgent; a row shaped like an abandoned one by a raw UPDATE carries no credit, so no grant.
+  try { db.exec('ALTER TABLE inbound_sig_log ADD COLUMN abandon_credit INTEGER NOT NULL DEFAULT 0') } catch { /* exists */ }
 
   // INVARIANT: a row that says 'delivered' must carry a delivered_at.
   //
@@ -6239,14 +6242,15 @@ export function requeueAbandonedForAgent(agent: string, opts: RequeueAbandonedOp
     const skip = db.prepare(
       "UPDATE agent_messages SET requeue_skipped_at = ? WHERE id = ? AND status = 'failed' AND result = ? AND requeued_at IS NULL AND requeue_skipped_at IS NULL AND delivered_at IS NULL"
     )
-    const grantSignedRedelivery = db.prepare('UPDATE inbound_sig_log SET allowed = allowed + 1 WHERE msg_id = ?')
+    const grantSignedRedelivery = db.prepare('UPDATE inbound_sig_log SET allowed = allowed + 1, abandon_credit = 0 WHERE msg_id = ? AND abandon_credit = 1')
     return {
       rows,
       // an anchor-blocked row is neither revived nor marked: the cap must
       // count only rows the sender has NOT moved on from
       exclude: (m) => cardAnchors(m.content).some(a => anchorSentOn.get(m.from_agent, m.id, m.since_ts, a)),
-      // HMACINBOUND1125: the abandon failed the row while pending, which used it up; this server re-queue is a granted
-      // redelivery, exactly as in requeueDeliveredOpenForAgent.
+      // HMACINBOUND1125: the abandon failed the row while pending, which used it up. This server re-queue is a granted
+      // redelivery ONLY when the server's own abandon close left a credit (markPendingMessageFailed); never on the column
+      // shape, which a raw UPDATE can fake. A forged row is revived but its delivery stays a replay.
       revive: (m) => {
         if (revive.run(now, m.id, ABANDONED_SESSION_ABSENT).changes !== 1) return false
         grantSignedRedelivery.run(m.id)
@@ -6449,7 +6453,12 @@ export function markPendingFederatedFailed(id: number, error: string): boolean {
 // THIS call performed.
 export function markPendingMessageFailed(id: number, error: string): boolean {
   const now = Math.floor(Date.now() / 1000)
-  return closeCountingPending(id, () => db.prepare("UPDATE agent_messages SET status = 'failed', result = ?, completed_at = ? WHERE id = ? AND status = 'pending'").run(error, now, id).changes > 0)
+  return db.transaction(() => {
+    const changed = closeCountingPending(id, () => db.prepare("UPDATE agent_messages SET status = 'failed', result = ?, completed_at = ? WHERE id = ? AND status = 'pending'").run(error, now, id).changes > 0)
+    // HMACINBOUND1125: the server's own abandon close leaves the credit requeueAbandonedForAgent consumes (an unsigned row has no log row: no-op).
+    if (changed && error === ABANDONED_SESSION_ABSENT) db.prepare('UPDATE inbound_sig_log SET abandon_credit = 1 WHERE msg_id = ?').run(id)
+    return changed
+  })()
 }
 
 export function listAgentMessages(limit = 50): AgentMessage[] {
