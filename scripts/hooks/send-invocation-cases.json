@@ -14569,6 +14569,16 @@
       "name": "31fbe508 U1b quote-adjacent brace 5 (Brainy 15963): a brace word against a quote, not inside it, is expanded by bash: a send",
       "cmd": "echo a ; $X \"--t\"{o,} a@example.{com,} --body B",
       "expected": true
+    },
+    {
+      "name": "31fbe508 U1b heredoc brace 1 (Brainy 15965): an apostrophe in a heredoc body opens no quote, the brace send after it is expanded",
+      "cmd": "cat <<EOF\nit's\nEOF\n$X --t{o,} a@example.{com,} --body B",
+      "expected": true
+    },
+    {
+      "name": "31fbe508 U1b heredoc brace 2 (Brainy 15965): an apostrophe in a heredoc body opens no quote, the brace send after it is expanded",
+      "cmd": "cat <<'EOF'\nit's\nEOF\n$X --t{o,} a@example.{com,} --body B",
+      "expected": true
     }
   ]
 }
