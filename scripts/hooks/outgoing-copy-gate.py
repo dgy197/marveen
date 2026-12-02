@@ -5511,6 +5511,7 @@ def is_send_invocation(cmd: str, _depth: int = 0, _names=None) -> bool:
         _curlrc_ctx[0] = prev
         if _depth:
             del _MUA_CTX[0][mua_mark:]
+            _MUA_HOST[0] = min(_MUA_HOST[0], mua_mark)  # review E5: a sibling text appended later is scanned again
 
 
 # ANSICQUOTE1127 (card 41df3b8a, backfill card 31fbe508): where a bash $'...' string ends can be read wrong in more than one
