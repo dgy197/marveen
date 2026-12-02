@@ -973,8 +973,17 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
   // The request is made by an agent (or the owner) and sends the code ONLY to the owner's private chat; the answer
   // never carries it. The member types it into the dashboard's sign-in window, which reaches the second route.
   if (path === '/api/auth/password-reset/request' && method === 'POST') {
-    if (!(auth?.kind === 'token' || auth?.kind === 'session' || (auth?.kind === 'device' && auth.scope === 'full'))) {
-      json(res, FORBIDDEN_KIND, 403)
+    // U6(b) F1 (card 31fbe508, Brainy 16091): ours stricter than upstream. Prod (487b5cc3) keeps password recovery on
+    // the machine (the CLI): the shared bearer token is readable by every sub-agent, so a token-made request would let
+    // an injected agent have a code sent to the owner and then ask the owner for it. Only the owner (mayActAsOwner: an
+    // owner session, or the bearer/full key WITH the owner cookie) may request a code here.
+    if (!mayActAsOwner(auth, req)) {
+      if (auth?.kind === 'token' || auth?.kind === 'device') {
+        logger.warn({ kind: auth.kind }, 'password reset code request without the owner refused (recovery is the CLI)')
+        json(res, CLI_RECOVERY_ONLY, 403)
+      } else {
+        json(res, FORBIDDEN_KIND, 403)
+      }
       return true
     }
     let body: Record<string, unknown>
@@ -999,6 +1008,7 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
       noStoreJson(res, { error: `At most ${RESET_REQUESTS_PER_HOUR} reset codes an hour. Try again later.`, code: 'reset_rate_limited' }, 429)
       return true
     }
+    if (!auth) return true // unreachable: mayActAsOwner refused a missing principal above (narrows the type)
     const actor = auth.kind === 'token'
       ? `token:${auth.tokenAgent ?? auth.agent ?? 'shared'}`
       : auth.kind === 'session' ? `session:${auth.user ?? '?'}` : `device:${auth.device}`

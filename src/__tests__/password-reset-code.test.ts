@@ -76,6 +76,8 @@ async function call(method: string, path: string, opts: { body?: unknown; auth?:
 }
 
 const TOKEN: RouteContext['auth'] = { kind: 'token' }
+// U6(b) F1 (card 31fbe508, Brainy 16091): a reset code is requested by the owner (mayActAsOwner), never the bare token.
+const OWNER: RouteContext['auth'] = { kind: 'session', user: 'owner' }
 const PW = 'super-secret-pw'
 const NEW_PW = 'brand-new-password-1'
 const T0 = 1_900_000_020_000
@@ -85,7 +87,7 @@ async function seedUser(username = 'alice'): Promise<void> {
   expect((await call('POST', '/api/auth/users', { auth: TOKEN, body: { username, password: PW } })).res.statusCode).toBe(201)
 }
 
-async function requestCode(username?: string, auth: RouteContext['auth'] = TOKEN): Promise<{ status: number; body: Record<string, unknown>; code: string }> {
+async function requestCode(username?: string, auth: RouteContext['auth'] = OWNER): Promise<{ status: number; body: Record<string, unknown>; code: string }> {
   const before = sent.length
   const r = await call('POST', '/api/auth/password-reset/request', { auth, body: username ? { username } : {} })
   const text = sent.length > before ? sent[sent.length - 1] : ''
@@ -179,6 +181,17 @@ describe('POST /api/auth/password-reset/request', () => {
     expect(sendOwnerPrivate).not.toHaveBeenCalled()
   })
 
+  it('ours stricter (U6(b) F1): the shared bearer token, a sub-agent token and a bare full key cannot request a code; recovery is the CLI', async () => {
+    await seedUser()
+    for (const a of [TOKEN, { kind: 'token', agent: 'x', tokenAgent: 'x' }, { kind: 'device', device: 'k', deviceId: 2, scope: 'full' }] as RouteContext['auth'][]) {
+      const r = await requestCode('alice', a)
+      expect(r.status).toBe(403)
+      expect(r.body.code ?? r.body.error).toBeTruthy()
+    }
+    expect(sendOwnerPrivate).not.toHaveBeenCalled()
+    expect(audit('security.password_reset_requested')).toBe(0)
+  })
+
   it('at most 3 an hour per user, counted from the audit log', async () => {
     await seedUser()
     for (let i = 0; i < 3; i++) expect((await requestCode('alice')).status).toBe(200)
@@ -211,7 +224,7 @@ describe('POST /api/auth/password-reset/request', () => {
       return { sent: false, reason: 'failed' }
     })
     const before = sent.length
-    const pA = call('POST', '/api/auth/password-reset/request', { auth: TOKEN, body: { username: 'alice' } })
+    const pA = call('POST', '/api/auth/password-reset/request', { auth: OWNER, body: { username: 'alice' } })
     await vi.waitFor(() => expect(sent.length).toBe(before + 1))
     const b = await requestCode('alice')
     expect(b.status).toBe(200)
