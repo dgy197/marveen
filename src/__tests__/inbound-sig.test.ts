@@ -3,8 +3,8 @@
 // wrote and signed, and only once per delivery the server granted. Real SQLite file, real key file, temp store.
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, readdirSync, realpathSync } from 'node:fs'
+import { basename, join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 const TMP = mkdtempSync(join(tmpdir(), 'inbound-sig-'))
@@ -431,6 +431,23 @@ describe('guards on the source', () => {
     for (const cmd of ['cat store/.*', 'ls -a .*', "find . -path '*/store/*'", "find . -path '*'", "find . -wholename '*/*'",
       "find store -iname '.INB*'", "cat 'x .*"]) {
       expect(sp.inboundSigKeyBashSegmentAllowed(cmd), cmd).toBe(false)
+    }
+  })
+  it('card 31fbe508 GO7 B1: only a grep/sed expression skips a quoted glob; program-expanded patterns, -not, $( and $\' stay denied', async () => {
+    const sp = await import('../../scripts/self-pace-gate.mjs' as string)
+    // a component of the install root's real path (the gate resolves the key from its own location): `-path '*/<root>/*...'` reaches the key
+    const rootName = basename(realpathSync(join(__dirname, '..', '..')))
+    for (const cmd of ["rg -uu -g '.inb*' . store", "grep -r --include '.inb*' . store/", "rg -ug '.inb*' . store", "rg -g'.inb*' . store",
+      "grep -r --include='.inb*' . store/", "grep -r --incl '.inb*' . store/", "find store ! -name '.inb*' -o -exec cat {} +",
+      "find store ! ! -name '.inb*' -exec cat {} +", `find / -path '*/${rootName}/*.inb*' -exec cat {} +`, "find . -ipath '*/STORE/*.inb*'",
+      "find . -path '*/node_modules/../*.inb*'", 'cat "$(echo "\'")" store/\'.in\'*key "$(echo "\'")"', "cat store/$'.in'*",
+      "grep '' store/$'.in'*", 'grep -E foo ".in*"', "rg -e foo '.inb*' store", "git grep -e foo -- '.inb*'", "echo `echo` .inb*"]) {
+      expect(sp.inboundSigKeyBashSegmentAllowed(cmd), cmd).toBe(false)
+    }
+    // a quoted regex (first operand or -e value), a find -path onto another directory, and a file glob that cannot match the key
+    for (const cmd of ["grep -E '[0-9;]*m' file", "sed 's/.*//' f", "grep -rn -e '.*x' -e 'a[b]*' src", "find . -path '*/node_modules/*' -prune",
+      "rg -g '*.ts' foo src", "rg --glob '!.*cache*' foo src", "grep -r --include='*.ts' foo src"]) {
+      expect(sp.inboundSigKeyBashSegmentAllowed(cmd), cmd).toBe(true)
     }
   })
 

@@ -563,11 +563,11 @@ export function inboundSigKeyBashSegmentAllowed(seg, definite) {
   const raw = substituteDefinite(String(seg ?? ''), definite)
   const unquoted = raw.replace(/\$(?=['"])|["'\\]/g, '')
   if (INBOUND_SIG_KEY_MENTION_RX.test(raw) || INBOUND_SIG_KEY_MENTION_RX.test(unquoted)) return false
-  // Card 31fbe508 GO6 N3 (ours, narrower than upstream ONLY where the shell does not glob): a QUOTED word is not
-  // expanded by the shell, so a grep/sed regex such as '.*' or '[0-9;]*m' names no file; only find's own -name/-path
-  // operands match quoted patterns. A `-not`/`!` find operand excludes, never selects. A -path pattern whose directory
-  // component names something other than the store (`*/node_modules/*`) does not reach store/.inbound-sig-key.
-  // Unclosed quoting falls back to the upstream reading (every word, quoted or not).
+  // Card 31fbe508 GO6 N3 + GO7 B1 (ours, narrower than upstream ONLY where nothing expands a glob onto the key): a quoted
+  // word is skipped only as a grep/rg/sed/awk EXPRESSION (first operand, or -e's value); find -name/-path and grep/rg
+  // -g/--glob/--include/--exclude values count quoted or not (the program expands them), `-not`/`!` too. A -path with a
+  // literal directory component that is no component of the key's real path (`*/node_modules/*`) does not reach it.
+  // `$(`, a backtick, `$'` and an unclosed quote fall back to the upstream reading (every word counts as a glob).
   const words = inboundSigShellWords(raw)
   if (words === null) return inboundSigGlobWordsAllowed(unquoted.split(/\s+/).map((value) => ({ value, glob: true })))
   return inboundSigGlobWordsAllowed(words)
@@ -576,6 +576,7 @@ export function inboundSigKeyBashSegmentAllowed(seg, definite) {
 /** The words of one segment with the shell quoting removed; `glob` = an UNQUOTED `*`, `?` or `[` (the only ones the
  *  shell expands). null when a quote is not closed. */
 function inboundSigShellWords(text) {
+  if (/\$\(|`|\$['"]/.test(text)) return null
   const words = []
   let cur = null
   let q = ''
@@ -599,25 +600,51 @@ function inboundSigShellWords(text) {
   return words
 }
 
+const INBOUND_SIG_FILE_OPTS = ['glob', 'iglob', 'include', 'exclude', 'exclude-dir', 'include-dir']
+/** A grep/rg file-pattern option: null = its value is the next word, a string = attached (`-gX`, `--include=X`). */
+function inboundSigFileOpt(w) {
+  const l = /^--([A-Za-z-]{2,})(?:=(.*))?$/.exec(w)
+  if (/^-[A-Za-z]*g$/.test(w)) return null
+  return /^-g(.+)$/.exec(w)?.[1] ?? (l && INBOUND_SIG_FILE_OPTS.some((n) => n.startsWith(l[1])) ? l[2] ?? null : undefined)
+}
+let inboundSigKeyParts // lowercased components of the key's real path (null = unresolvable: no -path skip)
+function inboundSigKeyPathParts() {
+  if (inboundSigKeyParts !== undefined) return inboundSigKeyParts
+  try { inboundSigKeyParts = new Set([...realpathSync(PROJECT_ROOT).split(sep), 'store', INBOUND_SIG_KEY_NAME].filter(Boolean).map((p) => p.toLowerCase())) } catch { inboundSigKeyParts = null }
+  return inboundSigKeyParts
+}
+
 function inboundSigGlobWordsAllowed(words) {
+  const exprCmd = /^(?:grep|egrep|fgrep|rg|sed|awk)$/.test((words[0]?.value ?? '').replace(/^.*\//, ''))
+  const noDotDot = !words.some((w) => w.value.includes('..'))
+  let next = '' // 'expr' = the next word is -e's value, 'file' = a file-pattern option's value
+  let operand = false // true once the first non-option operand (the expression) of a grep/sed was seen
   for (let i = 0; i < words.length; i++) {
     const w = words[i].value
-    if (!/[*?[]/.test(w)) continue
     const prev = words[i - 1]?.value ?? ''
-    // find's -name / -iname / -path match the leading dot with any pattern, quoted or not
-    const findOpt = /^-(?:i?name|i?path|i?wholename)$/.test(prev)
-    if (!findOpt && !words[i].glob) continue
-    if (findOpt && /^(?:-not|!)$/.test(words[i - 2]?.value ?? '')) continue
-    const parts = w.replace(/\/+$/, '').split('/')
+    let pat = w
+    let findOpt = /^-(?:i?name|i?path|i?wholename)$/.test(prev) // any pattern, the leading dot matched
+    if (next) {
+      if (next === 'expr' && !words[i].glob) { next = ''; continue }
+      findOpt = next === 'file' || findOpt
+      next = ''
+    } else if (w.length > 1 && w[0] === '-') {
+      const fo = inboundSigFileOpt(w)
+      if (fo === null) { next = 'file'; continue }
+      if (fo !== undefined) { pat = fo; findOpt = true } else if (exprCmd && /^-(?:[A-Za-z]*e|-regexp|-expression)$/.test(w)) { next = 'expr'; operand = true; continue }
+    } else if (exprCmd && i > 0 && !operand) {
+      operand = true
+      if (!words[i].glob) continue
+    }
+    if (!/[*?[]/.test(pat)) continue
+    const parts = pat.replace(/\/+$/, '').split('/')
     const last = parts.pop() ?? ''
     // A shell glob reaches a dotfile only when its last component starts with a dot.
     if (!findOpt && !last.startsWith('.')) continue
     const rx = globComponentRegex(last)
     if (!rx || !rx.test(INBOUND_SIG_KEY_NAME)) continue
-    if (/^-i?(?:path|wholename)$/.test(prev) && parts.length) {
-      const dir = parts[parts.length - 1]
-      if (/[a-z]/i.test(dir.replace(/\[[^\]]*\]/g, '')) && !globComponentRegex(dir)?.test('store')) continue
-    }
+    const keyParts = /^-i?(?:path|wholename)$/.test(prev) && noDotDot ? inboundSigKeyPathParts() : null
+    if (keyParts && parts.some((c) => /[a-z]/i.test(c) && !/[*?[\\]/.test(c) && !keyParts.has(c.toLowerCase()))) continue
     return false
   }
   return true
