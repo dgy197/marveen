@@ -26,8 +26,12 @@ import { MAX_DELIVERY_BYTES, SLUG_RE, VERSION_RE } from './verify.js'
 /**
  * The publishing side's origin (MIOAGENTORIGIN1203: the host is decided, api.marveen.io). A bare https origin, no
  * trailing slash or path: checkedOrigin accepts nothing else, and anything else would answer not_configured.
+ *
+ * LOCAL (fork, card 0f037343, owner decision tg 9422): this install does not use the agent catalog, so the origin
+ * stays EMPTY here: every outgoing catalog, redeem and package call answers not_configured, with no request made.
+ * The upstream value is 'https://api.marveen.io'; restoring it is the only change needed to turn the catalog on.
  */
-export const PACKAGE_ORIGIN = 'https://api.marveen.io'
+export const PACKAGE_ORIGIN = ''
 
 /** The whole request, body read included (plan 6). */
 export const REQUEST_TIMEOUT_MS = 30_000

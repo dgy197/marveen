@@ -67,31 +67,34 @@ afterAll(() => { rmSync(tmpRoot, { recursive: true, force: true }) })
 describe('the released build', () => {
   // MIOAGENTORIGIN1203: the host is decided. The released Remote is bound to it, and every outgoing call goes there,
   // here through the fake server's fetchImpl only (no test reaches the real host).
-  it('RELEASED_DEPS: the origin is https://api.marveen.io, accepted as a bare https origin', () => {
-    expect(remote.PACKAGE_ORIGIN).toBe('https://api.marveen.io')
-    expect(RELEASED_DEPS.remote.configured()).toBe(true)
-    expect(RELEASED_DEPS.remote.origin()).toBe('https://api.marveen.io')
-    // the shape rule that makes the bare origin the only accepted form
+  // LOCAL (fork, card 0f037343, owner decision tg 9422): the catalog is off on this install. The released origin is
+  // empty, so RELEASED_DEPS answers not_configured on every outgoing path and makes no request at all. The upstream
+  // tests here pinned 'https://api.marveen.io'; the shape rule for a bare https origin is kept below.
+  it('LOCAL RELEASED_DEPS: the origin is empty, the released Remote is not configured', () => {
+    expect(remote.PACKAGE_ORIGIN).toBe('')
+    expect(RELEASED_DEPS.remote.configured()).toBe(false)
+    // the shape rule that makes the bare origin the only accepted form (unchanged upstream behaviour)
+    expect(makeRemote('https://api.marveen.io').configured()).toBe(true)
     expect(makeRemote('https://api.marveen.io/').configured()).toBe(false)
     expect(makeRemote('https://api.marveen.io/functions').configured()).toBe(false)
     expect(makeRemote('http://api.marveen.io').configured()).toBe(false)
   })
 
-  it('RELEASED_DEPS: the credential GET makes no outgoing call; redeem and catalog go to the released origin', async () => {
+  it('LOCAL RELEASED_DEPS: credential, redeem, catalog and install answer not_configured with 0 outgoing requests', async () => {
     const d = { ...RELEASED_DEPS, fetchImpl: fake.fetchImpl }
     expect(await call('GET', '/api/agent-packages/credential', SESSION, undefined, d))
-      .toMatchObject({ status: 200, body: { configured: true, connected: false } })
-    expect(fake.requests).toHaveLength(0)
+      .toMatchObject({ status: 200, body: { configured: false, connected: false } })
     fake.answer({ status: 404, body: JSON.stringify({ error: 'invalid_code' }) })
-    expect(await call('POST', '/api/agent-packages/credential', SESSION, { code: CODE }, d))
-      .toMatchObject({ status: 404, body: { error: 'invalid_code' } })
+    expect((await call('POST', '/api/agent-packages/credential', SESSION, { code: CODE }, d)).body)
+      .toEqual({ error: 'redeem_failed', reason: 'not_configured' })
     storeCredential()
     fake.answer({ status: 200, body: JSON.stringify(CATALOG) })
-    expect((await call('GET', '/api/agent-packages/catalog', SESSION, undefined, d)).status).toBe(200)
-    expect(fake.requests.map((r) => r.url)).toEqual([
-      'https://api.marveen.io/functions/v1/device-link-redeem',
-      'https://api.marveen.io/functions/v1/agent-packages',
-    ])
+    expect((await call('GET', '/api/agent-packages/catalog', SESSION, undefined, d)).body)
+      .toEqual({ error: 'download_failed', reason: 'not_configured' })
+    // install stops before the network here (this harness has no own version); its empty-origin answer is pinned by
+    // agent-package-install-route.test.ts (18). What counts here: still no outgoing request.
+    expect((await call('POST', '/api/agents/install-package', SESSION, { slug: 'invoice-helper' }, d)).status).not.toBe(200)
+    expect(fake.requests).toHaveLength(0)
   })
 
   it('MIOAGENTB4-1122: GET credential says configured false while the origin is empty, true with an origin', async () => {
