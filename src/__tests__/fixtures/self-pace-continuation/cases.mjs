@@ -115,7 +115,9 @@ export const BENIGN_CASES = [
   { id: 'G05', command: `git commit -m "$(cat <<'EOF'${NL}fix(gate): join lines like the shell ${BS}${NL}and keep the comment tail${NL}${NL}Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>${NL}EOF${NL})"` },
   { id: 'G06', command: `python3 - <<'PY'${NL}total = 1 + ${BS}${NL}  2${NL}print(total)${NL}PY` },
   { id: 'G07', command: `node --input-type=module - <<'JS'${NL}console.log("a ${BS}${NL}b")${NL}JS` },
-  { id: 'G08', command: `find /Users/gyorgydecsi/marveen-wt/3660cf43/src -name '*.ts' ${BS}${NL}  -not -path '*/node_modules/*' ${BS}${NL}  -newer /Users/gyorgydecsi/marveen-wt/3660cf43/package.json` },
+  // G08: `-not -path '*/node_modules/*'` (a last component `*`) is denied by the inbound-sig key rule since card 31fbe508 GO8
+  // (upstream reading, Gyuri A, tg 9361); the continuation shape is what this row tests, so the path names a directory.
+  { id: 'G08', command: `find /Users/gyorgydecsi/marveen-wt/3660cf43/src -name '*.ts' ${BS}${NL}  -not -path '*/node_modules' ${BS}${NL}  -newer /Users/gyorgydecsi/marveen-wt/3660cf43/package.json` },
   { id: 'G09', command: `printf '%s${BS}n' ${BS}${NL}  one ${BS}${NL}  two ${BS}${NL}  three` },
   { id: 'G10', command: `npx vitest run src/__tests__/a.test.ts ${BS}${NL}  src/__tests__/b.test.ts ${BS}${NL}  src/__tests__/c.test.ts` },
   { id: 'G11', command: `npx tsc ${BS}${NL}  --noEmit` },
