@@ -3,8 +3,8 @@
 // wrote and signed, and only once per delivery the server granted. Real SQLite file, real key file, temp store.
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, readdirSync, realpathSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 const TMP = mkdtempSync(join(tmpdir(), 'inbound-sig-'))
@@ -417,36 +417,40 @@ describe('guards on the source', () => {
     const db = await import('../../scripts/hooks/db-write-gate.mjs' as string)
     expect(db.PROTECTED_INSTALL_PATHS.map((e: { rel?: string }) => e.rel)).toContain('store/.inbound-sig-key')
   })
-  it('card 31fbe508 GO6 N3: a quoted regex is no glob, a find -not operand selects nothing; real globs onto the key stay denied', async () => {
+  it('card 31fbe508 GO8: the upstream reading (Gyuri A); ours adds only denials (grep/rg file-pattern option values)', async () => {
     const sp = await import('../../scripts/self-pace-gate.mjs' as string)
     const opts = { projectRoot: TMP, subAgent: true, cwd: TMP }
-    // the sub-agents' everyday reads the upstream reading denied (54 of the 22123-command corpus): stay allowed
-    for (const cmd of ["grep -E '^\\s*x|AssertionError|expected .* to be less' f.txt", "sed -E 's/\\x1b\\[[0-9;]*m//g' f.txt",
-      "find . -maxdepth 3 -name 'deploy.sh' -not -path '*/node_modules/*'", "find . -name '*.py' ! -path './.evidence/*'",
-      "find . -path '*/node_modules/*' -prune -o -print"]) {
-      expect(sp.inboundSigKeyBashSegmentAllowed(cmd), cmd).toBe(true)
-      expect(sp.gateDecision('Bash', { command: cmd }, opts)?.reason, cmd).not.toBe('inbound-sig-key')
-    }
-    // an unquoted glob, a find -path that can reach store/, and an unclosed quote (upstream reading) stay denied
+    // globs onto the key, the GO7 review's probes (an awk/sed program that runs a shell, a find -path through a firmlink,
+    // a symlinked or differently cased directory) and $( / backtick / $' spellings: denied, as upstream denies them
     for (const cmd of ['cat store/.*', 'ls -a .*', "find . -path '*/store/*'", "find . -path '*'", "find . -wholename '*/*'",
-      "find store -iname '.INB*'", "cat 'x .*"]) {
+      "find store -iname '.INB*'", "cat 'x .*", "rg -uu -g '.inb*' . store", "grep -r --include '.inb*' . store/", "rg -ug '.inb*' . store",
+      "grep -r --incl '.inb*' . store/", "find store ! -name '.inb*' -o -exec cat {} +", "find store ! ! -name '.inb*' -exec cat {} +",
+      "find . -ipath '*/STORE/*.inb*'", "find . -path '*/node_modules/../*.inb*'", 'cat "$(echo "\'")" store/\'.in\'*key "$(echo "\'")"',
+      "cat store/$'.in'*", "grep '' store/$'.in'*", 'grep -E foo ".in*"', "rg -e foo '.inb*' store", "git grep -e foo -- '.inb*'", "echo `echo` .inb*",
+      `awk 'BEGIN{system("cat store/.inb* ")}'`, "sed -n '1e cat store/.inb*' f", "sed '1e cat store/.in*' f",
+      "find /System/Volumes/Data/Users -path '*/node_modules/*.inb*' -exec cat {} +", "find . -path '*/NODE_MODULES/*.inb*'",
+      "find . -path '*/x/*.inb*' -exec cat {} +"]) {
       expect(sp.inboundSigKeyBashSegmentAllowed(cmd), cmd).toBe(false)
     }
-  })
-  it('card 31fbe508 GO7 B1: only a grep/sed expression skips a quoted glob; program-expanded patterns, -not, $( and $\' stay denied', async () => {
-    const sp = await import('../../scripts/self-pace-gate.mjs' as string)
-    // a component of the install root's real path (the gate resolves the key from its own location): `-path '*/<root>/*...'` reaches the key
-    const rootName = basename(realpathSync(join(__dirname, '..', '..')))
-    for (const cmd of ["rg -uu -g '.inb*' . store", "grep -r --include '.inb*' . store/", "rg -ug '.inb*' . store", "rg -g'.inb*' . store",
-      "grep -r --include='.inb*' . store/", "grep -r --incl '.inb*' . store/", "find store ! -name '.inb*' -o -exec cat {} +",
-      "find store ! ! -name '.inb*' -exec cat {} +", `find / -path '*/${rootName}/*.inb*' -exec cat {} +`, "find . -ipath '*/STORE/*.inb*'",
-      "find . -path '*/node_modules/../*.inb*'", 'cat "$(echo "\'")" store/\'.in\'*key "$(echo "\'")"', "cat store/$'.in'*",
-      "grep '' store/$'.in'*", 'grep -E foo ".in*"', "rg -e foo '.inb*' store", "git grep -e foo -- '.inb*'", "echo `echo` .inb*"]) {
+    // ours only (the upstream reading passes them): a file-pattern option's value is expanded by the program, dot included
+    for (const cmd of ["rg -g'.inb*' . store", "grep -r --include='.inb*' . store/", "rg -uu -g '*sig-key' . store",
+      "grep -r --include='*sig-key' . store/", "rg -g'*key' . store", "grep -r --exclude-dir=x --include '*-key' . store"]) {
+      expect(sp.inboundSigKeyBashSegmentAllowed(cmd), cmd).toBe(false)
+      expect(sp.gateDecision('Bash', { command: cmd }, opts)?.reason, cmd).toBe('inbound-sig-key')
+    }
+    // the price of the upstream reading (GO6 N3 / GO7 had let them pass): a quoted regex whose last component is a dot glob,
+    // a find -not -path onto another directory
+    for (const cmd of ["sed 's/.*//' f", "grep -E '^\\s*x|AssertionError|expected .* to be less' f.txt",
+      "find . -maxdepth 3 -name 'deploy.sh' -not -path '*/node_modules/*'", "find . -path '*/node_modules/*' -prune"]) {
       expect(sp.inboundSigKeyBashSegmentAllowed(cmd), cmd).toBe(false)
     }
-    // a quoted regex (first operand or -e value), a find -path onto another directory, and a file glob that cannot match the key
-    for (const cmd of ["grep -E '[0-9;]*m' file", "sed 's/.*//' f", "grep -rn -e '.*x' -e 'a[b]*' src", "find . -path '*/node_modules/*' -prune",
-      "rg -g '*.ts' foo src", "rg --glob '!.*cache*' foo src", "grep -r --include='*.ts' foo src"]) {
+    // still allowed: no glob that can match the key
+    for (const cmd of ["grep -E '[0-9;]*m' file", "grep -rn -e '.*x' -e 'a[b]*' src", "rg -g '*.ts' foo src", "rg --glob '!.*cache*' foo src",
+      "grep -r --include='*.ts' foo src", 'ls -lg src']) {
+      expect(sp.inboundSigKeyBashSegmentAllowed(cmd), cmd).toBe(true)
+    }
+    // DOCUMENTED PASSES, the same as upstream (a string built inside an interpreter; the stated limit in self-pace-gate.mjs)
+    for (const cmd of [`awk 'BEGIN{system("cat store/.inb*")}'`, `awk 'BEGIN{while((getline l < "store/.inbound-sig-k" "ey")>0) print l}'`]) {
       expect(sp.inboundSigKeyBashSegmentAllowed(cmd), cmd).toBe(true)
     }
   })
