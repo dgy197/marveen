@@ -70,7 +70,9 @@ class Stub(http.server.BaseHTTPRequestHandler):
         n = int(self.headers.get('Content-Length', '0'))
         self.rfile.read(n)
         SEEN.append({'method': self.command, 'path': self.path, 'key': self.headers.get_all('X-Agent-Key')})
-        out = json.dumps({'id': 5, 'status': 'done', 'ok': True}).encode()
+        # sig_ok: since HMACINBOUND1125 directive-verify refuses a row the dashboard did not sign (exit 1); this suite
+        # tests where the request goes, so the stub answers as a signing dashboard would (card 31fbe508 GO7).
+        out = json.dumps({'id': 5, 'status': 'done', 'ok': True, 'sig_ok': True}).encode()
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(out)))

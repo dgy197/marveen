@@ -158,7 +158,11 @@ describe.skipIf(!HAVE_PERL)('perl fallback: stand-in gates', () => {
     const files = [join(PROJECT_ROOT, 'scripts', 'email-send-gate.mjs')]
     const hooks = join(PROJECT_ROOT, 'scripts', 'hooks')
     for (const f of readdirSync(hooks)) if (/\.(py|mjs|js)$/.test(f)) files.push(join(hooks, f))
-    const hits = files.filter((f) => /signal\.alarm|setitimer|SIGALRM/.test(readFileSync(f, 'utf-8')))
+    // The one exempt line: email-send-gate.mjs exports EMAIL_APPROVAL_GATE_COMMAND, the scaffold's wrapper command TEXT
+    // (the perl deadline branch names SIGALRM). It is a string the gate never runs; any other hit still fails
+    // (card 31fbe508 GO7).
+    const strip = (t: string) => t.replace(/^export const EMAIL_APPROVAL_GATE_COMMAND = "[^\n]*"\n/m, '')
+    const hits = files.filter((f) => /signal\.alarm|setitimer|SIGALRM/.test(strip(readFileSync(f, 'utf-8'))))
     expect(hits).toEqual([])
   })
 
