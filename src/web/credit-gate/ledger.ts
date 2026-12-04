@@ -459,7 +459,8 @@ export class CreditLedger {
     // truncated, rewritten, ...). Fallback kept on purpose: this fix covers
     // only the same-file case; a different file is not a continuation, so it
     // is read from byte 0 (the dedupe key keeps identical lines of the same
-    // inode out), or breaks with its own reason (symlink, directory, ...).
+    // inode AND dev out; under a new dev they are booked again, as before),
+    // or breaks with its own reason (symlink, directory, ...).
     const fallback = !first.ok && retryMissing && stored !== null && first.reason !== MISSING_REASON
     const from: FileCursor | null = fallback ? null : stored
     const scan = fallback ? scanUsageFile(src.path, null, this.maxFileBytes, { allowDevChange: true }) : first
