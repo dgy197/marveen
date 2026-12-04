@@ -1895,6 +1895,16 @@ describe('credit_gate_source_revalidate: the owner-approved revalidation of a so
     expect(h.events('ledger_source_revalidated')).toHaveLength(0)
   })
 
+  it('the owner-approved revalidation cannot be consumed as another category (wrong_category) and stays unspent', () => {
+    const s = brokenSource()
+    const ap = ownerApproved('credit_gate_source_revalidate', payloadFor(s))
+    for (const other of ['credit_gate_reservation_void', 'credit_gate_incident_clear', 'credit_gate_calibration']) {
+      expect(consumeCreditGateApproval({ id: ap, category: other, ownerId: OWNER, consumer: 'credit-gate' })).toMatchObject({ ok: false, reason: 'wrong_category' })
+    }
+    expect(consumeCreditGateApproval({ id: ap, category: 'credit_gate_source_revalidate', ownerId: STRANGER, consumer: 'credit-gate' })).toMatchObject({ ok: false, reason: 'not_owner_verified' })
+    expect(getApproval(ap)!.consumed_at).toBeNull()
+  })
+
   it('a payload swapped after the press is not processed (the hash no longer binds it)', () => {
     const s = brokenSource()
     const before = cursorRow()
