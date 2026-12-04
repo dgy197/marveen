@@ -13,6 +13,9 @@ import { ensureContactsSchema } from './contacts-db.js'
 import type { LiveKanban } from './web/heartbeat-kanban-verify.js'
 import { compareDeliveryOrder, deliveryRankSql } from './delivery-order.js'
 import { CREDIT_GATE_APPROVAL_CATEGORIES, creditGateBinding, isCreditGateCategory } from './web/credit-gate/approval-payload.js'
+import { PROD_MERGE_CATEGORY } from './web/owner-merge/approval-payload.js'
+import { STRICT_OWNER_CATEGORIES, isStrictOwnerCategory, strictOwnerBinding } from './web/owner-merge/strict-owner.js'
+import { ensureOwnerMergeSchema } from './web/owner-merge/schema.js'
 import { GENERIC_BUTTON_CATEGORIES, genericBinding, isGenericButtonCategory } from './web/approval-generic-buttons.js'
 import { ensureInboundSigKey, rowSigOk, signRow } from './inbound-sig.js'
 import { toBudapestTs, type TsRange } from './date-range.js'
@@ -2043,6 +2046,8 @@ export function initDatabase(dbPathOverride?: string): void {
       resolved_at INTEGER NOT NULL
     )
   `)
+  // Card 4e0013c8 (D11): the owner-merge audit table (web/owner-merge/schema.ts).
+  ensureOwnerMergeSchema(db)
   // 5f6677b1: the owner's Telegram buttons on a generic approval
   // (web/approval-generic-buttons.ts). A row here = buttons were issued for that
   // approval, once. approve_bind / reject_bind hold sha256(nonceHash ':'
@@ -9790,8 +9795,9 @@ const CALLBACK_NONCE_COLUMN = {
 // bound by its envelope) and the three credit-gate requests (fec6335f N2b,
 // bound by their canonical payload, web/credit-gate/approval-payload.ts). Fixed
 // names checked against a fixed alphabet: the only category text that reaches
-// SQL as a literal.
-export const TELEGRAM_BUTTON_CATEGORIES: readonly string[] = ['email_send', ...CREDIT_GATE_APPROVAL_CATEGORIES]
+// SQL as a literal. Card 4e0013c8: prod_merge too, bound like the credit-gate
+// requests (STRICT_OWNER_CATEGORIES, web/owner-merge/strict-owner.ts).
+export const TELEGRAM_BUTTON_CATEGORIES: readonly string[] = ['email_send', ...STRICT_OWNER_CATEGORIES]
 const TELEGRAM_BUTTON_CATEGORY_SQL = TELEGRAM_BUTTON_CATEGORIES.map((c) => {
   if (!/^[a-z_]{1,64}$/.test(c)) throw new Error(`not a button category name: ${c}`)
   return `'${c}'`
@@ -9825,7 +9831,7 @@ export function setApprovalCallbackNonceHashes(id: string, hashes: { approved: s
     const pre = db.prepare('SELECT category, content_hash FROM approvals WHERE id = ?')
       .get(id) as Pick<Approval, 'category' | 'content_hash'> | undefined
     if (!pre) return false
-    const creditGate = isCreditGateCategory(pre.category)
+    const creditGate = isStrictOwnerCategory(pre.category)
     if (creditGate && (typeof pre.content_hash !== 'string' || !SHA256_HEX.test(pre.content_hash))) return false
     const storeApproved = creditGate ? creditGateNonceBinding(approved, pre.content_hash as string) : approved
     const storeRejected = creditGate ? creditGateNonceBinding(rejected, pre.content_hash as string) : rejected
@@ -9898,9 +9904,9 @@ export function resolveApprovalFromTelegram(params: {
   return db.transaction((): ApprovalTelegramResult => {
     const pre = db.prepare('SELECT category, action_payload, content_hash, status, timeout_at FROM approvals WHERE id = ?')
       .get(id) as Pick<Approval, 'category' | 'action_payload' | 'content_hash' | 'status' | 'timeout_at'> | undefined
-    const creditGate = pre !== undefined && isCreditGateCategory(pre.category)
+    const creditGate = pre !== undefined && isStrictOwnerCategory(pre.category)
     if (creditGate && pre.status === 'pending' && pre.timeout_at != null && pre.timeout_at > now
-      && !creditGateBinding(pre).bound) {
+      && !strictOwnerBinding(pre).bound) {
       db.prepare(`
         UPDATE approvals SET status = 'rejected', resolved_at = ?, resolved_by = ?,
                callback_nonce_hash_approve = NULL, callback_nonce_hash_reject = NULL
@@ -9975,7 +9981,7 @@ export function isOwnerVerified(approvalId: string, expectedOwnerId?: string): b
   if (t.resolved_by !== `owner:telegram:${t.owner_id}`) return false
   if (t.resolved_at == null || t.resolved_at !== t.r_resolved_at) return false
   if (t.content_hash == null || t.content_hash !== t.r_content_hash) return false
-  if (isCreditGateCategory(t.category) && !creditGateBinding(t).bound) return false
+  if (isStrictOwnerCategory(t.category) && !strictOwnerBinding(t).bound) return false
   return true
 }
 
@@ -10297,7 +10303,8 @@ export const STANDING_DECISION_CATEGORIES: readonly string[] = ['email_standing_
 // (fec6335f N2c) are consumed only by consumeCreditGateApproval, which needs the
 // owner's Telegram button trace and the payload binding: a generic consume that
 // named such a category would spend the approval without either check.
-const NOT_GENERICALLY_CONSUMED: readonly string[] = [...SERVER_CONSUMED_CATEGORIES, ...STANDING_DECISION_CATEGORIES, ...CREDIT_GATE_APPROVAL_CATEGORIES]
+// Card 4e0013c8: prod_merge likewise, consumed only by consumeProdMergeApproval (web/owner-merge/store.ts).
+const NOT_GENERICALLY_CONSUMED: readonly string[] = [...SERVER_CONSUMED_CATEGORIES, ...STANDING_DECISION_CATEGORIES, ...CREDIT_GATE_APPROVAL_CATEGORIES, PROD_MERGE_CATEGORY]
 
 // One-shot consumption for every category other than SERVER_CONSUMED_CATEGORIES
 // and STANDING_DECISION_CATEGORIES.
