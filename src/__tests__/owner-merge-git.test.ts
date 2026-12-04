@@ -94,6 +94,8 @@ function plainEnv(home: string): NodeJS.ProcessEnv {
   return {
     PATH: '/usr/bin:/bin',
     HOME: home,
+    // git writes textconv temp files under $TMPDIR (else /tmp, which a sandboxed run may refuse).
+    TMPDIR: tmpdir(),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_TERMINAL_PROMPT: '0',
     GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.invalid',
