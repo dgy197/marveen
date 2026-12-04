@@ -27,6 +27,7 @@ import { createApproval, getApproval, resolveApproval } from '../../db.js'
 import { computeRebasePlan, UPDATE_REBASE_CATEGORY, UPDATE_REBASE_WINDOW_S, type PlanGitRunner } from '../../update-rebase-plan.js'
 import { randomUUID } from 'node:crypto'
 import { deployment, MANAGED_BY_IMAGE } from '../deployment.js'
+import { ownerMergeLockLive } from '../owner-merge/executor.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -396,6 +397,13 @@ export async function tryHandleUpdates(ctx: RouteContext): Promise<boolean> {
       if (!lockHeld) return
       try { unlinkSync(UPDATE_PIDFILE) } catch { /* already gone */ }
       lockHeld = false
+    }
+    // Card 4e0013c8 (D9, E21): the owner-button merge takes store/owner-merge.lock, then looks at
+    // update.pid; this side looks at the merge lock right after taking update.pid, in the same tick.
+    if (ownerMergeLockLive()) {
+      releaseLock()
+      json(res, { error: 'An owner-button prod merge is running. Wait for it to finish, then retry.', reason: 'owner_merge_running' }, 409)
+      return true
     }
     const countRevs = async (range: string): Promise<number> => {
       try {
