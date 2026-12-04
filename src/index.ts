@@ -49,6 +49,7 @@ import { noticeNetTargetDrift } from './net-target-notice.js'
 import { AGENTS_BASE_DIR, agentDir, listAgentNames, readFileOr } from './web/agent-config.js'
 import { migrateSenderRoleGates } from './web/sender-role-gate-store.js'
 import { mergeAutonomyConfigAtBoot } from './web/autonomy-config-boot.js'
+import { runOwnerMergeStartupCheck } from './web/owner-merge/startup-check.js'
 import {
   acquirePortLock,
   acquirePidfileLock,
@@ -516,6 +517,8 @@ async function main(): Promise<void> {
   initDatabase()
   startSpawnBroker()
   logger.info('Adatbazis inicializalva')
+  // Card 4e0013c8 (D10): report an owner-button merge cut off by a stop; reads only, never merges.
+  runOwnerMergeStartupCheck().catch(err => logger.warn({ err }, 'owner-merge startup check failed'))
 
   // WDSANDBOXNODE1119: the node this dashboard runs on, for scripts/watchdog.sh (its PATH may not hold it, e.g. nvm).
   // A failure is only logged: the watchdog then falls back to the node on its PATH, as before.
