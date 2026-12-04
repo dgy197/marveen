@@ -249,6 +249,13 @@ export type ScanResult =
       readonly partialBytes: number
       /** The tail hash a cursor at `offset` (>= the old cursor) must store. */
       readonly tailShaAt: (offset: number) => string
+      /**
+       * Card 0d86326c: the cursor's device id differed from the file's, the
+       * inode and the tail check matched, and the caller allowed it
+       * (ScanOptions.allowDevChange). The read continued at the cursor's offset;
+       * the cursor must now store `dev`.
+       */
+      readonly devChanged: boolean
     }
   | { readonly ok: false; readonly reason: ScanBroken }
 
@@ -278,12 +285,22 @@ function readAt(fd: number, position: number, length: number): Buffer {
   return done === length ? buf : buf.subarray(0, done)
 }
 
+export interface ScanOptions {
+  /**
+   * A cursor whose inode matches but whose device id differs (a volume that
+   * was remounted gets a new st.dev) is not "replaced" when the tail check at
+   * the cursor offset passes: the read continues there and the result says
+   * `devChanged`. Off by default: only the ledger's usage sources opt in.
+   */
+  readonly allowDevChange?: boolean
+}
+
 /**
  * Read the complete lines after `cursor` (null = from the start). Opens with
  * O_NOFOLLOW (like the writer) and checks everything on the open descriptor,
  * so the file cannot be swapped between the check and the read.
  */
-export function scanUsageFile(path: string, cursor: FileCursor | null, maxFileBytes: number): ScanResult {
+export function scanUsageFile(path: string, cursor: FileCursor | null, maxFileBytes: number, opts: ScanOptions = {}): ScanResult {
   let fd: number
   try {
     // O_NONBLOCK: open() of a FIFO without a writer would block forever.
@@ -299,7 +316,11 @@ export function scanUsageFile(path: string, cursor: FileCursor | null, maxFileBy
     if (!st.isFile()) return { ok: false, reason: 'not_regular' }
     const dev = st.dev.toString()
     const ino = st.ino.toString()
-    if (cursor && (cursor.dev !== dev || cursor.ino !== ino)) return { ok: false, reason: 'replaced' }
+    // Another inode is another file. The same inode on another device id is the
+    // same file on a remounted volume, if the tail check below agrees.
+    if (cursor && cursor.ino !== ino) return { ok: false, reason: 'replaced' }
+    const devChanged = cursor !== null && cursor.dev !== dev
+    if (devChanged && opts.allowDevChange !== true) return { ok: false, reason: 'replaced' }
     if (st.size > BigInt(maxFileBytes)) return { ok: false, reason: 'too_large' }
     const size = Number(st.size)
     const start = cursor?.offset ?? 0
@@ -332,6 +353,7 @@ export function scanUsageFile(path: string, cursor: FileCursor | null, maxFileBy
       size: readEnd,
       lines,
       partialBytes: readEnd - pos,
+      devChanged,
       tailShaAt: (offset: number) => {
         if (!Number.isSafeInteger(offset) || offset < start || offset > readEnd) {
           throw new RangeError(`tail offset ${offset} outside the scanned range`)

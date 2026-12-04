@@ -1318,6 +1318,8 @@ export class CreditGate {
     if (g.guard.baseline) this.event(nowMs, 'guard_baseline', { ...fe, reason: g.guard.baseline.why, detail: { ...g.guard.baseline } })
     if (g.guard.damage && g.guard.newDamage) this.event(nowMs, 'guard_damage', { ...fe, reason: g.guard.damage })
     for (const e of g.guard.events.slice(0, GUARD_EVENTS_PER_TICK)) this.event(nowMs, 'guard_event', { ...fe, reason: 'guard_event', detail: e })
+    // Card 0d86326c: a usage source whose device id changed (remount) but whose file is the same.
+    for (const w of g.refresh?.warnings ?? []) this.event(nowMs, 'ledger_source_warning', { ...fe, reason: w.kind, detail: { source: w.source, from_dev: w.from_dev, to_dev: w.to_dev } })
     const reported = this.writeState(row, next, nowMs, {
       calibration_id: calId,
       max_calibration_id: maxCal,

@@ -20,7 +20,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { applyCreditGateSchema } from '../web/credit-gate/schema.js'
-import { parseUsageLine, usageDedupeKey } from '../web/credit-gate/ledger-usage-jsonl.js'
+import { parseUsageLine, scanUsageFile, usageDedupeKey } from '../web/credit-gate/ledger-usage-jsonl.js'
 import { readTranscriptUsage } from '../web/credit-gate/ledger-transcript.js'
 import { CreditLedger, usdNumberToMicroCeil, type HeadlessRun } from '../web/credit-gate/ledger.js'
 import { asMicro, MAX_USD_AMOUNT_MICRO } from '../web/credit-gate/money.js'
@@ -537,6 +537,114 @@ describe('refresh: reading usage.jsonl', () => {
     const r = l.refresh(T0 + 30_000, table)
     expect(r.sources[0]).toMatchObject({ status: 'broken', reason: 'replaced' })
     expect(entries()).toHaveLength(2)
+  })
+
+  describe('a changed device id (remounted volume), card 0d86326c', () => {
+    const FAKE_DEV = '4242'
+    const realDev = (): string => statSync(usagePath, { bigint: true }).dev.toString()
+    /** The ledger read the file at some earlier dev: store another one in its cursor. */
+    const pretendOldDev = (): void => {
+      db.prepare('UPDATE credit_ledger_cursors SET dev = ? WHERE source = ?').run(FAKE_DEV, 'anthropic-batch')
+    }
+
+    it('same inode, matching tail: the read continues at the offset, nothing is counted twice, the new dev is stored, one warning', () => {
+      const first = pyLine(syncRow()) + pyLine(syncRow({ ts: TS + 1 }))
+      writeFileSync(usagePath, first)
+      const l = ledger()
+      expect(l.refresh(T0, table)).toMatchObject({ ingested: 2, warnings: [] })
+      pretendOldDev()
+      appendFileSync(usagePath, pyLine(syncRow({ ts: TS + 2 })))
+
+      const r = l.refresh(T0 + 30_000, table)
+      expect(r.sources[0]).toMatchObject({ status: 'ok', reason: null, ingested: 1, duplicates: 0 })
+      expect(r.broken).toEqual([])
+      expect(r.warnings).toEqual([{ kind: 'dev_changed', from_dev: FAKE_DEV, to_dev: realDev(), source: 'anthropic-batch' }])
+      expect(entries()).toHaveLength(3)
+      expect(cursor()).toMatchObject({ status: 'ok', dev: realDev(), offset: statSync(usagePath).size })
+      // The lines before the change were booked once; the new one carries the new dev in its key.
+      const keys = entries().map((e) => e['dedupe_key'] as string)
+      expect(new Set(keys).size).toBe(3)
+      expect(keys[2]).toContain(`:${realDev()}:`)
+      expect(l.ledgerSum(0).rows).toBe(3)
+
+      // Said once: the next refresh is quiet and still reads on.
+      appendFileSync(usagePath, pyLine(syncRow({ ts: TS + 3 })))
+      const r2 = l.refresh(T0 + 60_000, table)
+      expect(r2.warnings).toEqual([])
+      expect(r2.sources[0]).toMatchObject({ status: 'ok', ingested: 1 })
+      expect(entries()).toHaveLength(4)
+    })
+
+    it('same inode, matching tail, nothing new: ok, the dev is stored, no row is added', () => {
+      writeFileSync(usagePath, pyLine(syncRow()))
+      const l = ledger()
+      l.refresh(T0, table)
+      pretendOldDev()
+      const r = l.refresh(T0 + 30_000, table)
+      expect(r.sources[0]).toMatchObject({ status: 'ok', ingested: 0, duplicates: 0 })
+      expect(r.warnings).toHaveLength(1)
+      expect(cursor()).toMatchObject({ status: 'ok', dev: realDev() })
+      expect(entries()).toHaveLength(1)
+    })
+
+    it('another inode as well: replaced, as before', () => {
+      writeFileSync(usagePath, pyLine(syncRow()))
+      const l = ledger()
+      l.refresh(T0, table)
+      pretendOldDev()
+      db.prepare('UPDATE credit_ledger_cursors SET ino = ? WHERE source = ?').run('1', 'anthropic-batch')
+      const r = l.refresh(T0 + 30_000, table)
+      expect(r.sources[0]).toMatchObject({ status: 'broken', reason: 'replaced' })
+      expect(r.warnings).toEqual([])
+      expect(cursor()).toMatchObject({ status: 'broken', reason: 'replaced', dev: FAKE_DEV, ino: '1' })
+    })
+
+    it('a tail mismatch (same size, other bytes): broken as before, the read does not continue', () => {
+      writeFileSync(usagePath, pyLine(syncRow({ in: 1000 })) + pyLine(syncRow({ ts: TS + 1 })))
+      const l = ledger()
+      l.refresh(T0, table)
+      pretendOldDev()
+      const text = readFileSync(usagePath, 'utf8')
+      const at = text.indexOf('"in": 1000') + '"in": '.length
+      const fd = openSync(usagePath, 'r+')
+      writeSync(fd, '9', at)
+      closeSync(fd)
+      appendFileSync(usagePath, pyLine(syncRow({ ts: TS + 2 })))
+      const r = l.refresh(T0 + 30_000, table)
+      expect(r.sources[0]).toMatchObject({ status: 'broken', reason: 'rewritten', ingested: 0 })
+      expect(r.warnings).toEqual([])
+      expect(entries()).toHaveLength(2)
+    })
+
+    it('a file shorter than the offset: truncated as before', () => {
+      writeFileSync(usagePath, pyLine(syncRow()) + pyLine(syncRow({ ts: TS + 1 })))
+      const l = ledger()
+      l.refresh(T0, table)
+      pretendOldDev()
+      truncateSync(usagePath, 10)
+      expect(l.refresh(T0 + 30_000, table).sources[0]).toMatchObject({ status: 'broken', reason: 'truncated' })
+      expect(entries()).toHaveLength(2)
+    })
+
+    it('a source that is already broken stays broken (the dev change does not heal it)', () => {
+      writeFileSync(usagePath, pyLine(syncRow()))
+      const l = ledger()
+      l.refresh(T0, table)
+      pretendOldDev()
+      db.prepare('UPDATE credit_ledger_cursors SET ino = ? WHERE source = ?').run('1', 'anthropic-batch')
+      l.refresh(T0 + 30_000, table)
+      expect(l.refresh(T0 + 60_000, table).sources[0]).toMatchObject({ status: 'broken', reason: 'replaced', ingested: 0 })
+    })
+
+    it('scanUsageFile alone refuses a dev change unless the caller opts in (the guard-event reader does not)', () => {
+      writeFileSync(usagePath, pyLine(syncRow()))
+      const st = statSync(usagePath, { bigint: true })
+      const cur = { dev: FAKE_DEV, ino: st.ino.toString(), offset: 0, tail_sha256: null }
+      expect(scanUsageFile(usagePath, cur, 1 << 20)).toEqual({ ok: false, reason: 'replaced' })
+      expect(scanUsageFile(usagePath, cur, 1 << 20, { allowDevChange: true })).toMatchObject({ ok: true, devChanged: true, dev: st.dev.toString() })
+      const same = { ...cur, dev: st.dev.toString() }
+      expect(scanUsageFile(usagePath, same, 1 << 20)).toMatchObject({ ok: true, devChanged: false })
+    })
   })
 
   it('an in-place rewrite of the already-read tail is broken', () => {

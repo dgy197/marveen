@@ -9,6 +9,9 @@
 //    until resetSource() is called; nothing after the damage is read. The one
 //    exception is `missing` (no such file): it is retried on every refresh and
 //    heals by itself when the file is back, read again from its first byte.
+//    A device id that changed under the same inode (a remounted volume) is no
+//    damage when the already-read tail still matches: the read goes on at the
+//    cursor and the refresh carries a `dev_changed` warning (card 0d86326c).
 //  - recordHeadless(run) books a headless run as ONE row: the estimate from
 //    its JSON usage and the CLI's own total_cost_usd side by side; without
 //    JSON, the estimate from its transcript (ledger-transcript.ts); without a
@@ -82,10 +85,26 @@ export interface SourceRefresh {
   readonly ingested: number
   /** Lines this refresh already had (same dedupe key or same batch request). */
   readonly duplicates: number
+  /** A non-breaking signal of this refresh (card 0d86326c); absent when there is none. */
+  readonly warning?: SourceWarning
+}
+
+/**
+ * The source's file kept its inode and its already-read bytes but reports
+ * another device id (a remounted volume): the read went on at the cursor's
+ * offset and the cursor stores the new id. Said once, by the refresh that saw it.
+ */
+export interface SourceWarning {
+  readonly kind: 'dev_changed'
+  readonly from_dev: string
+  readonly to_dev: string
 }
 
 export interface RefreshResult {
   readonly sources: readonly SourceRefresh[]
+  /** The sources' warnings of this refresh (empty on a quiet one). */
+  readonly warnings: ReadonlyArray<SourceWarning & { readonly source: string }>
+
   readonly ingested: number
   /** Earlier unpriced usage rows that this refresh could price. */
   readonly repriced: number
@@ -373,6 +392,7 @@ export class CreditLedger {
     const sources = this.sources.map((s) => this.refreshSource(s, nowMs, table, unpriced))
     return {
       sources,
+      warnings: sources.flatMap((s) => (s.warning ? [{ ...s.warning, source: s.id }] : [])),
       ingested: sources.reduce((n, s) => n + s.ingested, 0),
       repriced,
       unpriced_models: [...unpriced].sort(),
@@ -425,7 +445,7 @@ export class CreditLedger {
     const from: FileCursor | null = !retryMissing && cur && cur.dev !== null && cur.ino !== null
       ? { dev: cur.dev, ino: cur.ino, offset: cur.offset, tail_sha256: cur.tail_sha256 }
       : null
-    const scan = scanUsageFile(src.path, from, this.maxFileBytes)
+    const scan = scanUsageFile(src.path, from, this.maxFileBytes, { allowDevChange: true })
     if (!scan.ok) {
       // Still missing: nothing is written (the cursor row keeps its checked_at,
       // so the age keeps growing and the gate stays in HOLD).
@@ -433,6 +453,14 @@ export class CreditLedger {
       return this.markBroken(src.id, cur, scan.reason, nowMs)
     }
 
+    // Card 0d86326c: a changed device id with the same inode and a matching
+    // tail is the same file on a remounted volume. The lines after the cursor
+    // are keyed with the new dev, the ones before were booked under the old one
+    // and are not read again, so nothing counts twice.
+    const warning: SourceWarning | null = scan.devChanged && from !== null
+      ? { kind: 'dev_changed', from_dev: from.dev, to_dev: scan.dev }
+      : null
+    const warn = warning === null ? {} : { warning }
     return this.db.transaction((): SourceRefresh => {
       let offset = from?.offset ?? 0
       let ingested = 0
@@ -507,7 +535,7 @@ export class CreditLedger {
       }
       if (broken !== null) {
         this.st.upsertCursor.run({ ...cursorBase, status: 'broken', reason: broken, partial_since: null, checked_at: cur?.checked_at ?? null })
-        return { id: src.id, status: 'broken', reason: broken, ingested, duplicates }
+        return { id: src.id, status: 'broken', reason: broken, ingested, duplicates, ...warn }
       }
 
       // Bytes after the last newline: a line still being written. Its clock
@@ -518,12 +546,12 @@ export class CreditLedger {
         since = cur?.status === 'partial' && cur.offset === offset && cur.partial_since !== null ? cur.partial_since : nowMs
         if (nowMs - since > this.partialMaxMs) {
           this.st.upsertCursor.run({ ...cursorBase, status: 'broken', reason: 'partial_timeout', partial_since: since, checked_at: cur?.checked_at ?? null })
-          return { id: src.id, status: 'broken', reason: 'partial_timeout', ingested, duplicates }
+          return { id: src.id, status: 'broken', reason: 'partial_timeout', ingested, duplicates, ...warn }
         }
       }
       const status: CursorStatus = partial ? 'partial' : 'ok'
       this.st.upsertCursor.run({ ...cursorBase, status, reason: null, partial_since: since, checked_at: nowMs })
-      return { id: src.id, status, reason: null, ingested, duplicates }
+      return { id: src.id, status, reason: null, ingested, duplicates, ...warn }
     })()
   }
 
