@@ -216,6 +216,37 @@ describe('runGit', () => {
     expect(existsSync(poison.marker)).toBe(false)
   })
 
+  it('overrides a local core.fsmonitor on the command line (runGit itself, past the allowlist)', async () => {
+    const dir = makeRepo()
+    const fsm = markerScript('runner-fsm', 'exit 0')
+    appendConfig(dir, `[core]\n\tfsmonitor = ${fsm.path}\n`)
+    const r = await runGit(['status', '--porcelain'])
+    expect(r.ok).toBe(true)
+    expect(existsSync(fsm.marker)).toBe(false)
+    // Positive control: plain git runs it.
+    g(dir, ['status', '--short'])
+    expect(existsSync(fsm.marker)).toBe(true)
+  })
+
+  it('overrides core.hooksPath and the repo hooks: a pre-commit hook does not run through runGit', async () => {
+    const dir = makeRepo()
+    const hook = markerScript('runner-hook', 'exit 0')
+    mkdirSync(join(dir, '.git', 'hooks'), { recursive: true })
+    writeFileSync(join(dir, '.git', 'hooks', 'pre-commit'), readFileSync(hook.path, 'utf8'))
+    chmodSync(join(dir, '.git', 'hooks', 'pre-commit'), 0o755)
+    appendConfig(dir, '[user]\n\tname = T\n\temail = t@example.invalid\n')
+    put(dir, 'x.txt', 'x\n')
+    g(dir, ['add', 'x.txt'])
+    const r = await runGit(['commit', '-q', '-m', 'via runner'], { write: true })
+    expect(r.ok).toBe(true)
+    expect(existsSync(hook.marker)).toBe(false)
+    // Positive control: plain git runs the hook.
+    put(dir, 'y.txt', 'y\n')
+    g(dir, ['add', 'y.txt'])
+    g(dir, ['commit', '-q', '-m', 'plain'])
+    expect(existsSync(hook.marker)).toBe(true)
+  })
+
   it('does not read the HOME gitconfig of the caller: no fsmonitor, no textconv', async () => {
     const home = join(scratch, 'home-e')
     mkdirSync(home)
@@ -252,7 +283,7 @@ describe('runGit', () => {
     let calls = 0
     for (const f of readdirSync(modDir).filter((n) => n.endsWith('.ts'))) {
       const text = readFileSync(join(modDir, f), 'utf8')
-      if (text.includes('node:child_process')) importers.push(f)
+      if (/child_process/.test(text)) importers.push(f)
       const code = text.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').filter((l) => !l.trim().startsWith('//')).join('\n')
       calls += (code.match(/(?<![.\w$])(?:execFile|execFileSync|spawn|spawnSync|exec|execSync|fork)\s*\(/g) ?? []).length
     }
