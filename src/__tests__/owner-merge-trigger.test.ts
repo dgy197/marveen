@@ -548,7 +548,8 @@ describe('the prod_merge button message (planButtonNotification)', () => {
     expect(tgCalls).toHaveLength(1)
     const body = tgCalls[0]!.body
     expect(body.reply_markup).toBeUndefined()
-    expect(body.text).toBe(buildProdMergePlainText({ agentId: 'ezermester', id, timeoutAt: getApproval(id)!.timeout_at }))
+    // A test run's Telegram text carries the [TESZT] marker (src/test-run-marker.ts).
+    expect(String(body.text).replace(/^\[TESZT\] /, '')).toBe(buildProdMergePlainText({ agentId: 'ezermester', id, timeoutAt: getApproval(id)!.timeout_at }))
     expect(body.text).not.toContain(FREE_TEXT)
     expect(body.text).not.toContain(r.tip)
     expect(warnings()).toContainEqual({ reason: 'head_moved', msg: expect.stringMatching(/^prod_merge approval notification goes out WITHOUT buttons/) })
