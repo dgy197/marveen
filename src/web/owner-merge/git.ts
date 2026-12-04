@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import { realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname } from 'node:path'
 import { PROJECT_ROOT } from '../../config.js'
 
@@ -48,6 +49,8 @@ function gitEnv(cwd: string, write: boolean): NodeJS.ProcessEnv {
     PATH: '/usr/bin:/bin:/usr/sbin:/sbin',
     HOME: '/var/empty',
     LC_ALL: 'C',
+    // git's own temp files go to the process temp dir, not a shared /tmp (and a sandboxed run refuses /tmp).
+    TMPDIR: tmpdir(),
     GIT_TERMINAL_PROMPT: '0',
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_NOSYSTEM: '1',
