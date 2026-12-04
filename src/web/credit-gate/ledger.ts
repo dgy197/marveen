@@ -8,7 +8,9 @@
 //    than 120 s -- turns `broken` and STAYS broken (the gate goes to HOLD)
 //    until resetSource() is called; nothing after the damage is read. The one
 //    exception is `missing` (no such file): it is retried on every refresh and
-//    heals by itself when the file is back, read again from its first byte.
+//    heals by itself when the file is back. The same file (same inode, tail at
+//    the cursor intact) resumes at its cursor; any other file that shows up is
+//    read from its first byte (card 268bc85f).
 //    A device id that changed under the same inode (a remounted volume) is no
 //    damage when the already-read tail still matches: the read goes on at the
 //    cursor and the refresh carries a `dev_changed` warning (card 0d86326c).
@@ -437,18 +439,30 @@ export class CreditLedger {
     const cur = this.getCursor(src.id)
     // Broken is sticky: nothing is read until the source is reset -- except
     // `missing`, a file that was simply not there. That one is retried on every
-    // refresh (the gate's own poll cadence) and, once the file exists again, is
-    // read from the first byte as after resetSource (the old cursor describes a
-    // file that is gone). Every other reason stays broken.
+    // refresh (the gate's own poll cadence). When the file is back, it is first
+    // checked against the stored cursor: the same inode (also on a new device
+    // id, a remounted volume) with an intact tail resumes at the cursor, so the
+    // lines already booked are not read -- and keyed under the new dev -- a
+    // second time (card 268bc85f). Anything else is a different file, not this
+    // one's continuation, and is read from the first byte as after resetSource.
+    // Every other reason stays broken.
     const retryMissing = cur?.status === 'broken' && cur.reason === MISSING_REASON
     if (cur?.status === 'broken' && !retryMissing) {
       return { id: src.id, status: 'broken', reason: cur.reason, ingested: 0, duplicates: 0 }
     }
 
-    const from: FileCursor | null = !retryMissing && cur && cur.dev !== null && cur.ino !== null
+    const stored: FileCursor | null = cur && cur.dev !== null && cur.ino !== null
       ? { dev: cur.dev, ino: cur.ino, offset: cur.offset, tail_sha256: cur.tail_sha256 }
       : null
-    const scan = scanUsageFile(src.path, from, this.maxFileBytes, { allowDevChange: true })
+    const first = scanUsageFile(src.path, stored, this.maxFileBytes, { allowDevChange: true })
+    // The file is back but is not the one the cursor describes (other inode,
+    // truncated, rewritten, ...). Fallback kept on purpose: this fix covers
+    // only the same-file case; a different file is not a continuation, so it
+    // is read from byte 0 (the dedupe key keeps identical lines of the same
+    // inode out), or breaks with its own reason (symlink, directory, ...).
+    const fallback = !first.ok && retryMissing && stored !== null && first.reason !== MISSING_REASON
+    const from: FileCursor | null = fallback ? null : stored
+    const scan = fallback ? scanUsageFile(src.path, null, this.maxFileBytes, { allowDevChange: true }) : first
     if (!scan.ok) {
       // Still missing: nothing is written (the cursor row keeps its checked_at,
       // so the age keeps growing and the gate stays in HOLD).

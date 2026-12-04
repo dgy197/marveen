@@ -505,6 +505,118 @@ describe('refresh: reading usage.jsonl', () => {
     })
   })
 
+  // Card 268bc85f (B8): a source that went missing and whose SAME file comes
+  // back (same inode) resumes at its cursor instead of being read from byte 0.
+  // "Away" is a rename to a side name, so the inode stays alive and the file
+  // that comes back is provably the same inode (a rm + create could reuse the
+  // inode number and prove nothing).
+  describe('a missing source that comes back as the same file resumes at its cursor (card 268bc85f)', () => {
+    const FAKE_DEV = '4242'
+    const realDev = (): string => statSync(usagePath, { bigint: true }).dev.toString()
+    const aside = (): string => join(dir, 'usage.jsonl.aside')
+    const LINE_1 = pyLine(syncRow())
+    const LINE_2 = pyLine(syncRow({ ts: TS + 1 }))
+
+    /** Read two lines, move the file away and let the ledger see it missing. */
+    const readThenAway = (): CreditLedger => {
+      writeFileSync(usagePath, LINE_1 + LINE_2)
+      const l = ledger()
+      expect(l.refresh(T0, table).sources[0]).toMatchObject({ status: 'ok', ingested: 2 })
+      renameSync(usagePath, aside())
+      expect(l.refresh(T0 + 30_000, table).sources[0]).toMatchObject({ status: 'broken', reason: 'missing' })
+      return l
+    }
+
+    it('same inode, same dev: the lines before the cursor are not booked again, the appended one is booked once', () => {
+      const l = readThenAway()
+      const sum = l.ledgerSum(0).l_micro
+      renameSync(aside(), usagePath)
+      const r = l.refresh(T0 + 60_000, table)
+      expect(r.sources[0]).toMatchObject({ status: 'ok', reason: null, ingested: 0, duplicates: 0 })
+      expect(r.warnings).toEqual([])
+      expect(r.broken).toEqual([])
+      expect(entries()).toHaveLength(2)
+      expect(l.ledgerSum(0)).toMatchObject({ rows: 2, l_micro: sum })
+      expect(cursor()).toMatchObject({ status: 'ok', reason: null, offset: statSync(usagePath).size })
+
+      appendFileSync(usagePath, pyLine(syncRow({ ts: TS + 2 })))
+      expect(l.refresh(T0 + 90_000, table).sources[0]).toMatchObject({ status: 'ok', ingested: 1, duplicates: 0 })
+      expect(l.ledgerSum(0)).toMatchObject({ rows: 3, l_micro: sum + SONNET_1K_1K })
+      expect(l.refresh(T0 + 120_000, table).sources[0]).toMatchObject({ status: 'ok', ingested: 0, duplicates: 0 })
+      expect(entries()).toHaveLength(3)
+    })
+
+    it('lines appended while the file was away are booked once, on the first refresh after it is back', () => {
+      const l = readThenAway()
+      appendFileSync(aside(), pyLine(syncRow({ ts: TS + 2 })))
+      renameSync(aside(), usagePath)
+      expect(l.refresh(T0 + 60_000, table).sources[0]).toMatchObject({ status: 'ok', ingested: 1, duplicates: 0 })
+      expect(entries()).toHaveLength(3)
+      expect(cursor()).toMatchObject({ status: 'ok', offset: statSync(usagePath).size })
+    })
+
+    it('same inode, NEW dev (remount): nothing is booked twice, the new dev is stored, one dev_changed warning', () => {
+      const l = readThenAway()
+      db.prepare('UPDATE credit_ledger_cursors SET dev = ? WHERE source = ?').run(FAKE_DEV, 'anthropic-batch')
+      renameSync(aside(), usagePath)
+      appendFileSync(usagePath, pyLine(syncRow({ ts: TS + 2 })))
+
+      const r = l.refresh(T0 + 60_000, table)
+      expect(r.sources[0]).toMatchObject({ status: 'ok', reason: null, ingested: 1, duplicates: 0 })
+      expect(r.broken).toEqual([])
+      expect(r.warnings).toEqual([{ kind: 'dev_changed', from_dev: FAKE_DEV, to_dev: realDev(), source: 'anthropic-batch' }])
+      expect(entries()).toHaveLength(3)
+      expect(l.ledgerSum(0).rows).toBe(3)
+      expect(cursor()).toMatchObject({ status: 'ok', dev: realDev(), offset: statSync(usagePath).size })
+      // The new dev is stored now: the next refresh carries no warning and books nothing.
+      const again = l.refresh(T0 + 90_000, table)
+      expect(again.warnings).toEqual([])
+      expect(again.sources[0]).toMatchObject({ status: 'ok', ingested: 0, duplicates: 0 })
+    })
+
+    it('still missing while a stored cursor exists: nothing is written, unchanged', () => {
+      const l = readThenAway()
+      const after = cursor()
+      expect(l.refresh(T0 + 60_000, table).sources[0]).toMatchObject({ status: 'broken', reason: 'missing', ingested: 0 })
+      expect(cursor()).toEqual(after)
+    })
+
+    it('a different inode with the same content is another file: read from byte 0 as before (pinned)', () => {
+      const l = readThenAway()
+      // The old inode stays alive under the side name, so the new file cannot reuse its number.
+      writeFileSync(usagePath, LINE_1 + LINE_2)
+      expect(statSync(usagePath, { bigint: true }).ino).not.toBe(statSync(aside(), { bigint: true }).ino)
+      // Today's choice: the new inode is part of the dedupe key, so the same
+      // two lines are booked again (over-count, the safe side).
+      expect(l.refresh(T0 + 60_000, table).sources[0]).toMatchObject({ status: 'ok', ingested: 2, duplicates: 0 })
+      expect(entries()).toHaveLength(4)
+      expect(cursor()).toMatchObject({ status: 'ok', offset: statSync(usagePath).size })
+    })
+
+    it('same inode truncated below the cursor: falls back to the read from byte 0 (pinned)', () => {
+      const l = readThenAway()
+      // Cut right after line 1. The cursor (after line 2) is beyond the end, so
+      // the cursor scan says `truncated`; the fallback reads from byte 0 and
+      // line 1 is already booked under the same (source, dev, ino, offset, sha).
+      truncateSync(aside(), Buffer.byteLength(LINE_1))
+      renameSync(aside(), usagePath)
+      expect(l.refresh(T0 + 60_000, table).sources[0]).toMatchObject({ status: 'ok', reason: null, ingested: 0, duplicates: 1 })
+      expect(entries()).toHaveLength(2)
+      expect(cursor()).toMatchObject({ status: 'ok', offset: Buffer.byteLength(LINE_1) })
+    })
+
+    it('same inode rewritten before the cursor: falls back to the read from byte 0 (pinned)', () => {
+      const l = readThenAway()
+      // Same inode (written in place), longer than the cursor, but the bytes
+      // before it differ: the cursor scan says `rewritten`; the fallback reads
+      // everything from byte 0 and the shifted lines get new keys.
+      writeFileSync(aside(), pyLine(syncRow({ in: 7 })) + LINE_2 + pyLine(syncRow({ ts: TS + 2 })))
+      renameSync(aside(), usagePath)
+      expect(l.refresh(T0 + 60_000, table).sources[0]).toMatchObject({ status: 'ok', reason: null, ingested: 3, duplicates: 0 })
+      expect(entries()).toHaveLength(5)
+    })
+  })
+
   it('the partial clock restarts when the cursor moves on', () => {
     const l = ledger()
     writeFileSync(usagePath, pyLine(syncRow()) + '{"ts": 1')
