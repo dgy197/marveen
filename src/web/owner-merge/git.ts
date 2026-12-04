@@ -52,6 +52,8 @@ function gitEnv(cwd: string, write: boolean): NodeJS.ProcessEnv {
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_ATTR_NOSYSTEM: '1',
+    // refs/replace must not make a read (diff, rev-list) differ from what the merge itself sees.
+    GIT_NO_REPLACE_OBJECTS: '1',
     // The repo must be the cwd itself: git never walks up into a parent repository.
     GIT_CEILING_DIRECTORIES: dirname(cwd),
   }
@@ -104,13 +106,16 @@ export function runGit(argv: string[], opts: GitOptions = {}): Promise<GitResult
   })
 }
 
-// Local config keys the owner-merge flow tolerates (spec D7). `git config --local` does not follow
-// includes, so an include.path shows up as a key and is refused like everything else.
+// Local config keys the owner-merge flow tolerates (spec D7), as an exact list: no prefix wildcard
+// (branch.<b>.mergeoptions and remote.<n>.vcs|proxy|uploadpack|receivepack|promisor|partialclonefilter
+// all change what git runs or how it merges). `git config --local` does not follow includes, so an
+// include.path shows up as a key and is refused like everything else. Git prints section and
+// variable names lowercased (the subsection keeps its case), so the keys are compared as printed.
 const ALLOWED_CONFIG_KEY = [
   /^core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode)$/,
-  /^remote\./,
-  /^branch\./,
-  /^user\./,
+  /^remote\..+\.(url|pushurl|fetch)$/,
+  /^branch\..+\.(remote|merge|pushremote|description)$/,
+  /^user\.(name|email)$/,
 ]
 
 export type RepoConfigCheck = { ok: true } | { ok: false; reason: 'repo_config'; key: string }

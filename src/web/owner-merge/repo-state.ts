@@ -161,7 +161,9 @@ function byPath(a: { path: string }, b: { path: string }): number {
 
 // The tip is foreign input: no external diff driver, no textconv, no rename detection, NUL
 // separated output so a path with a newline, quote, `<` or `&` is parsed as exactly that path.
-function diffArgv(kind: '--raw' | '--numstat', base: string, tip: string): string[] {
+// Exported for the test that proves the flags (git 2.50 runs no textconv for --raw/--numstat, so the
+// flags there are defence in depth).
+export function diffArgv(kind: '--raw' | '--numstat', base: string, tip: string): string[] {
   return ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color', kind, '-z', base, tip, '--']
 }
 

@@ -27,7 +27,7 @@ vi.mock('../config.js', () => ({
 
 import { checkRepoConfig, runGit } from '../web/owner-merge/git.js'
 import {
-  commitExists, currentBranch, diffSummary, head, inProgressMarkers, isAncestor, isCleanTracked,
+  commitExists, currentBranch, diffArgv, diffSummary, head, inProgressMarkers, isAncestor, isCleanTracked,
   isSensitivePath, revCount,
 } from '../web/owner-merge/repo-state.js'
 
@@ -371,11 +371,30 @@ describe('checkRepoConfig', () => {
     ['alias', '[alias]\n\tx = !echo\n', 'alias.x'],
     ['merge driver', '[merge]\n\tff = false\n', 'merge.ff'],
     ['url rewrite', '[url "https://example.invalid/"]\n\tinsteadOf = x:\n', 'url.https://example.invalid/.insteadof'],
+    // R1-1: the remote./branch./user. families are an exact list, not a prefix.
+    ['branch.<b>.mergeoptions', '[branch "main"]\n\tmergeOptions = --no-ff\n', 'branch.main.mergeoptions'],
+    ['remote.<n>.vcs', '[remote "origin"]\n\tvcs = x\n', 'remote.origin.vcs'],
+    ['remote.<n>.uploadpack', '[remote "origin"]\n\tuploadpack = /tmp/evil\n', 'remote.origin.uploadpack'],
+    ['remote.<n>.receivepack', '[remote "origin"]\n\treceivepack = /tmp/evil\n', 'remote.origin.receivepack'],
+    ['remote.<n>.proxy', '[remote "origin"]\n\tproxy = http://127.0.0.1:1\n', 'remote.origin.proxy'],
+    ['remote.<n>.promisor', '[remote "origin"]\n\tpromisor = true\n', 'remote.origin.promisor'],
+    ['remote.<n>.partialclonefilter', '[remote "origin"]\n\tpartialclonefilter = blob:none\n', 'remote.origin.partialclonefilter'],
+    ['user.signingkey', '[user]\n\tsigningkey = x\n', 'user.signingkey'],
   ])('refuses %s with the key name', async (_label, snippet, key) => {
     const dir = makeRepo()
     appendConfig(dir, snippet)
     expect(await checkRepoConfig()).toEqual({ ok: false, reason: 'repo_config', key })
     expect(await head()).toEqual({ ok: false, reason: 'repo_config', key })
+  })
+
+  it('still accepts every allowlisted key, with a dotted branch name and a dotted remote name', async () => {
+    const dir = makeRepo()
+    appendConfig(dir,
+      '[branch "feat.x.y"]\n\tremote = origin\n\tmerge = refs/heads/feat.x.y\n\tpushRemote = origin\n\tdescription = d\n'
+      + '[remote "my.remote"]\n\turl = https://example.invalid/x.git\n\tpushurl = https://example.invalid/y.git\n'
+      + '\tfetch = +refs/heads/*:refs/remotes/my.remote/*\n'
+      + '[core]\n\tprecomposeunicode = true\n\tignorecase = false\n')
+    expect(await checkRepoConfig()).toEqual({ ok: true })
   })
 
   it('refuses core.worktree with the key name', async () => {
@@ -508,6 +527,81 @@ describe('diffSummary', () => {
       { path: 'run.sh', oldMode: '100644', newMode: '100755' },
       { path: 'scripts/new.sh', oldMode: '000000', newMode: '100755' },
     ])
+  })
+
+  // R1-2. Measured on git 2.50.1: --raw and --numstat run no textconv even without --no-textconv, so on
+  // the two production kinds the flags are defence in depth. They only bite on patch output, so the
+  // behavioural proof runs the same builder with a patch kind (the cast is the test's only deviation),
+  // directly through runGit and past checkRepoConfig (which would refuse the diff.x.textconv key first).
+  it('diffArgv: --no-textconv keeps a local textconv driver from running (patch kind; the mutant without the flag runs it)', async () => {
+    const dir = makeRepo()
+    put(dir, '.gitattributes', '* diff=x\n')
+    put(dir, 'a.txt', 'one\n')
+    const base = commitAll(dir, 'base')
+    put(dir, 'a.txt', 'two\n')
+    const tip = commitAll(dir, 'tip')
+    const tc = markerScript('argv-textconv', 'cat "$1"')
+    appendConfig(dir, `[diff "x"]\n\ttextconv = ${tc.path}\n`)
+
+    const argv = diffArgv('--patch' as unknown as '--raw', base, tip)
+    const hardened = await runGit(argv, { timeoutMs: 30_000 })
+    expect(hardened.ok).toBe(true)
+    expect(hardened.stdout).toContain('+two')
+    expect(existsSync(tc.marker)).toBe(false)
+
+    // Mutant: the same argv minus --no-textconv. It runs the driver, so the assertion above is not vacuous.
+    const mutantArgv = argv.filter((a) => a !== '--no-textconv')
+    expect(mutantArgv).toHaveLength(argv.length - 1)
+    await runGit(mutantArgv, { timeoutMs: 30_000 })
+    expect(existsSync(tc.marker)).toBe(true)
+  })
+
+  it('diffArgv: positive control, plain git diff with the same config runs the textconv driver', async () => {
+    const dir = makeRepo()
+    put(dir, '.gitattributes', '* diff=x\n')
+    put(dir, 'a.txt', 'one\n')
+    const base = commitAll(dir, 'base')
+    put(dir, 'a.txt', 'two\n')
+    const tip = commitAll(dir, 'tip')
+    const tc = markerScript('argv-textconv-control', 'cat "$1"')
+    appendConfig(dir, `[diff "x"]\n\ttextconv = ${tc.path}\n`)
+    g(dir, ['diff', base, tip], plainEnv(setupHome))
+    expect(existsSync(tc.marker)).toBe(true)
+  })
+
+  it('diffArgv: the production kinds carry the foreign-tip flags and start with the subcommand', () => {
+    for (const kind of ['--raw', '--numstat'] as const) {
+      const argv = diffArgv(kind, 'a'.repeat(40), 'b'.repeat(40))
+      expect(argv[0]).toBe('diff')
+      expect(argv).toEqual(expect.arrayContaining(['--no-ext-diff', '--no-textconv', '--no-renames', '-z', kind]))
+      expect(argv.slice(-3)).toEqual(['a'.repeat(40), 'b'.repeat(40), '--'])
+    }
+  })
+
+  // R1-4: a refs/replace entry for the tip must not change what the summary and the count show.
+  it('refs/replace has no effect on diffSummary and revCount (the runner sets GIT_NO_REPLACE_OBJECTS)', async () => {
+    const dir = makeRepo()
+    put(dir, 'a.txt', 'one\n')
+    const base = commitAll(dir, 'base')
+    put(dir, 'a.txt', 'two\n')
+    const tip = commitAll(dir, 'tip')
+    // A sibling history (two commits on base) that replaces the tip: not a descendant of the tip.
+    g(dir, ['checkout', '-q', '-b', 'side', base])
+    put(dir, 'c.txt', 'c\n')
+    commitAll(dir, 'side c')
+    put(dir, 'a.txt', 'three\nthree\nthree\n')
+    const side = commitAll(dir, 'side b')
+    g(dir, ['checkout', '-q', 'main'])
+    g(dir, ['replace', tip, side])
+
+    // Positive control: plain git follows the replace ref (2 commits, c.txt in the diff).
+    expect(g(dir, ['rev-list', '--count', `${base}..${tip}`]).trim()).toBe('2')
+    expect(g(dir, ['diff', '--numstat', base, tip])).toContain('c.txt')
+
+    expect(await revCount(base, tip)).toEqual({ ok: true, value: 1 })
+    const s = await diffSummary(base, tip)
+    expect(s.ok).toBe(true)
+    if (s.ok) expect(s.value).toMatchObject({ files: 1, additions: 1, deletions: 1 })
   })
 
   it('an empty range is an empty summary', async () => {

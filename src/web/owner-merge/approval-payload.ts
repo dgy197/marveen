@@ -32,7 +32,9 @@ export const MAX_PROD_MERGE_PAYLOAD_CHARS = 1024
 const SHA1_HEX_RE = /^[0-9a-f]{40}$/
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/
 // Spec section 4: the alphabet of source_ref (display and log only). `branch` is a ref name too and is checked against
-// the live checkout's current branch later; here it only has to be a well-formed ref name.
+// the live checkout's current branch later; here it only has to fit this conservative alphabet. It is NOT a well-formed
+// ref name check (it accepts a//b, /x, x. and x.lock), which is safe because `branch` is only string-compared to the
+// live branch and source_ref is display/log only.
 const REF_NAME_RE = /^[A-Za-z0-9._/-]{1,120}$/
 // A key name is echoed back as the failing field only when it is short and plain, so an attacker's key cannot reach a
 // log line or an error body as free text.
