@@ -61,12 +61,11 @@ vi.mock('../channel-provider.js', async (importOriginal) => {
 })
 
 import {
-  initDatabase, createApproval, getApproval, resolveApprovalFromTelegram, setApprovalCallbackNonceHashes,
-  setApprovalTelegramMessageId,
+  initDatabase, getApproval, resolveApprovalFromTelegram, setApprovalCallbackNonceHashes, setApprovalTelegramMessageId,
 } from '../db.js'
 import { canonicalJson } from '../approval-envelope.js'
-import { PROD_MERGE_CATEGORY, prodMergeContentHash } from '../web/owner-merge/approval-payload.js'
-import { consumeProdMergeApproval, listOwnerMergeEvents } from '../web/owner-merge/store.js'
+import { prodMergeContentHash } from '../web/owner-merge/approval-payload.js'
+import { consumeProdMergeApproval, createProdMergeApproval, listOwnerMergeEvents } from '../web/owner-merge/store.js'
 import { newCallbackNonce, nonceHash } from '../web/approval-callback-data.js'
 import { runGit, type GitOptions, type GitResult } from '../web/owner-merge/git.js'
 import {
@@ -208,14 +207,16 @@ function payloadText(r: { base: string; tip: string }, over: Partial<Record<stri
   return canonicalJson({ base_sha: r.base, branch: 'main', kind: 'prod_merge', source_ref: 'deploy/x', tip_sha: r.tip, v: 1, ...over }) as string
 }
 
-/** A prod_merge row the owner approved with the button (not consumed yet). */
+/** A prod_merge row (with its `requested` event) the owner approved with the button (not consumed yet). */
 function approvedRow(r: { base: string; tip: string }, over: Partial<Record<string, unknown>> = {}): string {
   const id = randomUUID()
   const payload = payloadText(r, over)
-  createApproval({
-    id, agent_id: 'ezermester', category: PROD_MERGE_CATEGORY, action_description: 'merge deploy/x',
-    action_payload: payload, content_hash: prodMergeContentHash(payload), timeout_at: Math.floor(Date.now() / 1000) + 1800,
+  const made = createProdMergeApproval({
+    id, agentId: 'ezermester', actionDescription: 'merge deploy/x', actionPayload: payload,
+    contentHash: prodMergeContentHash(payload), timeoutAt: Math.floor(Date.now() / 1000) + 1800,
+    actor: 'declared:ezermester', tipSha: String(over.tip_sha ?? r.tip),
   })
+  expect(made.ok).toBe(true)
   const approve = newCallbackNonce()
   const reject = newCallbackNonce()
   expect(setApprovalCallbackNonceHashes(id, { approved: nonceHash(approve), rejected: nonceHash(reject) })).toBe(true)
