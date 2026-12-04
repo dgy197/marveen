@@ -3144,7 +3144,9 @@ const SCHEDULE_SQL_WRITE_RX = /\b(?:insert(?:\s+or\s+\w+)?\s+into|replace\s+into
 // v1.54.0 merge (card 31fbe508, U3): the union of ours (approval_generic_buttons) and upstream's additions
 // (approval_teams_cards, approval_gromzo_posts, agent_create_specs, colleague_sessions, approver_scopes,
 // custom_commands, inbound_sig_log).
-export const SECURITY_TABLES = ['approvals', 'approval_events', 'approval_slack_posts', 'approval_teams_cards', 'approval_gromzo_posts', 'approval_generic_buttons', 'agent_create_specs', 'auth_sessions', 'colleague_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys', 'support_consents', 'support_password_state', 'approver_scopes', 'custom_commands', 'inbound_sig_log']
+// owner_merge_events (card 4e0013c8): the audit trail of the owner's prod-merge button; an agent that could write it
+// could forge or erase the record of a merge decision.
+export const SECURITY_TABLES = ['approvals', 'approval_events', 'approval_slack_posts', 'approval_teams_cards', 'approval_gromzo_posts', 'approval_generic_buttons', 'agent_create_specs', 'auth_sessions', 'colleague_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys', 'support_consents', 'support_password_state', 'approver_scopes', 'custom_commands', 'inbound_sig_log', 'owner_merge_events']
 // An SQL write on one of them. The table name is read wherever the statement
 // names its target: after a schema prefix (`main.approvals`, an ATTACHed
 // `x.approvals`), in [brackets], with SQL comments or line breaks between the

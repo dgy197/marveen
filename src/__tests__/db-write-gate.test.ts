@@ -73,10 +73,11 @@ describe('1. SQL writes on the security tables', () => {
   // APPROVALSLACK1030 (2): approval_slack_posts joins (the posted Slack request the owner's reaction is checked against).
   // SUPPORTKULCS1109 D5: the two support tables joined the list.
   // Card 5f6677b1 (N2, gate parity): approval_generic_buttons joins (the generic button binds).
-  it('the table list is the decided seventeen (approval_generic_buttons: card 5f6677b1 N2; inbound_sig_log: HMACINBOUND1125; custom_commands: CHANINBOUNDFORGE1125; approver_scopes: DELEGAPPROVER1123; approval_teams_cards: TEAMSAPPROVECARD1118; agent_create_specs: AGENTCREATEPR2-1119; approval_gromzo_posts: AGENTCREATEPR3-1119; colleague_sessions: #2929 B1)', () => {
-    expect(SECURITY_TABLES).toEqual(['approvals', 'approval_events', 'approval_slack_posts', 'approval_teams_cards', 'approval_gromzo_posts', 'approval_generic_buttons', 'agent_create_specs', 'auth_sessions', 'colleague_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys', 'support_consents', 'support_password_state', 'approver_scopes', 'custom_commands', 'inbound_sig_log'])
+  // Card 4e0013c8: owner_merge_events (the owner's prod-merge button audit trail) joins.
+  it('the table list is the decided eighteen (owner_merge_events: card 4e0013c8; approval_generic_buttons: card 5f6677b1 N2; inbound_sig_log: HMACINBOUND1125; custom_commands: CHANINBOUNDFORGE1125; approver_scopes: DELEGAPPROVER1123; approval_teams_cards: TEAMSAPPROVECARD1118; agent_create_specs: AGENTCREATEPR2-1119; approval_gromzo_posts: AGENTCREATEPR3-1119; colleague_sessions: #2929 B1)', () => {
+    expect(SECURITY_TABLES).toEqual(['approvals', 'approval_events', 'approval_slack_posts', 'approval_teams_cards', 'approval_gromzo_posts', 'approval_generic_buttons', 'agent_create_specs', 'auth_sessions', 'colleague_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys', 'support_consents', 'support_password_state', 'approver_scopes', 'custom_commands', 'inbound_sig_log', 'owner_merge_events'])
   })
-  for (const t of ['approvals', 'approval_events', 'approval_slack_posts', 'approval_teams_cards', 'approval_gromzo_posts', 'approval_generic_buttons', 'agent_create_specs', 'auth_sessions', 'colleague_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys', 'support_consents', 'support_password_state', 'approver_scopes', 'custom_commands', 'inbound_sig_log']) {
+  for (const t of ['approvals', 'approval_events', 'approval_slack_posts', 'approval_teams_cards', 'approval_gromzo_posts', 'approval_generic_buttons', 'agent_create_specs', 'auth_sessions', 'colleague_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys', 'support_consents', 'support_password_state', 'approver_scopes', 'custom_commands', 'inbound_sig_log', 'owner_merge_events']) {
     it.each([
       `UPDATE ${t} SET x=1`,
       `INSERT INTO ${t} VALUES (1)`,
@@ -88,6 +89,21 @@ describe('1. SQL writes on the security tables', () => {
       expect(bash(`sqlite3 ${DB} "${sql}"`)).toEqual(DENY_DB)
     })
   }
+  // Card 4e0013c8: an agent-side write on owner_merge_events is denied, by statement kind and by program.
+  it.each([
+    ['INSERT', 'INSERT INTO owner_merge_events (id) VALUES (1)'],
+    ['UPDATE', "UPDATE owner_merge_events SET status='merged'"],
+    ['DELETE', 'DELETE FROM owner_merge_events'],
+    ['DROP', 'DROP TABLE owner_merge_events'],
+  ])('owner_merge_events: sqlite3 %s is denied', (_, sql) => {
+    expect(bash(`sqlite3 ${DB} "${sql}"`)).toEqual(DENY_DB)
+  })
+  it('owner_merge_events: a python -c write is denied', () => {
+    expect(bash(`python3 -c "import sqlite3; sqlite3.connect('${DB}').execute('DELETE FROM owner_merge_events')"`)).toEqual(DENY_DB)
+  })
+  it('owner_merge_events: a heredoc on sqlite3 stdin is denied', () => {
+    expect(bash(`sqlite3 ${DB} <<EOF\nINSERT INTO owner_merge_events (id) VALUES (1);\nEOF`)).toEqual(DENY_DB)
+  })
   // Dani 56081 point 6: the table name anywhere the statement writes it
   it.each([
     ['a CTE', `WITH a AS (SELECT 1) UPDATE approvals SET status='approved'`],
