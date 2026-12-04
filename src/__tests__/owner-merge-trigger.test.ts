@@ -78,9 +78,14 @@ import {
 import type { DiffSummary } from '../web/owner-merge/repo-state.js'
 import { canonicalJson } from '../approval-envelope.js'
 import { PROD_MERGE_CATEGORY, prodMergeContentHash, type ProdMergePayload } from '../web/owner-merge/approval-payload.js'
-import { createProdMergeApproval } from '../web/owner-merge/store.js'
-import { tryHandleApprovals, ownerNotificationsSettled, setOwnerNotificationSleep, _notifyOwnerForTest } from '../web/routes/approvals.js'
-import { parseCallbackData } from '../web/approval-callback-data.js'
+import { createProdMergeApproval, consumeProdMergeApproval } from '../web/owner-merge/store.js'
+import type { ProdMergeOutcome } from '../web/owner-merge/executor.js'
+import type { Approval } from '../db.js'
+import {
+  tryHandleApprovals, ownerNotificationsSettled, setOwnerNotificationSleep, _notifyOwnerForTest,
+  setProdMergeTriggerDeps, prodMergeRunsSettled,
+} from '../web/routes/approvals.js'
+import { parseCallbackData, newCallbackNonce } from '../web/approval-callback-data.js'
 import { marveenApprovalCallback, MARVEEN_APV_TOAST, type MarveenApvCtx, type MarveenApvDeps } from '../telegram-plugin-patches/approval-callback.js'
 import type { RouteContext } from '../web/routes/types.js'
 
@@ -496,6 +501,10 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
+  // A triggered merge never outlives its test (it would run against the next test's DB and repo).
+  await new Promise<void>((r) => setImmediate(r))
+  await prodMergeRunsSettled()
+  setProdMergeTriggerDeps(null)
   await ownerNotificationsSettled()
   // No nonce of any button message in a log line or an API answer.
   for (const c of tgCalls.filter((t) => t.body.reply_markup)) {
@@ -595,3 +604,140 @@ function pendingRow(r: Repo): string {
 function warnings(): { reason: unknown; msg: unknown }[] {
   return logged.filter((l) => l[0] === 'warn').map((l) => ({ reason: (l[1] as { reason?: unknown })?.reason, msg: l[2] }))
 }
+
+// --- the one trigger (D3, E5, E6) -------------------------------------------------------------
+
+type ConsumeArg = { id: string; ownerId: string; consumer: string }
+
+/** The real consume behind a spy, and a recorded executor that merges nothing. */
+function triggerSpies() {
+  const consume = vi.fn((p: ConsumeArg) => consumeProdMergeApproval(p))
+  const run = vi.fn(async (_a: Pick<Approval, 'id'>): Promise<ProdMergeOutcome> => ({ status: 'merge_refused', reason: 'locked' }))
+  setProdMergeTriggerDeps({ consume, run })
+  return { consume, run }
+}
+
+/** One macrotask (the trigger's setImmediate), then every queued run. A refusal queues nothing, so the flush is what
+ *  keeps a "not run" assertion from passing before the trigger could have fired. */
+async function flushRuns(): Promise<void> {
+  await new Promise<void>((r) => setImmediate(r))
+  await prodMergeRunsSettled()
+}
+
+/** POST /api/approvals/:id/telegram straight to the route, as the plugin would send it (its pre-checks skipped). */
+function decide(id: string, shown: Shown, nonce: string, o: { fromId?: string; chatId?: string; chatType?: string } = {}) {
+  const from = o.fromId ?? OWNER
+  return route('POST', `/api/approvals/${id}/telegram`, JSON.stringify({
+    status: 'approved', resolved_by: `owner:telegram:${from}`, telegram_message_id: shown.messageId,
+    telegram_chat_id: o.chatId ?? from, telegram_chat_type: o.chatType ?? 'private', callback_nonce: nonce, callback_protocol: 1,
+  }))
+}
+
+describe('the owner merge trigger (handleTelegramDecision, approved prod_merge)', () => {
+  it('approve: the plugin is answered first, then one real consume for the pressing owner, then one executor run', async () => {
+    const { consume, run } = triggerSpies()
+    const { id, shown, approveData } = await request(makeRepoInUse())
+    const answer = await decide(id, shown, parseCallbackData(approveData)!.nonce)
+    expect(answer.status).toBe(200)
+    expect(answer.body.ok).toBe(true)
+    // The answer is out and nothing has run yet: the trigger waits for its own macrotask.
+    expect(consume).not.toHaveBeenCalled()
+    expect(run).not.toHaveBeenCalled()
+    await flushRuns()
+    expect(consume).toHaveBeenCalledTimes(1)
+    expect(consume).toHaveBeenCalledWith({ id, ownerId: OWNER, consumer: 'owner-merge' })
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(run.mock.calls[0]![0].id).toBe(id)
+    expect(getApproval(id)!).toMatchObject({ status: 'approved', consumed_by: 'owner-merge' })
+    expect(getApproval(id)!.consumed_at).toBeGreaterThan(0)
+  })
+
+  it('approve through the plugin: one run', async () => {
+    const { run } = triggerSpies()
+    const { id, shown } = await request(makeRepoInUse())
+    expect(await press(shown, 'approve')).toBe(MARVEEN_APV_TOAST.approved)
+    await flushRuns()
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(getApproval(id)!.consumed_by).toBe('owner-merge')
+  })
+
+  it('reject: no consume, no run', async () => {
+    const { consume, run } = triggerSpies()
+    const { id, shown } = await request(makeRepoInUse())
+    expect(await press(shown, 'reject')).toBe(MARVEEN_APV_TOAST.rejected)
+    await flushRuns()
+    expect(consume).not.toHaveBeenCalled()
+    expect(run).not.toHaveBeenCalled()
+    expect(getApproval(id)!).toMatchObject({ status: 'rejected', consumed_at: null })
+  })
+
+  it('another Telegram user, a non-private chat, a wrong nonce: refused, nothing runs; the owner\'s own press still works', async () => {
+    const { consume, run } = triggerSpies()
+    const { id, shown, approveData } = await request(makeRepoInUse())
+    const nonce = parseCallbackData(approveData)!.nonce
+
+    const stranger = await decide(id, shown, nonce, { fromId: STRANGER })
+    expect(stranger.status).toBe(403)
+    expect(stranger.body.reason).toBe('not_owner')
+    const group = await decide(id, shown, nonce, { chatType: 'group' })
+    expect(group.status).toBe(403)
+    expect(group.body.reason).toBe('chat_mismatch')
+    const forged = await decide(id, shown, newCallbackNonce())
+    expect(forged.status).toBeGreaterThanOrEqual(400)
+    expect(forged.body.ok).toBe(false)
+    // The stranger through the plugin as well (it is on allowFrom here, so the server decides).
+    await press(shown, 'approve', { fromId: STRANGER, data: approveData })
+
+    await flushRuns()
+    expect(consume).not.toHaveBeenCalled()
+    expect(run).not.toHaveBeenCalled()
+    expect(getApproval(id)!).toMatchObject({ status: 'pending', consumed_at: null })
+
+    expect((await decide(id, shown, nonce)).status).toBe(200)
+    await flushRuns()
+    expect(run).toHaveBeenCalledTimes(1)
+  })
+
+  it('approved by the PATCH: nothing runs, the row is never consumable, and a later button press runs nothing either', async () => {
+    const { consume, run } = triggerSpies()
+    const { id, shown, approveData } = await request(makeRepoInUse())
+    const patch = await route('PATCH', `/api/approvals/${id}`, JSON.stringify({ status: 'approved', resolved_by: 'dashboard' }),
+      { kind: 'session', user: 'owner' } as RouteContext['auth'])
+    expect(patch.status).toBe(200)
+    expect(getApproval(id)!.status).toBe('approved')
+    await flushRuns()
+    expect(consume).not.toHaveBeenCalled()
+    expect(run).not.toHaveBeenCalled()
+
+    expect(await press(shown, 'approve', { data: approveData })).toBe(MARVEEN_APV_TOAST.alreadyResolved)
+    await flushRuns()
+    expect(run).not.toHaveBeenCalled()
+    // Later, by anyone: the owner's button trace is missing, so the consume refuses.
+    expect(consumeProdMergeApproval({ id, ownerId: OWNER, consumer: 'owner-merge' })).toMatchObject({ ok: false, reason: 'not_owner_verified' })
+    expect(getApproval(id)!.consumed_at).toBeNull()
+  })
+
+  it('the same button twice, at once and again later: one consume, one run', async () => {
+    const { consume, run } = triggerSpies()
+    const { id, shown, approveData } = await request(makeRepoInUse())
+    const copy: Shown = { ...shown, answers: [] }
+    const toasts = await Promise.all([press(shown, 'approve', { data: approveData }), press(copy, 'approve', { data: approveData })])
+    expect([...toasts].sort()).toEqual([MARVEEN_APV_TOAST.approved, MARVEEN_APV_TOAST.alreadyResolved].sort())
+    await flushRuns()
+    expect(await press(shown, 'approve', { data: approveData })).toBe(MARVEEN_APV_TOAST.alreadyResolved)
+    await flushRuns()
+    expect(consume).toHaveBeenCalledTimes(1)
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(getApproval(id)!.consumed_by).toBe('owner-merge')
+  })
+
+  it('a consume that throws: logged, the process and the next trigger survive', async () => {
+    const run = vi.fn(async (): Promise<ProdMergeOutcome> => ({ status: 'merge_refused', reason: 'locked' }))
+    setProdMergeTriggerDeps({ consume: () => { throw new Error('SQLITE_BUSY') }, run })
+    const { id, shown, approveData } = await request(makeRepoInUse())
+    expect((await decide(id, shown, parseCallbackData(approveData)!.nonce)).status).toBe(200)
+    await flushRuns()
+    expect(run).not.toHaveBeenCalled()
+    expect(logged.filter((l) => l[0] === 'error').map((l) => l[2])).toContain('prod_merge: the owner merge trigger failed')
+  })
+})

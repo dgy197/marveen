@@ -54,7 +54,7 @@ import {
 import { mayActAsOwner, OWNER_SESSION_REQUIRED, refuseOwner } from './auth.js'
 import { PROD_MERGE_CATEGORY, prodMergeBinding, type ProdMergeUnboundReason } from '../owner-merge/approval-payload.js'
 import { createProdMergeRequest } from '../owner-merge/create.js'
-import { consumeProdMergeApproval, listOwnerMergeEvents } from '../owner-merge/store.js'
+import { consumeProdMergeApproval, listOwnerMergeEvents, type ProdMergeConsumeResult } from '../owner-merge/store.js'
 import { runProdMerge, type ProdMergeOutcome } from '../owner-merge/executor.js'
 import { currentBranch, diffSummary, head, revCount } from '../owner-merge/repo-state.js'
 import { isStrictOwnerCategory } from '../owner-merge/strict-owner.js'
@@ -1372,6 +1372,8 @@ function handleTelegramDecision(res: RouteContext['res'], rawId: string, body: u
           ? formatCreditGateOutcomeText(status, resolvedAt)
           : formatOutcomeText(status, resolvedAt, Math.floor(approvalWindowSeconds() / 60)),
     })
+    // Card 4e0013c8 (N5, spec D3, E5): the plugin has its answer; the owner merge starts after it.
+    if (status === 'approved' && approval?.category === PROD_MERGE_CATEGORY) startProdMerge(id, fromId)
     return
   }
 
@@ -1394,6 +1396,57 @@ function handleTelegramDecision(res: RouteContext['res'], rawId: string, body: u
   }
   logger.warn({ id, reason }, 'Approval Telegram decision refused')
   json(res, out, httpStatus)
+}
+
+// --- The owner merge trigger (card 4e0013c8, N5; spec D3, E5, E6, E19) -----------------------
+//
+// The owner's approve button on a prod_merge row is the ONE way a merge starts: this function is
+// called only from handleTelegramDecision's success branch, after the plugin has its answer. On its
+// own macrotask the single-use consume names the pressing owner (isOwnerVerified: a PATCH decision
+// or another Telegram user never passes), and only a won consume runs the executor, which never
+// rejects and sends the owner the result itself. A refused consume runs nothing and only logs. A
+// stop between the answer and the consume leaves an approved, unconsumed row: no merge, now or
+// after the restart (E19). Triggered runs go one at a time, in press order.
+
+const OWNER_MERGE_CONSUMER = 'owner-merge'
+
+/** Test seam only: production passes nothing. */
+export interface ProdMergeTriggerDeps {
+  consume: (p: { id: string; ownerId: string; consumer: string }) => ProdMergeConsumeResult
+  run: (approval: Pick<Approval, 'id'>) => Promise<ProdMergeOutcome>
+}
+
+let prodMergeTriggerOverride: Partial<ProdMergeTriggerDeps> | null = null
+let prodMergeRuns: Promise<void> = Promise.resolve()
+
+/** Test seam: replace the consume and/or the executor of the trigger; null restores both. */
+export function setProdMergeTriggerDeps(deps: Partial<ProdMergeTriggerDeps> | null): void {
+  prodMergeTriggerOverride = deps
+}
+
+/** Test seam: settles once every owner merge triggered so far is done. */
+export function prodMergeRunsSettled(): Promise<void> {
+  return prodMergeRuns
+}
+
+function startProdMerge(id: string, ownerId: string): void {
+  const consume = prodMergeTriggerOverride?.consume ?? consumeProdMergeApproval
+  const run = prodMergeTriggerOverride?.run ?? runProdMerge
+  prodMergeRuns = prodMergeRuns
+    .then(() => new Promise<void>((r) => setImmediate(r)))
+    .then(async () => {
+      const consumed = consume({ id, ownerId, consumer: OWNER_MERGE_CONSUMER })
+      if (!consumed.ok) {
+        logger.warn({ id, reason: consumed.reason }, 'prod_merge: the button approval was not consumed, no merge')
+        return
+      }
+      const outcome = await run(consumed.approval)
+      logger.info({ id, status: outcome.status, reason: outcome.status === 'merge_done' ? null : outcome.reason }, 'prod_merge: the owner merge finished')
+    })
+    .catch((err) => {
+      // The consume is a DB transaction and may throw; the chain (and the process) survives it.
+      logger.error({ id, err: err instanceof Error ? err.message : String(err) }, 'prod_merge: the owner merge trigger failed')
+    })
 }
 
 // --- Generic approval buttons (card 5f6677b1, N2) ---------------------------------
