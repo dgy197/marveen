@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest'
 import net from 'node:net'
 import { createHash, randomUUID } from 'node:crypto'
-import { readFileSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 // Owner-merge node N3 (card 4e0013c8, spec D5/D8/D11/D12, E1-E3, E7-E9, E16-E18, B5/B6): the strict
@@ -47,6 +48,23 @@ vi.mock('../owner-chat.js', async (importOriginal) => {
   }
 })
 
+// The live bot token and the live channel state dir are never read (no token -> no owner send).
+vi.mock('../channel-provider.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../channel-provider.js')>()
+  return {
+    ...real,
+    channelStateDir: vi.fn(() => state.root),
+    readChannelToken: vi.fn(() => null),
+  }
+})
+
+// A spy on the hardened runner as repo-state.ts sees it (checkRepoConfig's own call inside git.ts
+// is not routed through this export, so after a repo_config refusal the spy must stay at zero).
+vi.mock('../web/owner-merge/git.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../web/owner-merge/git.js')>()
+  return { ...real, runGit: vi.fn(real.runGit) }
+})
+
 import {
   initDatabase, getDb, createApproval, getApproval, resolveApproval, resolveApprovalFromTelegram,
   setApprovalCallbackNonceHashes, setApprovalTelegramMessageId, listApprovalEvents, consumeCategoryApproval,
@@ -59,8 +77,12 @@ import { consumeProdMergeApproval, PROD_MERGE_CONSUME_WINDOW_S } from '../web/ow
 import { GENERIC_BUTTON_CATEGORIES, isGenericButtonCategory } from '../web/approval-generic-buttons.js'
 import { CREDIT_GATE_APPROVAL_CATEGORIES } from '../web/credit-gate/approval-payload.js'
 import { newCallbackNonce, nonceHash } from '../web/approval-callback-data.js'
-import { tryHandleApprovals } from '../web/routes/approvals.js'
+import { tryHandleApprovals, ownerNotificationsSettled } from '../web/routes/approvals.js'
+import { runGit } from '../web/owner-merge/git.js'
+import { listOwnerMergeEvents, PROD_MERGE_MAX_TIMEOUT_S } from '../web/owner-merge/store.js'
 import type { RouteContext } from '../web/routes/types.js'
+
+vi.setConfig({ testTimeout: 60_000 })
 
 const SRC = join(__dirname, '..')
 const OWNER = '1000000001'
@@ -411,5 +433,150 @@ describe('pins: the D12 places use the common predicate and list', () => {
   it('the content_hash of a prod_merge row is the sha256 of the canonical payload', () => {
     const p = payloadText()
     expect(prodMergeContentHash(p)).toBe(createHash('sha256').update(p, 'utf8').digest('hex'))
+  })
+})
+
+// --- creation (E1-E3, E16-E18, B6) --------------------------------------------------------------
+
+const GIT = '/usr/bin/git'
+let repoCounter = 0
+
+function setupGit(cwd: string, args: string[]): string {
+  const home = join(state.scratch, 'setup-home')
+  mkdirSync(home, { recursive: true })
+  return execFileSync(GIT, args, {
+    cwd, encoding: 'utf8',
+    env: {
+      PATH: '/usr/bin:/bin', HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+      GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid',
+      ...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR } : {}),
+    },
+  }).trim()
+}
+
+/** A throwaway repo on `main`: base = HEAD, tip = one commit ahead on deploy/x, orphan = an unrelated commit. */
+function makeRepo(): { dir: string; base: string; tip: string; orphan: string } {
+  const dir = join(state.scratch, `repo-${++repoCounter}`)
+  mkdirSync(dir)
+  setupGit(dir, ['init', '-q', '-b', 'main'])
+  writeFileSync(join(dir, 'a.txt'), 'base\n')
+  setupGit(dir, ['add', 'a.txt'])
+  setupGit(dir, ['commit', '-q', '-m', 'base'])
+  const base = setupGit(dir, ['rev-parse', 'HEAD'])
+  setupGit(dir, ['checkout', '-q', '-b', 'deploy/x'])
+  writeFileSync(join(dir, 'a.txt'), 'tip\n')
+  setupGit(dir, ['commit', '-q', '-am', 'tip'])
+  const tip = setupGit(dir, ['rev-parse', 'HEAD'])
+  setupGit(dir, ['checkout', '-q', 'main'])
+  const tree = setupGit(dir, ['rev-parse', 'HEAD^{tree}'])
+  const orphan = setupGit(dir, ['commit-tree', tree, '-m', 'orphan'])
+  return { dir, base, tip, orphan }
+}
+
+function createBody(r: { base: string; tip: string }, over: Partial<Record<string, unknown>> = {}, bodyOver: Record<string, unknown> = {}) {
+  const payload = canonicalJson({ base_sha: r.base, branch: 'main', kind: 'prod_merge', source_ref: 'deploy/x', tip_sha: r.tip, v: 1, ...over }) as string
+  return { agent_id: 'ezermester', category: PROD_MERGE_CATEGORY, action_description: 'merge deploy/x', action_payload: payload, content_hash: prodMergeContentHash(payload), ...bodyOver }
+}
+
+function prodMergeRows(): number {
+  return (getDb().prepare('SELECT COUNT(*) AS n FROM approvals WHERE category = ?').get(PROD_MERGE_CATEGORY) as { n: number }).n
+}
+
+async function create(body: unknown, auth?: RouteContext['auth']) {
+  const out = await post('/api/approvals', body, auth)
+  await ownerNotificationsSettled()
+  return out
+}
+
+describe('creating a prod_merge request (POST /api/approvals)', () => {
+  let repo: { dir: string; base: string; tip: string; orphan: string }
+  const spy = vi.mocked(runGit)
+
+  beforeEach(() => {
+    repo = makeRepo()
+    state.root = repo.dir
+    spy.mockClear()
+  })
+
+  it('a valid request makes one pending row with a requested event (declared actor on the shared token), timeout 1800 s', async () => {
+    const out = await create(createBody(repo), { kind: 'token' })
+    expect(out.status).toBe(201)
+    const a = getApproval(out.body.id)!
+    expect(a).toMatchObject({ category: PROD_MERGE_CATEGORY, status: 'pending', agent_id: 'ezermester' })
+    expect((a.timeout_at as number) - a.requested_at).toBe(PROD_MERGE_MAX_TIMEOUT_S)
+    expect(listOwnerMergeEvents(a.id).map(e => [e.event, e.actor, e.ref])).toEqual([['requested', 'declared:ezermester', repo.tip]])
+    // Positive control for the git spy: the repo checks ran through the hardened runner.
+    expect(spy.mock.calls.map(c => c[0][0])).toEqual(expect.arrayContaining(['symbolic-ref', 'rev-parse', 'merge-base']))
+  })
+
+  it('a requested timeout above 1800 s is cut to 1800 s', async () => {
+    const out = await create(createBody(repo, {}, { timeout_seconds: 99999 }))
+    expect(out.status).toBe(201)
+    const a = getApproval(out.body.id)!
+    expect((a.timeout_at as number) - a.requested_at).toBe(PROD_MERGE_MAX_TIMEOUT_S)
+  })
+
+  it.each([
+    ['a repo key in the payload', (r: typeof repo) => {
+      const p = `{"base_sha":"${r.base}","branch":"main","kind":"prod_merge","repo":"/tmp/x","source_ref":"deploy/x","tip_sha":"${r.tip}","v":1}`
+      return { ...createBody(r), action_payload: p, content_hash: prodMergeContentHash(p) }
+    }, 'repo'],
+    ['a non-canonical payload', (r: typeof repo) => {
+      const p = `{"base_sha": "${r.base}","branch":"main","kind":"prod_merge","source_ref":"deploy/x","tip_sha":"${r.tip}","v":1}`
+      return { ...createBody(r), action_payload: p, content_hash: prodMergeContentHash(p) }
+    }, 'canonical_form'],
+    ['a content_hash of another payload', (r: typeof repo) => ({ ...createBody(r), content_hash: 'ab'.repeat(32) }), 'content_hash'],
+    ['no content_hash', (r: typeof repo) => { const b: Record<string, unknown> = createBody(r); delete b.content_hash; return b }, 'content_hash'],
+    ['a requester that is not a bare agent id', (r: typeof repo) => createBody(r, {}, { agent_id: 'Ezermester Bot' }), 'agent_id'],
+    ['base_sha that is not HEAD', (r: typeof repo) => createBody(r, { base_sha: r.orphan }), 'base_sha'],
+    ['tip_sha == base_sha (B6)', (r: typeof repo) => createBody(r, { tip_sha: r.base }), 'tip_sha'],
+    ['a tip that is no commit', (r: typeof repo) => createBody(r, { tip_sha: 'c'.repeat(40) }), 'tip_sha'],
+    ['a tip that does not descend from base', (r: typeof repo) => createBody(r, { tip_sha: r.orphan }), 'tip_sha'],
+    ['a branch that is not the checked-out one', (r: typeof repo) => createBody(r, { branch: 'develop' }), 'branch'],
+    ['for_agent', (r: typeof repo) => createBody(r, {}, { for_agent: 'iroda' }), 'for_agent'],
+    ['owner_approved_message_id', (r: typeof repo) => createBody(r, {}, { owner_approved_message_id: 5 }), 'owner_approved_message_id'],
+  ])('%s: 400 naming the field, no row, no event', async (_name, build, field) => {
+    const out = await create(build(repo))
+    expect(out.status).toBe(400)
+    expect(out.body.field).toBe(field)
+    expect(prodMergeRows()).toBe(0)
+    expect((getDb().prepare('SELECT COUNT(*) AS n FROM owner_merge_events').get() as { n: number }).n).toBe(0)
+  })
+
+  it('a local config key outside the allowlist: 400 repo_config with the key, and no further git call ran (no diff)', async () => {
+    setupGit(repo.dir, ['config', 'core.fsmonitor', join(state.scratch, 'never-run.sh')])
+    const out = await create(createBody(repo))
+    expect(out.status).toBe(400)
+    expect(out.body).toMatchObject({ reason: 'repo_config', key: 'core.fsmonitor' })
+    expect(spy).not.toHaveBeenCalled()
+    expect(prodMergeRows()).toBe(0)
+  })
+
+  it("a sub-agent's own token naming another agent_id: 403; naming itself: 201 with a token: actor", async () => {
+    const denied = await create(createBody(repo), { kind: 'token', agent: 'iroda', tokenAgent: 'iroda' })
+    expect(denied.status).toBe(403)
+    expect(prodMergeRows()).toBe(0)
+    const ok = await create(createBody(repo), { kind: 'token', agent: 'ezermester', tokenAgent: 'ezermester' })
+    expect(ok.status).toBe(201)
+    expect(listOwnerMergeEvents(ok.body.id).map(e => [e.event, e.actor])).toEqual([['requested', 'token:ezermester']])
+  })
+
+  it('a second request while one is pending: 409 prod_merge_pending naming the blocker; an expired one does not block', async () => {
+    const first = await create(createBody(repo))
+    expect(first.status).toBe(201)
+    const second = await create(createBody(repo))
+    expect(second.status).toBe(409)
+    expect(second.body).toMatchObject({ reason: 'prod_merge_pending', blocking_id: first.body.id })
+    expect(prodMergeRows()).toBe(1)
+    getDb().prepare('UPDATE approvals SET timeout_at = ? WHERE id = ?').run(Math.floor(Date.now() / 1000) - 1, first.body.id)
+    const third = await create(createBody(repo))
+    expect(third.status).toBe(201)
+    expect(prodMergeRows()).toBe(2)
+  })
+
+  it('of two simultaneous requests at most one row is made', async () => {
+    const [a, b] = await Promise.all([create(createBody(repo)), create(createBody(repo))])
+    expect([a.status, b.status].sort()).toEqual([201, 409])
+    expect(prodMergeRows()).toBe(1)
   })
 })

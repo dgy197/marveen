@@ -51,6 +51,8 @@ import {
   type CreditGateUnboundReason, type ReservationVoidPayload, type SourceRevalidatePayload,
 } from '../credit-gate/approval-payload.js'
 import { mayActAsOwner, OWNER_SESSION_REQUIRED, refuseOwner } from './auth.js'
+import { PROD_MERGE_CATEGORY } from '../owner-merge/approval-payload.js'
+import { createProdMergeRequest } from '../owner-merge/create.js'
 import { approverScopeFor, mayApprove } from '../approver-access.js'
 import type { RouteContext } from './types.js'
 import { fileAgentSpecRequest, AGENT_CREATE_CATEGORY } from '../agent-create-approval.js'
@@ -1649,6 +1651,24 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
           return true
         }
       }
+    }
+    // Card 4e0013c8 (N3): a prod_merge request has its own capped, repo-checked creation (web/owner-merge/create.ts).
+    if (cat === PROD_MERGE_CATEGORY) {
+      const made = await createProdMergeRequest({
+        agentId: agent_id.trim(), actionDescription: action_description.trim(), actionPayload: action_payload,
+        contentHash: content_hash, timeoutSeconds: timeout_seconds, forAgent: for_agent,
+        ownerApprovedMessageId: owner_approved_message_id, auth: ctx.auth,
+      })
+      if (!made.ok) {
+        logger.warn({ agent_id, category: cat, status: made.status, reason: made.body.reason ?? null, field: made.body.field ?? null }, 'prod_merge request refused')
+        json(res, made.body, made.status)
+        return true
+      }
+      notifyOwner(made.approval)
+      notifyMainAgent(made.approval)
+      logger.info({ id: made.approval.id, agent_id, category: cat }, 'Approval request created')
+      json(res, made.approval, 201)
+      return true
     }
 
     // for_agent grants the row to ONE sub-agent, whose own token (AGENT_TOKENS)
