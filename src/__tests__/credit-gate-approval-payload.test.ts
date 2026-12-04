@@ -121,12 +121,24 @@ function reservationVoid(over: Record<string, unknown> = {}, reservation: Record
   }
 }
 
+// Card 0d86326c: the owner revalidates one usage source that is broken as 'replaced' (dev change).
+function sourceRevalidate(over: Record<string, unknown> = {}, cursor: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    v: 1,
+    kind: 'credit_gate_source_revalidate',
+    source: 'batch',
+    cursor: { dev: '16777231', ino: '8589934612', offset: '1048576', tail_sha256: VOID_LEDGER, ...cursor },
+    current_dev: '16777240',
+    ...over,
+  }
+}
+
 const parse = (category: string, payload: unknown) => parseCreditGatePayload(category, canon(payload))
 const fieldOf = (r: ReturnType<typeof parseCreditGatePayload>) => (r.ok ? 'OK' : r.field)
 
 describe('the credit_gate_* categories', () => {
   it('are exactly the three of blueprint 3.7 and the enforce button of card 40e03382, and the prefix is recognised regardless of case and whitespace', () => {
-    expect([...CREDIT_GATE_APPROVAL_CATEGORIES]).toEqual(['credit_gate_calibration', 'credit_gate_canary', 'credit_gate_incident_clear', 'credit_gate_enforce', 'credit_gate_reservation_void'])
+    expect([...CREDIT_GATE_APPROVAL_CATEGORIES]).toEqual(['credit_gate_calibration', 'credit_gate_canary', 'credit_gate_incident_clear', 'credit_gate_enforce', 'credit_gate_reservation_void', 'credit_gate_source_revalidate'])
     for (const c of CREDIT_GATE_APPROVAL_CATEGORIES) expect(isCreditGateCategory(c)).toBe(true)
     for (const c of ['credit_gate_open', 'Credit_Gate_Calibration', ' credit_gate_canary', 'email_send', '', null, 1]) {
       expect(isCreditGateCategory(c)).toBe(false)
@@ -190,6 +202,95 @@ describe('parseCreditGatePayload: the valid payloads', () => {
     expect(fieldOf(parse('credit_gate_canary', canary({ budget_usd: '0.99', min_expected_usd: '0.99' })))).toBe('OK')
     expect(fieldOf(parse('credit_gate_canary', canary({ budget_usd: '0.10', min_expected_usd: '0.10' })))).toBe('OK')
     expect(fieldOf(parse('credit_gate_incident_clear', incidentClear({ incident_event_id: 1 })))).toBe('OK')
+  })
+
+  it('credit_gate_source_revalidate: the canonical example is accepted, the hash binds every field', () => {
+    const payload = sourceRevalidate()
+    const text = canon(payload)
+    const r = parseCreditGatePayload('credit_gate_source_revalidate', text)
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.canonical).toBe(text)
+    expect(r.contentHash).toBe(sha(text))
+    expect(r.payload).toEqual(payload)
+    for (const other of [
+      sourceRevalidate({ source: 'batch2' }),
+      sourceRevalidate({}, { dev: '1' }),
+      sourceRevalidate({}, { ino: '1' }),
+      sourceRevalidate({}, { offset: '0' }),
+      sourceRevalidate({}, { tail_sha256: 'f'.repeat(64) }),
+      sourceRevalidate({ current_dev: '16777241' }),
+    ]) {
+      const o = parseCreditGatePayload('credit_gate_source_revalidate', canon(other))
+      expect(o.ok).toBe(true)
+      if (o.ok) expect(o.contentHash).not.toBe(r.contentHash)
+    }
+  })
+
+  const badRevalidate: Array<[string, Record<string, unknown>, string]> = [
+    ['an extra top-level key', sourceRevalidate({ note: 'x' }), 'keys'],
+    ['a missing current_dev', (() => { const o = sourceRevalidate(); delete o['current_dev']; return o })(), 'keys'],
+    ['an extra cursor key', sourceRevalidate({}, { extra: '1' }), 'cursor.keys'],
+    ['an upper-case source id', sourceRevalidate({ source: 'Batch' }), 'source'],
+    ['an empty source id', sourceRevalidate({ source: '' }), 'source'],
+    ['a source id with a slash', sourceRevalidate({ source: 'a/b' }), 'source'],
+    ['a numeric dev', sourceRevalidate({}, { dev: 16777231 }), 'cursor.dev'],
+    ['a dev with a leading zero', sourceRevalidate({}, { dev: '0123' }), 'cursor.dev'],
+    ['a negative ino', sourceRevalidate({}, { ino: '-5' }), 'cursor.ino'],
+    ['a too long ino', sourceRevalidate({}, { ino: '1'.repeat(21) }), 'cursor.ino'],
+    ['a fractional offset', sourceRevalidate({}, { offset: '1.5' }), 'cursor.offset'],
+    ['an offset of 13 digits', sourceRevalidate({}, { offset: '1000000000000' }), 'cursor.offset'],
+    ['a numeric offset', sourceRevalidate({}, { offset: 5 }), 'cursor.offset'],
+    ['a short tail hash', sourceRevalidate({}, { tail_sha256: 'ab' }), 'cursor.tail_sha256'],
+    ['a null tail hash', sourceRevalidate({}, { tail_sha256: null }), 'cursor.tail_sha256'],
+    ['an upper-case tail hash', sourceRevalidate({}, { tail_sha256: 'AB'.repeat(32) }), 'cursor.tail_sha256'],
+    ['a non-decimal current_dev', sourceRevalidate({ current_dev: '0x10' }), 'current_dev'],
+    ['the wrong kind', sourceRevalidate({ kind: 'credit_gate_reservation_void' }), 'kind'],
+    ['the wrong version', sourceRevalidate({ v: 2 }), 'v'],
+  ]
+  it.each(badRevalidate)('credit_gate_source_revalidate: %s is refused (%s)', (_name, payload, field) => {
+    expect(fieldOf(parse('credit_gate_source_revalidate', payload))).toBe(field)
+  })
+
+  it('credit_gate_source_revalidate: the boundary values are accepted (offset 0, 12 digits, 20-digit dev and ino)', () => {
+    expect(fieldOf(parse('credit_gate_source_revalidate', sourceRevalidate({}, { offset: '0' })))).toBe('OK')
+    expect(fieldOf(parse('credit_gate_source_revalidate', sourceRevalidate({}, { offset: '999999999999' })))).toBe('OK')
+    expect(fieldOf(parse('credit_gate_source_revalidate', sourceRevalidate({ current_dev: '18446744073709551615' }, { ino: '18446744073709551615', dev: '0' })))).toBe('OK')
+  })
+
+  it('credit_gate_source_revalidate: a payload of another category does not parse here, and the other way round', () => {
+    expect(fieldOf(parse('credit_gate_incident_clear', sourceRevalidate()))).toBe('kind')
+    expect(fieldOf(parse('credit_gate_source_revalidate', incidentClear()))).toBe('kind')
+    expect(fieldOf(parse('credit_gate_source_revalidate', reservationVoid()))).toBe('kind')
+  })
+
+  it('credit_gate_source_revalidate: the canonical form is required (key order, spacing)', () => {
+    const p = canon(sourceRevalidate())
+    for (const text of [JSON.stringify(sourceRevalidate()), p.replace(/,/g, ', '), ` ${p}`]) {
+      expect(fieldOf(parseCreditGatePayload('credit_gate_source_revalidate', text)), text).toBe('canonical_form')
+    }
+  })
+
+  it('credit_gate_source_revalidate: the button text shows the claims in full and warns on a differing or missing ledger row', () => {
+    const payload = sourceRevalidate() as unknown as CreditGatePayload
+    const meta = { agentId: 'brainy', category: 'credit_gate_source_revalidate', shortId: 'abcd1234', hash16: '0123456789abcdef', timeoutAt: null }
+    const ok = buildCreditGateApprovalText(payload, {
+      ...meta,
+      sourceRevalidate: { status: 'broken', reason: 'replaced', dev: '16777231', ino: '8589934612', offset: 1048576, tail_sha256: VOID_LEDGER },
+    })
+    expect(ok).toContain('Forrás: batch')
+    expect(ok).toContain('eszköz 16777231, inode 8589934612, offset 1048576 bájt')
+    expect(ok).toContain(`sha256: ${VOID_LEDGER}`)
+    expect(ok).toContain('Az eszközazonosító most (a kérő szerint): 16777240')
+    expect(ok).not.toContain('FIGYELEM')
+    const differs = buildCreditGateApprovalText(payload, {
+      ...meta,
+      sourceRevalidate: { status: 'ok', reason: null, dev: '16777231', ino: '99', offset: 1048577, tail_sha256: VOID_LEDGER },
+    })
+    expect(differs).toContain('FIGYELEM: a főkönyv sora eltér a kérésben állítottól (státusz, ok, inode, offset)')
+    const missing = buildCreditGateApprovalText(payload, { ...meta, sourceRevalidate: null })
+    expect(missing).toContain('FIGYELEM: a forrás kurzora nem található')
+    expect(missing.length).toBeLessThan(4000)
   })
 
   it('credit_gate_reservation_void: the canonical example is accepted and the content hash binds exactly that text', () => {
@@ -630,7 +731,8 @@ describe('the DB side: which rows a button may bind and decide (N2b)', () => {
 
   it.each(CREDIT_GATE_APPROVAL_CATEGORIES)('%s: the nonces bind, and the owner\'s press decides it once', (category) => {
     const text = canon(category === 'credit_gate_calibration' ? calibration() : category === 'credit_gate_canary' ? canary()
-      : category === 'credit_gate_enforce' ? enforce() : category === 'credit_gate_reservation_void' ? reservationVoid() : incidentClear())
+      : category === 'credit_gate_enforce' ? enforce() : category === 'credit_gate_reservation_void' ? reservationVoid()
+        : category === 'credit_gate_source_revalidate' ? sourceRevalidate() : incidentClear())
     pending('c1', category, text, sha(text))
     const b = bind('c1')
     expect(b.ok).toBe(true)

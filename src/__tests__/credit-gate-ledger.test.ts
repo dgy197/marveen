@@ -647,6 +647,119 @@ describe('refresh: reading usage.jsonl', () => {
     })
   })
 
+  describe('revalidateSource: the owner puts a "replaced" source back, card 0d86326c', () => {
+    const FAKE_DEV = '4242'
+    type Seen = { dev: string; ino: string; offset: number; tail_sha256: string }
+
+    /** Two lines read, then the cursor made to look like the live one: broken as 'replaced' under another dev. */
+    function brokenByDev(): { l: CreditLedger; seen: Seen; currentDev: string } {
+      writeFileSync(usagePath, pyLine(syncRow()) + pyLine(syncRow({ ts: TS + 1 })))
+      const l = ledger()
+      l.refresh(T0, table)
+      db.prepare(`UPDATE credit_ledger_cursors SET dev = ?, status = 'broken', reason = 'replaced' WHERE source = 'anthropic-batch'`).run(FAKE_DEV)
+      const c = cursor() as { ino: string; offset: number; tail_sha256: string }
+      expect(c.offset).toBeGreaterThan(0)
+      return {
+        l,
+        seen: { dev: FAKE_DEV, ino: c.ino, offset: c.offset, tail_sha256: c.tail_sha256 },
+        currentDev: statSync(usagePath, { bigint: true }).dev.toString(),
+      }
+    }
+
+    it('applies: the dev is updated, the status is ok, offset and tail stay, nothing is read or booked, checked_at is kept', () => {
+      const { l, seen, currentDev } = brokenByDev()
+      const before = cursor() as Record<string, unknown>
+      const rows = entries().length
+      expect(l.revalidateSource('anthropic-batch', seen, currentDev, T0 + 1000)).toEqual({ ok: true })
+      expect(cursor()).toEqual({ ...before, dev: currentDev, status: 'ok', reason: null, partial_since: null, updated_at: T0 + 1000 })
+      expect(cursor()).toMatchObject({ offset: seen.offset, tail_sha256: seen.tail_sha256, ino: seen.ino, checked_at: before['checked_at'] })
+      expect(entries()).toHaveLength(rows)
+    })
+
+    it('after it the next refresh continues from the offset: only the new line is booked (never from byte 0)', () => {
+      const { l, seen, currentDev } = brokenByDev()
+      expect(l.refresh(T0 + 500, table).sources[0]).toMatchObject({ status: 'broken', reason: 'replaced', ingested: 0 })
+      expect(l.revalidateSource('anthropic-batch', seen, currentDev, T0 + 1000).ok).toBe(true)
+      appendFileSync(usagePath, pyLine(syncRow({ ts: TS + 2 })))
+      const r = l.refresh(T0 + 30_000, table)
+      expect(r.sources[0]).toMatchObject({ status: 'ok', ingested: 1, duplicates: 0 })
+      expect(r.broken).toEqual([])
+      expect(entries()).toHaveLength(3)
+      expect(l.ledgerSum(0).rows).toBe(3)
+    })
+
+    /** Each refusal changes neither the cursor row nor the entries. */
+    function refused(name: string, reason: string, arrange: (c: ReturnType<typeof brokenByDev>) => { seen?: Seen; currentDev?: string; id?: string }): void {
+      it(`refuses: ${name} (${reason}), nothing changes`, () => {
+        const c = brokenByDev()
+        const a = arrange(c)
+        const before = cursor()
+        const rows = entries()
+        expect(c.l.revalidateSource(a.id ?? 'anthropic-batch', a.seen ?? c.seen, a.currentDev ?? c.currentDev, T0 + 1000)).toEqual({ ok: false, reason })
+        expect(cursor()).toEqual(before)
+        expect(entries()).toEqual(rows)
+      })
+    }
+
+    refused('an unknown source', 'unknown_source', () => ({ id: 'nope' }))
+    refused('the stored cursor differs in the offset', 'cursor_mismatch', ({ seen }) => ({ seen: { ...seen, offset: seen.offset - 1 } }))
+    refused('the stored cursor differs in the tail hash', 'cursor_mismatch', ({ seen }) => ({ seen: { ...seen, tail_sha256: 'f'.repeat(64) } }))
+    refused('the stored cursor differs in the dev', 'cursor_mismatch', ({ seen }) => ({ seen: { ...seen, dev: '1' } }))
+    refused('the stored cursor differs in the inode', 'cursor_mismatch', ({ seen }) => ({ seen: { ...seen, ino: '1' } }))
+    refused('the source is not broken', 'not_broken', () => {
+      db.prepare(`UPDATE credit_ledger_cursors SET status = 'ok', reason = NULL WHERE source = 'anthropic-batch'`).run()
+      return {}
+    })
+    for (const other of ['truncated', 'rewritten', 'missing', 'partial_timeout']) {
+      refused(`the reason is ${other}`, 'reason_not_replaced', () => {
+        db.prepare(`UPDATE credit_ledger_cursors SET reason = ? WHERE source = 'anthropic-batch'`).run(other)
+        return {}
+      })
+    }
+    refused('the file reports another device id than the payload says', 'dev_mismatch', ({ currentDev }) => ({ currentDev: `${currentDev}1` }))
+    refused('the file has another inode than the cursor', 'ino_mismatch', ({ seen }) => {
+      db.prepare(`UPDATE credit_ledger_cursors SET ino = '1' WHERE source = 'anthropic-batch'`).run()
+      return { seen: { ...seen, ino: '1' } }
+    })
+    refused('the bytes before the offset changed', 'tail_mismatch', () => {
+      const text = readFileSync(usagePath, 'utf8')
+      const at = text.indexOf('"in": 1000') + '"in": '.length
+      const fd = openSync(usagePath, 'r+')
+      writeSync(fd, '9', at)
+      closeSync(fd)
+      return {}
+    })
+    refused('the file is shorter than the offset', 'file_truncated', () => {
+      truncateSync(usagePath, 10)
+      return {}
+    })
+    refused('the file is gone', 'file_missing', () => {
+      rmSync(usagePath)
+      return {}
+    })
+
+    it('refuses a source with no cursor row (never read) and a stored cursor at offset 0 with another tail', () => {
+      expect(ledger().revalidateSource('anthropic-batch', { dev: FAKE_DEV, ino: '1', offset: 0, tail_sha256: 'a'.repeat(64) }, '1', T0))
+        .toEqual({ ok: false, reason: 'no_cursor' })
+      // Offset 0: scanUsageFile skips the tail check there, revalidateSource does not.
+      writeFileSync(usagePath, pyLine(syncRow()))
+      const ino = statSync(usagePath, { bigint: true }).ino.toString()
+      const dev = statSync(usagePath, { bigint: true }).dev.toString()
+      db.prepare(`INSERT INTO credit_ledger_cursors (source, dev, ino, offset, tail_sha256, status, reason, updated_at)
+        VALUES ('anthropic-batch', ?, ?, 0, ?, 'broken', 'replaced', ?)`).run(FAKE_DEV, ino, 'a'.repeat(64), T0)
+      const before = cursor()
+      expect(ledger().revalidateSource('anthropic-batch', { dev: FAKE_DEV, ino, offset: 0, tail_sha256: 'a'.repeat(64) }, dev, T0))
+        .toEqual({ ok: false, reason: 'tail_mismatch' })
+      expect(cursor()).toEqual(before)
+    })
+
+    it('a second revalidation of the same (now ok) source is refused: not_broken', () => {
+      const { l, seen, currentDev } = brokenByDev()
+      expect(l.revalidateSource('anthropic-batch', seen, currentDev, T0 + 1000).ok).toBe(true)
+      expect(l.revalidateSource('anthropic-batch', seen, currentDev, T0 + 2000)).toEqual({ ok: false, reason: 'not_broken' })
+    })
+  })
+
   it('an in-place rewrite of the already-read tail is broken', () => {
     writeFileSync(usagePath, pyLine(syncRow({ in: 1000 })) + pyLine(syncRow({ ts: TS + 1 })))
     const l = ledger()

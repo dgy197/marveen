@@ -2,7 +2,7 @@
 // N2b): their categories, their bound payloads, and the binding of a payload
 // to the approval's content_hash.
 //
-// Five categories travel the strict Telegram button path of card 345f34e2
+// Six categories travel the strict Telegram button path of card 345f34e2
 // (owner:telegram:<id>, a nonce per button, one conditional UPDATE):
 //   credit_gate_calibration    a Console reading, grant by grant (G-02, D-01)
 //   credit_gate_canary         the one canary run (K-01)
@@ -14,6 +14,11 @@
 //                              reservation that stays 'unknown' for good; the
 //                              RAG root authority ledger's evidence (nothing was
 //                              ever sent) travels in the payload
+//   credit_gate_source_revalidate  card 0d86326c: the owner revalidates ONE usage
+//                              source that stays broken as 'replaced' because its
+//                              device id changed (a remounted volume); the cursor
+//                              as the requester saw it and the current dev travel
+//                              in the payload
 // The gate itself (consume, calibration, the INCIDENT lift) is node N2c; this
 // module only decides what such an approval may carry and whether its payload
 // is the one its content_hash approves.
@@ -38,7 +43,7 @@
 
 import { createHash } from 'node:crypto'
 import { canonicalJson } from '../../approval-envelope.js'
-import { parseUtcInstant } from './config.js'
+import { parseUtcInstant, SOURCE_ID_RE } from './config.js'
 import { MICRO_PER_USD, parseUsd } from './money.js'
 
 export const CREDIT_GATE_APPROVAL_CATEGORIES = [
@@ -47,6 +52,7 @@ export const CREDIT_GATE_APPROVAL_CATEGORIES = [
   'credit_gate_incident_clear',
   'credit_gate_enforce',
   'credit_gate_reservation_void',
+  'credit_gate_source_revalidate',
 ] as const
 
 export type CreditGateApprovalCategory = (typeof CREDIT_GATE_APPROVAL_CATEGORIES)[number]
@@ -195,12 +201,36 @@ export interface ReservationVoidPayload {
   }
 }
 
+/**
+ * Card 0d86326c: the owner revalidates one usage source the ledger holds as
+ * broken ('replaced'). `cursor` is the stored cursor as the requester saw it,
+ * `current_dev` the device id the file reports now; the gate applies it only if
+ * the stored cursor is still exactly this one, the file has the same inode and
+ * the reported device id, and the bytes before the offset still hash to the
+ * stored tail. The offset is never moved and the cursor never deleted. Every
+ * number is a strict decimal string.
+ */
+export interface SourceRevalidatePayload {
+  readonly v: 1
+  readonly kind: 'credit_gate_source_revalidate'
+  /** The configured ledger source id (config.ts SOURCE_ID_RE). */
+  readonly source: string
+  readonly cursor: {
+    readonly dev: string
+    readonly ino: string
+    readonly offset: string
+    readonly tail_sha256: string
+  }
+  readonly current_dev: string
+}
+
 export type CreditGatePayload =
   | CalibrationPayload
   | CanaryPayload
   | IncidentClearPayload
   | EnforcePayload
   | ReservationVoidPayload
+  | SourceRevalidatePayload
 
 export type CreditGatePayloadResult =
   | { readonly ok: true; readonly payload: CreditGatePayload; readonly canonical: string; readonly contentHash: string }
@@ -227,6 +257,10 @@ const AMOUNT_MICRO_RE = /^(0|[1-9][0-9]{0,11})$/
 const EPOCH_MS_RE = /^[1-9][0-9]{12}$/
 const HEAD_RE = /^[1-9][0-9]{0,9}$/
 const AUTHORITY_RUN_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
+// Card 0d86326c (source revalidate): st.dev / st.ino as the ledger stores them (decimal, up to 2^64-1),
+// and the offset (the usage file is at most 64 MiB, so 12 digits are plenty).
+const DEV_INO_RE = /^(0|[1-9][0-9]{0,19})$/
+const CURSOR_OFFSET_RE = /^(0|[1-9][0-9]{0,11})$/
 
 class Bad extends Error {
   constructor(readonly field: string) {
@@ -383,6 +417,18 @@ function checkReservationVoid(o: Record<string, unknown>): void {
   if (typeof ledger !== 'string' || !SHA256_HEX_RE.test(ledger)) throw new Bad('authority.ledger_sha256')
 }
 
+function checkSourceRevalidate(o: Record<string, unknown>): void {
+  exactKeys(o, ['v', 'kind', 'source', 'cursor', 'current_dev'], '')
+  const source = o['source']
+  if (typeof source !== 'string' || !SOURCE_ID_RE.test(source)) throw new Bad('source')
+  const c = exactKeys(o['cursor'], ['dev', 'ino', 'offset', 'tail_sha256'], 'cursor')
+  if (typeof c['dev'] !== 'string' || !DEV_INO_RE.test(c['dev'])) throw new Bad('cursor.dev')
+  if (typeof c['ino'] !== 'string' || !DEV_INO_RE.test(c['ino'])) throw new Bad('cursor.ino')
+  if (typeof c['offset'] !== 'string' || !CURSOR_OFFSET_RE.test(c['offset'])) throw new Bad('cursor.offset')
+  if (typeof c['tail_sha256'] !== 'string' || !SHA256_HEX_RE.test(c['tail_sha256'])) throw new Bad('cursor.tail_sha256')
+  if (typeof o['current_dev'] !== 'string' || !DEV_INO_RE.test(o['current_dev'])) throw new Bad('current_dev')
+}
+
 /**
  * Strictly parse the action_payload of a credit-gate approval of `category`.
  * Accepted only when every field is valid AND the text is exactly the
@@ -407,6 +453,7 @@ export function parseCreditGatePayload(category: unknown, raw: unknown): CreditG
     else if (category === 'credit_gate_canary') checkCanary(obj)
     else if (category === 'credit_gate_enforce') checkEnforce(obj)
     else if (category === 'credit_gate_reservation_void') checkReservationVoid(obj)
+    else if (category === 'credit_gate_source_revalidate') checkSourceRevalidate(obj)
     else checkIncidentClear(obj)
   } catch (err) {
     if (err instanceof Bad) return { ok: false, field: err.field }

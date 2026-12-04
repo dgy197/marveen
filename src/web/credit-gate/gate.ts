@@ -84,7 +84,7 @@ import {
   setCallerStopOwner,
   type CallerHold,
 } from './caller-holds.js'
-import { CreditLedger, type HeadlessRun, type LedgerOptions, type LedgerSum, type RefreshResult } from './ledger.js'
+import { CreditLedger, type HeadlessRun, type LedgerOptions, type LedgerSum, type RefreshResult, type SourceRevalidation } from './ledger.js'
 import { scanUsageFile, type FileCursor } from './ledger-usage-jsonl.js'
 import { applyFactorCeil, asMicro, ceilDiv, MAX_USD_AMOUNT_MICRO, MICRO_PER_USD, microFromBigInt } from './money.js'
 import { matchModel } from './pricing.js'
@@ -2176,6 +2176,33 @@ export class CreditGate {
         WHERE id = ? AND status = 'unknown' AND ref IS NULL`).run(nowMs, r.id).changes
       if (n !== 1) return { ok: false, reason: 'not_applied' }
       this.event(nowMs, 'reservation_voided', { reason: 'owner_void', detail: { ...detail, reservation_id: r.id, amount_micro: r.amount_micro, previous_reason: r.reason } })
+      return { ok: true }
+    })
+  }
+
+  /**
+   * Card 0d86326c: the owner revalidates ONE usage source the ledger holds as
+   * broken ('replaced'). The ledger re-checks everything the owner was shown
+   * (CreditLedger.revalidateSource); only if all of it still holds, the cursor's
+   * device id is updated and the source is ok again, offset unchanged. The gate's
+   * state is NOT touched: the next tick reads on from the offset, and a HOLD
+   * stays until the gate's own rules lift it. The caller (the calibration
+   * processor) runs it inside its own transaction, where the immediate
+   * transaction here nests as a savepoint.
+   */
+  revalidateSource(
+    source: string,
+    seen: { readonly dev: string; readonly ino: string; readonly offset: number; readonly tail_sha256: string },
+    currentDev: string,
+    detail: Record<string, unknown>,
+    nowMs: number = this.nowFn(),
+  ): SourceRevalidation {
+    return this.txImmediate((): SourceRevalidation => {
+      const { config } = this.loadConfig()
+      if (!config) return { ok: false, reason: 'config_unavailable' }
+      const res = this.ledgerFor(config).revalidateSource(source, seen, currentDev, nowMs)
+      if (!res.ok) return res
+      this.event(nowMs, 'ledger_source_revalidated', { reason: 'owner_revalidate', detail: { ...detail, source } })
       return { ok: true }
     })
   }

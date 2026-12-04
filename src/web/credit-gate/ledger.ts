@@ -100,6 +100,9 @@ export interface SourceWarning {
   readonly to_dev: string
 }
 
+/** What revalidateSource did: applied, or the first check that failed (nothing changed). */
+export type SourceRevalidation = { readonly ok: true } | { readonly ok: false; readonly reason: string }
+
 export interface RefreshResult {
   readonly sources: readonly SourceRefresh[]
   /** The sources' warnings of this refresh (empty on a quiet one). */
@@ -563,6 +566,54 @@ export class CreditLedger {
   resetSource(id: string): boolean {
     if (!this.sources.some((s) => s.id === id)) return false
     return this.st.deleteCursor.run(id).changes > 0
+  }
+
+  /**
+   * Card 0d86326c: take a source that is broken as 'replaced' back into service,
+   * for the owner-approved revalidation. Unlike resetSource it never deletes the
+   * cursor and never reads from byte 0: the stored cursor keeps its inode, offset
+   * and tail hash and only its device id changes. Everything the owner was shown
+   * is re-checked against the live state, on one open descriptor for the file:
+   * the source is configured and broken with reason 'replaced'; the stored
+   * cursor is exactly `seen`; the file is a regular file with the same inode, the
+   * device id `currentDev`, at least `offset` bytes, and the bytes before the
+   * offset still hash to the stored tail. Any mismatch changes nothing. Nothing
+   * is ingested and checked_at stays: the age keeps growing until a refresh has
+   * read the source to its end.
+   */
+  revalidateSource(
+    id: string,
+    seen: { readonly dev: string; readonly ino: string; readonly offset: number; readonly tail_sha256: string },
+    currentDev: string,
+    nowMs: number,
+  ): SourceRevalidation {
+    if (!Number.isSafeInteger(nowMs)) throw new RangeError('revalidateSource: now must be epoch milliseconds')
+    const src = this.sources.find((s) => s.id === id)
+    if (!src) return { ok: false, reason: 'unknown_source' }
+    const cur = this.getCursor(id)
+    if (!cur) return { ok: false, reason: 'no_cursor' }
+    if (cur.status !== 'broken') return { ok: false, reason: 'not_broken' }
+    if (cur.reason !== 'replaced') return { ok: false, reason: 'reason_not_replaced' }
+    if (cur.dev !== seen.dev || cur.ino !== seen.ino || cur.offset !== seen.offset || cur.tail_sha256 !== seen.tail_sha256) {
+      return { ok: false, reason: 'cursor_mismatch' }
+    }
+    const scan = scanUsageFile(src.path, { dev: seen.dev, ino: seen.ino, offset: seen.offset, tail_sha256: seen.tail_sha256 }, this.maxFileBytes, { allowDevChange: true })
+    if (!scan.ok) {
+      // With the dev change allowed, 'replaced' can only be another inode.
+      const reason = scan.reason === 'replaced' ? 'ino_mismatch' : scan.reason === 'rewritten' ? 'tail_mismatch' : `file_${scan.reason}`
+      return { ok: false, reason }
+    }
+    if (scan.ino !== seen.ino) return { ok: false, reason: 'ino_mismatch' }
+    if (scan.dev !== currentDev) return { ok: false, reason: 'dev_mismatch' }
+    // scanUsageFile skips the tail check at offset 0; this one does not.
+    if (scan.tailShaAt(seen.offset) !== seen.tail_sha256) return { ok: false, reason: 'tail_mismatch' }
+    const n = this.db.prepare(`UPDATE credit_ledger_cursors
+      SET dev = @dev, status = 'ok', reason = NULL, partial_since = NULL, updated_at = @now
+      WHERE source = @source AND status = 'broken' AND reason = 'replaced'
+        AND dev IS @oldDev AND ino IS @ino AND offset = @offset AND tail_sha256 IS @tail`).run({
+      dev: scan.dev, now: nowMs, source: id, oldDev: seen.dev, ino: seen.ino, offset: seen.offset, tail: seen.tail_sha256,
+    }).changes
+    return n === 1 ? { ok: true } : { ok: false, reason: 'not_applied' }
   }
 
   /**

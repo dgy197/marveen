@@ -16,7 +16,7 @@
 import {
   CREDIT_GATE_TEXT_CHARS,
   type CalibrationPayload, type CanaryPayload, type CreditGatePayload, type EnforcePayload, type IncidentClearPayload,
-  type ReservationVoidPayload,
+  type ReservationVoidPayload, type SourceRevalidatePayload,
 } from './credit-gate/approval-payload.js'
 
 // The view the notifier builds from the verified envelope. Declared here so
@@ -268,6 +268,20 @@ export interface CreditGateApprovalMeta {
   // Reservation void only (card 77853600): the gate's own credit_reservations row,
   // read by the caller. null/absent = not found: the text then warns.
   reservationVoid?: ReservationVoidView | null
+  // Source revalidate only (card 0d86326c): the ledger's own cursor row of the source,
+  // read by the caller. null/absent = not found: the text then warns.
+  sourceRevalidate?: SourceRevalidateView | null
+}
+
+// The ledger's own cursor row of the source the owner is asked to revalidate, as the
+// button text shows it next to the payload's claims.
+export interface SourceRevalidateView {
+  status: string
+  reason: string | null
+  dev: string | null
+  ino: string | null
+  offset: number | string
+  tail_sha256: string | null
 }
 
 // The gate's own row of the reservation the owner is asked to void, as the
@@ -486,6 +500,47 @@ function reservationVoidLines(p: ReservationVoidPayload, view: ReservationVoidVi
   return lines
 }
 
+// Card 0d86326c: the owner revalidates one usage source the ledger holds as broken
+// ('replaced') because its device id changed. The text shows the payload's claims IN
+// FULL and, next to them, the ledger's own cursor row now; any difference (or a
+// missing row) is a loud warning. Whether the file really is the same one (inode,
+// device id, bytes before the offset) is checked by the gate when it applies this.
+function sourceRevalidateLines(p: SourceRevalidatePayload, view: SourceRevalidateView | null | undefined): string[] {
+  const c = p.cursor
+  const lines = [
+    'Kredit-kapu: használati forrás újraérvényesítése',
+    `Forrás: ${cgVisible(p.source)}`,
+    `A tárolt kurzor (a kérő szerint): eszköz ${cgVisible(c.dev)}, inode ${cgVisible(c.ino)}, offset ${cgVisible(c.offset)} bájt`,
+    `A tárolt kurzor utolsó bájtjainak sha256: ${cgVisible(c.tail_sha256)}`,
+    `Az eszközazonosító most (a kérő szerint): ${cgVisible(p.current_dev)}`,
+  ]
+  if (!view) {
+    lines.push('FIGYELEM: a forrás kurzora nem található a főkönyv sorai között. Ne hagyd jóvá, kérj új gombot.')
+  } else {
+    lines.push(`A főkönyv sora: státusz ${cgVisible(view.status)}, ok ${view.reason === null ? 'nincs' : cgVisible(view.reason)}`)
+    const diffs: string[] = []
+    if (view.status !== 'broken') diffs.push('státusz')
+    if (view.reason !== 'replaced') diffs.push('ok')
+    if (view.dev !== c.dev) diffs.push('eszköz')
+    if (view.ino !== c.ino) diffs.push('inode')
+    if (String(view.offset) !== c.offset) diffs.push('offset')
+    if (view.tail_sha256 !== c.tail_sha256) diffs.push('tail-hash')
+    if (diffs.length > 0) {
+      lines.push(
+        `FIGYELEM: a főkönyv sora eltér a kérésben állítottól (${diffs.join(', ')}). ` +
+          `A főkönyv sora: eszköz ${view.dev === null ? 'nincs' : cgVisible(view.dev)}, inode ${view.ino === null ? 'nincs' : cgVisible(view.ino)}, ` +
+          `offset ${cgVisible(String(view.offset))}. Ne hagyd jóvá, kérj új gombot.`,
+      )
+    }
+  }
+  lines.push(
+    'Csak ezt az egy forrást engedi vissza (a kurzor eszközazonosítója frissül, az offset marad, az olvasás onnan folytatódik; semmit nem olvas újra az elejétől). ' +
+      'A kapu a végrehajtáskor újra ellenőrzi: ugyanaz az inode, a most jelentett eszközazonosító, és az offset előtti bájtok egyeznek a tárolt hash-sel; ha bármi eltér, nem történik semmi. ' +
+      'Ha nem tudod, miért változott az eszközazonosító (például lemez-átcsatolás), utasítsd el.',
+  )
+  return lines
+}
+
 /** The one button message of a bound credit-gate approval. */
 export function buildCreditGateApprovalText(payload: CreditGatePayload, meta: CreditGateApprovalMeta): string {
   const body =
@@ -493,7 +548,8 @@ export function buildCreditGateApprovalText(payload: CreditGatePayload, meta: Cr
       : payload.kind === 'credit_gate_canary' ? canaryLines(payload)
         : payload.kind === 'credit_gate_enforce' ? enforceLines(payload, meta.grantModel)
           : payload.kind === 'credit_gate_reservation_void' ? reservationVoidLines(payload, meta.reservationVoid)
-            : incidentClearLines(payload, meta.incident)
+            : payload.kind === 'credit_gate_source_revalidate' ? sourceRevalidateLines(payload, meta.sourceRevalidate)
+              : incidentClearLines(payload, meta.incident)
   const expires = meta.timeoutAt != null ? formatBudapest(meta.timeoutAt) : 'nincs'
   return [
     `[JÓVÁHAGYÁS KELL] ${cgVisible(meta.agentId)} | ${cgVisible(meta.category)}`,

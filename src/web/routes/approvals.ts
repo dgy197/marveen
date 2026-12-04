@@ -40,6 +40,7 @@ import {
   buildCreditGateApprovalText, buildCreditGatePlainText, formatCreditGateOutcomeText,
   CREDIT_GATE_CHANGED_OUTCOME,
   type CreditGateIncidentView, type EnforceConfigView, type EnvelopeView, type ReservationVoidView,
+  type SourceRevalidateView,
 } from '../approval-telegram-text.js'
 import { CONFIG_FILE, CREDIT_GATE_DIR, loadCreditGateConfigFile, PRICING_FILE } from '../credit-gate/config.js'
 import { checkReservationVoidable, type ReservationVoidCheck } from '../credit-gate/gate.js'
@@ -47,7 +48,7 @@ import { enforceConfigView } from '../credit-gate/grant-status.js'
 import { getCreditGateRuntime, loadPricingFile } from '../credit-gate/runtime.js'
 import {
   CREDIT_GATE_REQUESTER_RE, claimsCreditGatePrefix, creditGateBinding, isCreditGateCategory, parseCreditGatePayload,
-  type CreditGateUnboundReason, type ReservationVoidPayload,
+  type CreditGateUnboundReason, type ReservationVoidPayload, type SourceRevalidatePayload,
 } from '../credit-gate/approval-payload.js'
 import { mayActAsOwner, OWNER_SESSION_REQUIRED, refuseOwner } from './auth.js'
 import { approverScopeFor, mayApprove } from '../approver-access.js'
@@ -590,7 +591,7 @@ const REJECT_BUTTON_TEXT = '❌ Elutasítom'
 export type ApprovalButtonsWithheld =
   | EnvelopeUnboundReason
   | CreditGateUnboundReason
-  | 'bad_id' | 'bad_agent_id' | 'incident_unknown' | 'reservation_unknown_row' | 'reservation_mismatch' | 'reservation_not_voidable' | 'owner_unresolved' | 'owner_chat_mismatch' | 'state_dir_not_install_scoped'
+  | 'bad_id' | 'bad_agent_id' | 'incident_unknown' | 'reservation_unknown_row' | 'reservation_mismatch' | 'reservation_not_voidable' | 'source_unknown_row' | 'source_mismatch' | 'owner_unresolved' | 'owner_chat_mismatch' | 'state_dir_not_install_scoped'
   | 'bot_mismatch' | 'too_long' | 'nonce_not_bound' | 'envelope_fields_unshown'
 
 // The everyday reasons (not an email, or a requester that sent no envelope)
@@ -724,6 +725,39 @@ export function reservationVoidMismatch(view: ReservationVoidView, p: Reservatio
   return null
 }
 
+// Card 0d86326c: the ledger's own cursor row of the source a revalidate request names,
+// as the button text shows it. null = no such row (or no table because the gate never
+// ran, or a row whose columns are not of the expected types).
+export function creditGateSourceCursorRow(source: string): SourceRevalidateView | null {
+  if (typeof source !== 'string' || source === '') return null
+  let r: { status: unknown; reason: unknown; dev: unknown; ino: unknown; offset: unknown; tail_sha256: unknown } | undefined
+  try {
+    r = getDb().prepare('SELECT status, reason, dev, ino, offset, tail_sha256 FROM credit_ledger_cursors WHERE source = ?').get(source) as typeof r
+  } catch {
+    return null
+  }
+  if (!r) return null
+  if (typeof r.status !== 'string') return null
+  if (r.reason !== null && typeof r.reason !== 'string') return null
+  if (r.dev !== null && typeof r.dev !== 'string') return null
+  if (r.ino !== null && typeof r.ino !== 'string') return null
+  if (typeof r.offset !== 'number' || !Number.isSafeInteger(r.offset)) return null
+  if (r.tail_sha256 !== null && typeof r.tail_sha256 !== 'string') return null
+  return { status: r.status, reason: r.reason, dev: r.dev, ino: r.ino, offset: r.offset, tail_sha256: r.tail_sha256 }
+}
+
+// The first field in which the ledger's cursor row differs from what the revalidate
+// payload claims (or from what a revalidation may touch at all); null when it is exactly the row.
+export function sourceRevalidateMismatch(view: SourceRevalidateView, p: SourceRevalidatePayload): 'status' | 'reason' | 'dev' | 'ino' | 'offset' | 'tail_sha256' | null {
+  if (view.status !== 'broken') return 'status'
+  if (view.reason !== 'replaced') return 'reason'
+  if (view.dev !== p.cursor.dev) return 'dev'
+  if (view.ino !== p.cursor.ino) return 'ino'
+  if (String(view.offset) !== p.cursor.offset) return 'offset'
+  if (view.tail_sha256 !== p.cursor.tail_sha256) return 'tail_sha256'
+  return null
+}
+
 // Card 40e03382 (R2 MED-1): the grant-model config as it is now, for the enforce
 // button's text; an unreadable config (or any throw) is `unreadable`, never a guess.
 export function creditGateEnforceView(grantModelHash: string, nowMs: number = Date.now()): EnforceConfigView {
@@ -759,6 +793,13 @@ function planCreditGateButtons(approval: Approval, sendToken: string, ownerChat:
     // The age and neighbour rules hold now too: a row that turned voidable-no gets no button.
     if (!creditGateVoidCheck(binding.payload.reservation_id).ok) return { ok: false, reason: 'reservation_not_voidable' }
   }
+  // Card 0d86326c: no buttons unless the ledger's own cursor row is exactly the one the payload claims.
+  let sourceRevalidate: SourceRevalidateView | null = null
+  if (binding.payload.kind === 'credit_gate_source_revalidate') {
+    sourceRevalidate = creditGateSourceCursorRow(binding.payload.source)
+    if (!sourceRevalidate) return { ok: false, reason: 'source_unknown_row' }
+    if (sourceRevalidateMismatch(sourceRevalidate, binding.payload) !== null) return { ok: false, reason: 'source_mismatch' }
+  }
   const refusal = buttonPreconditionRefusal(sendToken, ownerChat)
   if (refusal) return { ok: false, reason: refusal }
   const grantModel = binding.payload.kind === 'credit_gate_enforce' ? creditGateEnforceView(binding.payload.grant_model_hash) : null
@@ -771,6 +812,7 @@ function planCreditGateButtons(approval: Approval, sendToken: string, ownerChat:
     incident,
     grantModel,
     reservationVoid,
+    sourceRevalidate,
   })
   if (message.length + APPROVAL_OUTCOME_RESERVE > TELEGRAM_TEXT_LIMIT - TEST_RUN_PREFIX.length) return { ok: false, reason: 'too_long' }
   return { ok: true, message }
@@ -1524,7 +1566,7 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     // first bad field, never the payload.
     const cat = category.trim()
     if (claimsCreditGatePrefix(cat) && !isCreditGateCategory(cat)) {
-      json(res, { error: 'category: the credit_gate_ prefix is reserved for credit_gate_calibration, credit_gate_canary, credit_gate_incident_clear, credit_gate_enforce and credit_gate_reservation_void' }, 400)
+      json(res, { error: 'category: the credit_gate_ prefix is reserved for credit_gate_calibration, credit_gate_canary, credit_gate_incident_clear, credit_gate_enforce, credit_gate_reservation_void and credit_gate_source_revalidate' }, 400)
       return true
     }
     // e487f46c B1: an external_message (SMS) request that names a content_hash must carry
@@ -1569,6 +1611,19 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
       if (parsed.payload.kind === 'credit_gate_incident_clear' && !creditGateIncidentEvent(parsed.payload.incident_event_id)) {
         json(res, { error: 'incident_event_id names no INCIDENT event of the credit gate', field: 'incident_event_id' }, 400)
         return true
+      }
+      // Card 0d86326c: a revalidation is asked only for the cursor row the ledger holds right now, exactly as the payload says.
+      if (parsed.payload.kind === 'credit_gate_source_revalidate') {
+        const row = creditGateSourceCursorRow(parsed.payload.source)
+        if (!row) {
+          json(res, { error: 'source names no cursor row of the credit ledger', field: 'source' }, 400)
+          return true
+        }
+        const diff = sourceRevalidateMismatch(row, parsed.payload)
+        if (diff !== null) {
+          json(res, { error: `the ledger's cursor row does not match the payload (${diff})`, field: diff === 'status' || diff === 'reason' ? 'source' : `cursor.${diff}` }, 400)
+          return true
+        }
       }
       // Card 77853600: a void is asked only for the row the gate holds right now, exactly as the payload says.
       if (parsed.payload.kind === 'credit_gate_reservation_void') {

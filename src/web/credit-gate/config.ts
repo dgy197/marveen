@@ -289,7 +289,7 @@ function stringList(v: unknown, path: string, re: RegExp, max: number): string[]
   return out
 }
 
-const SOURCE_ID_RE = /^[a-z0-9][a-z0-9_.-]{0,63}$/
+export const SOURCE_ID_RE = /^[a-z0-9][a-z0-9_.-]{0,63}$/
 const AGENT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
 const MODEL_ID_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/
 const VAULT_KEY_RE = /^[A-Z][A-Z0-9_]{0,63}$/

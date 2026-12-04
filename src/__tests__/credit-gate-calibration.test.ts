@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest'
 import net from 'node:net'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -1718,6 +1718,263 @@ describe('credit_gate_reservation_void: the owner-approved void is applied once,
     h.proc.process(h.now)
     expect(rowOf(id).status).toBe('unknown')
     expect(getApproval(ap)!.consumed_at).toBeNull()
+  })
+})
+
+// Card 0d86326c: a dev-only change of a usage source is no damage (N1), and a source that is ALREADY
+// broken as 'replaced' is put back by the owner's revalidation (N2), never from byte 0.
+describe('credit_gate_source_revalidate: the owner-approved revalidation of a source broken as "replaced"', () => {
+  const SRC = 'anthropic-batch'
+  const FAKE_DEV = '4242'
+  type Seen = { dev: string; ino: string; offset: number; tail_sha256: string; currentDev: string }
+
+  const cursorRow = () => getDb().prepare('SELECT * FROM credit_ledger_cursors WHERE source = ?').get(SRC) as Record<string, unknown>
+  const entryRows = () => getDb().prepare('SELECT id, dedupe_key FROM credit_ledger_entries ORDER BY id').all() as Array<Record<string, unknown>>
+  const usageLine = (ts: number) => JSON.stringify({ ts, month: '2026-10', caller: 'test', model: 'claude-sonnet-5-5', in: 1000, out: 1000 }) + '\n'
+  const tsNow = () => Math.floor(h.now / 1000) - 3600
+
+  function payloadFor(s: Seen, over: Record<string, unknown> = {}, cursor: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      v: 1,
+      kind: 'credit_gate_source_revalidate',
+      source: SRC,
+      cursor: { dev: s.dev, ino: s.ino, offset: String(s.offset), tail_sha256: s.tail_sha256, ...cursor },
+      current_dev: s.currentDev,
+      ...over,
+    }
+  }
+
+  /** OPEN, two usage lines read, then the cursor made to look like the live one: broken as 'replaced' under another dev, the gate in HOLD. */
+  function brokenSource(): Seen {
+    h.calibrate(LB1, [P2('200.00')])
+    appendFileSync(h.usagePath, usageLine(tsNow()) + usageLine(tsNow() + 1))
+    h.gate.tick(h.now)
+    expect(cursorRow()).toMatchObject({ status: 'ok' })
+    expect(entryRows()).toHaveLength(2)
+    getDb().prepare(`UPDATE credit_ledger_cursors SET dev = ?, status = 'broken', reason = 'replaced' WHERE source = ?`).run(FAKE_DEV, SRC)
+    h.now += 1000
+    h.gate.tick(h.now)
+    expect(h.state().state).toBe('HOLD')
+    const c = cursorRow() as { ino: string; offset: number; tail_sha256: string }
+    expect(c.offset).toBeGreaterThan(0)
+    return { dev: FAKE_DEV, ino: c.ino, offset: c.offset, tail_sha256: c.tail_sha256, currentDev: statSync(h.usagePath, { bigint: true }).dev.toString() }
+  }
+
+  it('applies: the approval is consumed, the dev is updated, offset and tail stay, nothing is read or booked, the gate state is untouched, audited', () => {
+    const s = brokenSource()
+    const before = cursorRow()
+    const rows = entryRows()
+    const stateBefore = h.stateRow()
+    const ap = ownerApproved('credit_gate_source_revalidate', payloadFor(s))
+    h.now += 5_000
+    expect(h.proc.process(h.now)).toMatchObject({ cleared: 1, refused: 0, errors: 0, changed: true })
+    expect(cursorRow()).toEqual({ ...before, dev: s.currentDev, status: 'ok', reason: null, partial_since: null, updated_at: h.now })
+    expect(cursorRow()).toMatchObject({ offset: s.offset, tail_sha256: s.tail_sha256, ino: s.ino, checked_at: before['checked_at'] })
+    expect(entryRows()).toEqual(rows)
+    expect(h.stateRow()).toEqual(stateBefore)
+    const a = getApproval(ap)!
+    expect(a.consumed_at).not.toBeNull()
+    expect(a.consumed_by).toBe('credit-gate')
+    expect(listApprovalEvents(ap).map((e) => e.event)).toEqual(['consumed'])
+    const ev = h.events('source_revalidate')
+    expect(ev).toHaveLength(1)
+    expect(ev[0]).toMatchObject({ reason: 'owner_revalidate' })
+    expect(JSON.parse(ev[0]!.detail_json as string)).toEqual({
+      approval_id: ap, source: SRC, from_dev: FAKE_DEV, to_dev: s.currentDev, ino: s.ino, offset: String(s.offset),
+    })
+    expect(h.events('ledger_source_revalidated')).toHaveLength(1)
+    expect(h.events('source_revalidate_refused')).toHaveLength(0)
+  })
+
+  it('the next tick reads on from the offset: only the new line is booked, the source is no longer broken, no dev_changed warning', () => {
+    const s = brokenSource()
+    ownerApproved('credit_gate_source_revalidate', payloadFor(s))
+    h.now += 5_000
+    h.proc.process(h.now)
+    appendFileSync(h.usagePath, usageLine(tsNow() + 2))
+    const rows = entryRows()
+    h.now += 30_000
+    h.gate.tick(h.now)
+    expect(cursorRow()).toMatchObject({ status: 'ok', reason: null, dev: s.currentDev })
+    const after = entryRows()
+    expect(after).toHaveLength(3)
+    expect(after.slice(0, 2)).toEqual(rows)
+    expect(h.events('ledger_source_warning')).toHaveLength(0)
+    // The revalidation lifts only the ledger condition: the latched HOLD stays until a NEWER calibration (decide(), gate-state.ts).
+    expect(h.state().state).toBe('HOLD')
+  })
+
+  it('a second tick and a second consume do nothing', () => {
+    const s = brokenSource()
+    const ap = ownerApproved('credit_gate_source_revalidate', payloadFor(s))
+    h.now += 5_000
+    expect(h.proc.process(h.now).cleared).toBe(1)
+    const after = cursorRow()
+    h.now += 5_000
+    expect(h.proc.process(h.now)).toMatchObject({ cleared: 0, refused: 0, changed: false })
+    expect(cursorRow()).toEqual(after)
+    expect(h.events('source_revalidate')).toHaveLength(1)
+    expect(consumeCreditGateApproval({ id: ap, category: 'credit_gate_source_revalidate', ownerId: OWNER, consumer: 'credit-gate' }))
+      .toMatchObject({ ok: false, reason: 'already_consumed' })
+  })
+
+  // What the owner saw is no longer true at the tick: the approval is spent, the revalidation refused and
+  // audited, and neither the cursor row nor the entries change.
+  const refusals: Array<{ name: string; reason: string; payload?: (s: Seen) => Record<string, unknown>; arrange?: (s: Seen) => void }> = [
+    { name: 'the payload cursor is not the stored one (offset)', reason: 'cursor_mismatch', payload: (s) => payloadFor(s, {}, { offset: String(s.offset - 1) }) },
+    { name: 'the payload cursor is not the stored one (tail hash)', reason: 'cursor_mismatch', payload: (s) => payloadFor(s, {}, { tail_sha256: 'f'.repeat(64) }) },
+    { name: 'the payload cursor is not the stored one (inode)', reason: 'cursor_mismatch', payload: (s) => payloadFor(s, {}, { ino: '1' }) },
+    { name: 'the stored cursor changed after the owner pressed', reason: 'cursor_mismatch',
+      arrange: () => { getDb().prepare('UPDATE credit_ledger_cursors SET offset = offset - 1 WHERE source = ?').run(SRC) } },
+    { name: 'the file reports another device id than the payload says', reason: 'dev_mismatch', payload: (s) => payloadFor(s, { current_dev: `${s.currentDev}1` }) },
+    { name: 'the file was replaced by another inode', reason: 'ino_mismatch',
+      arrange: () => {
+        const copy = `${h.usagePath}.new`
+        writeFileSync(copy, readFileSync(h.usagePath))
+        renameSync(copy, h.usagePath)
+      } },
+    { name: 'the bytes before the offset were rewritten in place', reason: 'tail_mismatch',
+      arrange: () => { writeFileSync(h.usagePath, readFileSync(h.usagePath, 'utf8').split('"in":1000').join('"in":2000')) } },
+    { name: 'the file is shorter than the offset', reason: 'file_truncated', arrange: () => { truncateSync(h.usagePath, 10) } },
+    { name: 'the file is gone', reason: 'file_missing', arrange: () => { rmSync(h.usagePath) } },
+    { name: 'the source is not broken any more', reason: 'not_broken',
+      arrange: () => { getDb().prepare(`UPDATE credit_ledger_cursors SET status = 'ok', reason = NULL WHERE source = ?`).run(SRC) } },
+    { name: 'the source is broken for another reason', reason: 'reason_not_replaced',
+      arrange: () => { getDb().prepare(`UPDATE credit_ledger_cursors SET reason = 'rewritten' WHERE source = ?`).run(SRC) } },
+    { name: 'the source is not a configured one', reason: 'unknown_source', payload: (s) => payloadFor(s, { source: 'no-such-source' }) },
+  ]
+  for (const c of refusals) {
+    it(`${c.name}: approval consumed, refused (${c.reason}), cursor and entries untouched`, () => {
+      const s = brokenSource()
+      const ap = ownerApproved('credit_gate_source_revalidate', c.payload ? c.payload(s) : payloadFor(s))
+      c.arrange?.(s)
+      const before = cursorRow()
+      const rows = entryRows()
+      const stateBefore = h.stateRow()
+      h.now += 5_000
+      expect(h.proc.process(h.now)).toMatchObject({ cleared: 0, refused: 1, changed: true })
+      expect(cursorRow()).toEqual(before)
+      expect(entryRows()).toEqual(rows)
+      expect(h.stateRow()).toEqual(stateBefore)
+      expect(getApproval(ap)!.consumed_at).not.toBeNull()
+      const ev = h.events('source_revalidate_refused')
+      expect(ev).toHaveLength(1)
+      expect(ev[0]).toMatchObject({ reason: c.reason })
+      expect(JSON.parse(ev[0]!.detail_json as string)).toMatchObject({ approval_id: ap, to_dev: expect.any(String) })
+      expect(h.events('source_revalidate')).toHaveLength(0)
+      expect(h.events('ledger_source_revalidated')).toHaveLength(0)
+      // Spent: a later tick does not apply the same approval.
+      h.now += 5_000
+      expect(h.proc.process(h.now)).toMatchObject({ cleared: 0, refused: 0, changed: false })
+    })
+  }
+
+  it('a non-owner press, a rejection, a legacy PATCH, a pending request and a wrong category are not processed', () => {
+    const s = brokenSource()
+    const before = cursorRow()
+    const stranger = ownerApproved('credit_gate_source_revalidate', payloadFor(s), STRANGER)
+    const legacy = requestApproval('credit_gate_source_revalidate', payloadFor(s))
+    expect(resolveApproval(legacy, 'approved', 'dashboard')).toBe(true)
+    const pending = requestApproval('credit_gate_source_revalidate', payloadFor(s))
+    const rejected = requestApproval('credit_gate_source_revalidate', payloadFor(s))
+    const yes = sha(randomBytes(16).toString('hex'))
+    const no = sha(randomBytes(16).toString('hex'))
+    expect(setApprovalCallbackNonceHashes(rejected, { approved: yes, rejected: no })).toBe(true)
+    const mid = msgSeq++
+    expect(setApprovalTelegramMessageId(rejected, mid)).toBe(true)
+    expect(resolveApprovalFromTelegram({ id: rejected, status: 'rejected', ownerId: OWNER, messageId: mid, nonceHash: no }).ok).toBe(true)
+    // The revalidate payload under another credit-gate category: the binding refuses it, whatever decided it.
+    const wrong = requestApproval('credit_gate_reservation_void', payloadFor(s))
+    resolveApproval(wrong, 'approved', 'dashboard')
+    h.now += 5_000
+    expect(h.proc.process(h.now)).toMatchObject({ cleared: 0, refused: 0, changed: false })
+    expect(cursorRow()).toEqual(before)
+    for (const x of [stranger, legacy, pending, rejected, wrong]) expect(getApproval(x)!.consumed_at).toBeNull()
+    expect(h.events('source_revalidate')).toHaveLength(0)
+    expect(h.events('source_revalidate_refused')).toHaveLength(0)
+    expect(h.events('ledger_source_revalidated')).toHaveLength(0)
+  })
+
+  it('a payload swapped after the press is not processed (the hash no longer binds it)', () => {
+    const s = brokenSource()
+    const before = cursorRow()
+    const ap = ownerApproved('credit_gate_source_revalidate', payloadFor(s))
+    getDb().prepare('UPDATE approvals SET action_payload = ? WHERE id = ?').run(canon(payloadFor(s, { current_dev: '77' })), ap)
+    h.now += 5_000
+    expect(h.proc.process(h.now)).toMatchObject({ cleared: 0, refused: 0 })
+    expect(getApproval(ap)!.consumed_at).toBeNull()
+    expect(cursorRow()).toEqual(before)
+  })
+
+  it('a consume that fails rolls the step back: the cursor stays broken, nothing is audited', () => {
+    const s = brokenSource()
+    const before = cursorRow()
+    const ap = ownerApproved('credit_gate_source_revalidate', payloadFor(s))
+    h.consumeOverride = () => ({ ok: false, reason: 'already_consumed' })
+    h.now += 5_000
+    h.proc.process(h.now)
+    expect(cursorRow()).toEqual(before)
+    expect(getApproval(ap)!.consumed_at).toBeNull()
+    expect(h.events('source_revalidate')).toHaveLength(0)
+    expect(h.events('source_revalidate_refused')).toHaveLength(0)
+    expect(h.events('ledger_source_revalidated')).toHaveLength(0)
+  })
+
+  it('a revalidation that throws after the consume rolls the consume back: the cursor stays broken, the approval unspent', () => {
+    const s = brokenSource()
+    const before = cursorRow()
+    const ap = ownerApproved('credit_gate_source_revalidate', payloadFor(s))
+    const gate = h.gate as unknown as { revalidateSource: (...a: unknown[]) => unknown }
+    const orig = gate.revalidateSource
+    gate.revalidateSource = () => { throw new Error('boom') }
+    h.now += 5_000
+    let rep: unknown = null
+    try { rep = h.proc.process(h.now) } catch { rep = 'threw' }
+    gate.revalidateSource = orig
+    expect(rep === 'threw' || (rep as { errors: number }).errors >= 1).toBe(true)
+    expect(cursorRow()).toEqual(before)
+    expect(getApproval(ap)!.consumed_at).toBeNull()
+    expect(h.events('source_revalidate')).toHaveLength(0)
+  })
+
+  it('a busy database defers it: the approval stays unspent and the next pass applies it', () => {
+    const s = brokenSource()
+    const ap = ownerApproved('credit_gate_source_revalidate', payloadFor(s))
+    const gate = h.gate as unknown as { revalidateSource: (...a: unknown[]) => unknown }
+    const orig = gate.revalidateSource
+    gate.revalidateSource = () => { throw Object.assign(new Error('busy'), { code: 'SQLITE_BUSY' }) }
+    h.now += 5_000
+    expect(h.proc.process(h.now)).toMatchObject({ deferred: 1, cleared: 0 })
+    expect(cursorRow()).toMatchObject({ status: 'broken', reason: 'replaced', dev: FAKE_DEV })
+    expect(getApproval(ap)!.consumed_at).toBeNull()
+    gate.revalidateSource = orig
+    h.now += 5_000
+    expect(h.proc.process(h.now)).toMatchObject({ cleared: 1 })
+    expect(cursorRow()).toMatchObject({ status: 'ok', dev: s.currentDev })
+  })
+
+  it('N1 at the gate: a dev-only change of an ok source is read on from the offset and audited once (ledger_source_warning)', () => {
+    h.calibrate(LB1, [P2('200.00')])
+    appendFileSync(h.usagePath, usageLine(tsNow()))
+    h.gate.tick(h.now)
+    const rows = entryRows()
+    expect(rows).toHaveLength(1)
+    getDb().prepare('UPDATE credit_ledger_cursors SET dev = ? WHERE source = ?').run(FAKE_DEV, SRC)
+    appendFileSync(h.usagePath, usageLine(tsNow() + 1))
+    h.now += 30_000
+    h.gate.tick(h.now)
+    expect(cursorRow()).toMatchObject({ status: 'ok', reason: null })
+    expect(cursorRow()['dev']).not.toBe(FAKE_DEV)
+    const after = entryRows()
+    expect(after).toHaveLength(2)
+    expect(after[0]).toEqual(rows[0])
+    const ev = h.events('ledger_source_warning')
+    expect(ev).toHaveLength(1)
+    expect(ev[0]).toMatchObject({ reason: 'dev_changed' })
+    expect(JSON.parse(ev[0]!.detail_json as string)).toMatchObject({ source: SRC, from_dev: FAKE_DEV })
+    h.now += 30_000
+    h.gate.tick(h.now)
+    expect(h.events('ledger_source_warning')).toHaveLength(1)
   })
 })
 

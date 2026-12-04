@@ -120,6 +120,7 @@ import {
   type EnforcePayload,
   type IncidentClearPayload,
   type ReservationVoidPayload,
+  type SourceRevalidatePayload,
 } from './approval-payload.js'
 import { parseUtcInstant, type ConfigLoadResult, type CreditGateConfig } from './config.js'
 import { formatUsd, type Calibration, type CalibrationSource, type CanaryCloseResult, type PricingFileResult } from './gate.js'
@@ -149,10 +150,10 @@ const TELEGRAM_USER_ID_RE = /^[1-9][0-9]{0,15}$/
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/
 const RUN_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
 const DATE_ONLY_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/
-// credit_gate_reservation_void (card 77853600) is processed in both modes, in a HOLD too: it needs no reading.
-const PROCESSED: readonly CreditGateApprovalCategory[] = ['credit_gate_calibration', 'credit_gate_incident_clear', 'credit_gate_reservation_void']
+// credit_gate_reservation_void (card 77853600) and credit_gate_source_revalidate (card 0d86326c) are processed in both modes, in a HOLD too: they need no reading.
+const PROCESSED: readonly CreditGateApprovalCategory[] = ['credit_gate_calibration', 'credit_gate_incident_clear', 'credit_gate_reservation_void', 'credit_gate_source_revalidate']
 /** Under the grant model the owner's one button is the enforce approval; no Console reading is processed. */
-const PROCESSED_GRANT: readonly CreditGateApprovalCategory[] = ['credit_gate_enforce', 'credit_gate_incident_clear', 'credit_gate_reservation_void']
+const PROCESSED_GRANT: readonly CreditGateApprovalCategory[] = ['credit_gate_enforce', 'credit_gate_incident_clear', 'credit_gate_reservation_void', 'credit_gate_source_revalidate']
 /** The HOLD of a reconstructed file (or its pricing) that cannot be trusted (A6). */
 const RECONSTRUCTED_BAD = 'grant_model_reconstructed_bad'
 /**
@@ -591,6 +592,13 @@ export interface CalibrationGatePort {
     detail: Record<string, unknown>,
     nowMs?: number,
   ): { ok: true } | { ok: false; reason: string; detail?: string }
+  revalidateSource(
+    source: string,
+    seen: { readonly dev: string; readonly ino: string; readonly offset: number; readonly tail_sha256: string },
+    currentDev: string,
+    detail: Record<string, unknown>,
+    nowMs?: number,
+  ): { ok: true } | { ok: false; reason: string }
   resetGuardCursor(nowMs?: number): void
   closeCanary(afterCalibrationId: number, nowMs?: number, syncStop?: boolean): CanaryCloseResult
   syncStopFile(nowMs?: number): void
@@ -868,7 +876,9 @@ export class CalibrationProcessor {
             ? this.enforceStep(a.id, owner, grant, inputs, nowMs, rep)
             : a.category === 'credit_gate_reservation_void'
               ? this.reservationVoidStep(a.id, owner, nowMs)
-              : this.incidentClearStep(a.id, owner, nowMs)
+              : a.category === 'credit_gate_source_revalidate'
+                ? this.sourceRevalidateStep(a.id, owner, nowMs)
+                : this.incidentClearStep(a.id, owner, nowMs)
         if (step === 'skipped') continue
         // Order matters (a clear counts only for readings after it): a deferred approval stops the pass.
         if (step === 'deferred') {
@@ -1438,6 +1448,50 @@ export class CalibrationProcessor {
           return 'refused'
         }
         this.gate.audit('reservation_void', { reason: 'owner_void', detail }, nowMs)
+        return 'cleared'
+      })
+    } catch (err) {
+      if (err instanceof Rollback) return err.step
+      if (isBusy(err)) return 'deferred'
+      throw err
+    }
+  }
+
+  /**
+   * Card 0d86326c: the owner's revalidation of ONE usage source that is broken as
+   * 'replaced'. Verify, consume and the gate's revalidation in ONE transaction,
+   * like the void: the approval is spent whether or not the revalidation applies
+   * (a source that changed since the owner saw it is refused and audited, never
+   * retried); the gate's state is not touched. Counts as 'cleared' when applied,
+   * 'refused' when the ledger refused it.
+   */
+  private sourceRevalidateStep(id: string, owner: string, nowMs: number): Step {
+    try {
+      return this.tx((): Step => {
+        const a = this.verified(id, 'credit_gate_source_revalidate', owner)
+        if (a === null) return 'skipped'
+        const p = (creditGateBinding(a) as { bound: true; payload: SourceRevalidatePayload }).payload
+        this.consume(a, owner, `credit_ledger_cursors:${p.source}`, nowMs)
+        const detail = {
+          approval_id: a.id,
+          source: p.source,
+          from_dev: p.cursor.dev,
+          to_dev: p.current_dev,
+          ino: p.cursor.ino,
+          offset: p.cursor.offset,
+        }
+        const res = this.gate.revalidateSource(
+          p.source,
+          { dev: p.cursor.dev, ino: p.cursor.ino, offset: Number(p.cursor.offset), tail_sha256: p.cursor.tail_sha256 },
+          p.current_dev,
+          detail,
+          nowMs,
+        )
+        if (!res.ok) {
+          this.gate.audit('source_revalidate_refused', { reason: res.reason, detail }, nowMs)
+          return 'refused'
+        }
+        this.gate.audit('source_revalidate', { reason: 'owner_revalidate', detail }, nowMs)
         return 'cleared'
       })
     } catch (err) {

@@ -352,6 +352,7 @@ a bare agent id.
 | `credit_gate_canary` | `config_hash`, `model`, `budget_usd` (below 1.00), `min_expected_usd` (0.10 up to the budget), `before_calibration_id` (the approval id of the before-reading), `node`, `cwd`, `prompt_sha256` | Lets exactly one canary run start (below) |
 | `credit_gate_incident_clear` | `incident_event_id` | Lifts the newest open INCIDENT cause it names |
 | `credit_gate_reservation_void` | `reservation_id`, `amount_usd`, `created_at`, `caller`, requester claim (`run_id`, `head`, `attempts` 0, `charged_usd` 0, `ledger_sha256`) | Releases ONE unbound (`ref` NULL) batch reservation in status `unknown` (reason `owner_void`); refused at create and at the tick when younger than `batchHorizonH` + 1 h, when a same-caller batch row lies within 15 min (except released `rejected_4xx`), or when any other batch row is open or unknown. The run link is the requester's claim: the gate cannot check it. HOLD and calibration are untouched. Card 77853600. |
+| `credit_gate_source_revalidate` | `source`, `cursor` (`dev`, `ino`, `offset`, `tail_sha256` as the requester saw the stored cursor), `current_dev` | Puts ONE usage source that is broken as `replaced` back to `ok` (card 0d86326c). At the tick (same transaction and consume-first rule as the void) the ledger re-checks: the source is configured, broken, reason `replaced`; the stored cursor equals the payload's; the file has the same inode, reports `current_dev`, is at least `offset` bytes, and the bytes before the offset hash to the stored tail. Then ONLY the cursor's `dev` changes and the status goes `ok`; offset and tail stay, the cursor is never deleted, nothing is read from byte 0 (the next tick reads on from the offset). Any mismatch: nothing changes, the approval is spent, `source_revalidate_refused` records the reason. HOLD and calibration are untouched. |
 
 Who may decide: only the owner's Telegram button counts (`resolved_by =
 owner:telegram:<id>` with the button trace, `isOwnerVerified`). A PATCH-decided
@@ -618,7 +619,18 @@ approval; the operational runbook is kept with the project, not in this repo.
   `too_large`, `partial_timeout`, `batch_conflict`, ...) only clears through
   `CreditLedger.resetSource`, which nothing in the product calls. A HOLD that
   `ledger_broken:<id>` already latched also needs a newer calibration, as every
-  latch does.
+  latch does. Two cases are handled without a reset (card 0d86326c). A device
+  id that changed under the same inode (a remounted volume) is no longer
+  `replaced` when the bytes before the cursor still match: the read goes on at the
+  cursor, the new dev is stored, and one `ledger_source_warning` event
+  (`dev_changed`) says so; another inode, a tail mismatch or a shorter file
+  break the source as before (a dev change with a tail mismatch now reads
+  `rewritten`, not `replaced`). A source that is ALREADY broken as `replaced`
+  by a dev change is put back by the owner's `credit_gate_source_revalidate`
+  approval (table above), never by `resetSource`: a reset would read from byte 0
+  under the new dev, and the dedupe key includes the dev, so every line would
+  count twice. The guard-event file keeps the strict rule (any dev change is
+  `guard_events_replaced`).
 - A batch whose requests partly failed never reaches `expected_requests`; its
   reservation (`max(0, amount - ingested)`) stays counted.
 - The `--max-budget-usd` cap is checked after a response, so a run can exceed it
