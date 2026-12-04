@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } 
 import net from 'node:net'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 // Owner-merge node N5 (card 4e0013c8, spec D3, D6, D12, E5-E7, E19, E20; B2, B5): the prod_merge
@@ -78,8 +78,10 @@ import {
 import type { DiffSummary } from '../web/owner-merge/repo-state.js'
 import { canonicalJson } from '../approval-envelope.js'
 import { PROD_MERGE_CATEGORY, prodMergeContentHash, type ProdMergePayload } from '../web/owner-merge/approval-payload.js'
-import { createProdMergeApproval, consumeProdMergeApproval } from '../web/owner-merge/store.js'
-import type { ProdMergeOutcome } from '../web/owner-merge/executor.js'
+import { createProdMergeApproval, consumeProdMergeApproval, listOwnerMergeEvents } from '../web/owner-merge/store.js'
+import { OWNER_MERGE_LOCK_NAME, type ProdMergeOutcome } from '../web/owner-merge/executor.js'
+import { notifyOwner } from '../notify.js'
+import { AGENT_TOKEN_ALLOWLIST, isAgentAllowed } from '../web/auth-gate.js'
 import type { Approval } from '../db.js'
 import {
   tryHandleApprovals, ownerNotificationsSettled, setOwnerNotificationSleep, _notifyOwnerForTest,
@@ -739,5 +741,138 @@ describe('the owner merge trigger (handleTelegramDecision, approved prod_merge)'
     await flushRuns()
     expect(run).not.toHaveBeenCalled()
     expect(logged.filter((l) => l[0] === 'error').map((l) => l[2])).toContain('prod_merge: the owner merge trigger failed')
+  })
+})
+
+// --- e2e (the former N8): the real consume, the real executor, a throwaway repo ------------------
+
+describe('e2e: request -> button -> consume -> fast-forward -> merge_done -> result message', () => {
+  it('merges once; a second press merges nothing; the row is not consumable on /consume', async () => {
+    const notify = vi.mocked(notifyOwner)
+    const r = makeRepoInUse()
+    const { id, shown, approveData } = await request(r)
+    expect(git(r.dir, ['rev-parse', 'HEAD'])).toBe(r.base)
+    notify.mockClear()
+
+    expect(await press(shown, 'approve')).toBe(MARVEEN_APV_TOAST.approved)
+    await flushRuns()
+    expect(git(r.dir, ['rev-parse', 'HEAD'])).toBe(r.tip)
+    expect(git(r.dir, ['rev-parse', '--abbrev-ref', 'HEAD'])).toBe('main')
+    expect(getApproval(id)!).toMatchObject({ status: 'approved', consumed_by: 'owner-merge', consumed_ref: r.tip })
+    expect(listOwnerMergeEvents(id).map((e) => e.event)).toEqual(['requested', 'merge_started', 'merge_done'])
+    expect(existsSync(join(r.dir, 'store', OWNER_MERGE_LOCK_NAME))).toBe(false)
+    expect(notify).toHaveBeenCalledTimes(1)
+    const text = String(notify.mock.calls[0]![0])
+    expect(text).toContain(`Prod merge kész (${id.slice(0, 8)})`)
+    expect(text).toContain(`a HEAD most ${r.tip}`)
+    expect(text).toContain('Build kell')
+    expect(text).toContain(`Visszaállítási cél: ${r.base}`)
+
+    // The same button again: already decided, no second consume, no second merge, no second message.
+    expect(await press(shown, 'approve', { data: approveData })).toBe(MARVEEN_APV_TOAST.alreadyResolved)
+    await flushRuns()
+    expect(listOwnerMergeEvents(id).map((e) => e.event)).toEqual(['requested', 'merge_started', 'merge_done'])
+    expect(notify).toHaveBeenCalledTimes(1)
+    expect(git(r.dir, ['rev-parse', 'HEAD'])).toBe(r.tip)
+
+    // The generic and the letter consume route both refuse the row (E7).
+    const hash = getApproval(id)!.content_hash
+    const generic = await route('POST', `/api/approvals/${id}/consume`, JSON.stringify({ category: PROD_MERGE_CATEGORY, consumer: 'probe', content_hash: hash }), { kind: 'token' } as RouteContext['auth'])
+    expect(generic.status).toBe(409)
+    const letter = await route('POST', `/api/approvals/${id}/consume`, JSON.stringify({ consumer: 'probe', content_hash: hash }), { kind: 'token' } as RouteContext['auth'])
+    expect(letter.status).toBe(409)
+    expect(getApproval(id)!.consumed_by).toBe('owner-merge')
+  })
+})
+
+// --- pins (D3, E7): one trigger, no other way in -----------------------------------------------
+
+const SRC = join(__dirname, '..')
+
+/** Every non-test .ts file under src/, relative to src/. */
+function sourceFiles(dir = SRC, rel = ''): string[] {
+  const out: string[] = []
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    if (e.isDirectory()) {
+      if (e.name === '__tests__' || e.name === 'node_modules') continue
+      out.push(...sourceFiles(join(dir, e.name), rel ? `${rel}/${e.name}` : e.name))
+    } else if (e.name.endsWith('.ts') && !e.name.endsWith('.test.ts')) {
+      out.push(rel ? `${rel}/${e.name}` : e.name)
+    }
+  }
+  return out
+}
+
+/** The code of a file: line-start block comments, line comments (not a URL's //) and import statements removed. */
+function codeOf(file: string): string {
+  return readFileSync(join(SRC, file), 'utf8')
+    .replace(/^\s*\/\*[\s\S]*?\*\//gm, '')
+    .replace(/(^|[^:])\/\/.*$/gm, '$1')
+    .replace(/^import\b[\s\S]*?\bfrom\s+'[^']*'/gm, '')
+}
+
+function countIn(text: string, re: RegExp): number {
+  return (text.match(new RegExp(re.source, 'g')) ?? []).length
+}
+
+/** Files whose code names `name`, with the count. */
+function usesOf(name: string): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const f of sourceFiles()) {
+    if (!readFileSync(join(SRC, f), 'utf8').includes(name)) continue
+    const n = countIn(codeOf(f), new RegExp(`\\b${name}\\b`))
+    if (n > 0) out[f] = n
+  }
+  return out
+}
+
+/** The text of `function <name>(` up to its closing brace at column 0. */
+function fnBody(code: string, name: string): string {
+  const i = code.indexOf(`function ${name}(`)
+  expect(i).toBeGreaterThanOrEqual(0)
+  const end = code.indexOf('\n}\n', i)
+  expect(end).toBeGreaterThan(i)
+  return code.slice(i, end)
+}
+
+describe('pins: the owner merge has one trigger', () => {
+  it('consumeProdMergeApproval and runProdMerge: the definition, and one use, inside the trigger the decision handler calls', () => {
+    expect(usesOf('consumeProdMergeApproval')).toEqual({ 'web/owner-merge/store.ts': 1, 'web/routes/approvals.ts': 1 })
+    expect(usesOf('runProdMerge')).toEqual({ 'web/owner-merge/executor.ts': 1, 'web/routes/approvals.ts': 1 })
+    const code = codeOf('web/routes/approvals.ts')
+    const trigger = fnBody(code, 'startProdMerge')
+    expect(countIn(trigger, /\bconsumeProdMergeApproval\b/)).toBe(1)
+    expect(countIn(trigger, /\brunProdMerge\b/)).toBe(1)
+    // startProdMerge: its definition and one call, in handleTelegramDecision's success branch.
+    expect(usesOf('startProdMerge')).toEqual({ 'web/routes/approvals.ts': 2 })
+    expect(countIn(fnBody(code, 'handleTelegramDecision'), /\bstartProdMerge\(id, fromId\)/)).toBe(1)
+    expect(fnBody(code, 'handleTelegramDecision')).toMatch(/if \(status === 'approved' && approval\?\.category === PROD_MERGE_CATEGORY\) startProdMerge\(id, fromId\)/)
+    // The test seam is only the tests' way in.
+    expect(usesOf('setProdMergeTriggerDeps')).toEqual({ 'web/routes/approvals.ts': 1 })
+    expect(usesOf('prodMergeTriggerOverride')).toEqual({ 'web/routes/approvals.ts': 4 })
+  })
+
+  it('no /api/owner-merge (or prod-merge) route anywhere in src', () => {
+    for (const f of sourceFiles()) {
+      const plain = readFileSync(join(SRC, f), 'utf8').replace(/\\/g, '')
+      expect([f, /\/api\/(?:owner|prod)[-_]?merge/i.test(plain)]).toEqual([f, false])
+    }
+  })
+
+  it('the sub-agent token allowlist: unchanged length, and no way to the decision or a merge route', () => {
+    // 34 entries at the branch base (d4d764b9); the owner merge adds none.
+    expect(AGENT_TOKEN_ALLOWLIST).toHaveLength(34)
+    for (const e of AGENT_TOKEN_ALLOWLIST) expect(e.pattern.source).not.toMatch(/merge|telegram/i)
+    const id = randomUUID()
+    const noAcl = (() => ({})) as unknown as Parameters<typeof isAgentAllowed>[3]
+    for (const [method, path] of [
+      ['POST', '/api/owner-merge'], ['POST', '/api/owner-merge/run'], ['POST', `/api/approvals/${id}/telegram`], ['PATCH', `/api/approvals/${id}`],
+    ] as const) {
+      expect([method, path, isAgentAllowed(path, method, 'ezermester', noAcl)]).toEqual([method, path, false])
+    }
+  })
+
+  it('no new owner gate in approvals.ts (owner-action-bridge-key.test.ts pins the same 2)', () => {
+    expect(countIn(codeOf('web/routes/approvals.ts'), /\bmayActAsOwner\(/)).toBe(2)
   })
 })
