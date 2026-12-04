@@ -1,6 +1,6 @@
 import { postAgentCreateToGromzo } from '../agent-create-gromzo.js'
 import { randomUUID } from 'node:crypto'
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync, existsSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { PROJECT_ROOT, MAIN_AGENT_ID, TELEGRAM_BOT_TOKEN, CHANNEL_PROVIDER, CHANNEL_TOKEN, DASHBOARD_PUBLIC_URL, WEB_PORT } from '../../config.js'
 import {
@@ -39,6 +39,7 @@ import {
   buildBoundApprovalMessages, formatOutcomeText,
   buildCreditGateApprovalText, buildCreditGatePlainText, formatCreditGateOutcomeText,
   CREDIT_GATE_CHANGED_OUTCOME,
+  buildProdMergeApprovalText, buildProdMergePlainText, formatProdMergeOutcomeText, formatProdMergeAlreadyResolvedText,
   type CreditGateIncidentView, type EnforceConfigView, type EnvelopeView, type ReservationVoidView,
   type SourceRevalidateView,
 } from '../approval-telegram-text.js'
@@ -51,8 +52,12 @@ import {
   type CreditGateUnboundReason, type ReservationVoidPayload, type SourceRevalidatePayload,
 } from '../credit-gate/approval-payload.js'
 import { mayActAsOwner, OWNER_SESSION_REQUIRED, refuseOwner } from './auth.js'
-import { PROD_MERGE_CATEGORY } from '../owner-merge/approval-payload.js'
+import { PROD_MERGE_CATEGORY, prodMergeBinding, type ProdMergeUnboundReason } from '../owner-merge/approval-payload.js'
 import { createProdMergeRequest } from '../owner-merge/create.js'
+import { consumeProdMergeApproval, listOwnerMergeEvents } from '../owner-merge/store.js'
+import { runProdMerge, type ProdMergeOutcome } from '../owner-merge/executor.js'
+import { currentBranch, diffSummary, head, revCount } from '../owner-merge/repo-state.js'
+import { isStrictOwnerCategory } from '../owner-merge/strict-owner.js'
 import { approverScopeFor, mayApprove } from '../approver-access.js'
 import type { RouteContext } from './types.js'
 import { fileAgentSpecRequest, AGENT_CREATE_CATEGORY } from '../agent-create-approval.js'
@@ -201,7 +206,11 @@ export function buildOwnerApprovalText(approval: Approval, lang: ApprovalLang = 
   const t = OWNER_TEXT[lang]
   // fec6335f N2b: a credit-gate request without its button message shows no
   // payload and no free text, and says that it cannot be decided this way.
-  if (isCreditGateCategory(approval.category)) {
+  // Card 4e0013c8 (N5, spec D12): a prod_merge request the same, in its own words.
+  if (isStrictOwnerCategory(approval.category)) {
+    if (approval.category === PROD_MERGE_CATEGORY) {
+      return buildProdMergePlainText({ agentId: approval.agent_id, id: approval.id, timeoutAt: approval.timeout_at })
+    }
     return buildCreditGatePlainText({
       agentId: approval.agent_id, category: approval.category, id: approval.id, timeoutAt: approval.timeout_at,
     })
@@ -595,6 +604,8 @@ export type ApprovalButtonsWithheld =
   | CreditGateUnboundReason
   | 'bad_id' | 'bad_agent_id' | 'incident_unknown' | 'reservation_unknown_row' | 'reservation_mismatch' | 'reservation_not_voidable' | 'source_unknown_row' | 'source_mismatch' | 'owner_unresolved' | 'owner_chat_mismatch' | 'state_dir_not_install_scoped'
   | 'bot_mismatch' | 'too_long' | 'nonce_not_bound' | 'envelope_fields_unshown'
+  // card 4e0013c8 (N5): a prod_merge request whose payload no longer describes the live repo, or a repo not readable
+  | ProdMergeUnboundReason | 'repo_unreadable' | 'branch_moved' | 'head_moved'
 
 // The everyday reasons (not an email, or a requester that sent no envelope)
 // ride on the "sent" line; everything else is a misconfiguration, a payload
@@ -820,7 +831,48 @@ function planCreditGateButtons(approval: Approval, sendToken: string, ownerChat:
   return { ok: true, message }
 }
 
-function planButtonNotification(approval: Approval, sendToken: string, ownerChat: string): ButtonPlan {
+// Card 4e0013c8 (N5, spec D6/D12): a prod_merge request gets its buttons under the
+// credit-gate rules (the canonical payload its content_hash approves, a bare
+// requester id, the owner/bot/state-dir preconditions), and only while the payload
+// still describes the live repo: the checked-out branch is the payload's and its
+// HEAD is still base_sha. The text is the server's own reading of base..tip
+// (repo-state.ts on the hardened runner; every call runs the config allowlist
+// first). A git failure, a refused repo config or a moved HEAD: no button, and the
+// plain text (no payload, no free text) goes out instead.
+async function planProdMergeButtons(approval: Approval, sendToken: string, ownerChat: string): Promise<ButtonPlan> {
+  const binding = prodMergeBinding(approval)
+  if (!binding.bound) return { ok: false, reason: binding.reason }
+  if (!APPROVAL_ID_RE.test(approval.id)) return { ok: false, reason: 'bad_id' }
+  if (!CREDIT_GATE_REQUESTER_RE.test(approval.agent_id)) return { ok: false, reason: 'bad_agent_id' }
+  const refusal = buttonPreconditionRefusal(sendToken, ownerChat)
+  if (refusal) return { ok: false, reason: refusal }
+  const p = binding.payload
+  const branch = await currentBranch()
+  if (!branch.ok) return { ok: false, reason: 'repo_unreadable' }
+  if (branch.value !== p.branch) return { ok: false, reason: 'branch_moved' }
+  const h = await head()
+  if (!h.ok) return { ok: false, reason: 'repo_unreadable' }
+  if (h.value !== p.base_sha) return { ok: false, reason: 'head_moved' }
+  const commits = await revCount(p.base_sha, p.tip_sha)
+  if (!commits.ok) return { ok: false, reason: 'repo_unreadable' }
+  const diff = await diffSummary(p.base_sha, p.tip_sha)
+  if (!diff.ok) return { ok: false, reason: 'repo_unreadable' }
+  let repo: string
+  try { repo = realpathSync(PROJECT_ROOT) } catch { return { ok: false, reason: 'repo_unreadable' } }
+  // "(önbevallott)" unless the request event names this very agent's own token (D8).
+  const requested = listOwnerMergeEvents(approval.id).find((e) => e.event === 'requested')
+  const message = buildProdMergeApprovalText(
+    p,
+    { repo, commits: commits.value, diff: diff.value },
+    { agentId: approval.agent_id, selfDeclared: requested?.actor !== `token:${approval.agent_id}` },
+    { shortId: approval.id.slice(0, 8), hash16: (approval.content_hash ?? '').slice(0, 16), timeoutAt: approval.timeout_at },
+  )
+  if (message.length + APPROVAL_OUTCOME_RESERVE > TELEGRAM_TEXT_LIMIT - TEST_RUN_PREFIX.length) return { ok: false, reason: 'too_long' }
+  return { ok: true, message }
+}
+
+async function planButtonNotification(approval: Approval, sendToken: string, ownerChat: string): Promise<ButtonPlan> {
+  if (approval.category === PROD_MERGE_CATEGORY) return planProdMergeButtons(approval, sendToken, ownerChat)
   if (isCreditGateCategory(approval.category)) return planCreditGateButtons(approval, sendToken, ownerChat)
   const binding = envelopeBinding(approval)
   if (!binding.bound) return { ok: false, reason: binding.reason }
@@ -870,7 +922,7 @@ type OwnerSendResult = {
 }
 
 async function sendOwnerNotification(token: string, ownerChat: string, approval: Approval): Promise<OwnerSendResult> {
-  const plan = planButtonNotification(approval, token, ownerChat)
+  const plan = await planButtonNotification(approval, token, ownerChat)
   let withheld: ApprovalButtonsWithheld | undefined = plan.ok ? undefined : plan.reason
 
   let nonces: string[] = []
@@ -889,10 +941,13 @@ async function sendOwnerNotification(token: string, ownerChat: string, approval:
   }
 
   if (!plan.ok || keyboard == null) {
-    if (withheld && isCreditGateCategory(approval.category)) {
+    if (withheld && isStrictOwnerCategory(approval.category)) {
       // No valid decision exists without the button (the gate accepts only the
-      // owner's button press): nobody is sent to the dashboard for it.
-      logger.warn({ approvalId: approval.id, reason: withheld }, 'credit-gate approval notification goes out WITHOUT buttons -- it cannot be decided validly; request it again once the cause is fixed')
+      // owner's button press): nobody is sent to the dashboard for it. Card
+      // 4e0013c8 (N5): the same for prod_merge, whose merge only the button starts.
+      logger.warn({ approvalId: approval.id, reason: withheld }, approval.category === PROD_MERGE_CATEGORY
+        ? 'prod_merge approval notification goes out WITHOUT buttons -- the merge cannot be started from it; request it again once the cause is fixed'
+        : 'credit-gate approval notification goes out WITHOUT buttons -- it cannot be decided validly; request it again once the cause is fixed')
     } else if (withheld && !QUIET_WITHHELD.has(withheld)) {
       logger.warn({ approvalId: approval.id, reason: withheld }, 'approval owner notification goes out WITHOUT buttons -- decide on the dashboard')
     }
@@ -1234,6 +1289,17 @@ function alreadyResolvedOutcomeText(a: Approval, ownerId: string, nowS: number):
   if ((a.status !== 'approved' && a.status !== 'rejected') || a.resolved_at == null) return undefined
   const byButton = a.resolved_by === `${TELEGRAM_OWNER_PREFIX}${ownerId}`
   const lead = byButton ? '' : 'Már eldöntve, nem gombbal: '
+  // Card 4e0013c8 (N5, spec D12): prod_merge has its own line; the credit-gate wording does not fit it.
+  if (a.category === PROD_MERGE_CATEGORY) {
+    return formatProdMergeAlreadyResolvedText({
+      status: a.status,
+      resolvedAt: a.resolved_at,
+      // As on the credit-gate line: the owner-verified trace, not the resolved_by string.
+      byButton: a.status === 'approved' ? isOwnerVerified(a.id, ownerId) : byButton,
+      consumed: a.consumed_at != null,
+      changed: a.status === 'rejected' && a.resolved_by === PAYLOAD_MISMATCH_RESOLVER,
+    })
+  }
   if (isCreditGateCategory(a.category)) return creditGateAlreadyResolvedText(a, ownerId)
   if (a.status === 'rejected') return `${lead}${formatOutcomeText('rejected', a.resolved_at)}`
   const until = a.resolved_at + approvalWindowSeconds()
@@ -1300,9 +1366,11 @@ function handleTelegramDecision(res: RouteContext['res'], rawId: string, body: u
     json(res, {
       ok: true,
       approval,
-      outcome_text: approval && isCreditGateCategory(approval.category)
-        ? formatCreditGateOutcomeText(status, resolvedAt)
-        : formatOutcomeText(status, resolvedAt, Math.floor(approvalWindowSeconds() / 60)),
+      outcome_text: approval?.category === PROD_MERGE_CATEGORY
+        ? formatProdMergeOutcomeText(status, resolvedAt)
+        : approval && isCreditGateCategory(approval.category)
+          ? formatCreditGateOutcomeText(status, resolvedAt)
+          : formatOutcomeText(status, resolvedAt, Math.floor(approvalWindowSeconds() / 60)),
     })
     return
   }

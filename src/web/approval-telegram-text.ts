@@ -18,6 +18,8 @@ import {
   type CalibrationPayload, type CanaryPayload, type CreditGatePayload, type EnforcePayload, type IncidentClearPayload,
   type ReservationVoidPayload, type SourceRevalidatePayload,
 } from './credit-gate/approval-payload.js'
+import type { ProdMergePayload } from './owner-merge/approval-payload.js'
+import type { DiffSummary, ModeEntry } from './owner-merge/repo-state.js'
 
 // The view the notifier builds from the verified envelope. Declared here so
 // this module does not depend on the envelope parser.
@@ -581,6 +583,175 @@ export function formatCreditGateOutcomeText(status: 'approved' | 'rejected', res
   const when = formatBudapest(resolvedAt)
   if (status === 'approved') return `✅ Jóváhagyva: ${when} (Budapest). A kredit-kapu dolgozza fel, egyszer.`
   return `❌ Elutasítva: ${when} (Budapest).`
+}
+
+// --- prod_merge (card 4e0013c8, N5; spec D6, B2, B5) ---------------------------------------
+//
+// The owner's button message of a prod_merge request. It is built only from the
+// canonical payload, the request's `requested` owner_merge_events row (who asked,
+// and whether a sub-agent's own token said so) and the server's own git reading of
+// base..tip (repo-state.ts, the hardened runner): never from the requester's
+// description. The path names come from the tip, so they are foreign input: each
+// goes through pmPath() -- a control character becomes U+FFFD, anything else
+// outside the credit-gate alphabet <U+XXXX> (as cgVisible), at most
+// PROD_MERGE_PATH_MAX characters -- so a newline cannot forge a line. Plain text,
+// no parse_mode: `<` and `&` are shown as they are and mean nothing. When the
+// whole text is longer than PROD_MERGE_TEXT_MAX the lists shrink (the summary line
+// with the counts stays).
+
+export const PROD_MERGE_TEXT_MAX = 3500
+export const PROD_MERGE_LIST_MAX = 15
+export const PROD_MERGE_PATH_MAX = 120
+// The caps the lists are tried with, largest first.
+const PROD_MERGE_LIST_CAPS = [PROD_MERGE_LIST_MAX, 10, 5, 3, 1, 0]
+
+export interface ProdMergeTextSummary {
+  // realpath of the server's PROJECT_ROOT
+  repo: string
+  // rev-list --count base..tip
+  commits: number
+  diff: DiffSummary
+}
+
+export interface ProdMergeRequester {
+  agentId: string
+  // true unless the `requested` event names this very agent's own token
+  selfDeclared: boolean
+}
+
+export interface ProdMergeTextMeta {
+  // First 8 chars of the approval UUID.
+  shortId: string
+  // First 16 chars of the content hash.
+  hash16: string
+  // Epoch seconds (approvals.timeout_at); null = no expiry.
+  timeoutAt: number | null
+}
+
+// eslint-disable-next-line no-control-regex
+const PM_CONTROL_CHAR = /^[\u0000-\u001f\u007f-\u009f]$/u
+
+function pmPath(path: string): string {
+  const pieces: string[] = []
+  let total = 0
+  for (const ch of path) {
+    const piece = PM_CONTROL_CHAR.test(ch) ? '\uFFFD' : CG_ALLOWED_CHAR.test(ch) ? ch : `<U+${hex(ch)}>`
+    pieces.push(piece)
+    total += piece.length
+  }
+  if (total <= PROD_MERGE_PATH_MAX) return pieces.join('')
+  let out = ''
+  for (const piece of pieces) {
+    if (out.length + piece.length > PROD_MERGE_PATH_MAX - 1) break
+    out += piece
+  }
+  return `${out}…`
+}
+
+function pmList(items: string[], cap: number): string[] {
+  const lines = items.slice(0, cap).map((s) => `- ${s}`)
+  if (items.length > cap) lines.push(`+${items.length - cap} további`)
+  return lines
+}
+
+function pmModeItems(entries: ModeEntry[]): string[] {
+  return entries.map((e) => `${pmPath(e.path)} (${e.oldMode} -> ${e.newMode})`)
+}
+
+function pmShort(sha: string): string {
+  return `${cgVisible(sha.slice(0, 12))} (${cgVisible(sha)})`
+}
+
+function prodMergeTextWithCap(
+  payload: ProdMergePayload, summary: ProdMergeTextSummary, requester: ProdMergeRequester, meta: ProdMergeTextMeta, cap: number,
+): string {
+  const d = summary.diff
+  const expires = meta.timeoutAt != null ? formatBudapest(meta.timeoutAt) : 'nincs'
+  const lines = [
+    `[JÓVÁHAGYÁS KELL] ${cgVisible(requester.agentId)} | prod_merge`,
+    'Éles merge: csak fast-forward, az élő repó célágára',
+    `Kérés: ${cgVisible(meta.shortId)}, tartalom-hash: ${cgVisible(meta.hash16)}`,
+    `Kérő: ${cgVisible(requester.agentId)}${requester.selfDeclared ? ' (önbevallott)' : ''}`,
+    `Repó: ${cgVisible(summary.repo)}, célág: ${cgVisible(payload.branch)}`,
+    `Alap (base): ${pmShort(payload.base_sha)}`,
+    `Cél (tip): ${pmShort(payload.tip_sha)}`,
+    `Forrás-ref: ${pmPath(payload.source_ref)}`,
+    `Commitok: ${summary.commits}, fájlok: ${d.files}, +${d.additions}/-${d.deletions} sor` +
+      (d.binaryFiles > 0 ? `, bináris fájl: ${d.binaryFiles}` : ''),
+  ]
+  if (d.sensitive.length === 0) {
+    lines.push('ÉLESEDIK A MERGE-KOR (build nélkül): nincs érzékeny út')
+  } else {
+    lines.push(`ÉLESEDIK A MERGE-KOR (build nélkül), érzékeny utak (${d.sensitive.length}):`, ...pmList(d.sensitive.map(pmPath), cap))
+  }
+  if (d.symlinks.length > 0) lines.push(`Symlink (${d.symlinks.length}):`, ...pmList(pmModeItems(d.symlinks), cap))
+  if (d.modeChanges.length > 0) lines.push(`Mód-váltás, futtathatóság (${d.modeChanges.length}):`, ...pmList(pmModeItems(d.modeChanges), cap))
+  if (d.gitlinks.length > 0) lines.push(`Gitlink (${d.gitlinks.length}):`, ...pmList(pmModeItems(d.gitlinks), cap))
+  if (d.symlinks.length + d.modeChanges.length + d.gitlinks.length === 0) lines.push('Symlink, mód-váltás, gitlink: nincs')
+  lines.push(
+    'A build nem része: utána Gyuri futtatja.',
+    `Lejárat: ${expires}`,
+    'Jóváhagyás után a szerver egyszer merge-el, az eredményről külön üzenet jön.',
+  )
+  return lines.join('\n')
+}
+
+/** The one button message of a bound prod_merge approval (spec D6). */
+export function buildProdMergeApprovalText(
+  payload: ProdMergePayload, summary: ProdMergeTextSummary, requester: ProdMergeRequester, meta: ProdMergeTextMeta,
+): string {
+  let text = ''
+  for (const cap of PROD_MERGE_LIST_CAPS) {
+    text = prodMergeTextWithCap(payload, summary, requester, meta, cap)
+    if (text.length <= PROD_MERGE_TEXT_MAX) return text
+  }
+  return text
+}
+
+/**
+ * The plain notification of a prod_merge approval that goes out WITHOUT buttons:
+ * no payload, no free text. Only the owner's button starts the merge, so this
+ * one cannot be decided validly; it still holds the single pending slot (D8).
+ */
+export function buildProdMergePlainText(meta: { agentId: string; id: string; timeoutAt: number | null }): string {
+  const expires = meta.timeoutAt != null ? formatBudapest(meta.timeoutAt) : 'nincs'
+  return [
+    `[JÓVÁHAGYÁS KELL] ${cgVisible(meta.agentId)} | prod_merge`,
+    `Éles merge kérés (id: ${cgVisible(meta.id)}).`,
+    'Gomb nélkül ment ki, ezért így nem indítható: a merge-et csak a gazda Telegram-gombja indítja.',
+    'Új kéréshez ezt előbb el kell utasítani, vagy meg kell várni a lejáratát.',
+    `Lejárat: ${expires}`,
+  ].join('\n')
+}
+
+/** The outcome line under a prod_merge button message the owner just decided. */
+export function formatProdMergeOutcomeText(status: 'approved' | 'rejected', resolvedAt: number): string {
+  const when = formatBudapest(resolvedAt)
+  if (status === 'approved') return `✅ Jóváhagyva: ${when} (Budapest). A merge indul, az eredményről külön üzenet jön.`
+  return `❌ Elutasítva: ${when} (Budapest).`
+}
+
+/**
+ * The outcome line for a press on a prod_merge request that was ALREADY decided.
+ * `byButton` is the owner-verified trace (isOwnerVerified), `consumed` whether the
+ * one consume happened, `changed` whether the press closed it because its content
+ * changed after the button message.
+ */
+export function formatProdMergeAlreadyResolvedText(a: {
+  status: 'approved' | 'rejected'
+  resolvedAt: number
+  byButton: boolean
+  consumed: boolean
+  changed: boolean
+}): string {
+  if (a.changed) return CREDIT_GATE_CHANGED_OUTCOME
+  const when = formatBudapest(a.resolvedAt)
+  const lead = a.byButton ? '' : 'Már eldöntve, nem gombbal: '
+  if (a.status === 'rejected') return `${lead}❌ Elutasítva: ${when} (Budapest).`
+  if (!a.byButton) return `${lead}✅ Jóváhagyva: ${when} (Budapest). Merge-et csak a gazda gombja indít, ez a jóváhagyás nem indítja.`
+  return a.consumed
+    ? `✅ Jóváhagyva: ${when} (Budapest). A merge egyszer már elindult, újra nem indul.`
+    : `✅ Jóváhagyva: ${when} (Budapest). A jóváhagyás még nincs felhasználva; ha a merge nem indult el, új kérés kell.`
 }
 
 // Outcome line the server returns and the plugin appends under the buttons'
