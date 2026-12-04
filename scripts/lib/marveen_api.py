@@ -22,6 +22,7 @@ stderr); 2 = usage error or no token, nothing was sent; 3 = the dashboard could 
 """
 import datetime
 import errno
+import hashlib
 import json
 import os
 import posixpath
@@ -568,7 +569,16 @@ def build_request(verb, args):
                 fail_usage(f'approval-request: {payload_file} is not valid JSON ({e})')
             if not isinstance(payload, dict) or not payload:
                 fail_usage('approval-request: the payload file must hold a non-empty JSON object')
-            body['action_payload'] = json.dumps(payload, ensure_ascii=False)
+            # Card 4e0013c8 N1: the canonical text (sorted keys, no spaces, raw UTF-8), byte for byte what the server's
+            # canonicalJson() writes; the owner-button categories accept a payload only in that form, and the
+            # content_hash they need is the sha256 of exactly that text.
+            canonical = json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+            body['action_payload'] = canonical
+            if 'content_hash' not in body and (category == 'prod_merge' or category.startswith('credit_gate_')):
+                try:
+                    body['content_hash'] = hashlib.sha256(canonical.encode('utf-8')).hexdigest()
+                except UnicodeEncodeError:
+                    fail_usage(f'approval-request: {payload_file} holds a string with a lone surrogate, it has no canonical form')
         return 'POST', '/api/approvals', body, headers, {}
     if verb == 'approval-status':
         (approval_id,) = positional(args, 1, verb)

@@ -11,6 +11,9 @@ import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { AddressInfo } from 'node:net'
+import { createHash } from 'node:crypto'
+import { canonicalJson } from '../approval-envelope.js'
+import { parseProdMergePayload } from '../web/owner-merge/approval-payload.js'
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const HELPER = join(REPO, 'scripts', 'marveen-api.sh')
@@ -463,6 +466,77 @@ describe('marveen-api.sh: a recipe payload file is sent once', () => {
     const bad = await run(['approval-request', 'dani', 'email_send', '3600', file('pb.txt', 'Levél'), '--payload-file', file('q.json', '{not json')])
     expect(bad.code).not.toBe(0)
     expect(seen.length).toBe(before)
+  })
+
+  // Card 4e0013c8 N1: the owner-button categories accept a payload only in its canonical form, so the helper sends
+  // exactly the text the server's canonicalJson() writes, and (when no --content-hash is given) the sha256 of it.
+  describe('approval-request --payload-file: canonical action_payload (card 4e0013c8 N1)', () => {
+    const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex')
+    // pretty-printed, keys shuffled, an accented value, an escaped quote, a control character and a non-BMP character
+    const messy = '{\n  "v": 1,\n  "text": "\\u00e1rv\\u00edzt\\u0171r\\u0151 \\"t\\u00fck\\u00f6rf\\u00far\\u00f3g\\u00e9p\\" \\n\\t\\u0001 \\ud83d\\ude00 / é",\n  "kind": "prod_merge",\n  "zeta": [3, "b", {"y": 2, "x": 1}],\n  "alpha": "a"\n}\n'
+    const messyObj = JSON.parse(messy)
+    const expected = canonicalJson(messyObj)!
+
+    it('prod_merge: the action_payload is byte for byte the Node canonicalJson, the content_hash its sha256', async () => {
+      expect(expected).not.toBeNull()
+      const r = await run(['approval-request', 'dani', 'prod_merge', '900', file('pm.txt', 'Merge'), '--payload-file', file('pm.json', messy)])
+      expect(r.code).toBe(0)
+      const body = JSON.parse(seen.at(-1)!.body)
+      expect(body.action_payload).toBe(expected)
+      expect(body.content_hash).toBe(sha(expected))
+      expect(body.content_hash).toMatch(/^[0-9a-f]{64}$/)
+    })
+
+    it('a real prod_merge payload: the helper text is what the server parser accepts, with the parser\'s own hash', async () => {
+      const real = { v: 1, kind: 'prod_merge', source_ref: 'deploy/4e0013c8', branch: 'main', tip_sha: '0123456789abcdef0123456789abcdef01234567', base_sha: 'a'.repeat(40) }
+      const r = await run(['approval-request', 'dani', 'prod_merge', '900', file('pm2.txt', 'Merge'), '--payload-file', file('pm2.json', JSON.stringify(real, null, 4))])
+      expect(r.code).toBe(0)
+      const body = JSON.parse(seen.at(-1)!.body)
+      const parsed = parseProdMergePayload(body.action_payload)
+      expect(parsed.ok).toBe(true)
+      if (parsed.ok) expect(body.content_hash).toBe(parsed.contentHash)
+    })
+
+    it('a credit_gate_* payload: the same canonical text and hash', async () => {
+      const cg = { v: 1, kind: 'credit_gate_incident_clear', incident_event_id: 42 }
+      const r = await run(['approval-request', 'dani', 'credit_gate_incident_clear', '900', file('cg.txt', 'Clear'), '--payload-file', file('cg.json', '{ "kind": "credit_gate_incident_clear", "v": 1, "incident_event_id": 42 }')])
+      expect(r.code).toBe(0)
+      const body = JSON.parse(seen.at(-1)!.body)
+      expect(body.action_payload).toBe(canonicalJson(cg))
+      expect(body.action_payload).toBe('{"incident_event_id":42,"kind":"credit_gate_incident_clear","v":1}')
+      expect(body.content_hash).toBe(sha(body.action_payload))
+    })
+
+    it('an explicit --content-hash is left untouched', async () => {
+      const r = await run(['approval-request', 'dani', 'prod_merge', '900', file('pm3.txt', 'Merge'), '--content-hash', 'b'.repeat(64), '--payload-file', file('pm3.json', messy)])
+      expect(r.code).toBe(0)
+      const body = JSON.parse(seen.at(-1)!.body)
+      expect(body.content_hash).toBe('b'.repeat(64))
+      expect(body.action_payload).toBe(expected)
+    })
+
+    it('other categories get the canonical text but no computed content_hash (email_send keeps its own anchor)', async () => {
+      const r = await run(['approval-request', 'dani', 'email_send', '900', file('es.txt', 'Levél'), '--payload-file', file('es.json', messy)])
+      expect(r.code).toBe(0)
+      const body = JSON.parse(seen.at(-1)!.body)
+      expect(body.action_payload).toBe(expected)
+      expect('content_hash' in body).toBe(false)
+    })
+
+    it('no payload file: no action_payload and no content_hash for prod_merge', async () => {
+      const r = await run(['approval-request', 'dani', 'prod_merge', '900', file('np.txt', 'Merge')])
+      expect(r.code).toBe(0)
+      const body = JSON.parse(seen.at(-1)!.body)
+      expect('action_payload' in body).toBe(false)
+      expect('content_hash' in body).toBe(false)
+    })
+
+    it('a lone surrogate has no UTF-8 form: exit 2, nothing sent', async () => {
+      const before = seen.length
+      const r = await run(['approval-request', 'dani', 'prod_merge', '900', file('ls.txt', 'Merge'), '--payload-file', file('ls.json', '{"kind":"prod_merge","v":1,"x":"\\ud800"}')])
+      expect(r.code).toBe(2)
+      expect(seen.length).toBe(before)
+    })
   })
 
   it('every payload verb of the recipes empties it: message-close --result-file, approval-request, memory-update', async () => {
