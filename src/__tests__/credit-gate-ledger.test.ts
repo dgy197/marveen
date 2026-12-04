@@ -615,6 +615,70 @@ describe('refresh: reading usage.jsonl', () => {
       expect(l.refresh(T0 + 60_000, table).sources[0]).toMatchObject({ status: 'ok', reason: null, ingested: 3, duplicates: 0 })
       expect(entries()).toHaveLength(5)
     })
+
+    it('same inode, a same-length rewrite far before the cursor (outside the 4096-byte tail window) is NOT seen: parity with the never-missing path, a known blind spot of the tail window (S1)', () => {
+      // Enough same-length lines that line 0 lies well before cursor - TAIL_BYTES.
+      const N = 60
+      const lines = Array.from({ length: N }, (_, i) => pyLine(syncRow({ ts: TS + i })))
+      writeFileSync(usagePath, lines.join(''))
+      const l = ledger()
+      expect(l.refresh(T0, table).sources[0]).toMatchObject({ status: 'ok', ingested: N })
+      const cursorOffset = Buffer.byteLength(lines.join(''))
+      const line0End = Buffer.byteLength(lines[0])
+      expect(cursorOffset).toBeGreaterThan(4096 + line0End)
+      const sum = l.ledgerSum(0).l_micro
+      expect(l.ledgerSum(0).rows).toBe(N)
+
+      renameSync(usagePath, aside())
+      expect(l.refresh(T0 + 30_000, table).sources[0]).toMatchObject({ status: 'broken', reason: 'missing' })
+      // In place (same inode, same size): line 0 gets other token counts.
+      const at = lines[0].indexOf('"in": 1000') + '"in": '.length
+      const fd = openSync(aside(), 'r+')
+      writeSync(fd, '9999', at)
+      closeSync(fd)
+      expect(statSync(aside()).size).toBe(cursorOffset)
+      expect(readFileSync(aside(), 'utf8').startsWith(lines[0])).toBe(false)
+      renameSync(aside(), usagePath)
+
+      // Today: the tail hash covers only the last 4096 bytes before the cursor,
+      // so the rewrite is not noticed. The refresh resumes at the cursor, the
+      // rewritten line is not booked again and the ledger does not change.
+      const r = l.refresh(T0 + 60_000, table)
+      expect(r.sources[0]).toMatchObject({ status: 'ok', reason: null, ingested: 0, duplicates: 0 })
+      expect(r.broken).toEqual([])
+      expect(entries()).toHaveLength(N)
+      expect(l.ledgerSum(0)).toMatchObject({ rows: N, l_micro: sum })
+      expect(cursor()).toMatchObject({ status: 'ok', offset: cursorOffset })
+
+      appendFileSync(usagePath, pyLine(syncRow({ ts: TS + N })))
+      expect(l.refresh(T0 + 90_000, table).sources[0]).toMatchObject({ status: 'ok', ingested: 1, duplicates: 0 })
+      expect(l.ledgerSum(0)).toMatchObject({ rows: N + 1, l_micro: sum + SONNET_1K_1K })
+      expect(l.refresh(T0 + 120_000, table).sources[0]).toMatchObject({ status: 'ok', ingested: 0, duplicates: 0 })
+      expect(entries()).toHaveLength(N + 1)
+    })
+
+    it('a partial cursor, the file goes missing and comes back with that line completed: it is booked exactly once, cursor ok, partial_since null', () => {
+      const half = LINE_2.slice(0, 20)
+      writeFileSync(usagePath, LINE_1 + half)
+      const l = ledger()
+      expect(l.refresh(T0, table).sources[0]).toMatchObject({ status: 'partial', ingested: 1 })
+      expect(cursor()).toMatchObject({ status: 'partial', offset: Buffer.byteLength(LINE_1), partial_since: T0 })
+
+      renameSync(usagePath, aside())
+      expect(l.refresh(T0 + 30_000, table).sources[0]).toMatchObject({ status: 'broken', reason: 'missing' })
+      // markBroken keeps the offset and tail, clears the partial clock.
+      expect(cursor()).toMatchObject({ status: 'broken', reason: 'missing', offset: Buffer.byteLength(LINE_1), partial_since: null })
+
+      appendFileSync(aside(), LINE_2.slice(20))
+      renameSync(aside(), usagePath)
+      const r = l.refresh(T0 + 60_000, table)
+      expect(r.sources[0]).toMatchObject({ status: 'ok', reason: null, ingested: 1, duplicates: 0 })
+      expect(r.broken).toEqual([])
+      expect(entries()).toHaveLength(2)
+      expect(cursor()).toMatchObject({ status: 'ok', reason: null, partial_since: null, offset: statSync(usagePath).size })
+      expect(l.refresh(T0 + 90_000, table).sources[0]).toMatchObject({ status: 'ok', ingested: 0, duplicates: 0 })
+      expect(entries()).toHaveLength(2)
+    })
   })
 
   it('the partial clock restarts when the cursor moves on', () => {
