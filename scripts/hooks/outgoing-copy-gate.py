@@ -668,9 +668,9 @@ _CODE_EXECISH = re.compile(
     # card 6a527354 (M4 N1): Deno / Bun also reached by `?.[`, a template-literal key (Deno[`Command`]), globalThis /
     # self / window (`globalThis["Deno"]`), `Bun["spawn"]` / `Bun?.["spawnSync"]`, a plain alias (`= Bun;`),
     # Reflect.get(Deno ...), and the zx / execa / bun packages by from / require / import("..."); pexpect's runners.
-    r"|\b(?:globalThis|self|window)\s*(?:\??\.\s*|\??\.?\s*\[\s*['\"\x60])\s*(?:Deno|Bun)\b"
-    r"|\bDeno\s*(?:\??\.\s*|\??\.?\s*\[\s*['\"\x60])\s*(?:Command|run)\b"
-    r"|\bBun\s*(?:\??\.\s*|\??\.?\s*\[\s*['\"\x60])\s*(?:\$|spawn(?:Sync)?\b)"
+    r"|\b(?:globalThis|self|window)\s*(?:\?\.\s*(?:\[\s*['\"\x60]\s*)?|\.\s*|\[\s*['\"\x60]\s*)(?:Deno|Bun)\b"
+    r"|\bDeno\s*(?:\?\.\s*(?:\[\s*['\"\x60]\s*)?|\.\s*|\[\s*['\"\x60]\s*)(?:Command|run)\b"
+    r"|\bBun\s*(?:\?\.\s*(?:\[\s*['\"\x60]\s*)?|\.\s*|\[\s*['\"\x60]\s*)(?:\$|spawn(?:Sync)?\b)"
     r"|=\s*(?:Deno|Bun)\s*(?:[;,)\n]|$)|\bReflect\s*\.\s*get\s*\(\s*(?:Deno|Bun)\b"
     r"|from\s*['\"](?:bun|zx|execa)['\"]|\b(?:require|import)\s*\(\s*['\"\x60](?:bun|zx|execa)['\"\x60]\s*\)"
     r"|\bpexpect\s*\.\s*(?:run|spawn|popen_spawn)\b"
