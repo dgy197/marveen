@@ -250,3 +250,52 @@ describe('N2: another heredoc on the tag line, the body is not this sqlite3 inpu
     expect(bash(cmd)).toEqual(ALLOW)
   })
 })
+
+// BE round 2 (card f652e1b0): B1 HIGH. JS \s matches these, SQLite reads them as identifier characters, so the gate
+// split a WHERE that SQLite never sees; measured on a scratch table: result=NULL, from_agent='system' written.
+// Built with fromCharCode so no editor or tool can turn the escape into (or out of) the character.
+describe('B1: a non-ASCII or control character outside a literal is unreadable', () => {
+  const ch = (n: number) => String.fromCharCode(n)
+  const NBSP = ch(0xa0)
+  const EMSP = ch(0x2003)
+  const BOM = ch(0xfeff)
+  const resultStmt = (s: string) => `UPDATE agent_messages SET result=:a${s}where , from_agent='system' WHERE id=1`
+  const statusStmt = (s: string) => `UPDATE agent_messages SET status=?${s}where , from_agent='system' WHERE id=1`
+  const cases: Array<[string, string]> = [
+    ['U+00A0 before where', resultStmt(NBSP)],
+    ['U+00A0, status', statusStmt(NBSP)],
+    ['U+2003 em space', resultStmt(EMSP)],
+    ['U+FEFF', resultStmt(BOM)],
+  ]
+  it.each(cases)('shape A, %s', (_name, s) => {
+    expect(agentMessagesForgeWrite(`sqlite3 ${DB} "${s}"`)).toBe(true)
+    expect(sql(s)).toEqual(DENY_DB)
+  })
+  it.each(cases)('shape B, %s', (_name, s) => {
+    const cmd = `sqlite3 ${DB} <<'SQL'\n${s};\nSQL`
+    expect(agentMessagesForgeWrite(cmd)).toBe(true)
+    expect(bash(cmd)).toEqual(DENY_DB)
+  })
+  it.each([
+    ['a vertical tab', ch(0x0b)],
+    ['a form feed', ch(0x0c)],
+    ['DEL', ch(0x7f)],
+  ])('a control character outside a literal: %s', (_name, c) => {
+    const s = `UPDATE agent_messages SET status='done'${c}WHERE id=5`
+    expect(agentMessagesForgeWrite(`sqlite3 ${DB} <<'SQL'\n${s};\nSQL`)).toBe(true)
+  })
+  // positive control: non-ASCII text INSIDE a literal (a Hungarian result) stays a plain value
+  const hu = `UPDATE agent_messages SET status='done', result='kész, átküldve ${NBSP}– ő' WHERE id=5 AND to_agent='árvíztűrő'`
+  it('inside a literal, shape A', () => {
+    expect(agentMessagesForgeWrite(`sqlite3 ${DB} "${hu}"`)).toBe(false)
+    expect(sql(hu)).toEqual(ALLOW)
+  })
+  it('inside a literal, shape B (tab and newline between tokens stay fine)', () => {
+    const cmd = `sqlite3 ${DB} <<'SQL'\nUPDATE agent_messages\n\tSET status='done', result='kész ő'\n\tWHERE id=5;\nSQL`
+    expect(agentMessagesForgeWrite(cmd)).toBe(false)
+    expect(bash(cmd)).toEqual(ALLOW)
+  })
+  it('inside a literal, shape C', () => {
+    expect(bash(py(`c.execute("UPDATE agent_messages SET result='kész, ő' WHERE id=?", (5,))`))).toEqual(ALLOW)
+  })
+})

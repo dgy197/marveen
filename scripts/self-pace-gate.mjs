@@ -3274,6 +3274,10 @@ const sqlColumnName = (c) => c.trim().replace(/^["`[]|["`\]]$/g, '').toLowerCase
  * an SQL comment (`/*`, `--`) outside a single-quoted literal (the gate would read a different statement than SQLite
  * runs: a commented-out column), a double-quoted identifier (its content may hold a quote or a semicolon that shifts
  * literal counting), or a `[..]` / backtick identifier that is not a plain word. Deny, never parse around.
+ * B1 (card f652e1b0): any non-ASCII character or control character (other than \t \n \r) outside a literal. JS `\s`
+ * matches U+00A0 / U+2003 / U+FEFF, so the rules below would split there, while SQLite reads such a character as part
+ * of an identifier: `SET result=:a<U+00A0>where , from_agent='system' WHERE id=1` is one WHERE to the gate, a sender
+ * write to SQLite.
  */
 function agentMessagesStatementUnreadable(stmt) {
   let inLit = false
@@ -3284,6 +3288,7 @@ function agentMessagesStatementUnreadable(stmt) {
       continue
     }
     if (c === "'") inLit = true
+    else if (c > '\x7e' || (c < ' ' && c !== '\t' && c !== '\n' && c !== '\r')) return true
     else if (c === '"') return true
     else if ((c === '/' && stmt[j + 1] === '*') || (c === '-' && stmt[j + 1] === '-')) return true
     else if (c === '[' || c === '`') {
