@@ -284,6 +284,13 @@ describe('B1: a non-ASCII or control character outside a literal is unreadable',
     const s = `UPDATE agent_messages SET status='done'${c}WHERE id=5`
     expect(agentMessagesForgeWrite(`sqlite3 ${DB} <<'SQL'\n${s};\nSQL`)).toBe(true)
   })
+  it.each([
+    ['U+FEFF glued before UPDATE', `${BOM}UPDATE agent_messages SET status='done' WHERE id=5;`],
+    ['U+00A0 after the last WHERE', `UPDATE agent_messages SET status='done' WHERE id=5${NBSP};`],
+    ['a statement of U+00A0 alone', `UPDATE agent_messages SET status='done' WHERE id=5;\n${NBSP}`],
+  ])('at a statement edge, where trim() would drop it: %s', (_name, body) => {
+    expect(agentMessagesForgeWrite(`sqlite3 ${DB} <<'SQL'\n${body}\nSQL`)).toBe(true)
+  })
   // positive control: non-ASCII text INSIDE a literal (a Hungarian result) stays a plain value
   const hu = `UPDATE agent_messages SET status='done', result='kész, átküldve ${NBSP}– ő' WHERE id=5 AND to_agent='árvíztűrő'`
   it('inside a literal, shape A', () => {

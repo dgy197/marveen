@@ -3351,6 +3351,7 @@ function agentMessagesContentOk(content) {
   if (!stmts) return false
   let n = 0
   for (const s of stmts) {
+    if (agentMessagesStatementUnreadable(s)) return false // B1: before trim(), which strips U+00A0 / U+FEFF at the edges
     const t = s.trim()
     if (!t) continue
     if (!agentMessagesUpdateStatementOk(t)) return false
