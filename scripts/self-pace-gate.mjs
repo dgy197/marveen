@@ -3200,7 +3200,8 @@ export const SECURITY_SQL_WRITE_RX = new RegExp(
 // channel's default id and the one this install's .env names (VOICE_CHANNEL_ID). A NEW owner-voice sender (the
 // planned companion id, FIGURAKULCS1125) is reserved there too, and agent-messages-forge.test.ts fails until it
 // is listed here as well.
-export const AGENT_MESSAGES_RESERVED_SENDERS = ['system', 'heartbeat', 'telegram-coordinator', 'channel-coordinator', 'hanna']
+// Ours adds 'desktop-companion' (COMPANION_SENDER_ID, src/web/sanitize.ts): every message-layer reserved id is reserved here.
+export const AGENT_MESSAGES_RESERVED_SENDERS = ['system', 'heartbeat', 'telegram-coordinator', 'channel-coordinator', 'hanna', 'desktop-companion']
 const AGENT_MESSAGES_FLAG_COLUMNS = new Set(['stop_authorized', 'urgent', 'priority', 'affects_current_work'])
 const AM_IDENT = sqlIdent(['agent_messages'])
 const AM_ROW_WRITE_RX = new RegExp(
@@ -3361,7 +3362,7 @@ function agentMessagesUpdateForges(stmt, root) {
  * read is a forge (fail closed).
  */
 export function agentMessagesForgeWrite(text, opts = {}) {
-  const joined = String(text ?? '').replace(/\\\r?\n/g, '')
+  const joined = joinShellLines(String(text ?? '')) // our shared continuation collapse (Brainy 16000)
   const decoded = decodeEscapes(decodeEscapes(joined))
   // cheap pre-test, so the hook pays nothing for the many texts that never name the table: the decoded text, and the
   // same with shell quoting removed (a name split by quotes, "agent_""messages", closes up there)
