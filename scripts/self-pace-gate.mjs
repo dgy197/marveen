@@ -3257,6 +3257,70 @@ function splitTopLevel(s) {
 
 const sqlColumnName = (c) => c.trim().replace(/^["`[]|["`\]]$/g, '').toLowerCase()
 
+/**
+ * True when an agent_messages statement is not safely readable by the literal-only model the parsers below share:
+ * an SQL comment (`/*`, `--`) outside a single-quoted literal (the gate would read a different statement than SQLite
+ * runs: a commented-out column or pin), or a `[..]` / backtick identifier that is not a plain word (a quote, a
+ * parenthesis, a comma or a space inside it would shift literal and parenthesis counting). Deny, never parse around.
+ */
+function agentMessagesStatementUnreadable(stmt) {
+  let inLit = false
+  for (let j = 0; j < stmt.length; j++) {
+    const c = stmt[j]
+    if (inLit) {
+      if (c === "'") { if (stmt[j + 1] === "'") { j++; continue } inLit = false }
+      continue
+    }
+    if (c === "'") inLit = true
+    else if ((c === '/' && stmt[j + 1] === '*') || (c === '-' && stmt[j + 1] === '-')) return true
+    else if (c === '[' || c === '`') {
+      const close = stmt.indexOf(c === '[' ? ']' : '`', j + 1)
+      if (close < 0 || !/^\w*$/.test(stmt.slice(j + 1, close))) return true
+      j = close
+    }
+  }
+  return false
+}
+
+/** One INSERT column-list entry: one level of "..", `..`, [..] or '..' quoting stripped, a plain identifier, lower-cased; null otherwise. */
+function insertColumnName(raw) {
+  const t = raw.trim()
+  const q = /^"(.*)"$|^`(.*)`$|^\[(.*)\]$|^'(.*)'$/s.exec(t)
+  const name = q ? (q[1] ?? q[2] ?? q[3] ?? q[4]) : t
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name.toLowerCase() : null
+}
+
+/** Split on top-level AND (outside literals, parentheses and [..] / backtick identifiers); null when unbalanced. */
+function splitTopLevelAnd(s) {
+  const out = []
+  let depth = 0
+  let inLit = false
+  let last = 0
+  for (let j = 0; j < s.length; j++) {
+    const c = s[j]
+    if (inLit) { if (c === "'") { if (s[j + 1] === "'") { j++; continue } inLit = false } continue }
+    if (c === "'") inLit = true
+    else if (c === '[' || c === '`') {
+      const close = s.indexOf(c === '[' ? ']' : '`', j + 1)
+      if (close < 0) return null
+      j = close
+    } else if (c === '(') depth++
+    else if (c === ')') { if (--depth < 0) return null }
+    else if (depth === 0 && (c === 'a' || c === 'A') && /^and(?![A-Za-z0-9_])/i.test(s.slice(j, j + 4)) && (j === 0 || !/[A-Za-z0-9_]/.test(s[j - 1]))) {
+      out.push(s.slice(last, j)); last = j + 3; j += 2
+    }
+  }
+  if (inLit || depth !== 0) return null
+  out.push(s.slice(last))
+  return out
+}
+
+const FROM_AGENT_COL = String.raw`(?:from_agent|"from_agent"|\x60from_agent\x60|\[from_agent\])`
+const FROM_AGENT_PIN_RXS = [
+  new RegExp(String.raw`^\s*${FROM_AGENT_COL}\s*==?\s*('[^']*')\s*$`, 'i'),
+  new RegExp(String.raw`^\s*('[^']*')\s*==?\s*${FROM_AGENT_COL}\s*$`, 'i'),
+]
+
 /** The senders this install allows by SQL: the main agent and existing agent directories, never a reserved id. */
 function agentMessagesSenderOk(id, root) {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) return false
@@ -3286,10 +3350,11 @@ const PLAIN_SENDER_LITERAL_RX = /^'([A-Za-z0-9_-]{1,64})'$/
 function agentMessagesInsertForges(stmt, root) {
   const head = new RegExp(String.raw`^(?:insert(?:${SQL_GAP}+or${SQL_GAP}+\w+)?${SQL_GAP}+into|replace${SQL_GAP}+into)${SQL_GAP}+${AM_IDENT}${SQL_GAP}*\(([^()]*)\)${SQL_GAP}*values${SQL_GAP}*`, 'i').exec(stmt)
   if (!head) return true // no column list, INSERT .. SELECT, DEFAULT VALUES, or unreadable
-  const cols = head[1].split(',').map(sqlColumnName)
+  const cols = head[1].split(',').map(insertColumnName)
+  if (cols.some((c) => c === null)) return true // not a plain (once-unquoted) identifier: unreadable
   if (cols.some((c) => AGENT_MESSAGES_FLAG_COLUMNS.has(c))) return true
   const fromAt = cols.indexOf('from_agent')
-  if (fromAt < 0) return true
+  if (fromAt < 0 || cols.indexOf('from_agent', fromAt + 1) >= 0) return true
   let rest = stmt.slice(head[0].length)
   let rows = 0
   while (rest.length) {
@@ -3347,8 +3412,11 @@ function agentMessagesUpdateForges(stmt, root) {
   if (cols.some((c) => c === 'from_agent' || AGENT_MESSAGES_FLAG_COLUMNS.has(c))) return true
   if (cols.some((c) => c === 'content' || c === 'to_agent')) {
     const bare = wherePart.replace(/'(?:[^']|'')*'/g, "''")
-    if (/\bor\b|\bselect\b|\bnot\b/i.test(bare)) return true
-    const pins = [...wherePart.matchAll(/(?<![<>!=\w])\[?["`]?from_agent["`]?\]?\s*==?\s*('[^']*')/gi)]
+    if (/\bor\b|\bselect\b|\bnot\b|\bbetween\b|\bcase\b/i.test(bare)) return true
+    // one top-level AND conjunct must be exactly from_agent = '<id>' (either side order), nothing else on it
+    const conjuncts = splitTopLevelAnd(wherePart)
+    if (!conjuncts) return true
+    const pins = conjuncts.map((cj) => FROM_AGENT_PIN_RXS.map((rx) => rx.exec(cj)).find(Boolean)).filter(Boolean)
     if (pins.length !== 1) return true
     const sender = PLAIN_SENDER_LITERAL_RX.exec(pins[0][1])
     if (!sender || !agentMessagesSenderOk(sender[1], root)) return true
@@ -3364,16 +3432,18 @@ function agentMessagesUpdateForges(stmt, root) {
 export function agentMessagesForgeWrite(text, opts = {}) {
   const joined = joinShellLines(String(text ?? '')) // our shared continuation collapse (Brainy 16000)
   const decoded = decodeEscapes(decodeEscapes(joined))
-  // cheap pre-test, so the hook pays nothing for the many texts that never name the table: the decoded text, and the
-  // same with shell quoting removed (a name split by quotes, "agent_""messages", closes up there)
+  // cheap pre-test, so the hook pays nothing for the many texts that never name the table: the decoded text, the
+  // same with shell quoting removed (a name split by quotes, "agent_""messages", closes up there) and every surface
+  // variant (a name split by a backslash-newline in a quoted heredoc, or by literal concatenation, shows only there).
+  // The caller already holds the variants (opts.variants); computed here only when absent.
   const closed = decoded.replace(/\$\{IFS\}|\$IFS\b/g, '').replace(/[\\'"`]/g, '')
-  if (!/agent_messages/i.test(decoded) && !/agent_messages/i.test(closed)) return false
-  const vs = scheduleSurfaceVariants(text)
+  const vs = opts.variants ?? scheduleSurfaceVariants(text)
+  if (!/agent_messages/i.test(decoded) && !/agent_messages/i.test(closed) && !vs.some((v) => /agent_messages/i.test(v))) return false
   for (const v of [decoded, ...vs]) if (AM_SCHEMA_WRITE_RX.test(v)) return true
   const root = opts.projectRoot ?? null
   for (const m of decoded.matchAll(AM_ROW_WRITE_RX)) {
     const stmt = sqlStatementAt(decoded, m.index)
-    if (stmt === null) return true
+    if (stmt === null || agentMessagesStatementUnreadable(stmt)) return true
     const forges = /^update/i.test(m[0]) ? agentMessagesUpdateForges(stmt, root) : agentMessagesInsertForges(stmt, root)
     if (forges) return true
   }
@@ -3654,7 +3724,7 @@ export function scheduleSurfaceRefs(text, opts) {
       api: false,
       dir: false,
       cli: false,
-      sql: vs.some((v) => SECURITY_SQL_WRITE_RX.test(v)) || agentMessagesForgeWrite(text, opts),
+      sql: vs.some((v) => SECURITY_SQL_WRITE_RX.test(v)) || agentMessagesForgeWrite(text, { ...opts, variants: vs }),
       db: vs.some((v) => DASHBOARD_DB_REF_RX.test(v)) || globRefs(text, opts).db,
     }
   }
