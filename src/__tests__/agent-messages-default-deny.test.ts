@@ -291,6 +291,7 @@ describe('B1: a non-ASCII or control character outside a literal is unreadable',
   ])('at a statement edge, where trim() would drop it: %s', (_name, body) => {
     expect(agentMessagesForgeWrite(`sqlite3 ${DB} <<'SQL'\n${body}\nSQL`)).toBe(true)
   })
+  // (B8 / B9 below; positive controls for B1 follow)
   // positive control: non-ASCII text INSIDE a literal (a Hungarian result) stays a plain value
   const hu = `UPDATE agent_messages SET status='done', result='kész, átküldve ${NBSP}– ő' WHERE id=5 AND to_agent='árvíztűrő'`
   it('inside a literal, shape A', () => {
@@ -304,5 +305,48 @@ describe('B1: a non-ASCII or control character outside a literal is unreadable',
   })
   it('inside a literal, shape C', () => {
     expect(bash(py(`c.execute("UPDATE agent_messages SET result='kész, ő' WHERE id=?", (5,))`))).toEqual(ALLOW)
+  })
+})
+
+// BE round 3 (card f652e1b0): B8 HIGH, B9 HIGH. Both measured with sqlite3 3.51.0 on a neutral scratch table: the
+// hidden second statement wrote from_agent='system' (shape A and B), and the no-gap forms ran.
+const BT = String.fromCharCode(96)
+const T = 'agent_' + 'messages'
+describe('B8: a parameter with a paren suffix is one token to SQLite, not a literal opener', () => {
+  const hidden = (sig: string) =>
+    `UPDATE ${T} SET status='done' WHERE id=${sig}a(');UPDATE ${T} SET from_agent=char(115,121,115,116,101,109) WHERE id=1;SELECT 1 WHERE ${sig}b(')`
+  it.each([':', '@'])('shape A, %s', (sig) => {
+    expect(agentMessagesForgeWrite(`sqlite3 ${DB} "${hidden(sig)}"`)).toBe(true)
+    expect(sql(hidden(sig))).toEqual(DENY_DB)
+  })
+  it.each([':', '@', '$', '#'])('shape B, %s', (sig) => {
+    const cmd = `sqlite3 ${DB} <<'SQL'\n${hidden(sig)};\nSQL`
+    expect(agentMessagesForgeWrite(cmd)).toBe(true)
+    expect(bash(cmd)).toEqual(DENY_DB)
+  })
+  it('a plain bound parameter stays fine', () => {
+    expect(sql(`UPDATE ${T} SET status=:s, result=@r WHERE id=:id`)).toEqual(ALLOW)
+  })
+})
+
+describe('B9: no gap between the keyword and a quoted or bracketed table name', () => {
+  it.each([
+    ['P7 UPDATE[t]', `UPDATE[${T}] SET from_agent='system' WHERE id=1`],
+    ['P8 INSERT INTO[t](..)', `INSERT INTO[${T}](from_agent,to_agent,content) VALUES('system','x','y')`],
+  ])('shape A, %s', (_name, s) => {
+    expect(agentMessagesForgeWrite(`sqlite3 ${DB} "${s}"`)).toBe(true)
+    expect(sql(s)).toEqual(DENY_DB)
+  })
+  it.each([
+    ['UPDATE"t"', `UPDATE"${T}" SET from_agent='system' WHERE id=1`],
+    ['UPDATE backtick t', `UPDATE${BT}${T}${BT} SET from_agent='system' WHERE id=1`],
+    ["INSERT INTO't'", `INSERT INTO'${T}'(from_agent,to_agent,content) VALUES('system','x','y')`],
+    ['REPLACE INTO"main"."t"', `REPLACE INTO"main"."${T}"(from_agent,to_agent,content) VALUES('system','x','y')`],
+    ['UPDATE OR IGNORE[t]', `UPDATE OR IGNORE[${T}] SET from_agent='system' WHERE id=1`],
+    ['DROP TABLE[t]', `DROP TABLE[${T}]`],
+  ])('shape B, %s', (_name, s) => {
+    const cmd = `sqlite3 ${DB} <<'SQL'\n${s};\nSQL`
+    expect(agentMessagesForgeWrite(cmd)).toBe(true)
+    expect(bash(cmd)).toEqual(DENY_DB)
   })
 })

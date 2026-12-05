@@ -3215,13 +3215,16 @@ export const AGENT_MESSAGES_RESERVED_SENDERS = ['system', 'heartbeat', 'telegram
 // The table name as SQLite reads it: bare, or [x] / "x" / 'x' / `x` quoted, optionally behind a schema (`main.`, `"main".`, `temp.`).
 const amQuoted = (n) => String.raw`(?:\[${n}\]|"${n}"|'${n}'|\x60${n}\x60)`
 const AM_IDENT = String.raw`(?:(?:${amQuoted('\\w+')}|\w+)${SQL_GAP}*\.${SQL_GAP}*)?(?:${amQuoted('agent_messages')}|agent_messages(?![\w$]))`
+// B9 (card f652e1b0): between a keyword and the table SQLite needs no gap when the name opens with a quote or bracket
+// (`UPDATE[agent_messages]`, `INSERT INTO"agent_messages"`): measured, sqlite3 runs both.
+const AM_KW_GAP = String.raw`(?:${SQL_GAP}+|(?=[\["'\x60]))`
 const AM_ROW_WRITE_RX = new RegExp(
-  String.raw`\b(?:insert(?:${SQL_GAP}+or${SQL_GAP}+\w+)?${SQL_GAP}+into|replace${SQL_GAP}+into|update(?:${SQL_GAP}+or${SQL_GAP}+\w+)?)${SQL_GAP}+${AM_IDENT}`,
+  String.raw`\b(?:insert(?:${SQL_GAP}+or${SQL_GAP}+\w+)?${SQL_GAP}+into|replace${SQL_GAP}+into|update(?:${SQL_GAP}+or${SQL_GAP}+\w+)?)${AM_KW_GAP}${AM_IDENT}`,
   'gi',
 )
 const AM_SCHEMA_WRITE_RX = new RegExp(
-  String.raw`\b(?:drop${SQL_GAP}+(?:table|view)(?:${SQL_GAP}+if${SQL_GAP}+exists)?|alter${SQL_GAP}+table|create${SQL_GAP}+(?:temp\w*${SQL_GAP}+)?(?:table|view)(?:${SQL_GAP}+if${SQL_GAP}+not${SQL_GAP}+exists)?)${SQL_GAP}+${AM_IDENT}` +
-  String.raw`|\bcreate${SQL_GAP}+(?:(?:temp\w*|unique)${SQL_GAP}+)?(?:trigger|index)\b[\s\S]{0,300}?\bon${SQL_GAP}+${AM_IDENT}` +
+  String.raw`\b(?:drop${SQL_GAP}+(?:table|view)(?:${SQL_GAP}+if${SQL_GAP}+exists)?|alter${SQL_GAP}+table|create${SQL_GAP}+(?:temp\w*${SQL_GAP}+)?(?:table|view)(?:${SQL_GAP}+if${SQL_GAP}+not${SQL_GAP}+exists)?)${AM_KW_GAP}${AM_IDENT}` +
+  String.raw`|\bcreate${SQL_GAP}+(?:(?:temp\w*|unique)${SQL_GAP}+)?(?:trigger|index)\b[\s\S]{0,300}?\bon${AM_KW_GAP}${AM_IDENT}` +
   String.raw`|\bcreate${SQL_GAP}+(?:temp\w*${SQL_GAP}+)?trigger\b[\s\S]*?\b(?:insert|replace|update)\b[\s\S]{0,60}?${AM_IDENT}`,
   'i',
 )
@@ -3289,6 +3292,9 @@ function agentMessagesStatementUnreadable(stmt) {
     }
     if (c === "'") inLit = true
     else if (c > '\x7e' || (c < ' ' && c !== '\t' && c !== '\n' && c !== '\r')) return true
+    // B8: SQLite reads a parameter with a paren suffix (`:a(..)`, `@a(..)`, `$a(..)`, `#a(..)`) up to the closing paren
+    // as ONE token, so a quote inside it opens no literal there; the tracker here would open one. Unreadable.
+    else if (/[:@$#]/.test(c) && /^[\w$:]*\(/.test(stmt.slice(j + 1, j + 200))) return true
     else if (c === '"') return true
     else if ((c === '/' && stmt[j + 1] === '*') || (c === '-' && stmt[j + 1] === '-')) return true
     else if (c === '[' || c === '`') {
