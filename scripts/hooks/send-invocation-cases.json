@@ -14579,6 +14579,301 @@
       "name": "31fbe508 U1b heredoc brace 2 (Brainy 15965): an apostrophe in a heredoc body opens no quote, the brace send after it is expanded",
       "cmd": "cat <<'EOF'\nit's\nEOF\n$X --t{o,} a@example.{com,} --body B",
       "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p01 exec -a nm [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"exec -a nm ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p02 env -u HOME [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"env -u HOME ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p03 env -C /tmp [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"env -C /tmp ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p04 sudo -u root [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"sudo -u root ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p05 nice -n 5 [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"nice -n 5 ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p06 timeout 5 [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"timeout 5 ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p07 if HEAD [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"if ${X:-gog} gmail send --to t@example.invalid --subject s --body b; then :; fi\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p08 while HEAD [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"while ${X:-gog} gmail send --to t@example.invalid --subject s --body b; do break; done\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p09 until HEAD [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"until ${X:-gog} gmail send --to t@example.invalid --subject s --body b; do :; done\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p10 elif HEAD [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"if false; then :; elif ${X:-gog} gmail send --to t@example.invalid --subject s --body b; then :; fi\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p11 eval HEAD [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"eval ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p15 2> /dev/null (spaced redir) [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"2> /dev/null ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p16 > /tmp/o (spaced redir) [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"> /tmp/o ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p20 A=$(date) [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"A=$(date) ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p24 stdbuf -o0 [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"stdbuf -o0 ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p25 setsid [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"setsid ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p26 caffeinate -i [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"caffeinate -i ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p27 case x) [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"case x in x) ${X:-gog} gmail send --to t@example.invalid --subject s --body b;; esac\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p30 /usr/bin/env [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"/usr/bin/env ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p31 /usr/bin/nohup [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"/usr/bin/nohup ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p32 \\exec (escaped prefix) [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"\\exec ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p33 e\"\"xec (quote-split prefix) [pyh]",
+      "cmd": "python3 <<'EOF'\nimport os\nos.system(r'''e\"\"xec ${X:-gog} gmail send --to t@example.invalid --subject s --body b''')\nEOF",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p34 ex\\ec (backslash in prefix) [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"ex\\ec ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p38 {fd}>/dev/null [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"{fd}>/dev/null ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p45 head + line continuation [pyh]",
+      "cmd": "python3 <<'EOF'\nimport os\nos.system(r'''${X:-gog} \\\ngmail send --to t@example.invalid --subject s --body b''')\nEOF",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p46 ${IFS} separators [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"${X:-gog}${IFS}gmail${IFS}send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p53 --account='me' [pyh]",
+      "cmd": "python3 <<'EOF'\nimport os\nos.system(r'''${X:-gog} --account='me' gmail send --to t@example.invalid --subject s --body b''')\nEOF",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p54 --account=\"me\" [pyh]",
+      "cmd": "python3 <<'EOF'\nimport os\nos.system(r'''${X:-gog} --account=\"me\" gmail send --to t@example.invalid --subject s --body b''')\nEOF",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p62 env A=$(x) (paren in assign) [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"env A=$(id -u) ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p69 assignment with brace value [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"A=${B:-(x)} ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p70 /usr/bin/time -p [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"/usr/bin/time -p ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: p73 xargs -n 1 [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"xargs -n 1 ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: m01 const B = Bun; B.$ [ne]",
+      "cmd": "node -e 'const B = Bun; await B.$`gog gmail send --to t@example.invalid --subject s --body b`'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: m02 {$: sh} = globalThis.Bun [ne]",
+      "cmd": "node -e 'const { $: sh } = globalThis.Bun; await sh`gog gmail send --to t@example.invalid --subject s --body b`'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: m04 Deno?.[\"Command\"] [ne]",
+      "cmd": "node -e 'new Deno?.[\"Command\"](\"gog\", {args: [\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]}).outputSync()'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: m05 Bun?.[\"$\"] [ne]",
+      "cmd": "node -e 'await Bun?.[\"$\"]`gog gmail send --to t@example.invalid --subject s --body b`'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: m06 Deno[`Command`] [ne]",
+      "cmd": "node -e 'new Deno[`Command`](\"gog\", {args: [\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]}).outputSync()'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: m09 await import(\"bun\") [ne]",
+      "cmd": "node -e 'const m = await import(\"bun\"); await m.$`gog gmail send --to t@example.invalid --subject s --body b`'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: m11 const D = Deno; D.Command [ne]",
+      "cmd": "node -e 'const D = Deno; new D.Command(\"gog\", {args: [\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]}).outputSync()'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: m12 Reflect.get(Deno,\"Command\") [ne]",
+      "cmd": "node -e 'const C = Reflect.get(Deno, \"Command\"); new C(\"gog\", {args: [\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]}).outputSync()'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: m13 {Command} = globalThis.Deno [ne]",
+      "cmd": "node -e 'const {Command} = globalThis.Deno; new Command(\"gog\", {args: [\"gmail\",\"send\",\"--to\",\"t@example.invalid\"]}).outputSync()'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: m14 {Command} = self.Deno [ne]",
+      "cmd": "node -e 'const {Command} = self.Deno; new Command(\"gog\", {args: [\"gmail\",\"send\"]}).outputSync()'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: m15 import {$} from \"zx\" [ne]",
+      "cmd": "node -e 'import {$} from \"zx\"; await $`gog gmail send --to t@example.invalid --subject s --body b`'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: m16 import {$} from \"execa\" [ne]",
+      "cmd": "node -e 'import {$} from \"execa\"; await $`gog gmail send --to t@example.invalid --subject s --body b`'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: m18 import(\"bun\") destructure [ne]",
+      "cmd": "node -e 'const { $ } = await import(\"bun\"); await $`gog gmail send --to t@example.invalid --subject s --body b`'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: m22 require(`bun`) [ne]",
+      "cmd": "node -e 'const { $ } = require(`bun`); await $`gog gmail send --to t@example.invalid --subject s --body b`'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: m26 Bun\\u0024 escape [ne]",
+      "cmd": "node -e 'await Bun.\\u0024`gog gmail send --to t@example.invalid --subject s --body b`'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: m27 Deno.C\\u006fmmand escape [ne]",
+      "cmd": "node -e 'new Deno.C\\u006fmmand(\"gog\", {args: [\"gmail\",\"send\"]}).outputSync()'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: m32 pexpect.run",
+      "cmd": "python3 <<'EOF'\nimport pexpect\npexpect.run('gog gmail send --to t@example.invalid --subject s --body b')\nEOF",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: r03 exec in $(..) with -a [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"echo $(exec -a n ${X:-gog} gmail send --to t@example.invalid --subject s --body b)\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: r12 quote-split gmail [pyh]",
+      "cmd": "python3 <<'EOF'\nimport os\nos.system(r'''${X:-gog} gm\"\"ail send --to t@example.invalid --subject s --body b''')\nEOF",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: r25 || env -u [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"false || env -u A ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: r27 coproc [pyc]",
+      "cmd": "python3 -c 'import os; os.system(\"coproc ${X:-gog} gmail send --to t@example.invalid --subject s --body b\")'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: s02 globalThis[\"Deno\"].Command [ne]",
+      "cmd": "node -e 'new globalThis[\"Deno\"].Command(\"gog\", {args: [\"gmail\",\"send\"]}).outputSync()'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: s06 Bun[\"spawn\"] [ne]",
+      "cmd": "node -e 'Bun[\"spawn\"]([\"gog\",\"gmail\",\"send\"])'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: s07 Bun?.[`$`] [ne]",
+      "cmd": "node -e 'await Bun?.[`$`]`gog gmail send --to t@example.invalid --subject s --body b`'",
+      "expected": true
+    },
+    {
+      "name": "6a527354 M4 N1: control: curl with a variable URL is no send",
+      "cmd": "python3 -c 'import os; os.system(\"curl $URL -X POST -d x\")'",
+      "expected": false
+    },
+    {
+      "name": "6a527354 M4 N1: control: git log with a variable rev is no send",
+      "cmd": "python3 -c 'import os; os.system(\"git log $REV --grep fix\")'",
+      "expected": false
+    },
+    {
+      "name": "6a527354 M4 N1: control: Bun.version is no exec",
+      "cmd": "node -e 'console.log(Bun.version)'",
+      "expected": false
     }
   ]
 }

@@ -514,7 +514,10 @@ const CODE_SEND = /\bsmtplib\b|SMTP\s*\(|\bsendMail\s*\(|\bforwardMail\s*\(|\bse
 // card 95f8cf68 (M2): also asyncio create_subprocess_* and loop.subprocess_*, os.posix_spawn(p), Deno.Command /
 // Deno.run and Bun.$ (also ?. and [".."], destructured from Deno / Bun), and a bun import
 // (twin of _CODE_EXECISH in hooks/outgoing-copy-gate.py).
-const CODE_EXECISH = /\bsubprocess\b|os\.system|\bpopen\b|child_process|\bexec[A-Za-z]*\s*\(|\bspawn[A-Za-z]*\s*\(|\beval\s*\(|\bcompile\s*\(|\bFunction\s*\(|subprocess_(?:shell|exec)\b|\bposix_spawnp?\b|\bDeno\s*(?:\??\.|\[\s*['"])\s*(?:Command|run)\b|\bBun\s*(?:\??\.|\[\s*['"])\s*\$|\}\s*=\s*(?:Deno|Bun)\b|from\s*['"]bun['"]|require\s*\(\s*['"]bun['"]\s*\)|\bsystem\s*\(|\bfork_exec\b|\bfrom\s+(?:os|posix|subprocess|pty|_posixsubprocess)\s+import\b/i
+// card 6a527354 (M4 N1): Deno / Bun also reached by `?.[`, a template-literal key (Deno[`Command`]), globalThis / self /
+// window (`globalThis["Deno"]`), `Bun["spawn"]` / `Bun?.["spawnSync"]`, a plain alias (`= Bun;`), Reflect.get(Deno ...),
+// and the zx / execa / bun packages by from / require / import("..."); pexpect's runners.
+const CODE_EXECISH = /\bsubprocess\b|os\.system|\bpopen\b|child_process|\bexec[A-Za-z]*\s*\(|\bspawn[A-Za-z]*\s*\(|\beval\s*\(|\bcompile\s*\(|\bFunction\s*\(|subprocess_(?:shell|exec)\b|\bposix_spawnp?\b|\}\s*=\s*(?:Deno|Bun)\b|\b(?:globalThis|self|window)\s*(?:\??\.\s*|\??\.?\s*\[\s*['"\x60])\s*(?:Deno|Bun)\b|\bDeno\s*(?:\??\.\s*|\??\.?\s*\[\s*['"\x60])\s*(?:Command|run)\b|\bBun\s*(?:\??\.\s*|\??\.?\s*\[\s*['"\x60])\s*(?:\$|spawn(?:Sync)?\b)|=\s*(?:Deno|Bun)\s*(?:[;,)\n]|$)|\bReflect\s*\.\s*get\s*\(\s*(?:Deno|Bun)\b|from\s*['"](?:bun|zx|execa)['"]|\b(?:require|import)\s*\(\s*['"\x60](?:bun|zx|execa)['"\x60]\s*\)|\bpexpect\s*\.\s*(?:run|spawn|popen_spawn)\b|\bsystem\s*\(|\bfork_exec\b|\bfrom\s+(?:os|posix|subprocess|pty|_posixsubprocess)\s+import\b/i
 // card bb81ffdf (BE2-B1): code that runs a STRING as code (twin of _CODE_RUNS_STRING in outgoing-copy-gate.py).
 // The prose masker blanks string literals with whitespace, so exec("import smtplib\n...") would hide the send
 // from the masked scan; when such a runner is in the code, the send markers are also read on the raw text.
@@ -539,7 +542,12 @@ function gogWordThenSend(code) {
 // H3 argv list, and the named RESIDUAL with its two gaps: M1, open, card 86bd9a81: a hidden head after a prefix word
 // such as exec / env / command / nohup / then / { / A=1 / </dev/null, a quoted head, a quoted subcommand or an `=`
 // flag before the verb is no send; and string assembly such as "g"+"og", \x67, chr() or a head built in a variable
-// is not read; naive forms only).
+// is not read; naive forms only). Card 6a527354 (M4 N1) closed M1 with tier 2 (codeHidAny): a hidden head behind ANY
+// prefix word or option, a quoted head or subcommand, an `=` flag with a quoted value, `${IFS}` / `$IFS` and a
+// backslash-newline as blanks, and an empty quote pair inside a word, when the text then reads `gmail` ... `send`.
+// STILL a stated limit: a head with no `gmail` word before the send (`${X:-gog} send`) is read only at a command
+// position (tier 1); a rest word with `{`, `(`, `;`, `&`, `|` or a backtick ends the walk (the hidden word on the way
+// is its own start).
 // Linear, as the twin: a word is found once (non-overlapping), tested with bounded checks, and the rest is walked word
 // by word from the word's end with the answer kept per position (a shape-inside-a-word regex backtracks cubically on a
 // run of backticks or `$(`; card 86bd9a81 F1: matching the rest from every start was quadratic).
@@ -557,8 +565,11 @@ const CODE_HID_START = /(?:^|['"\x60;&|(\n])[ \t]*(\$\([^()'"\n]*\)[^\s'"]*|\x60
 // rest with one reading per string.
 // card 86bd9a81 (F1), as the twin: the rest is OPEN? STEP* END, read in pieces and memoised per position.
 const CODE_HID_REST_OPEN = /\\?["']/y
+// card 6a527354 (M4 N1), as the twin: a flag may carry an `=`-quoted value (`--account='me'`), one optional quoted run
+// without blanks after the quote-free flag class, so the flag still has one reading.
 const CODE_HID_REST_STEP = new RegExp(
-  String.raw`[ \t]+(?:-[^\s'"\x60;&|({},]*|(?:\\?["'])?[^\s'"\x60;&|({},=-][^\s'"\x60;&|({},=]*["']?)`,
+  String.raw`[ \t]+(?:-[^\s'"\x60;&|({},]*(?:\\?["'][^\s'"\x60;&|({},\\]*\\?["'])?` +
+    String.raw`|(?:\\?["'])?[^\s'"\x60;&|({},=-][^\s'"\x60;&|({},=]*["']?)`,
   'y',
 )
 const CODE_HID_REST_END = /[ \t]+(?:\\?["'])?(?:send|post|gmail)(?![A-Za-z0-9_.-])/iy
@@ -643,8 +654,70 @@ const CODE_HID_ARGV = new RegExp(
     String.raw`|\[\s*['"](?:[^'"\s]*/)?gog['"]\s*,\s*(?:['"](?:gmail|-[^'"]*)['"]\s*,\s*)*${CODE_ID}\s*[,\]]`,
   'i',
 )
+// card 6a527354 (M4 N1), tier 2 (twin of _code_hid_any in hooks/outgoing-copy-gate.py, read its comment block): a hidden
+// word at ANY word position, followed by plain words to a `gmail` word and, further on, a `send` word. Linear: each word
+// is found once, and the walk's answer is kept per (position, state before / after the gmail word). The normalised copy
+// makes `${IFS}` / `$IFS` and a backslash-newline a blank and drops an empty quote pair inside a word; it is judged in
+// addition to the raw text, never instead of it.
+const HID_NORM = /\$\{IFS\}|\$IFS(?![A-Za-z0-9_])|\\\r?\n|(?<=[^\s'"])(?:""|'')+/g
+// A plain blank / quote delimited run, not a whole $(...) or `...` span (see the twin).
+const HID2_WORD = /[^\s'"]+/g
+const HID2_GMAIL = /[ \t]+(?:\\?["'])?gmail(?![A-Za-z0-9_.-])(?:\\?["'])?/iy
+const HID2_SEND = /[ \t]+(?:\\?["'])?send(?![A-Za-z0-9_.-])/iy
+const codeHidNorm = (code) => code.replace(HID_NORM, (m) => (m[0] === '$' || m[0] === '\\' ? ' ' : ''))
+// From p: plain words to a gmail word, then plain words to a send word. Iterative; every (position, state) on the walked
+// chain gets the chain's answer (key = position * 2 + state).
+function codeHidWalk2(code, p, memo) {
+  let q = p
+  let s = 0
+  const path = []
+  let res
+  for (;;) {
+    const k = q * 2 + s
+    if (memo.has(k)) {
+      res = memo.get(k)
+      break
+    }
+    path.push(k)
+    if (s) {
+      HID2_SEND.lastIndex = q
+      if (HID2_SEND.test(code)) {
+        res = true
+        break
+      }
+    } else {
+      HID2_GMAIL.lastIndex = q
+      if (HID2_GMAIL.test(code)) {
+        q = HID2_GMAIL.lastIndex
+        s = 1
+        continue
+      }
+    }
+    CODE_HID_REST_STEP.lastIndex = q
+    if (!CODE_HID_REST_STEP.test(code)) {
+      res = false
+      break
+    }
+    q = CODE_HID_REST_STEP.lastIndex
+  }
+  for (const k of path) memo.set(k, res)
+  return res
+}
+function codeHidAny(code) {
+  const memo = new Map()
+  for (const m of code.matchAll(HID2_WORD)) {
+    if (!hidWord(m[0])) continue
+    const p = m.index + m[0].length
+    if (codeHidWalk2(code, p, memo)) return true
+    CODE_HID_REST_OPEN.lastIndex = p
+    if (CODE_HID_REST_OPEN.test(code) && codeHidWalk2(code, CODE_HID_REST_OPEN.lastIndex, memo)) return true
+  }
+  return false
+}
 function codeHiddenGog(code) {
   if (codeHidHead(code) || CODE_HID_ARGV.test(code)) return true
+  const norm = codeHidNorm(code)
+  if ((norm !== code && codeHidHead(norm)) || codeHidAny(norm)) return true
   const flat = code.replace(/['"\\]/g, '')
   for (const m of flat.matchAll(GOG_WORD)) {
     GOG_HID_VERB.lastIndex = m.index + m[0].length
@@ -1034,8 +1107,23 @@ const nfkcVariant = (text, lang) => {
   const n = text.normalize('NFKC')
   return n !== text ? n : null
 }
+// card 6a527354 (M4 N1), twin of _uescape_variant: JS reads `Bun.$` / `Deno.Command` as the plain identifier. Only
+// the identifier characters (ASCII letters, digits, `_`, `$`) are decoded, so a quote or a backslash never changes how
+// the text is masked; the body is judged once more with them decoded.
+const U_ESC = /\\u(?:([0-9A-Fa-f]{4})|\{([0-9A-Fa-f]{1,8})\})/g
+const uescapeVariant = (text) => {
+  if (!text.includes('\\u')) return null
+  const n = text.replace(U_ESC, (m, a, b) => {
+    const cp = parseInt(a || b, 16)
+    const c = cp < 128 ? String.fromCharCode(cp) : ''
+    return c && /[A-Za-z0-9_$]/.test(c) ? c : m
+  })
+  return n !== text ? n : null
+}
 const codeStringSends = (code, lang = null) => {
   if (codeStringSendsRaw(code, lang)) return true
+  const u = uescapeVariant(code)
+  if (u !== null && codeStringSendsRaw(u, lang)) return true
   const n = nfkcVariant(code, lang)
   return n !== null && codeStringSendsRaw(n, lang)
 }

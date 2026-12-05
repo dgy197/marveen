@@ -664,7 +664,16 @@ _CODE_EXECISH = re.compile(
     r"|\beval\s*\(|\bcompile\s*\(|\bFunction\s*\("
     # card 95f8cf68 (M2): the underscore names (\b does not split create_subprocess_ / loop.subprocess_ /
     # posix_spawn), Deno and Bun.$ also as ?. and [".."], destructured from Deno / Bun, and a bun import
-    r"|subprocess_(?:shell|exec)\b|\bposix_spawnp?\b|\bDeno\s*(?:\??\.|\[\s*['\"])\s*(?:Command|run)\b|\bBun\s*(?:\??\.|\[\s*['\"])\s*\$|\}\s*=\s*(?:Deno|Bun)\b|from\s*['\"]bun['\"]|require\s*\(\s*['\"]bun['\"]\s*\)"
+    r"|subprocess_(?:shell|exec)\b|\bposix_spawnp?\b|\}\s*=\s*(?:Deno|Bun)\b"
+    # card 6a527354 (M4 N1): Deno / Bun also reached by `?.[`, a template-literal key (Deno[`Command`]), globalThis /
+    # self / window (`globalThis["Deno"]`), `Bun["spawn"]` / `Bun?.["spawnSync"]`, a plain alias (`= Bun;`),
+    # Reflect.get(Deno ...), and the zx / execa / bun packages by from / require / import("..."); pexpect's runners.
+    r"|\b(?:globalThis|self|window)\s*(?:\??\.\s*|\??\.?\s*\[\s*['\"\x60])\s*(?:Deno|Bun)\b"
+    r"|\bDeno\s*(?:\??\.\s*|\??\.?\s*\[\s*['\"\x60])\s*(?:Command|run)\b"
+    r"|\bBun\s*(?:\??\.\s*|\??\.?\s*\[\s*['\"\x60])\s*(?:\$|spawn(?:Sync)?\b)"
+    r"|=\s*(?:Deno|Bun)\s*(?:[;,)\n]|$)|\bReflect\s*\.\s*get\s*\(\s*(?:Deno|Bun)\b"
+    r"|from\s*['\"](?:bun|zx|execa)['\"]|\b(?:require|import)\s*\(\s*['\"\x60](?:bun|zx|execa)['\"\x60]\s*\)"
+    r"|\bpexpect\s*\.\s*(?:run|spawn|popen_spawn)\b"
     # card 1db8bc72 (M3): system( (from os import system, os . system), fork_exec, process from-imports
     r"|\bsystem\s*\(|\bfork_exec\b|\bfrom\s+(?:os|posix|subprocess|pty|_posixsubprocess)\s+import\b",
     re.I,
@@ -692,12 +701,14 @@ _CODE_GOG_VERB = re.compile(r"""['"](?:send|post)['"]""", re.I)
 #   H2 hidden verb: a literal gog word (quotes removed), only flags / gmail / --account X, then a hidden word:
 #      `gog gmail se?d`, `gog $V`. A plain word (`calendar`, `search`) ends it, so `gog gmail search $Q` is no send.
 #   H3 argv list: `[G, "gmail", "send"]` (identifier head) or `["gog", "gmail", V]` (identifier verb).
-# RESIDUAL (named), two gaps, both twins, not regressions (BE on 7bf78d91, found by code reading):
-#   M1 (open, card 86bd9a81): H1 reads a hidden head only directly after a command-position mark, and the rest
-#      after the hidden word takes plain words only (a quote or `=` ends it). So these are NOT a send:
-#      a prefix word before the hidden head (`exec ${X:-gog} gmail send`, likewise after env, command, nohup,
-#      then, `{`, `A=1`, `</dev/null`); a quoted head (`"\"${X:-gog}\" gmail send"`); a quoted subcommand
-#      (`${X:-gog} "gmail" "send"`); an `=` flag before the verb (`${X:-gog} --account=me gmail send`).
+# RESIDUAL (named), both twins, not regressions (BE on 7bf78d91, found by code reading):
+#   M1 (card 86bd9a81 walked a short prefix list; card 6a527354 M4 N1 closed the rest with tier 2, see _code_hid_any):
+#      CLOSED: a hidden head behind ANY prefix word or option (`exec -a nm`, `env -u X`, `timeout 5`, `if`, `2> /dev/null`,
+#      `/usr/bin/env`, `A=$(date)`, `case x in x)`, `\exec`, `{fd}>/dev/null`, `xargs -n 1`, `coproc`), a quoted head, a
+#      quoted subcommand, an `=` flag with a quoted value, `${IFS}` / `$IFS` and a backslash-newline as blanks, and an empty
+#      quote pair inside a word (`gm""ail`) -- when the text then reads `gmail` ... `send`. STILL a stated limit: a head
+#      with no `gmail` word before the send (`${X:-gog} send`) is read only at a command position (tier 1); a rest word
+#      with `{`, `(`, `;`, `&`, `|` or a backtick ends the walk (the hidden word on the way is its own start).
 #   String assembly: Python / JS string building is not read: `"g"+"og"`, adjacent literals, `\x67`, chr(), a head
 #      built in a variable and concatenated, `os.system(cmd)`. The gate catches the naive forms only (see the
 #      stated limit above _CODE_SEND).
@@ -725,8 +736,11 @@ _CODE_HID_START = re.compile(r"(?:^|['\"`;&|(\n])[ \t]*(\$\([^()'\"\n]*\)[^\s'\"
 # word, END the blank-led send / post / gmail word. A word has one reading, so a STEP from a position has one end, and
 # the answer at a position holds for every start that reaches it (memoised in _code_hid_head).
 _CODE_HID_REST_OPEN = re.compile(r"\\?[\"']")
+# card 6a527354 (M4 N1): a flag may carry an `=`-quoted value (`--account='me'`, `--account="me"`): after the quote-free flag
+# class, one optional quoted run without blanks, so the flag still has one reading.
 _CODE_HID_REST_STEP = re.compile(
-    r"[ \t]+(?:-[^\s'\"`;&|({},]*|(?:\\?[\"'])?[^\s'\"`;&|({},=-][^\s'\"`;&|({},=]*[\"']?)"
+    r"[ \t]+(?:-[^\s'\"`;&|({},]*(?:\\?[\"'][^\s'\"`;&|({},\\]*\\?[\"'])?"
+    r"|(?:\\?[\"'])?[^\s'\"`;&|({},=-][^\s'\"`;&|({},=]*[\"']?)"
 )
 _CODE_HID_REST_END = re.compile(r"[ \t]+(?:\\?[\"'])?(?:send|post|gmail)(?![A-Za-z0-9_.-])", re.I)
 
@@ -821,8 +835,79 @@ _CODE_HID_ARGV = re.compile(
 )
 
 
+# card 6a527354 (M4 N1), tier 2: a hidden word at ANY word position, followed by plain words to a `gmail` word and, further
+# on, a `send` word. Tier 1 (above) reads a head only at a command position (or behind a short prefix walk); a longer
+# prefix-word list would never end (`exec -a nm`, `timeout 5`, `if`, `2> /dev/null`, `/usr/bin/env`, `A=$(date)`,
+# `case x in x)`, `\exec`, `{fd}>`, `xargs -n 1`, `coproc`, ...), so any word position counts here. The stricter end
+# (gmail ... send) keeps `curl $URL -X POST` and `git log $REV --grep fix` out. Linear, as tier 1: each word is found once
+# (finditer), and the walk's answer is kept per (position, state before / after the gmail word), so a chain of plain
+# words is read once per call. No cap on the word count and no fixed lookahead window (padding would become a bypass).
+# The normalised copy (_code_hid_norm) makes `${IFS}` / `$IFS` and a backslash-newline a blank and drops an empty quote
+# pair inside a word (`gm""ail`, `e""xec`); it is judged in addition to the raw text, never instead of it.
+# STATED LIMITS, both twins: the rest walks plain words only (a `{`, `(`, `;`, `&`, `|` or backtick ends it, and a hidden
+# word reached on the way is its own start); the end is `gmail` then `send` (not `post`, not a bare `send`: tier 1 has those
+# at a command position); string assembly is still not read.
+_HID_NORM = re.compile(r"\$\{IFS\}|\$IFS(?![A-Za-z0-9_])|\\\r?\n|(?<=[^\s'\"])(?:\"\"|'')+")
+# A plain blank / quote delimited run, not a whole $(...) or `...` span: a span would swallow a hidden head written inside it
+# (`echo $(exec -a n ${X:-gog} gmail send)`); `$(echo` and a word closing a backtick span are hidden words themselves.
+_HID2_WORD = re.compile(r"[^\s'\"]+")
+_HID2_GMAIL = re.compile(r"[ \t]+(?:\\?[\"'])?gmail(?![A-Za-z0-9_.-])(?:\\?[\"'])?", re.I)
+_HID2_SEND = re.compile(r"[ \t]+(?:\\?[\"'])?send(?![A-Za-z0-9_.-])", re.I)
+
+
+def _code_hid_norm(code: str) -> str:
+    return _HID_NORM.sub(lambda m: " " if m.group(0)[0] in "$\\" else "", code)
+
+
+def _code_hid_walk2(code: str, p: int, memo: dict) -> bool:
+    """From p: plain words to a gmail word, then plain words to a send word. Iterative; every (position, state) on the
+    walked chain gets the chain's answer."""
+    q, s = p, 0
+    path = []
+    while True:
+        k = (q, s)
+        if k in memo:
+            res = memo[k]
+            break
+        path.append(k)
+        if s:
+            if _HID2_SEND.match(code, q):
+                res = True
+                break
+        else:
+            g = _HID2_GMAIL.match(code, q)
+            if g:
+                q, s = g.end(), 1
+                continue
+        st = _CODE_HID_REST_STEP.match(code, q)
+        if not st:
+            res = False
+            break
+        q = st.end()
+    for k in path:
+        memo[k] = res
+    return res
+
+
+def _code_hid_any(code: str) -> bool:
+    memo: dict = {}
+    for m in _HID2_WORD.finditer(code):
+        if not _hid_word(m.group(0)):
+            continue
+        p = m.end()
+        if _code_hid_walk2(code, p, memo):
+            return True
+        o = _CODE_HID_REST_OPEN.match(code, p)
+        if o and _code_hid_walk2(code, o.end(), memo):
+            return True
+    return False
+
+
 def _code_hidden_gog(code: str) -> bool:
     if _code_hid_head(code) or _CODE_HID_ARGV.search(code):
+        return True
+    norm = _code_hid_norm(code)
+    if (norm != code and _code_hid_head(norm)) or _code_hid_any(norm):
         return True
     flat = code.replace("'", "").replace('"', "").replace("\\", "")
     for m in _GOG_WORD.finditer(flat):
@@ -1028,8 +1113,30 @@ def _bom_variant(text: str):
     return text.replace("\ufeff", " ") if "\ufeff" in text else None
 
 
+_U_ESC = re.compile(r"\\u(?:([0-9A-Fa-f]{4})|\{([0-9A-Fa-f]{1,8})\})")
+
+
+def _uescape_variant(text: str):
+    # card 6a527354 (M4 N1): JS reads `Bun.\u0024` / `Deno.C\u006fmmand` as the plain identifier. Only the identifier
+    # characters (ASCII letters, digits, `_`, `$`) are decoded, so a quote or a backslash never changes how the text is
+    # masked; the body is judged once more with them decoded (twin parity, fail-closed).
+    if "\\u" not in text:
+        return None
+
+    def rep(m):
+        cp = int(m.group(1) or m.group(2), 16)
+        c = chr(cp) if cp < 128 else ""
+        return c if c and (c.isalnum() or c in "_$") else m.group(0)
+
+    n = _U_ESC.sub(rep, text)
+    return n if n != text else None
+
+
 def _code_string_sends(code: str, lang=None) -> bool:
     if _code_string_sends_raw(code, lang):
+        return True
+    u = _uescape_variant(code)
+    if u is not None and _code_string_sends_raw(u, lang):
         return True
     b = _bom_variant(code)
     if b is not None and _code_string_sends_raw(b, lang):
