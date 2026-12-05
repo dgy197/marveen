@@ -331,9 +331,9 @@ describe('checkRepoConfig', () => {
     const f = markerScript('local-filter', 'cat')
     appendConfig(dir, `[filter "x"]\n\tsmudge = ${f.path}\n\tclean = ${f.path}\n`)
     put(dir, 'f.dat', 'two\n')
-    expect(await checkRepoConfig()).toEqual({ ok: false, reason: 'repo_config', key: 'filter.x.smudge' })
-    expect(await isCleanTracked()).toEqual({ ok: false, reason: 'repo_config', key: 'filter.x.smudge' })
-    expect(await diffSummary('a'.repeat(40), 'b'.repeat(40))).toEqual({ ok: false, reason: 'repo_config', key: 'filter.x.smudge' })
+    expect(await checkRepoConfig()).toEqual({ ok: false, reason: 'repo_config', key: 'filter.<…>.smudge' })
+    expect(await isCleanTracked()).toEqual({ ok: false, reason: 'repo_config', key: 'filter.<…>.smudge' })
+    expect(await diffSummary('a'.repeat(40), 'b'.repeat(40))).toEqual({ ok: false, reason: 'repo_config', key: 'filter.<…>.smudge' })
     expect(existsSync(f.marker)).toBe(false)
     // Positive control: plain git runs the clean filter on add.
     g(dir, ['add', 'f.dat'])
@@ -343,7 +343,7 @@ describe('checkRepoConfig', () => {
   it('refuses a long-running filter.x.process', async () => {
     const dir = makeRepo()
     appendConfig(dir, '[filter "x"]\n\tprocess = /bin/true\n')
-    expect(await checkRepoConfig()).toEqual({ ok: false, reason: 'repo_config', key: 'filter.x.process' })
+    expect(await checkRepoConfig()).toEqual({ ok: false, reason: 'repo_config', key: 'filter.<…>.process' })
   })
 
   it('refuses a local diff.x.textconv named in the tip .gitattributes, and textconv never runs', async () => {
@@ -355,7 +355,7 @@ describe('checkRepoConfig', () => {
     const tip = commitAll(dir, 'tip')
     const tc = markerScript('local-textconv', 'cat "$1"')
     appendConfig(dir, `[diff "x"]\n\ttextconv = ${tc.path}\n`)
-    expect(await diffSummary(base, tip)).toEqual({ ok: false, reason: 'repo_config', key: 'diff.x.textconv' })
+    expect(await diffSummary(base, tip)).toEqual({ ok: false, reason: 'repo_config', key: 'diff.<…>.textconv' })
     expect(existsSync(tc.marker)).toBe(false)
     // Positive control: plain git runs it.
     g(dir, ['diff', base, tip])
@@ -364,27 +364,37 @@ describe('checkRepoConfig', () => {
 
   it.each([
     ['include.path', '[include]\n\tpath = /nonexistent/extra-config\n', 'include.path'],
-    ['includeIf', '[includeIf "gitdir:/"]\n\tpath = /nonexistent/extra-config\n', 'includeif.gitdir:/.path'],
+    ['includeIf', '[includeIf "gitdir:/"]\n\tpath = /nonexistent/extra-config\n', 'includeif.<…>.path'],
     ['extensions.worktreeConfig', '[extensions]\n\tworktreeConfig = true\n', 'extensions.worktreeconfig'],
     ['core.hooksPath', '[core]\n\thooksPath = /tmp/evil-hooks\n', 'core.hookspath'],
     ['core.pager', '[core]\n\tpager = /tmp/evil\n', 'core.pager'],
     ['alias', '[alias]\n\tx = !echo\n', 'alias.x'],
     ['merge driver', '[merge]\n\tff = false\n', 'merge.ff'],
-    ['url rewrite', '[url "https://example.invalid/"]\n\tinsteadOf = x:\n', 'url.https://example.invalid/.insteadof'],
+    ['url rewrite', '[url "https://example.invalid/"]\n\tinsteadOf = x:\n', 'url.<…>.insteadof'],
     // R1-1: the remote./branch./user. families are an exact list, not a prefix.
-    ['branch.<b>.mergeoptions', '[branch "main"]\n\tmergeOptions = --no-ff\n', 'branch.main.mergeoptions'],
-    ['remote.<n>.vcs', '[remote "origin"]\n\tvcs = x\n', 'remote.origin.vcs'],
-    ['remote.<n>.uploadpack', '[remote "origin"]\n\tuploadpack = /tmp/evil\n', 'remote.origin.uploadpack'],
-    ['remote.<n>.receivepack', '[remote "origin"]\n\treceivepack = /tmp/evil\n', 'remote.origin.receivepack'],
-    ['remote.<n>.proxy', '[remote "origin"]\n\tproxy = http://127.0.0.1:1\n', 'remote.origin.proxy'],
-    ['remote.<n>.promisor', '[remote "origin"]\n\tpromisor = true\n', 'remote.origin.promisor'],
-    ['remote.<n>.partialclonefilter', '[remote "origin"]\n\tpartialclonefilter = blob:none\n', 'remote.origin.partialclonefilter'],
+    ['branch.<b>.mergeoptions', '[branch "main"]\n\tmergeOptions = --no-ff\n', 'branch.<…>.mergeoptions'],
+    ['remote.<n>.vcs', '[remote "origin"]\n\tvcs = x\n', 'remote.<…>.vcs'],
+    ['remote.<n>.uploadpack', '[remote "origin"]\n\tuploadpack = /tmp/evil\n', 'remote.<…>.uploadpack'],
+    ['remote.<n>.receivepack', '[remote "origin"]\n\treceivepack = /tmp/evil\n', 'remote.<…>.receivepack'],
+    ['remote.<n>.proxy', '[remote "origin"]\n\tproxy = http://127.0.0.1:1\n', 'remote.<…>.proxy'],
+    ['remote.<n>.promisor', '[remote "origin"]\n\tpromisor = true\n', 'remote.<…>.promisor'],
+    ['remote.<n>.partialclonefilter', '[remote "origin"]\n\tpartialclonefilter = blob:none\n', 'remote.<…>.partialclonefilter'],
     ['user.signingkey', '[user]\n\tsigningkey = x\n', 'user.signingkey'],
   ])('refuses %s with the key name', async (_label, snippet, key) => {
     const dir = makeRepo()
     appendConfig(dir, snippet)
     expect(await checkRepoConfig()).toEqual({ ok: false, reason: 'repo_config', key })
     expect(await head()).toEqual({ ok: false, reason: 'repo_config', key })
+  })
+
+  it('never prints a secret carried in a config subsection (F2/S1b)', async () => {
+    const dir = makeRepo()
+    const secret = 'ghp_FAKESECRETTOKEN0123456789'
+    appendConfig(dir, `[url "https://x-access-token:${secret}@github.com/"]\n\tinsteadOf = https://github.com/\n`)
+    const res = await checkRepoConfig()
+    expect(res).toEqual({ ok: false, reason: 'repo_config', key: 'url.<…>.insteadof' })
+    expect(JSON.stringify(res)).not.toContain(secret)
+    expect(JSON.stringify(await head())).not.toContain(secret)
   })
 
   it('still accepts every allowlisted key, with a dotted branch name and a dotted remote name', async () => {
@@ -621,13 +631,15 @@ describe('isSensitivePath (spec D6 globs)', () => {
     'CLAUDE.md', 'a/b/CLAUDE.md', 'a/claude.MD',
     '.mcp.json', 'sub/.mcp.json', '.gitattributes', 'sub/.gitattributes', '.gitmodules',
     'package.json', 'package-lock.json', 'update.sh',
+    // F2/S1a: inverted, everything outside src/ and docs/ is sensitive
+    'web/x.js', 'plugins/a/b.ts', 'agents/x/claude/z', 'nested/package.json', 'sub/update.sh', 'README',
+    'src/CLAUDE.md', 'docs/.mcp.json', 'src/.claude/x',
   ])('%s is sensitive', (p) => {
     expect(isSensitivePath(p)).toBe(true)
   })
 
   it.each([
-    'scriptsx/a', 'src/scripts/a', 'agents/x/claude/z', 'agents/x/.claudefoo/z', 'nested/package.json',
-    'sub/update.sh', 'src/web/a.ts', 'docs/CLAUDE.md.bak', 'README',
+    'src/scripts/a', 'src/a.ts', 'src/web/a.ts', 'docs/a.md', 'docs/CLAUDE.md.bak',
   ])('%s is not sensitive', (p) => {
     expect(isSensitivePath(p)).toBe(false)
   })

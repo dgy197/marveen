@@ -131,7 +131,8 @@ export interface DiffSummary {
 }
 
 /**
- * Whether a repo-relative path is on the D6 sensitive list: scripts/**, .claude/**,
+ * Whether a repo-relative path is on the D6 sensitive list: everything outside src/ and docs/
+ * (so web/**, plugins/**, root files), and always scripts/**, .claude/**,
  * agents/**\/.claude/**, **\/CLAUDE.md, .mcp.json, .gitattributes, .gitmodules, package.json,
  * package-lock.json, update.sh. Matched case-insensitively (the install runs on a case-insensitive
  * filesystem, where `Scripts/x` lands on `scripts/x`). .mcp.json and .gitattributes also count in
@@ -140,7 +141,12 @@ export interface DiffSummary {
 export function isSensitivePath(path: string): boolean {
   const p = path.toLowerCase()
   const base = p.slice(p.lastIndexOf('/') + 1)
-  return p.startsWith('scripts/')
+  // Inverted (F2/S1a): web/** is served live and plugins/** loads at agent start, both without a
+  // build, so a path is sensitive unless it is plain source (src/, built before it goes live) or docs.
+  // The explicit entries below stay: they also hold for a nested path under src/ or docs/.
+  const plain = p.startsWith('src/') || p.startsWith('docs/')
+  return !plain
+    || p.startsWith('scripts/')
     || p.startsWith('.claude/')
     || /^agents\/(?:.*\/)?\.claude\//.test(p)
     || base === 'claude.md'

@@ -271,6 +271,23 @@ async function checkRepoUnderLock(p: ProdMergePayload): Promise<ProdMergeOutcome
   return null
 }
 
+// After a failed merge: what is left in the tree, in Hungarian for the owner. Empty when nothing is
+// wrong or a check itself failed to run (that is itself noted); never throws.
+async function leftoverNote(): Promise<string> {
+  const parts: string[] = []
+  try {
+    const markers = await inProgressMarkers()
+    if (!markers.ok) parts.push('a fa állapota nem ellenőrizhető')
+    else if (markers.value.length > 0) parts.push(`${markers.value.join(',')} maradt`)
+    const clean = await isCleanTracked()
+    if (clean.ok && !clean.value) parts.push('a fa nem tiszta')
+    else if (!clean.ok && markers.ok) parts.push('a fa állapota nem ellenőrizhető')
+  } catch {
+    parts.push('a fa állapota nem ellenőrizhető')
+  }
+  return parts.length > 0 ? `${parts.join(' / ')}: kézi helyreállítás kell` : ''
+}
+
 async function mergeUnderLock(
   p: ProdMergePayload, approvalId: string,
   git: (argv: string[], opts: GitOptions) => Promise<GitResult>, now: () => number, markStarted: () => void,
@@ -285,9 +302,14 @@ async function mergeUnderLock(
   const after = await head()
   const headNow = after.ok ? after.value : undefined
   if (!r.ok) {
-    // E14: no retry, no reset, no --no-ff; the tree stays where git left it.
-    if (r.timedOut) return { status: 'merge_failed', reason: 'timeout', ...(headNow ? { head: headNow } : {}) }
-    const detail = firstLines(r.stderr || r.stdout) || (r.code !== null ? `exit ${r.code}` : (r.error ?? 'error'))
+    // E14: no retry, no reset, no --no-ff; the tree stays where git left it. F2/S2b: report what it
+    // left behind (read-only checks, never thrown out of this path).
+    const left = await leftoverNote()
+    if (r.timedOut) {
+      return { status: 'merge_failed', reason: 'timeout', ...(left ? { detail: left } : {}), ...(headNow ? { head: headNow } : {}) }
+    }
+    const base = firstLines(r.stderr || r.stdout) || (r.code !== null ? `exit ${r.code}` : (r.error ?? 'error'))
+    const detail = left ? `${base} | ${left}` : base
     return { status: 'merge_failed', reason: 'merge_error', detail, ...(headNow ? { head: headNow } : {}) }
   }
   // E13

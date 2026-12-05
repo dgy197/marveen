@@ -125,8 +125,13 @@ export type RepoConfigCheck = { ok: true } | { ok: false; reason: 'repo_config';
 
 // The key name goes into an audit row and a message: bounded, no control characters, never a value.
 function safeKeyName(key: string): string {
+  // A key with a subsection (url.<url>.insteadof, http.<url>.*, credential.<url>.*) can carry a
+  // secret in the subsection: it is never printed, only <section>.<…>.<variable>.
+  const first = key.indexOf('.')
+  const last = key.lastIndexOf('.')
+  const shown = first !== -1 && last > first ? `${key.slice(0, first)}.<…>.${key.slice(last + 1)}` : key
   // eslint-disable-next-line no-control-regex
-  return key.replace(/[\u0000-\u001f\u007f]/g, '�').slice(0, 200)
+  return shown.replace(/[\u0000-\u001f\u007f]/g, '�').slice(0, 200)
 }
 
 /**

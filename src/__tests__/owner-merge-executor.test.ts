@@ -410,7 +410,7 @@ describe('runProdMerge: the checks under the lock (E11)', () => {
     g(r.dir, ['config', '--local', 'filter.evil.smudge', 'cat'])
     await expectRefused(r, id, h, 'repo_config')
     const refused = listOwnerMergeEvents(id).find((e) => e.event === 'merge_refused')!
-    expect(refused.reason).toBe('repo_config: filter.evil.smudge')
+    expect(refused.reason).toBe('repo_config: filter.<…>.smudge')
   })
 })
 
@@ -583,6 +583,21 @@ describe('runProdMerge: git failures', () => {
     expect(readFileSync(join(r.dir, 'new.txt'), 'utf8')).toBe('local untracked\n')
     expect(events(id)).toEqual(['requested', 'merge_started', 'merge_failed'])
     expect(existsSync(lockFile(r.dir))).toBe(false)
+  })
+
+  it('a failed merge that leaves index.lock reports it to the audit row and the owner (F2/S2b)', async () => {
+    const r = makeRepo()
+    let id = ''
+    const h = harness(() => id)
+    h.deps.git = async () => {
+      writeFileSync(join(r.dir, '.git', 'index.lock'), '')
+      return { ok: false, code: 128, stdout: '', stderr: 'fatal: boom', timedOut: false } satisfies GitResult
+    }
+    id = consumedRow(r)
+    const out = await runProdMerge(getApproval(id)!, h.deps)
+    expect(out.status === 'merge_failed' && out.detail).toMatch(/fatal: boom.*index\.lock maradt.*kézi helyreállítás kell/)
+    expect(h.messages[0]).toContain('index.lock maradt')
+    expect(h.messages[0]).toContain('kézi helyreállítás kell')
   })
 
   it('git says ok but HEAD is not the tip -> merge_failed head_mismatch and a message', async () => {
