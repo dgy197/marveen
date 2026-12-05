@@ -705,13 +705,17 @@ _CODE_GOG_VERB = re.compile(r"""['"](?:send|post)['"]""", re.I)
 #   M1 (card 86bd9a81 walked a short prefix list; card 6a527354 M4 N1 closed the rest with tier 2, see _code_hid_any):
 #      CLOSED: a hidden head behind ANY prefix word or option (`exec -a nm`, `env -u X`, `timeout 5`, `if`, `2> /dev/null`,
 #      `/usr/bin/env`, `A=$(date)`, `case x in x)`, `\exec`, `{fd}>/dev/null`, `xargs -n 1`, `coproc`), a quoted head, a
-#      quoted subcommand, an `=` flag with a quoted value, `${IFS}` / `$IFS` and a backslash-newline as blanks, and an empty
+#      quoted subcommand, an `=` flag with a quoted value, `${IFS}` / `$IFS` as blanks, a backslash-newline deleted, an empty
 #      quote pair inside a word (`gm""ail`) -- when the text then reads `gmail` ... `send`. STILL a stated limit: a head
 #      with no `gmail` word before the send (`${X:-gog} send`) is read only at a command position (tier 1); a rest word
 #      with `{`, `(`, `;`, `&`, `|` or a backtick ends the walk (the hidden word on the way is its own start).
 #   String assembly: Python / JS string building is not read: `"g"+"og"`, adjacent literals, `\x67`, chr(), a head
 #      built in a variable and concatenated, `os.system(cmd)`. The gate catches the naive forms only (see the
 #      stated limit above _CODE_SEND).
+#   Open, card 6d637454 (review of card 6a527354, round 1; not regressions, base the same): an at / batch / su here-doc
+#      runner after a reserved word (`then`, `do`, `{`) or after a quoted env value with a blank is not read (R2);
+#      tmux run-shell / respawn-pane / if-shell / send-keys are not read as exec paths (only new / new-session /
+#      new-window / split-window are); one word `${X:-gog} [a[a[a...` is quadratic in the glob test (py 15.9 s at 32 KB).
 # Mirrored in email-send-gate.mjs (codeHiddenGog).
 # Linear (a regex that finds a shape INSIDE a word backtracks cubically on a run of backticks or `$(`): a word is found
 # once (non-overlapping), then tested with bounded checks; the rest is walked word by word from the word's end, and the

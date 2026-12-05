@@ -543,11 +543,13 @@ function gogWordThenSend(code) {
 // such as exec / env / command / nohup / then / { / A=1 / </dev/null, a quoted head, a quoted subcommand or an `=`
 // flag before the verb is no send; and string assembly such as "g"+"og", \x67, chr() or a head built in a variable
 // is not read; naive forms only). Card 6a527354 (M4 N1) closed M1 with tier 2 (codeHidAny): a hidden head behind ANY
-// prefix word or option, a quoted head or subcommand, an `=` flag with a quoted value, `${IFS}` / `$IFS` and a
-// backslash-newline as blanks, and an empty quote pair inside a word, when the text then reads `gmail` ... `send`.
+// prefix word or option, a quoted head or subcommand, an `=` flag with a quoted value, `${IFS}` / `$IFS` as blanks, a
+// backslash-newline deleted, and an empty quote pair inside a word, when the text then reads `gmail` ... `send`.
 // STILL a stated limit: a head with no `gmail` word before the send (`${X:-gog} send`) is read only at a command
 // position (tier 1); a rest word with `{`, `(`, `;`, `&`, `|` or a backtick ends the walk (the hidden word on the way
-// is its own start).
+// is its own start). Open, card 6d637454 (review round 1, base the same): an at / batch / su here-doc runner after a
+// reserved word or a quoted env value with a blank; tmux run-shell / respawn-pane / if-shell / send-keys; one word
+// `${X:-gog} [a[a[a...` quadratic in the glob test (see the twin).
 // Linear, as the twin: a word is found once (non-overlapping), tested with bounded checks, and the rest is walked word
 // by word from the word's end with the answer kept per position (a shape-inside-a-word regex backtracks cubically on a
 // run of backticks or `$(`; card 86bd9a81 F1: matching the rest from every start was quadratic).
