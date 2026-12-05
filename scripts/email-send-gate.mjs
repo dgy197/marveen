@@ -2955,6 +2955,10 @@ function readsProgramFromStdin(h) {
     return !rest.some((t) => ['-e', '--eval', '-p', '--print'].includes(t)) && noScriptEither(rest)
   }
   if (AT_PROG.test(prog)) return atReadsStdin(rest) // card 6a527354 (M4b)
+  if (USER_RUNNERS.has(prog)) {
+    const ih = userRunnerHead(prog, rest) // card 4637a9ac (M4d N2): su / runuser hand their stdin to the shell they start
+    return ih !== null && readsProgramFromStdin(ih)
+  }
   return false
 }
 
@@ -3101,12 +3105,13 @@ function stdinIsOpaque(h, prev, structural, names = null) {
   const rest = sliceTok(h, 1)
   const prog = basename(h[0])
   const shellish = WRAPPER_SHELL.test(prog) || prog === 'source' || prog === '.'
+  const runner = USER_RUNNERS.has(prog) && userRunnerHead(prog, rest) !== null // M4d N2: `su x < FILE` is opaque, a bare `su x` is not
   if (herestringNonliteral(rest)) return true
   if (literalStdinIn(rest)) return false // the here-string / here-doc is its stdin: judged as a body
   if (fileStdinIn(rest)) {
     // `bash < FILE`, `bash <(...)`, `bash < <(...)`: content unknown. An interpreter keeps its pinned decision
     // (SUBAGENTMAILGATE1016 controls: `python3 - < scripts/report.py`, `python3 <(echo ...)` stay allowed)
-    return shellish || codeStringExecsStdinHead(h) // SENDGATESTDINEXEC1116: `python3 -c 'exec(input())' < FILE`
+    return shellish || runner || codeStringExecsStdinHead(h) // SENDGATESTDINEXEC1116: `python3 -c 'exec(input())' < FILE`
   }
   if (prev !== null) return structural || !literalProducer(prev, names)
   const words = wordIndex(rest).map((i) => rest[i])
@@ -3162,6 +3167,10 @@ function xargsCommandFromStdin(toks) {
 function stdinSends(h, prev, depth, names) {
   const prog = basename(h[0])
   const rest = sliceTok(h, 1)
+  if (USER_RUNNERS.has(prog)) {
+    const ih = userRunnerHead(prog, rest) // card 4637a9ac (M4d N2): the stdin is the program of the shell su / runuser start
+    return ih !== null && stdinSends(ih, prev, depth, names)
+  }
   let shell = WRAPPER_SHELL.test(prog)
   if ((prog === 'source' || prog === '.') && readsProgramFromStdin(h)) shell = true // HIGH-2: `source /dev/stdin <<< 'STR'` runs STR like a shell reading it
   const at = AT_PROG.test(prog) && atReadsStdin(rest)
@@ -3187,7 +3196,7 @@ function stdinSends(h, prev, depth, names) {
 
 // headIsSend; a shell's -c string is judged with the segment's stdin handed down (HIGH-2: `bash -c 'bash' <<< x`).
 function headIsSendInheriting(h, depth, names, inherit) {
-  if (!inherit || !h || !h.length || !(WRAPPER_SHELL.test(basename(h[0])) || basename(h[0]) === 'eval')) return headIsSend(h, depth, names) // s5a-r2: eval WORDS runs a nested command too
+  if (!inherit || !h || !h.length || !(WRAPPER_SHELL.test(basename(h[0])) || basename(h[0]) === 'eval' || C_USER_WRAPPERS.has(basename(h[0])))) return headIsSend(h, depth, names) // M4d N2: `su x -c 'at now' <<< STR` // s5a-r2: eval WORDS runs a nested command too
   const saved = stdinInherited
   stdinInherited = true
   try { return headIsSend(h, depth, names) } finally { stdinInherited = saved }
@@ -3280,6 +3289,97 @@ function longCOpt(t) {
   if (!name || !('command'.startsWith(name) || (name.length >= 2 && 'session-command'.startsWith(name)))) return [false, null]
   return [true, e < 0 ? null : t.slice(e + 1)]
 }
+// card 4637a9ac (M4d N2): a user-switching runner (`su x`, `ksu`, `runuser -u x --`) hands its stdin to the shell it starts, so
+// `su x <<< 'STR'`, `echo 'STR' | su x`, `echo 'STR' | sudo su` and `runuser -u x -- sh <<< 'STR'` run STR like a shell reading it.
+// userRunnerHead returns the head that takes the stdin as its program: a shell for su / ksu / a bare runuser, the program
+// after `--` for runuser, each with the redirections of the runner (its here-string / here-doc). null when the runner has a
+// -c string (that string is judged with the stdin inherited, headIsSendInheriting: `su x -c 'at now' <<< STR`). sg is left
+// out: `sg staff 'cmd'` takes its command as a plain word. Mirrors _user_runner_head.
+const USER_RUNNERS = new Set(['su', 'ksu', 'runuser'])
+const STDIN_RUNNER = /^(?:at|batch|su|ksu|runuser)$/
+const HEREDOC_RUNNER_PREFIX = new Set(['sudo', 'doas', 'env', 'nohup', 'time', 'exec', 'command', 'nice', 'setsid', 'stdbuf', 'timeout'])
+function pickTok(toks, idxs, head = []) {
+  const r = [...head, ...idxs.map((k) => toks[k])]
+  if (toks.q) r.q = Array(head.length).concat(idxs.map((k) => toks.q[k]))
+  if (toks.r) r.r = Array(head.length).concat(idxs.map((k) => toks.r[k]))
+  return r
+}
+function userRunnerHead(prog, rest) {
+  if (!USER_RUNNERS.has(prog)) return null
+  const wi = wordIndex(rest)
+  const wset = new Set(wi)
+  let stop = rest.length
+  let tail = false
+  if (prog === 'runuser') {
+    for (const k of wi) {
+      if (rest[k] === '--') { stop = k; tail = true; break }
+    }
+  }
+  for (const k of wi) {
+    if (k >= stop) break
+    const [nxt, glued] = cOpt(rest[k])
+    if (nxt || glued || longCOpt(rest[k])[0]) return null
+  }
+  const redirs = []
+  for (let k = 0; k < stop; k++) if (!wset.has(k)) redirs.push(k)
+  if (tail && stop + 1 < rest.length) {
+    const tl = []
+    for (let k = stop + 1; k < rest.length; k++) tl.push(k)
+    return pickTok(rest, [...tl, ...redirs])
+  }
+  return pickTok(rest, redirs, ['sh'])
+}
+// True when prog (at / batch / su / ksu / runuser, with the words rest) reads shell text from stdin: the body of its here-doc
+// is then a shell program. Mirrors _runner_stdin_shell.
+function runnerStdinShell(prog, rest) {
+  const p = prog.toLowerCase()
+  if (AT_PROG.test(p)) return atReadsStdin(rest)
+  const ih = userRunnerHead(p, rest)
+  return ih !== null && WRAPPER_SHELL.test(basename(ih[0])) && readsProgramFromStdin(ih)
+}
+// The runner a here-doc opener line starts at COMMAND position, see _heredoc_runner_words. Linear.
+function heredocRunnerWords(head) {
+  const parts = head.split(/[;&|(]/)
+  const words = parts[parts.length - 1].split(/\s+/).filter(Boolean).map((w) => w.replace(/["'\\]/g, ''))
+  let prevOpt = false
+  for (let k = 0; k < words.length; k++) {
+    const w = words[k]
+    const b = basename(w)
+    if (STDIN_RUNNER.test(b)) return [b, words.slice(k + 1)]
+    if (w.startsWith('-') && w.length > 1) prevOpt = true
+    else if (prevOpt || /^[0-9]+$/.test(w) || ENV_ASSIGN.test(w) || HEREDOC_RUNNER_PREFIX.has(b)) prevOpt = false
+    else return null
+  }
+  return null
+}
+function runnerBodySends(m, body, prog, words, depth, names) {
+  if (!runnerStdinShell(prog, words)) return false
+  return heredocBodyUnsure(m, body, names) || depth >= 3 || bodySends(body, depth, names, false)
+}
+// card 4637a9ac (M4d N2): tmux starts the shell command of new-session / new-window / split-window in a shell: the words after
+// the options are that command (`tmux new -d 'STR'`), joined by a space; value options are stepped over. Mirrors _tmux_command_strings.
+const TMUX_NEW_CMDS = new Set(['new-session', 'new', 'new-window', 'neww', 'split-window', 'splitw'])
+const TMUX_VALUE_FLAGS = 'cenFstxylp'
+function tmuxCommandStrings(prog, rest) {
+  if (prog !== 'tmux') return []
+  const words = wordIndex(rest).map((k) => rest[k])
+  let i = 0
+  const n = words.length
+  while (i < n && words[i].startsWith('-') && words[i].length > 1) i += ['-f', '-L', '-S', '-T'].includes(words[i]) ? 2 : 1
+  if (i >= n || !TMUX_NEW_CMDS.has(words[i])) return []
+  i++
+  while (i < n) {
+    const w = words[i]
+    if (w === '--') { i++; break }
+    if (w.startsWith('-') && w.length > 1) {
+      i += /^-[A-Za-z]+$/.test(w) && TMUX_VALUE_FLAGS.includes(w[w.length - 1]) ? 2 : 1
+      continue
+    }
+    break
+  }
+  return i < n ? [words.slice(i).join(' ')] : []
+}
+
 function wrapperCStrings(prog, rest) {
   if (WRAPPER_SHELL.test(prog) || prog === 'emulate' || VARARGS_DATA_PROGS.has(prog) || SENDER_LOOKUP_PROGS.has(prog) ||
       C_DATA_PROGS.has(prog) || PYTHON.test(prog) || NODEISH.test(prog) || /[$`]/.test(prog)) return [] // a hidden program word (`$PY -c "$T"`) stays the MAILGATEVARARGS1020 documented limit, as in M9
@@ -3862,7 +3962,13 @@ function shellCommandStrings(rest) {
     if (t.startsWith('--command=')) { out.add(t.slice(10)); break }
     if (t.startsWith('--')) { i = ['--rcfile', '--init-file', '--init-command'].includes(t) ? v + 1 : i + 1; continue }
     if (t.length > 1 && (t[0] === '-' || t[0] === '+')) {
-      if (t[0] === '-' && t.slice(1).includes('c')) cSeen = true
+      if (t[0] === '-' && t.slice(1).includes('c')) {
+        cSeen = true
+        // card 4637a9ac (M4d N2): a quote glued to the option (`bash -c'STR'`, `sh -lc'STR'`) reaches here as `-cSTR`: the text
+        // after the first c is a command string too (an all-letter cluster adds a harmless word)
+        const glued = cOpt(t)[1]
+        if (glued) out.add(glued)
+      }
       i = t.endsWith('o') || t.endsWith('O') ? v + 1 : i + 1
       continue
     }
@@ -4208,7 +4314,7 @@ function headIsSend(toks, depth, names = null) {
     }
   }
   // card 6a527354 (M4b): the -c string of a non-shell wrapper (`su x -c "..."`) is a command string too
-  for (const cs of [...wrapperCStrings(prog, rest), ...runnerCallStrings(prog, rest)]) { // M6c: npx / npm exec -c STR
+  for (const cs of [...wrapperCStrings(prog, rest), ...runnerCallStrings(prog, rest), ...tmuxCommandStrings(prog, rest)]) { // M6c: npx / npm exec -c STR; M4d N2: tmux new
     if (depth >= 3 || isSendInvocation(cs, depth + 1, names)) return true
   }
   if (PYTHON.test(prog) || NODEISH.test(prog)) {
@@ -4332,7 +4438,7 @@ const HEREDOC_INTERP = /(?:^|[\s;&|(])(?:\S*\/)?(python3?(?:\.\d+)?|node(?:js)?|
 // s7-r1: the consumer's path prefix stops only at a bash blank (space, tab, newline) or a `|`, as bash keeps U+FEFF,
 // \x1c-\x1f, \x85 and the other Unicode spaces inside a word; its first character is no separator (linear).
 // Mirrors _HEREDOC_PIPE / _HEREDOC_PIPE_VAR / _HEREDOC_PIPE_OVER / _heredoc_pipe.
-const HEREDOC_PIPE = /\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}(?:(?:[^\s\x1c-\x1f\x85\ufeff|][^ \t\n|]*)?\/)?(python3?(?:\.[0-9]+)?|node(?:js)?|tsx|ts-node|deno|bun|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)(?![A-Za-z0-9_])/i
+const HEREDOC_PIPE = /\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}(?:(?:[^\s\x1c-\x1f\x85\ufeff|][^ \t\n|]*)?\/)?(python3?(?:\.[0-9]+)?|node(?:js)?|tsx|ts-node|deno|bun|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish|at|batch|su|ksu|runuser)(?![A-Za-z0-9_])/i
 const HEREDOC_PIPE_VAR = /\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}\$(?:SHELL(?![A-Za-z0-9_])|\{SHELL\})/
 const HEREDOC_PIPE_OVER = /\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){17}/i
 const heredocPipe = (src) => {
@@ -4519,6 +4625,9 @@ function heredocProgramSends(cmd, depth = 0, names = null) {
     }
     if (piped) {
       const pbody = cmd.slice(m.index + m[1].length + 1, m.index + m[0].length - m[2].length)
+      // card 4637a9ac (M4d N2): `cat <<EOF | at now`, `| su x`: the body is the shell text the runner reads (additive)
+      if (STDIN_RUNNER.test(piped[1].toLowerCase()) &&
+          runnerBodySends(m, pbody, piped[1], psrc.slice(piped.index + piped[0].length).split(/[;&|)]/)[0].split(/\s+/).filter(Boolean), depth, names)) return true
       if (WRAPPER_SHELL.test(piped[1])) {
         // CCDA9C57-R1 (A5): at the depth bound the body is out of sight: a send (fail-closed)
         const data = shellRunsScriptFile(psrc.slice(piped.index + piped[0].length))
@@ -4541,6 +4650,9 @@ function heredocProgramSends(cmd, depth = 0, names = null) {
       const data = shellRunsScriptFile(afterFirstWord(sh[0]))
       if ((!data && heredocBodyUnsure(m, body, names)) || depth >= 3 || bodySends(body, depth, names, data)) return true // s5b
     }
+    // card 4637a9ac (M4d N2): `at now <<EOF`, `batch <<EOF`, `su x <<EOF` at command position: the body is shell text
+    const rn = heredocRunnerWords(head)
+    if (rn !== null && runnerBodySends(m, body, rn[0], rn[1], depth, names)) return true
   }
   return writtenThenRun(cmd, written, depth, names)
 }
@@ -5228,7 +5340,10 @@ function headRunsSenderScript(toks, cwd, readScript, depth, cmdWords = []) {
     script = nodeScriptOperand(prog, rest)
     // M7b2 (item 4): `node <<< X` / `nodejs <<< X`: the main gate reads the here-string operator as node's script, an
     // extensionless file that does not exist, a send (MISSINGSEND502); this gate agrees for that one shape
-    if (['node', 'nodejs'].includes(prog.toLowerCase()) && script !== null && /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?<<<$/.test(script)) return true
+    // card 6a527354 (F10 N2): and for `node <<'EOF'` / `node <<EOF` / `node << EOF`: the heredoc operator is that same
+    // extensionless script word, so the python twin calls the run a send whatever the body says (fail-closed); the
+    // body of an exec-capable node heredoc is out of sight here, which makes this the only reading that does not miss one
+    if (['node', 'nodejs'].includes(prog.toLowerCase()) && script !== null && /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?(?:<<<|<<-?[^\s<]*)$/.test(script)) return true
     // MAILGATESCRIPT1027 R1: npx with another package than the tsx / ts-node / node runner form is no script run
     if (prog === 'npx' && script === null) return false
     if (addressFlagGiven(rest)) return true

@@ -3098,6 +3098,9 @@ def _reads_program_from_stdin(h) -> bool:
         return not any(t in ("-e", "--eval", "-p", "--print") for t in rest) and _no_script_either(rest)
     if _AT_PROG.match(prog):
         return _at_reads_stdin(rest)   # card 6a527354 (M4b)
+    if prog in _USER_RUNNERS:
+        ih = _user_runner_head(prog, rest)   # card 4637a9ac (M4d N2): su / runuser hand their stdin to the shell they start
+        return ih is not None and _reads_program_from_stdin(ih)
     return False
 
 
@@ -3284,6 +3287,7 @@ def _stdin_is_opaque(h, prev, structural: bool, names=None) -> bool:
     rest = h[1:]
     prog = _basename(h[0])
     shellish = bool(_WRAPPER_SHELL.match(prog)) or prog in ("source", ".")
+    runner = prog in _USER_RUNNERS and _user_runner_head(prog, rest) is not None   # M4d N2: `su x < FILE` is opaque, a bare `su x` is not
     if _herestring_nonliteral(rest):
         return True
     if _literal_stdin_in(rest):
@@ -3291,7 +3295,7 @@ def _stdin_is_opaque(h, prev, structural: bool, names=None) -> bool:
     if _file_stdin_in(rest):
         # `bash < FILE`, `bash <(...)`, `bash < <(...)`: content unknown. An interpreter keeps its pinned decision
         # (SUBAGENTMAILGATE1016 controls: `python3 - < scripts/report.py`, `python3 <(echo ...)` stay allowed)
-        return shellish or _code_string_execs_stdin_head(h)   # SENDGATESTDINEXEC1116: `python3 -c 'exec(input())' < FILE`
+        return shellish or runner or _code_string_execs_stdin_head(h)   # SENDGATESTDINEXEC1116: `python3 -c 'exec(input())' < FILE`
     if prev is not None:
         return structural or not _literal_producer(prev, names)
     words = [rest[i] for i in _word_index(rest)]
@@ -3359,6 +3363,9 @@ def _stdin_sends(h, prev, depth: int, names=None) -> bool:
     program, judged like a heredoc body (_body_sends / _heredoc_body_sends). A shell with a -c string or an
     interpreter with -c / -e takes its program there. Mirrored in email-send-gate.mjs (stdinSends)."""
     prog, rest = _basename(h[0]), h[1:]
+    if prog in _USER_RUNNERS:
+        ih = _user_runner_head(prog, rest)   # card 4637a9ac (M4d N2): the stdin is the program of the shell su / runuser start
+        return ih is not None and _stdin_sends(ih, prev, depth, names)
     shell = _WRAPPER_SHELL.match(prog) is not None
     if prog in ("source", ".") and _reads_program_from_stdin(h):
         shell = True   # HIGH-2: `source /dev/stdin <<< 'STR'` runs STR like a shell reading it
@@ -3388,7 +3395,7 @@ def _stdin_sends(h, prev, depth: int, names=None) -> bool:
 
 def _head_is_send_inheriting(h, depth: int, names, inherit: bool) -> bool:
     """_head_is_send; a shell's -c string is judged with the segment's stdin handed down (HIGH-2: `bash -c 'bash' <<< x`)."""
-    if not inherit or not h or not (_WRAPPER_SHELL.match(_basename(h[0])) or _basename(h[0]) == "eval"):   # s5a-r2: eval WORDS runs a nested command too
+    if not inherit or not h or not (_WRAPPER_SHELL.match(_basename(h[0])) or _basename(h[0]) == "eval" or _basename(h[0]) in _C_USER_WRAPPERS):   # M4d N2: `su x -c 'at now' <<< STR`   # s5a-r2: eval WORDS runs a nested command too
         return _head_is_send(h, depth, names)
     saved = _STDIN_INHERITED[0]
     _STDIN_INHERITED[0] = True
@@ -3491,6 +3498,104 @@ def _long_c_opt(t):
     if not name or not ("command".startswith(name) or (len(name) >= 2 and "session-command".startswith(name))):
         return False, None
     return True, (val if eq else None)
+
+
+# card 4637a9ac (M4d N2): a user-switching runner (`su x`, `ksu`, `runuser -u x --`) hands its stdin to the shell it starts, so
+# `su x <<< 'STR'`, `echo 'STR' | su x`, `echo 'STR' | sudo su` and `runuser -u x -- sh <<< 'STR'` run STR like a shell reading it.
+# _user_runner_head returns the head that takes the stdin as its program: a shell for su / ksu / a bare runuser, the program
+# after `--` for runuser, each with the redirections of the runner (its here-string / here-doc). None when the runner has a
+# -c string (that string is judged with the stdin inherited, _head_is_send_inheriting: `su x -c 'at now' <<< STR`). sg is left
+# out: `sg staff 'cmd'` takes its command as a plain word. Mirrored in email-send-gate.mjs (userRunnerHead).
+_USER_RUNNERS = frozenset(("su", "ksu", "runuser"))
+_STDIN_RUNNER = re.compile(r"^(?:at|batch|su|ksu|runuser)$")
+_HEREDOC_RUNNER_PREFIX = frozenset(("sudo", "doas", "env", "nohup", "time", "exec", "command", "nice", "setsid", "stdbuf", "timeout"))
+
+
+def _user_runner_head(prog, rest):
+    if prog not in _USER_RUNNERS:
+        return None
+    wi = _word_index(rest)
+    wset = set(wi)
+    stop, tail = len(rest), None
+    if prog == "runuser":
+        for k in wi:
+            if rest[k] == "--":
+                stop, tail = k, rest[k + 1:]
+                break
+    for k in wi:
+        if k >= stop:
+            break
+        if any(_c_opt(rest[k])) or _long_c_opt(rest[k])[0]:
+            return None
+    redirs = [rest[k] for k in range(stop) if k not in wset]
+    return list(tail) + redirs if tail else ["sh"] + redirs
+
+
+def _runner_stdin_shell(prog, rest) -> bool:
+    """True when prog (at / batch / su / ksu / runuser, with the words rest) reads shell text from stdin: the body of its
+    here-doc is then a shell program (card 4637a9ac, M4d N2). Twin: runnerStdinShell."""
+    p = prog.lower()
+    if _AT_PROG.match(p):
+        return _at_reads_stdin(rest)
+    ih = _user_runner_head(p, rest)
+    return ih is not None and bool(_WRAPPER_SHELL.match(_basename(ih[0]))) and _reads_program_from_stdin(ih)
+
+
+def _heredoc_runner_words(head: str):
+    """The runner a here-doc opener line starts at COMMAND position: the last segment of the line, its env assignments,
+    precommand words and options (with the value that follows an option) stepped over. Returns (name, words after it) or None.
+    `echo at now <<EOF` and `git commit -m at <<EOF` are no runner. Linear. Twin: heredocRunnerWords."""
+    seg = re.split(r"[;&|(]", head)[-1]
+    prev_opt = False
+    words = [_HEREDOC_UNQUOTE.sub("", w) for w in seg.split()]
+    for k, w in enumerate(words):
+        b = _basename(w)
+        if _STDIN_RUNNER.match(b):
+            return b, words[k + 1:]
+        if w.startswith("-") and len(w) > 1:
+            prev_opt = True
+        elif prev_opt or w.isdigit() or _ENV_ASSIGN.match(w) or b in _HEREDOC_RUNNER_PREFIX:
+            prev_opt = False
+        else:
+            return None
+    return None
+
+
+def _runner_body_sends(m, body: str, prog, words, depth: int, names) -> bool:
+    """The here-doc body (or the piped body) of an at / batch / su / runuser that reads shell text, judged like a shell body."""
+    if not _runner_stdin_shell(prog, words):
+        return False
+    return _heredoc_body_unsure(m, body, names) or depth >= 3 or _body_sends(body, depth, names, False)
+
+
+# card 4637a9ac (M4d N2): tmux starts the shell command of new-session / new-window / split-window in a shell: the words
+# after the options are that command (`tmux new -d 'STR'`, `tmux neww sendmail x@y`), joined by a space. The value of a value
+# option (-c -e -F -n -s -t -x -y -l -p, also at the end of a letter cluster) is stepped over, so a session NAMED sendmail
+# is no command. Twin: tmuxCommandStrings.
+_TMUX_NEW_CMDS = frozenset(("new-session", "new", "new-window", "neww", "split-window", "splitw"))
+_TMUX_VALUE_FLAGS = frozenset("cenFstxylp")
+
+
+def _tmux_command_strings(prog, rest):
+    if prog != "tmux":
+        return []
+    words = [rest[k] for k in _word_index(rest)]
+    i, n = 0, len(words)
+    while i < n and words[i].startswith("-") and len(words[i]) > 1:
+        i += 2 if words[i] in ("-f", "-L", "-S", "-T") else 1
+    if i >= n or words[i] not in _TMUX_NEW_CMDS:
+        return []
+    i += 1
+    while i < n:
+        w = words[i]
+        if w == "--":
+            i += 1
+            break
+        if w.startswith("-") and len(w) > 1:
+            i += 2 if re.fullmatch(r"-[A-Za-z]+", w) and w[-1] in _TMUX_VALUE_FLAGS else 1
+            continue
+        break
+    return [" ".join(words[i:])] if i < n else []
 
 
 def _wrapper_c_strings(prog, rest):
@@ -4691,6 +4796,11 @@ def _shell_command_strings(rest):
         if len(t) > 1 and t[0] in "-+":
             if t[0] == "-" and "c" in t[1:]:
                 c_seen = True
+                # card 4637a9ac (M4d N2): a quote glued to the option (`bash -c'STR'`, `sh -lc'STR'`) reaches here as
+                # `-cSTR`: the text after the first c is a command string too (an all-letter cluster adds a harmless word)
+                glued = _c_opt(t)[1]
+                if glued:
+                    out[glued] = None
             i = v + 1 if t[-1] in "oO" else i + 1
             continue
         break
@@ -5069,7 +5179,7 @@ def _head_is_send(toks, depth: int, names=None) -> bool:
             if depth >= 3 or is_send_invocation(cs, _depth=depth + 1, _names=names):
                 return True
     # card 6a527354 (M4b): the -c string of a non-shell wrapper (`su x -c "..."`) is a command string too
-    for cs in _wrapper_c_strings(prog, rest) + _runner_call_strings(prog, rest):   # M6c: npx / npm exec -c STR
+    for cs in _wrapper_c_strings(prog, rest) + _runner_call_strings(prog, rest) + _tmux_command_strings(prog, rest):   # M6c: npx / npm exec -c STR; M4d N2: tmux new
         if depth >= 3 or is_send_invocation(cs, _depth=depth + 1, _names=names):
             return True
     # interpreter kod-string: python -c / node -e / --eval, ami kuldest hiv
@@ -5232,7 +5342,7 @@ _HEREDOC_INTERP = re.compile(
 # bash blank (space, tab, newline) or a `|`, because bash keeps U+FEFF, \x1c-\x1f, \x85 and the other Unicode spaces
 # inside a word (`| /x<U+FEFF>/bash` runs a shell); its first character is no separator, which keeps it linear.
 # More than 16 prefix items is read as a shell (fail-closed: past the bound the consumer is out of sight). Built from one source string; mirrored in email-send-gate.mjs.
-_HEREDOC_PIPE = re.compile(r"\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}(?:(?:[^\s\x1c-\x1f\x85\ufeff|][^ \t\n|]*)?/)?(python3?(?:\.[0-9]+)?|node(?:js)?|tsx|ts-node|deno|bun|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)(?![A-Za-z0-9_])", re.I)
+_HEREDOC_PIPE = re.compile(r"\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}(?:(?:[^\s\x1c-\x1f\x85\ufeff|][^ \t\n|]*)?/)?(python3?(?:\.[0-9]+)?|node(?:js)?|tsx|ts-node|deno|bun|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish|at|batch|su|ksu|runuser)(?![A-Za-z0-9_])", re.I)
 _HEREDOC_PIPE_VAR = re.compile(r"\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}\$(?:SHELL(?![A-Za-z0-9_])|\{SHELL\})")
 _HEREDOC_PIPE_OVER = re.compile(r"\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){17}", re.I)
 _HEREDOC_UNQUOTE = re.compile(r"[\"'\\]")
@@ -5449,6 +5559,10 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
             piped, psrc = _heredoc_pipe(src)
         if piped:
             pbody = cmd[m.end(1) + 1:m.end() - len(m.group(2))]
+            # card 4637a9ac (M4d N2): `cat <<EOF | at now`, `| su x`: the body is the shell text the runner reads (additive)
+            if _STDIN_RUNNER.match(piped.group(1).lower()) and _runner_body_sends(
+                    m, pbody, piped.group(1), re.split(r"[;&|)]", psrc[piped.end(1):])[0].split(), depth, names):
+                return True
             if _WRAPPER_SHELL.match(piped.group(1)):
                 # CCDA9C57-R1 (A5): at the depth bound the body is out of sight: a send (fail-closed)
                 data = _shell_runs_script_file(psrc[piped.end(1):])
@@ -5473,6 +5587,10 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
             data = _shell_runs_script_file(_after_first_word(sh.group(0)))
             if (not data and _heredoc_body_unsure(m, body, names)) or depth >= 3 or _body_sends(body, depth, names, data):   # s5b
                 return True
+        # card 4637a9ac (M4d N2): `at now <<EOF`, `batch <<EOF`, `su x <<EOF` at command position: the body is shell text
+        rn = _heredoc_runner_words(head)
+        if rn is not None and _runner_body_sends(m, body, rn[0], rn[1], depth, names):
+            return True
     return _written_then_run(cmd, written, depth, names)
 
 
