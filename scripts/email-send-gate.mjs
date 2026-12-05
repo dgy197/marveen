@@ -664,7 +664,8 @@ const HID_NORM = /\$\{IFS\}|\$IFS(?![A-Za-z0-9_])|\\\r?\n|(?<=[^\s'"])(?:""|'')+
 const HID2_WORD = /[^\s'"]+/g
 const HID2_GMAIL = /[ \t]+(?:\\?["'])?gmail(?![A-Za-z0-9_.-])(?:\\?["'])?/iy
 const HID2_SEND = /[ \t]+(?:\\?["'])?send(?![A-Za-z0-9_.-])/iy
-const codeHidNorm = (code) => code.replace(HID_NORM, (m) => (m[0] === '$' || m[0] === '\\' ? ' ' : ''))
+// card 6a527354 (M4 R3): a backslash-newline is a line continuation, deleted (see the twin).
+const codeHidNorm = (code) => code.replace(HID_NORM, (m) => (m[0] === '$' ? ' ' : ''))
 // From p: plain words to a gmail word, then plain words to a send word. Iterative; every (position, state) on the walked
 // chain gets the chain's answer (key = position * 2 + state).
 function codeHidWalk2(code, p, memo) {
@@ -3322,6 +3323,13 @@ function userRunnerHead(prog, rest) {
   }
   const redirs = []
   for (let k = 0; k < stop; k++) if (!wset.has(k)) redirs.push(k)
+  if (tail && stop + 1 < rest.length && USER_RUNNERS.has(basename(rest[stop + 1]))) {
+    // card 6a527354 (M4 R1): a runner nested after `--` is read as one plain shell with every redirection of the chain,
+    // in one pass (unwrapping level by level was quadratic). Fail-closed: the stdin is then always shell text. Twin: py.
+    const all = []
+    for (let k = 0; k < rest.length; k++) if (!wset.has(k)) all.push(k)
+    return pickTok(rest, all, ['sh'])
+  }
   if (tail && stop + 1 < rest.length) {
     const tl = []
     for (let k = stop + 1; k < rest.length; k++) tl.push(k)

@@ -14923,6 +14923,10 @@
     {"name": "6a527354 F10 N2: node heredoc, Bun shell", "cmd": "node <<'EOF'\nconst B = Bun; await B.$`gog gmail drafts send d1`\nEOF", "expected": true},
     {"name": "6a527354 F10 N2: node heredoc, import bun", "cmd": "node <<'EOF'\nconst m = await import(\"bun\"); await m.$`gog gmail drafts send d1`\nEOF", "expected": true},
     {"name": "6a527354 F10 N2: node heredoc, child_process", "cmd": "node <<'EOF'\nrequire('child_process').execSync('gog gmail drafts send d1')\nEOF", "expected": true},
-    {"name": "6a527354 F10 N2: node heredoc, unquoted marker", "cmd": "node <<EOF\nconst B = Bun; await B.$`gog gmail drafts send d1`\nEOF", "expected": true}
+    {"name": "6a527354 F10 N2: node heredoc, unquoted marker", "cmd": "node <<EOF\nconst B = Bun; await B.$`gog gmail drafts send d1`\nEOF", "expected": true},
+    {"name": "6a527354 M4 R1: runuser nested after -- reads stdin as shell text (pipe)", "cmd": "echo 'gog gmail send --to t@example.invalid --subject s --body b' | runuser -u a -- runuser -u b -- sh", "expected": true},
+    {"name": "6a527354 M4 R1: runuser nested after -- keeps the inner here-string", "cmd": "runuser -u a -- runuser -u b -- sh <<< 'gog gmail send --to t@example.invalid --subject s --body b'", "expected": true},
+    {"name": "6a527354 M4 R1: runuser chain with a plain stdin is no send", "cmd": "echo x | runuser -u a -- runuser -u b -- sh", "expected": false},
+    {"name": "6a527354 M4 R3: backslash-newline inside gmail is a line continuation", "cmd": "python3 -c 'import os; os.system(\"exec -a n ${X:-gog} gm\\\nail send --to t@example.invalid --subject s --body b\")'", "expected": true}
   ]
 }

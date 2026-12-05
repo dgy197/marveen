@@ -856,7 +856,9 @@ _HID2_SEND = re.compile(r"[ \t]+(?:\\?[\"'])?send(?![A-Za-z0-9_.-])", re.I)
 
 
 def _code_hid_norm(code: str) -> str:
-    return _HID_NORM.sub(lambda m: " " if m.group(0)[0] in "$\\" else "", code)
+    # card 6a527354 (M4 R3): a backslash-newline is a line continuation, deleted as the shell and a Python string do
+    # (`gm\\<newline>ail` reads as gmail); ${IFS} / $IFS stand for a blank; an empty quote pair is dropped.
+    return _HID_NORM.sub(lambda m: " " if m.group(0)[0] == "$" else "", code)
 
 
 def _code_hid_walk2(code: str, p: int, memo: dict) -> bool:
@@ -3528,6 +3530,11 @@ def _user_runner_head(prog, rest):
         if any(_c_opt(rest[k])) or _long_c_opt(rest[k])[0]:
             return None
     redirs = [rest[k] for k in range(stop) if k not in wset]
+    if tail and _basename(tail[0]) in _USER_RUNNERS:
+        # card 6a527354 (M4 R1): a runner nested after `--` (`runuser -u a -- runuser -u b -- sh <<< STR`) is read as one
+        # plain shell with every redirection of the chain, in one pass: unwrapping it level by level re-sliced the words and
+        # recursed once per level (quadratic, RecursionError at 16 KB). Fail-closed: the stdin is then always shell text.
+        return ["sh"] + [rest[k] for k in range(len(rest)) if k not in wset]
     return list(tail) + redirs if tail else ["sh"] + redirs
 
 
