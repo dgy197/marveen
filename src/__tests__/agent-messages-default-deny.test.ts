@@ -209,3 +209,44 @@ describe('the own paths never name the table', () => {
     expect(bash(cmd)).toEqual(ALLOW)
   })
 })
+
+// BE round 1 (card f652e1b0): N1 HIGH, N2 MED.
+describe('N1: an escaped quote the shell and python keep literal cannot close a value', () => {
+  // raw (what SQLite gets) the escape is literal text, so from_agent is a second assignment; decoded, the escape turns
+  // into a quote and the two quotes around `, from_agent=` read as doubled ('') quotes inside ONE status literal
+  const forms: Array<[string, string]> = [
+    ['%27', '%27'],
+    ['\\x27', `${BS}x27`],
+    ['\\047', `${BS}047`],
+    ['\\u0027', `${BS}u0027`],
+  ]
+  const stmt = (q: string) => `UPDATE agent_messages SET status='done${q}', from_agent='${q}marveen' WHERE id=5`
+  it.each(forms)('shape A, %s', (_name, q) => {
+    expect(sql(stmt(q))).toEqual(DENY_DB)
+  })
+  it.each(forms)('shape B, %s', (_name, q) => {
+    expect(bash(`sqlite3 ${DB} <<'SQL'\n${stmt(q)};\nSQL`)).toEqual(DENY_DB)
+  })
+  it.each(forms)('shape C, %s', (_name, q) => {
+    expect(bash(py(`c.execute("UPDATE agent_messages SET status='done${q}', content='${q}x' WHERE id=5")`))).toEqual(DENY_DB)
+  })
+  it.each(forms)('the forge check itself, shape A, %s', (_name, q) => {
+    expect(agentMessagesForgeWrite(`sqlite3 ${DB} "${stmt(q)}"`)).toBe(true)
+  })
+})
+
+describe('N2: another heredoc on the tag line, the body is not this sqlite3 input', () => {
+  it.each([
+    // the gate reads lines 2-4 as ONE status update (the '' pair stays inside the literal); bash gives lines 2-3 to cat,
+    // so sqlite3 gets line 4 alone: an empty literal (an error, the CLI goes on), then a real content rewrite
+    ['an earlier heredoc', `cat <<'A'; sqlite3 ${DB} <<'SQL'\nUPDATE agent_messages SET status='x\nA\n''; UPDATE agent_messages SET content=char(101) WHERE id=5; --'\nSQL`],
+  ])('%s', (_name, cmd) => {
+    expect(agentMessagesForgeWrite(cmd)).toBe(true)
+    expect(bash(cmd)).toEqual(DENY_DB)
+  })
+  it('a heredoc on an EARLIER line is still fine', () => {
+    const cmd = `cat <<'A'\nhello\nA\nsqlite3 ${DB} <<'SQL'\nUPDATE agent_messages SET status='done' WHERE id=5;\nSQL`
+    expect(agentMessagesForgeWrite(cmd)).toBe(false)
+    expect(bash(cmd)).toEqual(ALLOW)
+  })
+})

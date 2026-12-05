@@ -3408,6 +3408,10 @@ function agentMessagesAllowedSpans(d) {
   for (const m of d.matchAll(AM_SHAPE_B_RX)) {
     const tag = m[1] ?? m[2] ?? m[3]
     const start = m.index + m[0].length
+    // N2: another `<<` on the tag's line (an earlier heredoc, a here-string): bash feeds the bodies in order, so the
+    // lines after this one need not be this command's input. No span (fail closed).
+    const marker = m.index + m[0].lastIndexOf('<<')
+    if (d.slice(d.lastIndexOf('\n', marker - 1) + 1, marker).includes('<<')) continue
     let end = d.length // no terminating line: bash reads the body to the end of its input (the hook also judges a
     // segment whose heredoc body is held without its delimiter line)
     for (let pos = start; pos <= d.length;) {
@@ -3446,6 +3450,10 @@ export function agentMessagesForgeWrite(text, opts = {}) {
   }
   // every UPDATE must sit inside the content of one allowed shape
   const updates = [...decoded.matchAll(AM_ROW_WRITE_RX)]
+  // N1: the spans and the statement rules read the decoded text, but %27, \x27, \047 or ' stay literal for the
+  // shell and python, so a decoded quote can close a value the real input never closes. An UPDATE in a text the
+  // decoding changed is unreadable (fail closed).
+  if (updates.length && decoded !== joined) return true
   if (updates.length) {
     const spans = agentMessagesAllowedSpans(decoded)
     for (const m of updates) {
