@@ -524,12 +524,18 @@ describe('diffSummary', () => {
       '.gitattributes',
       '.mcp.json',
       'agents/a/.claude/agents/b.md',
+      'bin.dat',
+      'link',
+      'nested/package.json',
       'package.json',
+      'plain.txt',
+      'run.sh',
       'scripts/hooks/x',
       'scripts/new.sh',
       'scripts/q"uote.sh',
       'scripts/we\nird<a&b>.sh',
       'sub/CLAUDE.md',
+      'subm',
     ])
     expect(v.symlinks).toEqual([{ path: 'link', oldMode: '000000', newMode: '120000' }])
     expect(v.gitlinks).toEqual([{ path: 'subm', oldMode: '000000', newMode: '160000' }])

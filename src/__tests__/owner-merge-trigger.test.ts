@@ -536,7 +536,7 @@ describe('the prod_merge button message (planButtonNotification)', () => {
     expect(lineOf(t, 'Cél (tip): ')).toBe(`Cél (tip): ${r.tip.slice(0, 12)} (${r.tip})`)
     expect(lineOf(t, 'Commitok: ')).toBe('Commitok: 1, fájlok: 5, +5/-1 sor')
     // the tip's sensitive path names, escaped: the newline in one cannot forge a requester line
-    expect(t).toContain('érzékeny utak (3):\n- scripts/<b>&amp;.txt\n- scripts/odd\uFFFDKérő: brainy.txt\n- scripts/run.sh\n')
+    expect(t).toContain('érzékeny utak (5):\n- a.txt\n- link\n- scripts/<b>&amp;.txt\n- scripts/odd\uFFFDKérő: brainy.txt\n- scripts/run.sh\n')
     expect(t).toContain('Symlink (1):\n- link (000000 -> 120000)\n')
     expect(t).toContain('Mód-váltás, futtathatóság (1):\n- scripts/run.sh (000000 -> 100755)\n')
     expect(t.split('\n').filter((l) => l.startsWith('Kérő: '))).toHaveLength(1)
@@ -886,7 +886,7 @@ describe('pins: the owner merge has one trigger', () => {
     expect(fnBody(code, 'handleTelegramDecision')).toMatch(/if \(status === 'approved' && approval\?\.category === PROD_MERGE_CATEGORY\) startProdMerge\(id, fromId\)/)
     // The test seam is only the tests' way in.
     expect(usesOf('setProdMergeTriggerDeps')).toEqual({ 'web/routes/approvals.ts': 1 })
-    expect(usesOf('prodMergeTriggerOverride')).toEqual({ 'web/routes/approvals.ts': 4 })
+    expect(usesOf('prodMergeTriggerOverride')).toEqual({ 'web/routes/approvals.ts': 5 })
   })
 
   it('no /api/owner-merge (or prod-merge) route anywhere in src', () => {
