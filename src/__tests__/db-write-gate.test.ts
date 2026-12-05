@@ -1012,7 +1012,9 @@ describe('4. git: the main checkout and the remote it pulls from', () => {
     // Samu 60400 (APPROVALDBGATE1030): a sqlite3 in a $(...) stays denied; the line names the way round it.
     expect(DB_GATE_MSG).toContain('Egy $(...) behelyettesitesben allo sqlite3-at (idezojellel benne) viszont a kapu nem olvassa, es tiltja: futtasd a sqlite3-at kulon parancskent, behelyettesites nelkul')
     // CHANINBOUNDFORGE1125: the text says what stays open on agent_messages, and what does not
-    expect(DB_GATE_MSG).toContain("UPDATE status/result szabadon; content csak WHERE from_agent='<sajat neved>' mellett")
+    // f652e1b0 (ours stricter): no new row by SQL, only a status/result/delivered_at UPDATE in a whole shape
+    expect(DB_GATE_MSG).toContain('Az agent_messages-be SQL-lel uj sort NEM irhatsz (INSERT/REPLACE/UPSERT tiltott')
+    expect(DB_GATE_MSG).toContain('csak UPDATE status/result/delivered_at mehet egyszeru ertekkel, teljes alakban')
     expect(DB_GATE_MSG).toContain('foglalt vagy ismeretlen feladot')
     expect(gateDecision('Bash', { command: 'echo "x: $(sqlite3 -readonly store/claudeclaw.db "SELECT count(*) FROM agent_messages")"' }, { cwd: root, root }))
       .toEqual({ deny: true, reason: 'db' })
