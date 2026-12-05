@@ -3179,31 +3179,42 @@ export const SECURITY_SQL_WRITE_RX = new RegExp(
   'i',
 )
 
-// CHANINBOUNDFORGE1125: agent_messages stays writable (agents mark their queue rows done, and the skills do), but not
-// in the ways that forge who is speaking. The message router frames a row as the owner speaking (channel-inbound) or
-// as a system directive by its from_agent column ALONE (message-router.ts classifyAgentMessage; the directive check
-// reads the row's from_agent), and it honours stop_authorized / urgent / priority / affects_current_work as stored.
-// /api/messages refuses those senders and those flags to the shared token; a direct SQL write skipped all of that.
-// So, on agent_messages:
-//   - INSERT / REPLACE: only `INTO agent_messages (<columns>) VALUES (<literals>)[, (...)]`, no flag column, and
-//     every row's from_agent a plain quoted literal naming a sender the API would also take from the shared token:
-//     the main agent or an existing agents/<id>/ directory, never a reserved sender. Anything the gate cannot read
-//     (no column list, INSERT .. SELECT, a parameter, a shell or f-string expansion, concatenation, an UPSERT)
-//     is denied.
-//   - UPDATE: never from_agent or a flag column; content or to_agent only with a WHERE pinned to one plain,
-//     allowed from_agent literal (your own pending row, the interagent-queue-lag skill's recipe), no OR, no subquery.
-//     A status / result / timestamp update stays free.
+// CHANINBOUNDFORGE1125 (default-deny since card f652e1b0, B6/B7): agent_messages is not written by direct SQL, with one
+// narrow exception. The message router frames a row as the owner speaking (channel-inbound) or as a system directive by
+// its from_agent column ALONE (message-router.ts classifyAgentMessage; the directive check reads the row's from_agent),
+// and it honours stop_authorized / urgent / priority / affects_current_work as stored. /api/messages refuses those
+// senders and those flags to the shared token; a direct SQL write skipped all of that. Agents send through
+// /api/messages and close through agent-msg-close.sh (HTTP), so they need no SQL INSERT at all. Three review rounds each
+// found a bypass where the text gate read a PREFIX of what the shell or python finally hands to SQLite (shell word join
+// `sqlite3 db "UPDATE .. 'done'",from_agent="'system'"`, python adjacent-literal concatenation across a newline or a
+// paren). A blocklist over a text model does not converge, so the rule is a whole-shape allowlist:
+//   - INSERT / REPLACE INTO agent_messages (any form, in the decoded text or in any surface variant): denied.
+//   - UPDATE agent_messages: allowed only when EVERY update lies inside the content of one ALLOWED SHAPE, and the content
+//     passes the statement rules. The shapes (matched on the decoded text):
+//       A. `sqlite3 [-opt..] <db> "<content>"` as a command of its own, nothing after the closing quote but blanks, one
+//          redirect (`2>/dev/null`) and the end of the command;
+//       B. `sqlite3 [-opt..] <db> <<'TAG'` (quoted heredoc: no expansion), content = the body up to the line TAG;
+//       C. python `.execute("<content>")` / `.execute("<content>", <one tuple or list of literals>)`, a plain `"` literal
+//          with no prefix letter, nothing glued on after it (also for .executemany).
+//     Everything else (echo/printf/cat piped into sqlite3, bash -c, eval, node prepare(), f-strings, unquoted heredoc,
+//     python single-quoted SQL) is denied: ours stricter than upstream (upstream still allows an own INSERT).
+//   - statement rules: every statement is `UPDATE [OR x] [schema.]agent_messages SET col=value[, ..] [WHERE ..]` with only
+//     status / result / delivered_at on the left (once each) and only a plain literal, NULL, an integer, a parameter or
+//     CURRENT_TIMESTAMP / unixepoch() / datetime('now') on the right; no comment, no odd identifier, no alias, no FROM.
+//     The WHERE may be any readable condition: it cannot change what is written.
+//   - DELETE FROM agent_messages stays open (no sender can be forged by it); a read stays open.
 //   - no DROP / ALTER / CREATE TABLE|VIEW, no trigger or index on it, no trigger that writes it.
 // THE LIMIT, as for the security tables: a text-based brake, not an OS boundary; a program that builds the statement
 // at run time passes. The real lock is a server-side mark on the row (HMACINBOUND1125, decided separately).
 // Reserved senders: the message layer's reserved ids (sanitize.ts MESSAGE_LAYER_RESERVED_AGENT_IDS), the voice
 // channel's default id and the one this install's .env names (VOICE_CHANNEL_ID). A NEW owner-voice sender (the
 // planned companion id, FIGURAKULCS1125) is reserved there too, and agent-messages-forge.test.ts fails until it
-// is listed here as well.
+// is listed here as well. (The list no longer gates a row write; it stays the conformance export.)
 // Ours adds 'desktop-companion' (COMPANION_SENDER_ID, src/web/sanitize.ts): every message-layer reserved id is reserved here.
 export const AGENT_MESSAGES_RESERVED_SENDERS = ['system', 'heartbeat', 'telegram-coordinator', 'channel-coordinator', 'hanna', 'desktop-companion']
-const AGENT_MESSAGES_FLAG_COLUMNS = new Set(['stop_authorized', 'urgent', 'priority', 'affects_current_work'])
-const AM_IDENT = sqlIdent(['agent_messages'])
+// The table name as SQLite reads it: bare, or [x] / "x" / 'x' / `x` quoted, optionally behind a schema (`main.`, `"main".`, `temp.`).
+const amQuoted = (n) => String.raw`(?:\[${n}\]|"${n}"|'${n}'|\x60${n}\x60)`
+const AM_IDENT = String.raw`(?:(?:${amQuoted('\\w+')}|\w+)${SQL_GAP}*\.${SQL_GAP}*)?(?:${amQuoted('agent_messages')}|agent_messages(?![\w$]))`
 const AM_ROW_WRITE_RX = new RegExp(
   String.raw`\b(?:insert(?:${SQL_GAP}+or${SQL_GAP}+\w+)?${SQL_GAP}+into|replace${SQL_GAP}+into|update(?:${SQL_GAP}+or${SQL_GAP}+\w+)?)${SQL_GAP}+${AM_IDENT}`,
   'gi',
@@ -3214,24 +3225,6 @@ const AM_SCHEMA_WRITE_RX = new RegExp(
   String.raw`|\bcreate${SQL_GAP}+(?:temp\w*${SQL_GAP}+)?trigger\b[\s\S]*?\b(?:insert|replace|update)\b[\s\S]{0,60}?${AM_IDENT}`,
   'i',
 )
-
-/** The statement that starts at `i`: up to a `;` or a `"` outside a single-quoted SQL literal, or the end. */
-function sqlStatementAt(text, i) {
-  let inLit = false
-  for (let j = i; j < text.length; j++) {
-    const c = text[j]
-    if (inLit) {
-      if (c === "'") {
-        if (text[j + 1] === "'") { j++; continue }
-        inLit = false
-      }
-      continue
-    }
-    if (c === "'") inLit = true
-    else if (c === ';' || c === '"') return text.slice(i, j)
-  }
-  return inLit ? null : text.slice(i)
-}
 
 /** Split on top-level commas (outside quotes and parentheses); null when the quotes or parentheses do not balance. */
 function splitTopLevel(s) {
@@ -3255,13 +3248,32 @@ function splitTopLevel(s) {
   return out
 }
 
+/** Split SQL on `;` outside single-quoted literals; null when a literal is not closed. */
+function splitSqlStatements(s) {
+  const out = []
+  let inLit = false
+  let last = 0
+  for (let j = 0; j < s.length; j++) {
+    const c = s[j]
+    if (inLit) {
+      if (c === "'") { if (s[j + 1] === "'") { j++; continue } inLit = false }
+      continue
+    }
+    if (c === "'") inLit = true
+    else if (c === ';') { out.push(s.slice(last, j)); last = j + 1 }
+  }
+  if (inLit) return null
+  out.push(s.slice(last))
+  return out
+}
+
 const sqlColumnName = (c) => c.trim().replace(/^["`[]|["`\]]$/g, '').toLowerCase()
 
 /**
- * True when an agent_messages statement is not safely readable by the literal-only model the parsers below share:
+ * True when an agent_messages statement is not safely readable by the literal-only model the parser below shares:
  * an SQL comment (`/*`, `--`) outside a single-quoted literal (the gate would read a different statement than SQLite
- * runs: a commented-out column or pin), or a `[..]` / backtick identifier that is not a plain word (a quote, a
- * parenthesis, a comma or a space inside it would shift literal and parenthesis counting). Deny, never parse around.
+ * runs: a commented-out column), a double-quoted identifier (its content may hold a quote or a semicolon that shifts
+ * literal counting), or a `[..]` / backtick identifier that is not a plain word. Deny, never parse around.
  */
 function agentMessagesStatementUnreadable(stmt) {
   let inLit = false
@@ -3272,6 +3284,7 @@ function agentMessagesStatementUnreadable(stmt) {
       continue
     }
     if (c === "'") inLit = true
+    else if (c === '"') return true
     else if ((c === '/' && stmt[j + 1] === '*') || (c === '-' && stmt[j + 1] === '-')) return true
     else if (c === '[' || c === '`') {
       const close = stmt.indexOf(c === '[' ? ']' : '`', j + 1)
@@ -3282,152 +3295,139 @@ function agentMessagesStatementUnreadable(stmt) {
   return false
 }
 
-/** One INSERT column-list entry: one level of "..", `..`, [..] or '..' quoting stripped, a plain identifier, lower-cased; null otherwise. */
-function insertColumnName(raw) {
-  const t = raw.trim()
-  const q = /^"(.*)"$|^`(.*)`$|^\[(.*)\]$|^'(.*)'$/s.exec(t)
-  const name = q ? (q[1] ?? q[2] ?? q[3] ?? q[4]) : t
-  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name.toLowerCase() : null
-}
-
-/** Split on top-level AND (outside literals, parentheses and [..] / backtick identifiers); null when unbalanced. */
-function splitTopLevelAnd(s) {
-  const out = []
-  let depth = 0
-  let inLit = false
-  let last = 0
-  for (let j = 0; j < s.length; j++) {
-    const c = s[j]
-    if (inLit) { if (c === "'") { if (s[j + 1] === "'") { j++; continue } inLit = false } continue }
-    if (c === "'") inLit = true
-    else if (c === '[' || c === '`') {
-      const close = s.indexOf(c === '[' ? ']' : '`', j + 1)
-      if (close < 0) return null
-      j = close
-    } else if (c === '(') depth++
-    else if (c === ')') { if (--depth < 0) return null }
-    else if (depth === 0 && (c === 'a' || c === 'A') && /^and(?![A-Za-z0-9_])/i.test(s.slice(j, j + 4)) && (j === 0 || !/[A-Za-z0-9_]/.test(s[j - 1]))) {
-      out.push(s.slice(last, j)); last = j + 3; j += 2
-    }
-  }
-  if (inLit || depth !== 0) return null
-  out.push(s.slice(last))
-  return out
-}
-
-const FROM_AGENT_COL = String.raw`(?:from_agent|"from_agent"|\x60from_agent\x60|\[from_agent\])`
-const FROM_AGENT_PIN_RXS = [
-  new RegExp(String.raw`^\s*${FROM_AGENT_COL}\s*==?\s*('[^']*')\s*$`, 'i'),
-  new RegExp(String.raw`^\s*('[^']*')\s*==?\s*${FROM_AGENT_COL}\s*$`, 'i'),
+// The only columns a direct SQL update may write: the queue bookkeeping the skills do. Never a sender, content, target or flag.
+const AM_SET_COLUMNS = new Set(['status', 'result', 'delivered_at'])
+// An assigned value is exactly one of these (anchored whole): a plain literal ('' escape), NULL, an integer, a bound
+// parameter, or one of three clock readings. No `||`, no subquery, no other function.
+const AM_VALUE_RXS = [
+  /^'(?:[^']|'')*'$/,
+  /^null$/i,
+  /^-?\d+$/,
+  /^\?$/,
+  /^[:@]\w+$/,
+  /^current_timestamp$/i,
+  /^unixepoch\(\s*\)$/i,
+  /^datetime\(\s*'now'\s*\)$/i,
 ]
 
-/** The senders this install allows by SQL: the main agent and existing agent directories, never a reserved id. */
-function agentMessagesSenderOk(id, root) {
-  if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) return false
-  const env = root ? readEnvFileValues(join(root, '.env')) : {}
-  const reserved = new Set(AGENT_MESSAGES_RESERVED_SENDERS)
-  if (env.VOICE_CHANNEL_ID) reserved.add(env.VOICE_CHANNEL_ID.trim().toLowerCase())
-  if (reserved.has(id.toLowerCase())) return false
-  if (id === (env.MAIN_AGENT_ID?.trim() || 'marveen')) return true
-  if (!root) return false
-  try { return lstatSync(join(root, 'agents', id)).isDirectory() } catch { return false }
-}
-
-function readEnvFileValues(path) {
-  const out = {}
-  let raw = ''
-  try { raw = readFileSync(path, 'utf8') } catch { return out }
-  for (const line of raw.split('\n')) {
-    const m = /^\s*(MAIN_AGENT_ID|VOICE_CHANNEL_ID)\s*=\s*(.*)$/.exec(line)
-    if (m) out[m[1]] = m[2].replace(/^["']|["']\s*$/g, '').trim()
-  }
-  return out
-}
-
-const PLAIN_SENDER_LITERAL_RX = /^'([A-Za-z0-9_-]{1,64})'$/
-
-/** INSERT / REPLACE INTO agent_messages: true when it could forge the sender or a flag (or cannot be read). */
-function agentMessagesInsertForges(stmt, root) {
-  const head = new RegExp(String.raw`^(?:insert(?:${SQL_GAP}+or${SQL_GAP}+\w+)?${SQL_GAP}+into|replace${SQL_GAP}+into)${SQL_GAP}+${AM_IDENT}${SQL_GAP}*\(([^()]*)\)${SQL_GAP}*values${SQL_GAP}*`, 'i').exec(stmt)
-  if (!head) return true // no column list, INSERT .. SELECT, DEFAULT VALUES, or unreadable
-  const cols = head[1].split(',').map(insertColumnName)
-  if (cols.some((c) => c === null)) return true // not a plain (once-unquoted) identifier: unreadable
-  if (cols.some((c) => AGENT_MESSAGES_FLAG_COLUMNS.has(c))) return true
-  const fromAt = cols.indexOf('from_agent')
-  if (fromAt < 0 || cols.indexOf('from_agent', fromAt + 1) >= 0) return true
-  let rest = stmt.slice(head[0].length)
-  let rows = 0
-  while (rest.length) {
-    if (rest[0] !== '(') return true
-    let depth = 0
-    let inLit = false
-    let end = -1
-    for (let j = 0; j < rest.length; j++) {
-      const c = rest[j]
-      if (inLit) { if (c === "'") { if (rest[j + 1] === "'") { j++; continue } inLit = false } continue }
-      if (c === "'") inLit = true
-      else if (c === '(') depth++
-      else if (c === ')' && --depth === 0) { end = j; break }
-    }
-    if (end < 0) return true
-    const vals = splitTopLevel(rest.slice(1, end))
-    if (!vals || vals.length !== cols.length) return true
-    const sender = PLAIN_SENDER_LITERAL_RX.exec(vals[fromAt].trim())
-    if (!sender || !agentMessagesSenderOk(sender[1], root)) return true
-    rows++
-    rest = rest.slice(end + 1).replace(new RegExp(`^${SQL_GAP}*`), '')
-    if (rest.startsWith(',')) { rest = rest.slice(1).replace(new RegExp(`^${SQL_GAP}*`), ''); continue }
-    break
-  }
-  // nothing may follow the rows: an UPSERT (ON CONFLICT .. DO UPDATE SET from_agent ..) or anything unread
-  return rows === 0 || rest.trim() !== ''
-}
-
-/** UPDATE agent_messages: true when it could forge the sender, a flag, or rewrite another sender's row. */
-function agentMessagesUpdateForges(stmt, root) {
-  const head = new RegExp(String.raw`^update(?:${SQL_GAP}+or${SQL_GAP}+\w+)?${SQL_GAP}+${AM_IDENT}${SQL_GAP}+set${SQL_GAP}+`, 'i').exec(stmt)
-  if (!head) return true
+/** One statement: a plain `UPDATE agent_messages SET <status|result|delivered_at> = <plain value>[, ..] [WHERE ..]`. */
+function agentMessagesUpdateStatementOk(stmt) {
+  if (agentMessagesStatementUnreadable(stmt)) return false
+  const head = new RegExp(String.raw`^update(?:\s+or\s+\w+)?\s+${AM_IDENT}\s+set\s+`, 'i').exec(stmt) // no alias, no INDEXED BY
+  if (!head) return false
   const body = stmt.slice(head[0].length)
-  if (body.trimStart().startsWith('(')) return true // SET (a, b) = (...): row-value assignment, not read
-  // the first top-level WHERE (outside literals) ends the SET list
+  // the first top-level WHERE (outside literals) ends the SET list; without one the whole tail is the SET list
   let whereAt = -1
   let inLit = false
   for (let j = 0; j < body.length; j++) {
     const c = body[j]
     if (inLit) { if (c === "'") { if (body[j + 1] === "'") { j++; continue } inLit = false } continue }
     if (c === "'") { inLit = true; continue }
-    if (/\s/.test(c) && /^\swhere\b/i.test(body.slice(j))) { whereAt = j; break }
+    if (/\s/.test(c) && /^\swhere(?![\w$])/i.test(body.slice(j, j + 8))) { whereAt = j; break }
   }
   const setPart = whereAt < 0 ? body : body.slice(0, whereAt)
-  const wherePart = whereAt < 0 ? '' : body.slice(whereAt).replace(/^\s*where\b/i, '')
-  if (/\bfrom\b/i.test(setPart.replace(/'(?:[^']|'')*'/g, "''"))) return true // UPDATE .. FROM
-  const assigns = splitTopLevel(setPart)
-  if (!assigns) return true
-  const cols = []
+  const assigns = splitTopLevel(setPart) // a row value `(a,b)=`, UPDATE .. FROM and any odd tail fail the shape below
+  if (!assigns) return false
+  const seen = new Set()
   for (const a of assigns) {
-    const m = /^\s*(\[?["`]?\w+["`]?\]?)\s*=/.exec(a)
-    if (!m) return true
-    cols.push(sqlColumnName(m[1]))
+    const m = /^\s*(\[\w+\]|`\w+`|\w+)\s*=\s*([\s\S]*?)\s*$/.exec(a)
+    if (!m) return false
+    const col = sqlColumnName(m[1])
+    if (!AM_SET_COLUMNS.has(col) || seen.has(col)) return false
+    seen.add(col)
+    if (!AM_VALUE_RXS.some((rx) => rx.test(m[2]))) return false
   }
-  if (cols.some((c) => c === 'from_agent' || AGENT_MESSAGES_FLAG_COLUMNS.has(c))) return true
-  if (cols.some((c) => c === 'content' || c === 'to_agent')) {
-    const bare = wherePart.replace(/'(?:[^']|'')*'/g, "''")
-    if (/\bor\b|\bselect\b|\bnot\b|\bbetween\b|\bcase\b/i.test(bare)) return true
-    // one top-level AND conjunct must be exactly from_agent = '<id>' (either side order), nothing else on it
-    const conjuncts = splitTopLevelAnd(wherePart)
-    if (!conjuncts) return true
-    const pins = conjuncts.map((cj) => FROM_AGENT_PIN_RXS.map((rx) => rx.exec(cj)).find(Boolean)).filter(Boolean)
-    if (pins.length !== 1) return true
-    const sender = PLAIN_SENDER_LITERAL_RX.exec(pins[0][1])
-    if (!sender || !agentMessagesSenderOk(sender[1], root)) return true
+  return assigns.length > 0
+}
+
+/** The content of an allowed shape: at least one statement, and every non-blank statement a plain agent_messages UPDATE. */
+function agentMessagesContentOk(content) {
+  const stmts = splitSqlStatements(content)
+  if (!stmts) return false
+  let n = 0
+  for (const s of stmts) {
+    const t = s.trim()
+    if (!t) continue
+    if (!agentMessagesUpdateStatementOk(t)) return false
+    n++
   }
-  return false
+  return n > 0
+}
+
+// A shell word with no quote, expansion, redirect or separator in it (a database path, a redirect target).
+const AM_PLAIN_WORD = String.raw`[^\s'"$\x60;&|<>()\\]+`
+// `sqlite3 [-option ..] <db word> ` as a command of its own: start of text, a newline, `;` `&&` `||` `|` or `(` before it
+// (so not after `-c '`, `echo`, `eval`; `$(` is a real run and fine), then option words, then ONE plain db word.
+const AM_SQLITE_HEAD = String.raw`(?:^|[\n;&|(])[ \t]*sqlite3(?:[ \t]+-[A-Za-z][\w-]*)*[ \t]+(?!-)${AM_PLAIN_WORD}[ \t]+`
+// Shape A: ONE double-quoted word with no shell expansion in it, then at most one redirect, then the end of the command.
+const AM_SHAPE_A_RX = new RegExp(
+  AM_SQLITE_HEAD + String.raw`"([^"\\$\x60]*)"(?:[ \t]*[0-9]?>{1,2}[ \t]*${AM_PLAIN_WORD})?[ \t]*(?=$|[\n;&|)])`,
+  'gd',
+)
+// Shape B, the head: a QUOTED heredoc tag (<<'TAG', <<"TAG", <<\TAG): the body is not expanded. An unquoted <<TAG expands.
+const AM_SHAPE_B_RX = new RegExp(AM_SQLITE_HEAD.replace(/\[ \\t\]\+$/, '') + String.raw`[ \t]+<<[ \t]*(?:'(\w+)'|"(\w+)"|\\(\w+))[ \t]*\n`, 'gd')
+// Shape C, the head: python .execute( / .executemany( then a plain `"` literal (no prefix letter, not a triple quote).
+const AM_SHAPE_C_RX = /\.execute(?:many)?\([ \t]*"([^"\\{}%$`\n\r]*)"/gd
+const AM_PY_ATOM_RX = /(?:'[^'\\\n]*'|"[^"\\\n]*"|-?\d+(?:\.\d+)?|[A-Za-z_]\w*)/y
+
+const amSkipWs = (s, i) => { while (i < s.length && /\s/.test(s[i])) i++; return i }
+const amSkipBlanks = (s, i) => { while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i++; return i }
+
+/** One python tuple / list of literals and names (one nested level, e.g. executemany rows); the index after it, or -1. */
+function amParseSeq(s, i, depth) {
+  const close = s[i] === '(' ? ')' : s[i] === '[' ? ']' : null
+  if (!close) return -1
+  i = amSkipWs(s, i + 1)
+  for (;;) {
+    if (s[i] === close) return i + 1
+    let j
+    if (s[i] === '(' || s[i] === '[') j = depth >= 1 ? -1 : amParseSeq(s, i, depth + 1)
+    else { AM_PY_ATOM_RX.lastIndex = i; const m = AM_PY_ATOM_RX.exec(s); j = m ? i + m[0].length : -1 }
+    if (j < 0) return -1
+    i = amSkipWs(s, j)
+    if (s[i] === ',') { i = amSkipWs(s, i + 1); continue }
+    if (s[i] === close) return i + 1
+    return -1 // two atoms with no comma (adjacent literals), or anything else
+  }
+}
+
+/** After the closing quote of shape C: blanks and `)`, or `,` blanks ONE tuple/list blanks `)`. Nothing is glued on. */
+function amPythonTailOk(s, i) {
+  i = amSkipBlanks(s, i)
+  if (s[i] === ')') return true
+  if (s[i] !== ',') return false
+  const e = amParseSeq(s, amSkipBlanks(s, i + 1), 0)
+  return e >= 0 && s[amSkipBlanks(s, e)] === ')'
+}
+
+/** The [from, to) ranges of the decoded text that are the content of an allowed shape whose statements pass the rules. */
+function agentMessagesAllowedSpans(d) {
+  const spans = []
+  const add = (from, to, content) => { if (agentMessagesContentOk(content)) spans.push([from, to]) }
+  for (const m of d.matchAll(AM_SHAPE_A_RX)) add(m.indices[1][0], m.indices[1][1], m[1])
+  for (const m of d.matchAll(AM_SHAPE_B_RX)) {
+    const tag = m[1] ?? m[2] ?? m[3]
+    const start = m.index + m[0].length
+    let end = d.length // no terminating line: bash reads the body to the end of its input (the hook also judges a
+    // segment whose heredoc body is held without its delimiter line)
+    for (let pos = start; pos <= d.length;) {
+      const nl = d.indexOf('\n', pos)
+      if (d.slice(pos, nl < 0 ? d.length : nl) === tag) { end = pos; break }
+      if (nl < 0) break
+      pos = nl + 1
+    }
+    add(start, end, d.slice(start, end))
+  }
+  for (const m of d.matchAll(AM_SHAPE_C_RX)) {
+    if (amPythonTailOk(d, m.index + m[0].length)) add(m.indices[1][0], m.indices[1][1], m[1])
+  }
+  return spans
 }
 
 /**
- * CHANINBOUNDFORGE1125: does this text write agent_messages in a way that could forge the sender or a delivery flag?
- * Read on the escape-decoded text WITH its quotes (the SQL literals are the evidence); a statement the gate cannot
- * read is a forge (fail closed).
+ * CHANINBOUNDFORGE1125: is this text a direct SQL write of agent_messages outside the one allowed shape? Read on the
+ * escape-decoded text WITH its quotes (the SQL literals are the evidence); anything the gate cannot place in an allowed
+ * shape is a write (fail closed).
  */
 export function agentMessagesForgeWrite(text, opts = {}) {
   const joined = joinShellLines(String(text ?? '')) // our shared continuation collapse (Brainy 16000)
@@ -3440,17 +3440,17 @@ export function agentMessagesForgeWrite(text, opts = {}) {
   const vs = opts.variants ?? scheduleSurfaceVariants(text)
   if (!/agent_messages/i.test(decoded) && !/agent_messages/i.test(closed) && !vs.some((v) => /agent_messages/i.test(v))) return false
   for (const v of [decoded, ...vs]) if (AM_SCHEMA_WRITE_RX.test(v)) return true
-  const root = opts.projectRoot ?? null
-  for (const m of decoded.matchAll(AM_ROW_WRITE_RX)) {
-    const stmt = sqlStatementAt(decoded, m.index)
-    if (stmt === null || agentMessagesStatementUnreadable(stmt)) return true
-    // B5: the statement ends at an unquoted `"` (the closing shell quote of `sqlite3 db "..."`). If SQL text goes on
-    // after it (`AND "id">0 OR 1`: a double-quoted identifier), the gate would read a prefix of what SQLite runs:
-    // only blanks, the end, or a shell/argument separator may follow, anything else is unreadable.
-    const end = m.index + stmt.length
-    if (decoded[end] === '"' && !/^[ \t]*(?:$|[;&|)<>#,\n\r])/.test(decoded.slice(end + 1, end + 200))) return true
-    const forges = /^update/i.test(m[0]) ? agentMessagesUpdateForges(stmt, root) : agentMessagesInsertForges(stmt, root)
-    if (forges) return true
+  // an INSERT / REPLACE is never allowed, in the decoded text or in any spelling of it
+  for (const v of [decoded, ...vs]) {
+    for (const m of v.matchAll(AM_ROW_WRITE_RX)) if (!/^update/i.test(m[0])) return true
+  }
+  // every UPDATE must sit inside the content of one allowed shape
+  const updates = [...decoded.matchAll(AM_ROW_WRITE_RX)]
+  if (updates.length) {
+    const spans = agentMessagesAllowedSpans(decoded)
+    for (const m of updates) {
+      if (!spans.some(([from, to]) => m.index >= from && m.index + m[0].length <= to)) return true
+    }
   }
   // a write the decoded text hides (quotes or escapes split the keywords) but an unquoted variant shows: unreadable
   const shown = (s) => (s.match(AM_ROW_WRITE_RX) ?? []).length

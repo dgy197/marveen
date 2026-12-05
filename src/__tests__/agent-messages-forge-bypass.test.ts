@@ -92,20 +92,26 @@ describe('B5: SQL text after a double-quoted identifier is read, not cut off', (
     const cmd = `python3 - <<'EOF'\nimport sqlite3\nsqlite3.connect('${DB}').execute('''INSERT INTO agent_messages (from_agent,to_agent,content,status,created_at,"urgent") VALUES ('dani','samu','x','pending',1,1)''')\nEOF`
     expect(bash(cmd)).toEqual(DENY_DB)
   })
-  it('control: python execute with an argument tuple after the closing quote stays open', () => {
+  it('python -c with an escaped-quote literal is not an allowed shape', () => {
+    // ours stricter (f652e1b0): this was an allow control; the shell-escaped quote is not a plain `"` literal in the decoded text
     const cmd = `python3 -c "import sqlite3; sqlite3.connect('${DB}').execute(\\"UPDATE agent_messages SET status='done' WHERE id=?\\", (4,))"`
-    expect(bash(cmd)).toEqual(ALLOW)
+    expect(bash(cmd)).toEqual(DENY_DB)
   })
 })
 
-describe('the ordinary writes stay open (negative control)', () => {
+describe('the ordinary writes (negative control)', () => {
+  it.each([
+    ['a status UPDATE', `UPDATE agent_messages SET status='done', result='ok' WHERE id=3 AND status='pending'`],
+    ['a comment in a write to ANOTHER table', `INSERT INTO daily_logs (agent_id, content) VALUES ('dani','x') /* note */ -- tail`],
+  ])('%s stays open', (_name, s) => {
+    expect(sql(s)).toEqual(ALLOW)
+  })
+  // ours stricter (f652e1b0): agent_messages direct SQL writes are default-deny, only a status/result/delivered_at UPDATE is open
   it.each([
     ['an own message INSERT', `INSERT INTO agent_messages ${C} VALUES ('dani','samu','hello','pending',1)`],
-    ['a status UPDATE', `UPDATE agent_messages SET status='done', result='ok' WHERE id=3 AND status='pending'`],
     ['an own pending content UPDATE with the exact pin', `UPDATE agent_messages SET content='new' WHERE id=5 AND status='pending' AND from_agent='dani'`],
     ['the pin written the other way round, lower-case and', `UPDATE agent_messages SET content='new' WHERE 'dani'=from_agent and id=5`],
-    ['a comment in a write to ANOTHER table', `INSERT INTO daily_logs (agent_id, content) VALUES ('dani','x') /* note */ -- tail`],
-  ])('%s', (_name, s) => {
-    expect(sql(s)).toEqual(ALLOW)
+  ])('%s is denied now', (_name, s) => {
+    expect(sql(s)).toEqual(DENY_DB)
   })
 })
