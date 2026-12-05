@@ -17,7 +17,7 @@ import { logger } from '../../logger.js'
 import { readBody, readBodyOrRefuse, json } from '../http-helpers.js'
 import { approvalGranteeOf, approvalNotGrantedReason, identityDenialBody } from '../auth-gate.js'
 import { ownerAlertChatOverride, resolveOwnerChatId, resolveAlertOwnerChat } from '../../owner-chat.js'
-import { sendOwnerMessage, sendOwnerSlackDm, slackTargetFor, noticeTargetDrift } from '../../notify.js'
+import { sendOwnerMessage, sendOwnerSlackDm, slackTargetFor, noticeTargetDrift, notifyOwner as notifyOwnerText } from '../../notify.js'
 import { getEffectiveSettingValue } from '../../settings-store.js'
 import { mainBotToken, ownerDmVerdict, SLACK_CHUNK } from '../../slack-notify.js'
 import { reactionRoute, reactionsOn, repliesOn, dashboardOnlyLine, postReactionPrompt, startApprovalSlackSweeper, type RouteDeps } from '../approval-slack-route.js'
@@ -1414,6 +1414,7 @@ const OWNER_MERGE_CONSUMER = 'owner-merge'
 export interface ProdMergeTriggerDeps {
   consume: (p: { id: string; ownerId: string; consumer: string }) => ProdMergeConsumeResult
   run: (approval: Pick<Approval, 'id'>) => Promise<ProdMergeOutcome>
+  notify: (text: string) => Promise<unknown>
 }
 
 let prodMergeTriggerOverride: Partial<ProdMergeTriggerDeps> | null = null
@@ -1429,23 +1430,36 @@ export function prodMergeRunsSettled(): Promise<void> {
   return prodMergeRuns
 }
 
+/** RB-1: a press whose merge never started tells the owner, in one line and by reason code only. */
+function notifyProdMergeNotStarted(id: string, reason: string): void {
+  const notify = prodMergeTriggerOverride?.notify ?? ((text: string) => notifyOwnerText(text))
+  Promise.resolve()
+    .then(() => notify(`A prod merge nem indult: ${reason}`))
+    .catch((err) => { logger.error({ id, err: err instanceof Error ? err.message : String(err) }, 'prod_merge: the not-started notice could not be sent') })
+}
+
 function startProdMerge(id: string, ownerId: string): void {
   const consume = prodMergeTriggerOverride?.consume ?? consumeProdMergeApproval
   const run = prodMergeTriggerOverride?.run ?? runProdMerge
+  // Once the consume is won the executor owns the owner message; before that this trigger sends it (RB-1).
+  let consumedOk = false
   prodMergeRuns = prodMergeRuns
     .then(() => new Promise<void>((r) => setImmediate(r)))
     .then(async () => {
       const consumed = consume({ id, ownerId, consumer: OWNER_MERGE_CONSUMER })
       if (!consumed.ok) {
         logger.warn({ id, reason: consumed.reason }, 'prod_merge: the button approval was not consumed, no merge')
+        notifyProdMergeNotStarted(id, consumed.reason)
         return
       }
+      consumedOk = true
       const outcome = await run(consumed.approval)
       logger.info({ id, status: outcome.status, reason: outcome.status === 'merge_done' ? null : outcome.reason }, 'prod_merge: the owner merge finished')
     })
     .catch((err) => {
       // The consume is a DB transaction and may throw; the chain (and the process) survives it.
       logger.error({ id, err: err instanceof Error ? err.message : String(err) }, 'prod_merge: the owner merge trigger failed')
+      if (!consumedOk) notifyProdMergeNotStarted(id, 'trigger_failed')
     })
 }
 
@@ -2041,6 +2055,14 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
       return true
     }
     const msgId = typeof telegram_message_id === 'number' ? telegram_message_id : null
+
+    // F1 (S2a): a prod_merge request is decided only by the owner's Telegram button (any approver, session or
+    // token included); the PATCH may still time it out, which only closes it.
+    if (status !== 'timeout' && getApproval(idMatch[1])?.category === PROD_MERGE_CATEGORY) {
+      logger.warn({ id: APPROVAL_ID_RE.test(idMatch[1]) ? idMatch[1] : null, status, reason: 'prod_merge_owner_button_only' }, 'Approval PATCH refused: a prod_merge is decided only by the owner button')
+      json(res, { error: 'prod_merge_owner_button_only' }, 403)
+      return true
+    }
 
     // DELEGAPPROVER1123: a delegated approver decides (approve or reject) through the decision core only, within a
     // live, non-owner-only scope (mayApprove), never as the owner: the evidence names the mode 'approver' and the login,

@@ -5,7 +5,7 @@ import { CREDIT_GATE_REQUESTER_RE } from '../credit-gate/approval-payload.js'
 import { parseProdMergePayload, type ProdMergePayload } from './approval-payload.js'
 import { checkRepoConfig } from './git.js'
 import { commitExists, currentBranch, head, isAncestor, type RepoFailure } from './repo-state.js'
-import { createProdMergeApproval, prodMergeTimeoutAt } from './store.js'
+import { createProdMergeApproval, prodMergeSlotRefusal, prodMergeTimeoutAt, PROD_MERGE_MIN_TIMEOUT_S, type ProdMergeSlotRefusal } from './store.js'
 
 // Card 4e0013c8 (owner-button prod merge), node N3: the creation of a prod_merge
 // approval, called by POST /api/approvals for that one category (the route only
@@ -19,10 +19,21 @@ import { createProdMergeApproval, prodMergeTimeoutAt } from './store.js'
 
 export type ProdMergeCreateOutcome =
   | { ok: true; approval: Approval }
-  | { ok: false; status: 400 | 403 | 409; body: Record<string, unknown> }
+  | { ok: false; status: 400 | 403 | 409 | 429; body: Record<string, unknown> }
 
 function bad(field: string, error: string, reason?: string): ProdMergeCreateOutcome {
   return { ok: false, status: 400, body: { error, field, ...(reason ? { reason } : {}) } }
+}
+
+/** The 1-pending slot and the rolling rate limit as an HTTP refusal (409 / 429). */
+function slotRefusal(r: ProdMergeSlotRefusal): ProdMergeCreateOutcome {
+  if (r.reason === 'prod_merge_rate_limited') {
+    return { ok: false, status: 429, body: { error: 'prod_merge_rate_limited', reason: 'prod_merge_rate_limited' } }
+  }
+  return {
+    ok: false, status: 409,
+    body: { error: 'another prod_merge request is pending', reason: 'prod_merge_pending', blocking_id: r.blockingId },
+  }
 }
 
 function repoFailure(f: RepoFailure): ProdMergeCreateOutcome {
@@ -84,6 +95,17 @@ export async function createProdMergeRequest(input: {
   if (!parsed.ok) return bad(parsed.field, 'action_payload is not a valid canonical prod_merge payload')
   if (parsed.contentHash !== input.contentHash) return bad('content_hash', 'content_hash is not the sha256 of the canonical action_payload')
 
+  // F1 (S2a): a deadline under PROD_MERGE_MIN_TIMEOUT_S is refused; absent keeps the default.
+  if (input.timeoutSeconds !== undefined && input.timeoutSeconds !== null
+    && !(typeof input.timeoutSeconds === 'number' && Number.isFinite(input.timeoutSeconds) && input.timeoutSeconds >= PROD_MERGE_MIN_TIMEOUT_S)) {
+    return bad('timeout_seconds', `timeout_seconds must be at least ${PROD_MERGE_MIN_TIMEOUT_S} for prod_merge`)
+  }
+
+  // F1 (S4a): the slot and the rate limit first, read-only, so a refused request spawns no git process.
+  // createProdMergeApproval repeats it in its transaction (the pre-check can be stale by then).
+  const early = prodMergeSlotRefusal()
+  if (early) return slotRefusal(early)
+
   const repo = await checkProdMergeRepo(parsed.payload)
   if (!repo.ok) return repo
 
@@ -97,11 +119,6 @@ export async function createProdMergeRequest(input: {
     actor: tokenAgent ? `token:${tokenAgent}` : `declared:${agentId}`,
     tipSha: parsed.payload.tip_sha,
   })
-  if (!made.ok) {
-    return {
-      ok: false, status: 409,
-      body: { error: 'another prod_merge request is pending', reason: 'prod_merge_pending', blocking_id: made.blockingId },
-    }
-  }
+  if (!made.ok) return slotRefusal(made)
   return { ok: true, approval: made.approval }
 }

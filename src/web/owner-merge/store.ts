@@ -11,6 +11,11 @@ import type { OwnerMergeEventName } from './schema.js'
 export const PROD_MERGE_CONSUME_WINDOW_S = 900
 // D8: a request expires after at most 30 minutes, so an abandoned one cannot hold the single slot long.
 export const PROD_MERGE_MAX_TIMEOUT_S = 1800
+// F1 (S2a): a request below 5 minutes is refused, so the owner always has time to read it.
+export const PROD_MERGE_MIN_TIMEOUT_S = 300
+// F1 (S2a): at most this many prod_merge requests per rolling window, all requesters together.
+export const PROD_MERGE_RATE_LIMIT = 3
+export const PROD_MERGE_RATE_WINDOW_S = 3600
 
 const TELEGRAM_USER_ID = /^[1-9][0-9]{0,15}$/
 
@@ -56,11 +61,37 @@ export function listOwnerMergeEvents(approvalId: string): OwnerMergeEvent[] {
 export type CreateProdMergeResult =
   | { ok: true; approval: Approval }
   | { ok: false; reason: 'prod_merge_pending'; blockingId: string }
+  | { ok: false; reason: 'prod_merge_rate_limited' }
+
+export type ProdMergeSlotRefusal =
+  | { reason: 'prod_merge_pending'; blockingId: string }
+  | { reason: 'prod_merge_rate_limited' }
+
+/**
+ * Read-only check of the creation limits (D8, S2a): the 1-pending slot first, then the rolling
+ * rate limit (rows created in the last PROD_MERGE_RATE_WINDOW_S, any requester, any status).
+ * createProdMergeApproval repeats it inside its transaction; create.ts runs it before any git call.
+ */
+export function prodMergeSlotRefusal(now: number = Math.floor(Date.now() / 1000)): ProdMergeSlotRefusal | null {
+  const db = getDb()
+  const blocking = db.prepare(`
+    SELECT id FROM approvals
+     WHERE category = ? AND status = 'pending' AND (timeout_at IS NULL OR timeout_at > ?)
+     ORDER BY requested_at ASC, id ASC LIMIT 1
+  `).get(PROD_MERGE_CATEGORY, now) as { id: string } | undefined
+  if (blocking) return { reason: 'prod_merge_pending', blockingId: blocking.id }
+  const recent = db.prepare(`
+    SELECT COUNT(*) AS n FROM approvals WHERE category = ? AND requested_at > ?
+  `).get(PROD_MERGE_CATEGORY, now - PROD_MERGE_RATE_WINDOW_S) as { n: number }
+  if (recent.n >= PROD_MERGE_RATE_LIMIT) return { reason: 'prod_merge_rate_limited' }
+  return null
+}
 
 /**
  * File one prod_merge approval. In ONE BEGIN IMMEDIATE transaction: no other
  * pending, unexpired prod_merge may exist (the sweeper may not have run yet, so
- * the deadline is read here), then the row and its `requested` event. Of two
+ * the deadline is read here), fewer than PROD_MERGE_RATE_LIMIT rows were made in
+ * the last PROD_MERGE_RATE_WINDOW_S, then the row and its `requested` event. Of two
  * concurrent requests at most one row is made; the other names the blocker.
  * The caller has already validated the payload, the hash and the repo state.
  */
@@ -79,12 +110,8 @@ export function createProdMergeApproval(p: {
   const db = getDb()
   return db.transaction((): CreateProdMergeResult => {
     const now = p.nowS ?? Math.floor(Date.now() / 1000)
-    const blocking = db.prepare(`
-      SELECT id FROM approvals
-       WHERE category = ? AND status = 'pending' AND (timeout_at IS NULL OR timeout_at > ?)
-       ORDER BY requested_at ASC, id ASC LIMIT 1
-    `).get(PROD_MERGE_CATEGORY, now) as { id: string } | undefined
-    if (blocking) return { ok: false, reason: 'prod_merge_pending', blockingId: blocking.id }
+    const refusal = prodMergeSlotRefusal(now)
+    if (refusal) return { ok: false, ...refusal }
     const approval = createApproval({
       id: p.id,
       agent_id: p.agentId,

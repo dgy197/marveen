@@ -68,7 +68,7 @@ vi.mock('../notify.js', async (importOriginal) => {
   return { ...real, notifyOwner: vi.fn(async () => true) }
 })
 
-import { initDatabase, getApproval } from '../db.js'
+import { initDatabase, getApproval, createApproval } from '../db.js'
 import { logger } from '../logger.js'
 import {
   buildProdMergeApprovalText, buildProdMergePlainText, formatProdMergeOutcomeText, formatProdMergeAlreadyResolvedText,
@@ -700,23 +700,60 @@ describe('the owner merge trigger (handleTelegramDecision, approved prod_merge)'
     expect(run).toHaveBeenCalledTimes(1)
   })
 
-  it('approved by the PATCH: nothing runs, the row is never consumable, and a later button press runs nothing either', async () => {
+  it('F1 S2a: a PATCH approve or reject on a prod_merge is 403 prod_merge_owner_button_only, whoever sends it; nothing runs, the row stays pending', async () => {
     const { consume, run } = triggerSpies()
-    const { id, shown, approveData } = await request(makeRepoInUse())
-    const patch = await route('PATCH', `/api/approvals/${id}`, JSON.stringify({ status: 'approved', resolved_by: 'dashboard' }),
-      { kind: 'session', user: 'owner' } as RouteContext['auth'])
-    expect(patch.status).toBe(200)
-    expect(getApproval(id)!.status).toBe('approved')
+    const { id } = await request(makeRepoInUse())
+    for (const auth of [{ kind: 'session', user: 'owner' }, { kind: 'token' }] as RouteContext['auth'][]) {
+      for (const status of ['approved', 'rejected']) {
+        const patch = await route('PATCH', `/api/approvals/${id}`, JSON.stringify({ status, resolved_by: 'dashboard' }), auth)
+        expect(patch.status).toBe(403)
+        expect(patch.body).toEqual({ error: 'prod_merge_owner_button_only' })
+      }
+    }
+    expect(getApproval(id)!).toMatchObject({ status: 'pending', consumed_at: null })
     await flushRuns()
     expect(consume).not.toHaveBeenCalled()
     expect(run).not.toHaveBeenCalled()
+    // Expiry still closes it.
+    const timeout = await route('PATCH', `/api/approvals/${id}`, JSON.stringify({ status: 'timeout', resolved_by: 'sweeper' }), { kind: 'token' })
+    expect(timeout.status).toBe(200)
+    expect(getApproval(id)!.status).toBe('timeout')
+  })
 
-    expect(await press(shown, 'approve', { data: approveData })).toBe(MARVEEN_APV_TOAST.alreadyResolved)
+  it('F1 S2a: another category is still decided through the PATCH', async () => {
+    const other = randomUUID()
+    createApproval({ id: other, agent_id: 'ezermester', category: 'deploy', action_description: 'x', timeout_at: Math.floor(Date.now() / 1000) + 600 })
+    const patch = await route('PATCH', `/api/approvals/${other}`, JSON.stringify({ status: 'rejected', resolved_by: 'dashboard' }), { kind: 'session', user: 'owner' } as RouteContext['auth'])
+    expect(patch.status).toBe(200)
+    expect(getApproval(other)!.status).toBe('rejected')
+  })
+
+  it('F1 RB-1: a press whose consume is refused sends the owner one line with the reason code only, and runs nothing', async () => {
+    const notify = vi.mocked(notifyOwner)
+    const run = vi.fn(async (): Promise<ProdMergeOutcome> => ({ status: 'merge_refused', reason: 'locked' }))
+    setProdMergeTriggerDeps({ consume: () => ({ ok: false, reason: 'expired' }), run })
+    const { id, shown, approveData } = await request(makeRepoInUse())
+    notify.mockClear()
+    expect((await decide(id, shown, parseCallbackData(approveData)!.nonce)).status).toBe(200)
     await flushRuns()
+    await new Promise<void>((r) => setImmediate(r))
     expect(run).not.toHaveBeenCalled()
-    // Later, by anyone: the owner's button trace is missing, so the consume refuses.
-    expect(consumeProdMergeApproval({ id, ownerId: OWNER, consumer: 'owner-merge' })).toMatchObject({ ok: false, reason: 'not_owner_verified' })
-    expect(getApproval(id)!.consumed_at).toBeNull()
+    expect(notify).toHaveBeenCalledTimes(1)
+    expect(notify.mock.calls[0]![0]).toBe('A prod merge nem indult: expired')
+  })
+
+  it('F1 RB-1: a consume that throws sends the owner the trigger_failed line', async () => {
+    const notify = vi.mocked(notifyOwner)
+    const run = vi.fn(async (): Promise<ProdMergeOutcome> => ({ status: 'merge_refused', reason: 'locked' }))
+    setProdMergeTriggerDeps({ consume: () => { throw new Error('SQLITE_BUSY /secret/path') }, run })
+    const { id, shown, approveData } = await request(makeRepoInUse())
+    notify.mockClear()
+    expect((await decide(id, shown, parseCallbackData(approveData)!.nonce)).status).toBe(200)
+    await flushRuns()
+    await new Promise<void>((r) => setImmediate(r))
+    expect(run).not.toHaveBeenCalled()
+    expect(notify).toHaveBeenCalledTimes(1)
+    expect(notify.mock.calls[0]![0]).toBe('A prod merge nem indult: trigger_failed')
   })
 
   it('the same button twice, at once and again later: one consume, one run', async () => {

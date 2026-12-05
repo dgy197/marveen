@@ -79,7 +79,7 @@ import { CREDIT_GATE_APPROVAL_CATEGORIES } from '../web/credit-gate/approval-pay
 import { newCallbackNonce, nonceHash } from '../web/approval-callback-data.js'
 import { tryHandleApprovals, ownerNotificationsSettled } from '../web/routes/approvals.js'
 import { runGit } from '../web/owner-merge/git.js'
-import { listOwnerMergeEvents, PROD_MERGE_MAX_TIMEOUT_S } from '../web/owner-merge/store.js'
+import { listOwnerMergeEvents, PROD_MERGE_MAX_TIMEOUT_S, PROD_MERGE_MIN_TIMEOUT_S, PROD_MERGE_RATE_LIMIT, PROD_MERGE_RATE_WINDOW_S } from '../web/owner-merge/store.js'
 import type { RouteContext } from '../web/routes/types.js'
 
 vi.setConfig({ testTimeout: 60_000 })
@@ -572,6 +572,53 @@ describe('creating a prod_merge request (POST /api/approvals)', () => {
     const third = await create(createBody(repo))
     expect(third.status).toBe(201)
     expect(prodMergeRows()).toBe(2)
+  })
+
+  it('F1 S2a: timeout_seconds 299 is 400 (no row), 300 is accepted with a 300 s deadline', async () => {
+    const low = await create(createBody(repo, {}, { timeout_seconds: 299 }))
+    expect(low.status).toBe(400)
+    expect(low.body.field).toBe('timeout_seconds')
+    expect(prodMergeRows()).toBe(0)
+    const ok = await create(createBody(repo, {}, { timeout_seconds: 300 }))
+    expect(ok.status).toBe(201)
+    const a = getApproval(ok.body.id)!
+    expect((a.timeout_at as number) - a.requested_at).toBe(PROD_MERGE_MIN_TIMEOUT_S)
+  })
+
+  it('F1 S2a: the 4th request within an hour is 429 prod_merge_rate_limited, from any requester; one older than an hour does not count', async () => {
+    const ids: string[] = []
+    for (let i = 0; i < PROD_MERGE_RATE_LIMIT; i++) {
+      const out = await create(createBody(repo, {}, { agent_id: i === 1 ? 'iroda' : 'ezermester' }))
+      expect(out.status).toBe(201)
+      ids.push(out.body.id)
+      // Free the 1-pending slot so only the rate limit can refuse the next one.
+      getDb().prepare("UPDATE approvals SET status = 'timeout' WHERE id = ?").run(out.body.id)
+    }
+    const fourth = await create(createBody(repo))
+    expect(fourth.status).toBe(429)
+    expect(fourth.body).toMatchObject({ error: 'prod_merge_rate_limited', reason: 'prod_merge_rate_limited' })
+    expect(prodMergeRows()).toBe(PROD_MERGE_RATE_LIMIT)
+    // The oldest row leaves the rolling window.
+    getDb().prepare('UPDATE approvals SET requested_at = ? WHERE id = ?').run(Math.floor(Date.now() / 1000) - PROD_MERGE_RATE_WINDOW_S - 5, ids[0])
+    const fifth = await create(createBody(repo))
+    expect(fifth.status).toBe(201)
+  })
+
+  it('F1 S4a: a request refused by the slot or the rate limit is refused before any git process starts', async () => {
+    expect((await create(createBody(repo))).status).toBe(201)
+    spy.mockClear()
+    const pending = await create(createBody(repo))
+    expect(pending.status).toBe(409)
+    expect(spy).not.toHaveBeenCalled()
+    getDb().prepare("UPDATE approvals SET status = 'timeout' WHERE category = ?").run(PROD_MERGE_CATEGORY)
+    for (let i = 1; i < PROD_MERGE_RATE_LIMIT; i++) {
+      expect((await create(createBody(repo))).status).toBe(201)
+      getDb().prepare("UPDATE approvals SET status = 'timeout' WHERE category = ?").run(PROD_MERGE_CATEGORY)
+    }
+    spy.mockClear()
+    const limited = await create(createBody(repo))
+    expect(limited.status).toBe(429)
+    expect(spy).not.toHaveBeenCalled()
   })
 
   it('of two simultaneous requests at most one row is made', async () => {
