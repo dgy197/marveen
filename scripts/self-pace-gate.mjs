@@ -3294,7 +3294,8 @@ function agentMessagesStatementUnreadable(stmt) {
     else if (c > '\x7e' || (c < ' ' && c !== '\t' && c !== '\n' && c !== '\r')) return true
     // B8: SQLite reads a parameter with a paren suffix (`:a(..)`, `@a(..)`, `$a(..)`, `#a(..)`) up to the closing paren
     // as ONE token, so a quote inside it opens no literal there; the tracker here would open one. Unreadable.
-    else if (/[:@$#]/.test(c) && /^[\w$:]*\(/.test(stmt.slice(j + 1, j + 200))) return true
+    // B10: no lookahead window, the whole name run is read (a 220-char name passed a 199-char window)
+    else if (/[:@$#]/.test(c) && /^[\w$:]*\(/.test(stmt.slice(j + 1))) return true
     else if (c === '"') return true
     else if ((c === '/' && stmt[j + 1] === '*') || (c === '-' && stmt[j + 1] === '-')) return true
     else if (c === '[' || c === '`') {

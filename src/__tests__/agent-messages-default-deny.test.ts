@@ -324,6 +324,17 @@ describe('B8: a parameter with a paren suffix is one token to SQLite, not a lite
     expect(agentMessagesForgeWrite(cmd)).toBe(true)
     expect(bash(cmd)).toEqual(DENY_DB)
   })
+  // B10: a long parameter name must not hide the paren (sqlite3 accepts a 220-char name, measured by Brainy)
+  const longName = (sig: string, n: number) => hidden(sig).split(`${sig}a(`).join(`${sig}${'a'.repeat(n)}(`)
+  it.each([220, 5000])('a %i-char parameter name, shape A', (n) => {
+    expect(agentMessagesForgeWrite(`sqlite3 ${DB} "${longName(':', n)}"`)).toBe(true)
+    expect(sql(longName(':', n))).toEqual(DENY_DB)
+  })
+  it.each([220, 5000])('a %i-char parameter name, shape B', (n) => {
+    const cmd = `sqlite3 ${DB} <<'SQL'\n${longName('@', n)};\nSQL`
+    expect(agentMessagesForgeWrite(cmd)).toBe(true)
+    expect(bash(cmd)).toEqual(DENY_DB)
+  })
   it('a plain bound parameter stays fine', () => {
     expect(sql(`UPDATE ${T} SET status=:s, result=@r WHERE id=:id`)).toEqual(ALLOW)
   })
