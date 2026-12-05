@@ -3444,6 +3444,11 @@ export function agentMessagesForgeWrite(text, opts = {}) {
   for (const m of decoded.matchAll(AM_ROW_WRITE_RX)) {
     const stmt = sqlStatementAt(decoded, m.index)
     if (stmt === null || agentMessagesStatementUnreadable(stmt)) return true
+    // B5: the statement ends at an unquoted `"` (the closing shell quote of `sqlite3 db "..."`). If SQL text goes on
+    // after it (`AND "id">0 OR 1`: a double-quoted identifier), the gate would read a prefix of what SQLite runs:
+    // only blanks, the end, or a shell/argument separator may follow, anything else is unreadable.
+    const end = m.index + stmt.length
+    if (decoded[end] === '"' && !/^[ \t]*(?:$|[;&|)<>#,\n\r])/.test(decoded.slice(end + 1, end + 200))) return true
     const forges = /^update/i.test(m[0]) ? agentMessagesUpdateForges(stmt, root) : agentMessagesInsertForges(stmt, root)
     if (forges) return true
   }

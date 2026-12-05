@@ -80,6 +80,24 @@ describe('B3/E1: a table name split where the decoded text does not show it', ()
   })
 })
 
+describe('B5: SQL text after a double-quoted identifier is read, not cut off', () => {
+  it('a quoted heredoc: the pin, then AND "id">0 OR 1', () => {
+    const cmd = `python3 - <<'EOF'\nimport sqlite3\nsqlite3.connect('${DB}').execute('''UPDATE agent_messages SET content='p' WHERE from_agent='dani' AND "id">0 OR 1''')\nEOF`
+    expect(bash(cmd)).toEqual(DENY_DB)
+  })
+  it('sqlite3 with an escaped double quote inside the shell string', () => {
+    expect(bash(`sqlite3 ${DB} "UPDATE agent_messages SET content='p' WHERE from_agent='dani' AND \\"id\\">0 OR 1"`)).toEqual(DENY_DB)
+  })
+  it('a double-quoted flag column in an INSERT', () => {
+    const cmd = `python3 - <<'EOF'\nimport sqlite3\nsqlite3.connect('${DB}').execute('''INSERT INTO agent_messages (from_agent,to_agent,content,status,created_at,"urgent") VALUES ('dani','samu','x','pending',1,1)''')\nEOF`
+    expect(bash(cmd)).toEqual(DENY_DB)
+  })
+  it('control: python execute with an argument tuple after the closing quote stays open', () => {
+    const cmd = `python3 -c "import sqlite3; sqlite3.connect('${DB}').execute(\\"UPDATE agent_messages SET status='done' WHERE id=?\\", (4,))"`
+    expect(bash(cmd)).toEqual(ALLOW)
+  })
+})
+
 describe('the ordinary writes stay open (negative control)', () => {
   it.each([
     ['an own message INSERT', `INSERT INTO agent_messages ${C} VALUES ('dani','samu','hello','pending',1)`],
