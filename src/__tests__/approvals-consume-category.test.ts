@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterAll } from 'vitest'
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -274,6 +275,80 @@ describe('POST /api/approvals/:id/consume with a category', () => {
     const o = await post('no-such-id', { category: CAT, content_hash: HASH, consumer: 't' })
     expect(o.status).toBe(404)
     expect(o.body).toEqual({ ok: false, reason: 'not_found' })
+  })
+})
+
+// Card a6eafcad: a payment row is spent only when its stored payload is the one its content_hash names.
+describe('payment consume is bound to the payload', () => {
+  const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex')
+  const PAYLOAD = JSON.stringify({ amount: '10000', currency: 'HUF', to: 'Minta Kft.' })
+
+  function payment(id: string, opts: { payload?: string | null; hash?: string | null; status?: 'approved' | 'pending' } = {}) {
+    const payload = opts.payload === undefined ? PAYLOAD : opts.payload
+    createApproval({
+      id, agent_id: 'brainy', category: 'payment', action_description: 'Kifizetés: 10 000 Ft',
+      action_payload: payload, content_hash: opts.hash === undefined ? sha(PAYLOAD) : opts.hash,
+    })
+    if ((opts.status ?? 'approved') === 'approved') resolveApproval(id, 'approved', 'dashboard_owner')
+    return getApproval(id)!
+  }
+  const consume = (id: string, hash: string | null = sha(PAYLOAD)) =>
+    consumeCategoryApproval({ id, category: 'payment', contentHash: hash, consumer: 'shadow-builder', windowSeconds: W })
+
+  it('a bound row (payload and its sha256) is consumed once, then already_consumed', () => {
+    payment('p1')
+    expect(consume('p1').ok).toBe(true)
+    expect(getApproval('p1')!.consumed_by).toBe('shadow-builder')
+    expect(consume('p1')).toMatchObject({ ok: false, reason: 'already_consumed' })
+  })
+
+  it('a legacy hash-only row (approved, fresh resolved_at) is refused unbound and stays unconsumed', () => {
+    payment('p2', { payload: null })
+    const r = consume('p2')
+    expect(r).toMatchObject({ ok: false, reason: 'unbound' })
+    expect(getApproval('p2')!.consumed_at).toBeNull()
+    expect(listApprovalEvents('p2').map(e => [e.event, e.reason])).toEqual([['consume_refused', 'unbound']])
+    // an empty-string payload is the same shape
+    payment('p2b', { payload: '' })
+    expect(consume('p2b')).toMatchObject({ ok: false, reason: 'unbound' })
+  })
+
+  it('a payload swapped in the database after the approval (it no longer hashes to content_hash) is refused unbound', () => {
+    payment('p3')
+    getDb().prepare('UPDATE approvals SET action_payload = ? WHERE id = ?').run(JSON.stringify({ amount: '9999999' }), 'p3')
+    expect(consume('p3')).toMatchObject({ ok: false, reason: 'unbound' })
+    expect(getApproval('p3')!.consumed_at).toBeNull()
+  })
+
+  it('a row with a payload but no content_hash is refused unbound', () => {
+    payment('p4', { hash: null })
+    expect(consume('p4', null)).toMatchObject({ ok: false, reason: 'unbound' })
+  })
+
+  it('the existing refusals keep their reasons on a bound row: wrong hash, pending, expired', () => {
+    payment('p5')
+    expect(consume('p5', sha('mas'))).toMatchObject({ ok: false, reason: 'hash_mismatch' })
+    payment('p6', { status: 'pending' })
+    expect(consume('p6')).toMatchObject({ ok: false, reason: 'not_approved' })
+    payment('p7')
+    const resolvedAt = getApproval('p7')!.resolved_at!
+    expect(consumeCategoryApproval({ id: 'p7', category: 'payment', contentHash: sha(PAYLOAD), consumer: 't', windowSeconds: W, nowS: resolvedAt + W + 5 }))
+      .toMatchObject({ ok: false, reason: 'expired' })
+    expect(getApproval('p7')!.consumed_at).toBeNull()
+  })
+
+  it('other categories are untouched: a hash-only row of another category is still consumed', () => {
+    approval('p8', { category: 'routine_trivial_fix' })
+    expect(consumeCategoryApproval({ id: 'p8', category: 'routine_trivial_fix', contentHash: HASH, consumer: 't', windowSeconds: W }).ok).toBe(true)
+  })
+
+  it('the route answers 409 unbound for a legacy row and 200 for a bound one', async () => {
+    payment('p9', { payload: null })
+    const o = await post('p9', { category: 'payment', content_hash: sha(PAYLOAD), consumer: 'shadow-builder' })
+    expect(o.status).toBe(409)
+    expect(o.body).toMatchObject({ ok: false, reason: 'unbound' })
+    payment('p10')
+    expect((await post('p10', { category: 'payment', content_hash: sha(PAYLOAD), consumer: 'shadow-builder' })).status).toBe(200)
   })
 })
 

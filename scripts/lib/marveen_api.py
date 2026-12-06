@@ -574,11 +574,17 @@ def build_request(verb, args):
             # content_hash they need is the sha256 of exactly that text.
             canonical = json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
             body['action_payload'] = canonical
-            if 'content_hash' not in body and (category == 'prod_merge' or category.startswith('credit_gate_')):
+            if category in ('prod_merge', 'payment') or category.startswith('credit_gate_'):
                 try:
-                    body['content_hash'] = hashlib.sha256(canonical.encode('utf-8')).hexdigest()
+                    canonical_hash = hashlib.sha256(canonical.encode('utf-8')).hexdigest()
                 except UnicodeEncodeError:
                     fail_usage(f'approval-request: {payload_file} holds a string with a lone surrogate, it has no canonical form')
+                # Card a6eafcad: a payment is bound to its payload on the server too; a hash that is not the payload's
+                # is caught here, before anything is sent.
+                if category == 'payment' and 'content_hash' in body and body['content_hash'] != canonical_hash:
+                    fail_usage('approval-request: --content-hash is not the sha256 of the canonical payload in --payload-file')
+                if 'content_hash' not in body:
+                    body['content_hash'] = canonical_hash
         return 'POST', '/api/approvals', body, headers, {}
     if verb == 'approval-status':
         (approval_id,) = positional(args, 1, verb)

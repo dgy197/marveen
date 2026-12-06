@@ -52,13 +52,19 @@ describe('reactionRoute with the reply switch', () => {
   })
 
   it('every excluded category stays on the dashboard, server-filed or not', async () => {
-    expect([...REPLY_EXCLUDED_CATEGORIES].sort()).toEqual(['credential_alias', 'data_delete', 'email_standing_recipient', 'update_rebase'])
+    expect([...REPLY_EXCLUDED_CATEGORIES].sort()).toEqual(['credential_alias', 'data_delete', 'email_standing_recipient', 'payment', 'update_rebase'])
     for (const category of REPLY_EXCLUDED_CATEGORIES) {
       for (const serverFiled of [false, true]) {
         const r = await reactionRoute(request({ category, content_hash: 'h' }), serverFiled, deps(), 'x', 'u')
         expect(r, `${category} serverFiled=${serverFiled}`).toEqual({ ok: false, reason: 'category_not_for_slack_reply' })
       }
     }
+  })
+
+  it('a payment never takes the typed reply: the DM would show the description while the approval is bound to the payload (card a6eafcad)', async () => {
+    const payload = JSON.stringify({ amount: '10000' })
+    const r = await reactionRoute(request({ category: 'payment', action_payload: payload, content_hash: 'a'.repeat(64) }), false, deps(), 'x', 'u')
+    expect(r).toEqual({ ok: false, reason: 'category_not_for_slack_reply' })
   })
 
   it('an agent-filed update_rebase never takes Slack, whichever switch is on: category_not_for_slack_reply (AUTOUPDATEDIVERG1110, Dani 74994)', async () => {

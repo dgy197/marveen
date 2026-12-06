@@ -16,8 +16,9 @@
  * the requesting agent's description take the Slack path: the owner accepted that risk (the PR's residual-risk list).
  * Never on the reply path: the standing categories (a decision there is permanent and its hash names an address the DM
  * does not show), data_delete, update_rebase (AUTOUPDATEDIVERG1110, Dani 74994: the owner approves it on the dashboard,
- * against the server's own plan, never on the requesting agent's description), and an email_send without a verifiable
- * envelope.
+ * against the server's own plan, never on the requesting agent's description), payment (a6eafcad: the DM would show only
+ * the description, while the approval is bound to the action_payload the dashboard dialog shows), and an email_send
+ * without a verifiable envelope.
  */
 import { recordApprovalSlackPost, pendingApprovalSlackPosts, markApprovalSlackPostChecked, decideApprovalFromSlack, setApprovalSlackNotice,
   STANDING_DECISION_CATEGORIES, HASH_BOUND_APPROVAL_CATEGORIES, approvalResolvedBy, type Approval, type ApprovalEvidence } from '../db.js'
@@ -28,7 +29,7 @@ import { OWNER_TEXT, formatDecisionTime } from './approval-texts.js'
 import { UPDATE_REBASE_CATEGORY } from '../update-rebase-plan.js'
 
 /** Categories the typed reply never decides (see the header). */
-export const REPLY_EXCLUDED_CATEGORIES: ReadonlySet<string> = new Set([...STANDING_DECISION_CATEGORIES, 'data_delete', UPDATE_REBASE_CATEGORY])
+export const REPLY_EXCLUDED_CATEGORIES: ReadonlySet<string> = new Set([...STANDING_DECISION_CATEGORIES, 'data_delete', UPDATE_REBASE_CATEGORY, 'payment'])
 
 const USER_ID_RX = /^[UW][A-Z0-9]{6,}$/
 

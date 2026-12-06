@@ -10322,7 +10322,7 @@ export function clearSpentEmailPayloads(windowSeconds: number, nowS?: number): n
 // f2c5edb0: why a consume was refused. Classified AFTER the write failed, so
 // the write itself never depends on a read that could go stale.
 export type ApprovalConsumeRefusal =
-  | 'not_found' | 'wrong_category' | 'already_consumed' | 'not_approved' | 'hash_mismatch' | 'expired'
+  | 'not_found' | 'wrong_category' | 'already_consumed' | 'not_approved' | 'hash_mismatch' | 'expired' | 'unbound'
 
 export interface ApprovalConsumeResult {
   ok: boolean
@@ -10382,6 +10382,8 @@ export function consumeApproval(params: {
 // policy (for example 2 h for one tool, 24 h for another) and the server
 // enforces it in the same write; the cap keeps a caller from turning an
 // approval into an open-ended one.
+// Card a6eafcad: the one generic category whose consume also binds the stored payload.
+const PAYMENT_APPROVAL_CATEGORY = 'payment'
 export const CATEGORY_CONSUME_DEFAULT_WINDOW_S = 1800
 export const CATEGORY_CONSUME_MAX_WINDOW_S = 24 * 3600
 
@@ -10418,6 +10420,10 @@ const NOT_GENERICALLY_CONSUMED: readonly string[] = [...SERVER_CONSUMED_CATEGORI
 // two concurrent callers exactly one flips consumed_at from NULL.
 // The anchor is matched with IS: a row with a content_hash is consumed only
 // with that exact hash, a row without one only by a caller that sends none.
+// Card a6eafcad: a payment row is spent only when its stored action_payload is
+// the one its content_hash names (sha256 of the payload string, the same test the
+// owner's button applies); a hash-only legacy row is refused 'unbound', and the
+// write carries the payload read here so it cannot change between read and write.
 export function consumeCategoryApproval(params: {
   id: string
   category: string
@@ -10431,14 +10437,31 @@ export function consumeCategoryApproval(params: {
   const ref = params.ref ?? null
   const excluded = NOT_GENERICALLY_CONSUMED.map(() => '?').join(', ')
   return db.transaction((): ApprovalConsumeResult => {
-    const changes = db.prepare(`
-      UPDATE approvals SET consumed_at = ?, consumed_by = ?, consumed_ref = ?
-       WHERE id = ? AND category = ? AND category NOT IN (${excluded}) AND status = 'approved' AND consumed_at IS NULL
-         AND content_hash IS ? AND resolved_at IS NOT NULL AND resolved_at >= ?
-    `).run(now, params.consumer, ref, params.id, params.category, ...NOT_GENERICALLY_CONSUMED, params.contentHash, now - params.windowSeconds).changes
     const event = db.prepare(`
       INSERT INTO approval_events (approval_id, event, reason, actor, ref, created_at) VALUES (?, ?, ?, ?, ?, ?)
     `)
+    let payloadBinding = ''
+    const bindArgs: Array<string | null> = []
+    if (params.category === PAYMENT_APPROVAL_CATEGORY) {
+      const pre = getApproval(params.id)
+      if (pre && pre.category === PAYMENT_APPROVAL_CATEGORY) {
+        const payload = pre.action_payload
+        const bound = typeof payload === 'string' && payload !== ''
+          && typeof pre.content_hash === 'string'
+          && createHash('sha256').update(payload, 'utf8').digest('hex') === pre.content_hash
+        if (!bound && pre.status === 'approved' && pre.consumed_at == null) {
+          event.run(params.id, 'consume_refused', 'unbound', params.consumer, ref, now)
+          return { ok: false, reason: 'unbound', approval: pre }
+        }
+        payloadBinding = ' AND action_payload IS ?'
+        bindArgs.push(payload ?? null)
+      }
+    }
+    const changes = db.prepare(`
+      UPDATE approvals SET consumed_at = ?, consumed_by = ?, consumed_ref = ?
+       WHERE id = ? AND category = ? AND category NOT IN (${excluded}) AND status = 'approved' AND consumed_at IS NULL
+         AND content_hash IS ? AND resolved_at IS NOT NULL AND resolved_at >= ?${payloadBinding}
+    `).run(now, params.consumer, ref, params.id, params.category, ...NOT_GENERICALLY_CONSUMED, params.contentHash, now - params.windowSeconds, ...bindArgs).changes
     const row = getApproval(params.id)
     if (changes === 1) {
       event.run(params.id, 'consumed', null, params.consumer, ref, now)

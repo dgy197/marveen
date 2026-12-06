@@ -1,5 +1,5 @@
 import { postAgentCreateToGromzo } from '../agent-create-gromzo.js'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, existsSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { PROJECT_ROOT, MAIN_AGENT_ID, TELEGRAM_BOT_TOKEN, CHANNEL_PROVIDER, CHANNEL_TOKEN, DASHBOARD_PUBLIC_URL, WEB_PORT } from '../../config.js'
@@ -1787,6 +1787,46 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
         }
       }
     }
+    // Card a6eafcad: a payment request is bound to its payload. The owner is shown the
+    // action_payload and the Telegram button is offered only when sha256(payload) == content_hash,
+    // so a request that cannot satisfy that is refused here instead of being stored as a row
+    // whose description and hash are unrelated. The hash is taken over the payload bytes as sent
+    // (no server-side re-serialization: the requester's serializer and ours could differ).
+    // The answer names the field, never the payload.
+    if (cat === 'payment') {
+      if (typeof content_hash !== 'string') {
+        json(res, { error: 'content_hash is required for payment: the sha256 of the action_payload', field: 'content_hash' }, 400)
+        return true
+      }
+      if (typeof action_payload !== 'string' || action_payload.trim() === '') {
+        json(res, { error: 'action_payload is required for payment: the JSON object the owner approves', field: 'action_payload' }, 400)
+        return true
+      }
+      let parsedPayload: unknown
+      try {
+        parsedPayload = JSON.parse(action_payload)
+      } catch {
+        json(res, { error: 'action_payload must be valid JSON for payment', field: 'action_payload' }, 400)
+        return true
+      }
+      if (typeof parsedPayload !== 'object' || parsedPayload === null || Array.isArray(parsedPayload) || Object.keys(parsedPayload).length === 0) {
+        json(res, { error: 'action_payload must be a non-empty JSON object for payment', field: 'action_payload' }, 400)
+        return true
+      }
+      if (createHash('sha256').update(action_payload, 'utf8').digest('hex') !== content_hash) {
+        json(res, { error: 'content_hash is not the sha256 of the action_payload', field: 'content_hash' }, 400)
+        return true
+      }
+    } else if (isGenericButtonCategory(cat) && cat !== 'data_delete'
+      && typeof action_payload === 'string' && action_payload !== '' && typeof content_hash === 'string') {
+      // Same card, the cheap extension: the other generic button categories keep their hash-only
+      // requests, but a request that carries both must carry a matching pair (email_send keeps its
+      // envelope hash and data_delete its own anchor; neither is in this branch).
+      if (createHash('sha256').update(action_payload, 'utf8').digest('hex') !== content_hash) {
+        json(res, { error: `content_hash is not the sha256 of the action_payload for ${cat}`, field: 'content_hash' }, 400)
+        return true
+      }
+    }
     // Card 4e0013c8 (N3): a prod_merge request has its own capped, repo-checked creation (web/owner-merge/create.ts).
     if (cat === PROD_MERGE_CATEGORY) {
       const made = await createProdMergeRequest({
@@ -2134,6 +2174,21 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     }
     if (target && resolved_by.trim() === target.agent_id) {
       json(res, { error: 'The requesting agent cannot approve its own request' }, 403)
+      return true
+    }
+    // Card a6eafcad: a payment is approved on the dashboard only with the hash the owner was shown
+    // (the dialog shows the full action_payload), through the decision core, never by a plain status
+    // write. Rejecting it stays a status write.
+    if (target?.category === 'payment' && status === 'approved') {
+      const shown = body.content_hash
+      if (typeof shown !== 'string' || !/^[0-9a-f]{64}$/.test(shown)) {
+        json(res, { error: 'content_hash (the hash the owner was shown) is required to approve a payment request', field: 'content_hash' }, 400)
+        return true
+      }
+      const d = decideApproval({ approvalId: target.id, status: 'approved', evidence: { channel: 'dashboard', mode: 'owner' }, expectedContentHash: shown })
+      if (d.outcome !== 'decided') { json(res, { error: `Not approved: ${d.outcome}` }, 409); return true }
+      logger.info({ id: target.id }, 'payment approved by the owner on the dashboard')
+      json(res, d.approval)
       return true
     }
 

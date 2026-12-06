@@ -19074,6 +19074,29 @@ async function _resolveApproval(id, decision) {
       if (!ok) return
       payload.content_hash = row.content_hash
     }
+    // Card a6eafcad: a payment is approved on the description AND the full action_payload the hash names
+    // (never truncated, set as text), and the click sends back the hash the owner was shown.
+    if (row && row.category === 'payment' && decision === 'approved') {
+      if (!row.action_payload || !row.content_hash) { showToast(t('approvals.payment.no_payload'), 'error'); return }
+      const wrap = document.createElement('div')
+      const desc = document.createElement('p')
+      desc.textContent = row.action_description
+      const pre = document.createElement('pre')
+      pre.className = 'approval-spec-text'
+      pre.style.whiteSpace = 'pre-wrap'
+      pre.textContent = row.action_payload
+      wrap.appendChild(desc)
+      wrap.appendChild(pre)
+      const ok = await confirmDialog({
+        title: t('approvals.payment.confirm_title'),
+        message: t('approvals.payment.confirm_message', { code: String(row.content_hash || '').slice(0, 8) }),
+        okLabel: t('approvals.payment.confirm_ok'),
+        content: wrap,
+        wide: true,
+      })
+      if (!ok) return
+      payload.content_hash = row.content_hash
+    }
     const res = await fetch(`/api/approvals/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },

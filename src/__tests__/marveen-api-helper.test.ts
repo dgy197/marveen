@@ -531,6 +531,27 @@ describe('marveen-api.sh: a recipe payload file is sent once', () => {
       expect('content_hash' in body).toBe(false)
     })
 
+    it('payment (card a6eafcad): the content_hash is computed from the canonical payload, like prod_merge', async () => {
+      const r = await run(['approval-request', 'dani', 'payment', '900', file('pay.txt', 'Kifizetés'), '--payload-file', file('pay.json', messy)])
+      expect(r.code).toBe(0)
+      const body = JSON.parse(seen.at(-1)!.body)
+      expect(body.action_payload).toBe(expected)
+      expect(body.content_hash).toBe(sha(expected))
+    })
+
+    it('payment with the payload\'s own --content-hash goes through unchanged', async () => {
+      const r = await run(['approval-request', 'dani', 'payment', '900', file('pay2.txt', 'Kifizetés'), '--content-hash', sha(expected), '--payload-file', file('pay2.json', messy)])
+      expect(r.code).toBe(0)
+      expect(JSON.parse(seen.at(-1)!.body).content_hash).toBe(sha(expected))
+    })
+
+    it('payment with a --content-hash that is not the payload\'s sha256: exit 2, nothing sent', async () => {
+      const before = seen.length
+      const r = await run(['approval-request', 'dani', 'payment', '900', file('pay3.txt', 'Kifizetés'), '--content-hash', 'b'.repeat(64), '--payload-file', file('pay3.json', messy)])
+      expect(r.code).toBe(2)
+      expect(seen.length).toBe(before)
+    })
+
     it('a lone surrogate has no UTF-8 form: exit 2, nothing sent', async () => {
       const before = seen.length
       const r = await run(['approval-request', 'dani', 'prod_merge', '900', file('ls.txt', 'Merge'), '--payload-file', file('ls.json', '{"kind":"prod_merge","v":1,"x":"\\ud800"}')])

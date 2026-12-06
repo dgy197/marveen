@@ -392,12 +392,12 @@ describe('listed and bound: the button message', () => {
 })
 
 describe('everything else keeps today\'s plain path', () => {
-  it('payment without a content_hash: today\'s plain message, withheld not_email_send', async () => {
-    const id = await post({ category: 'payment', action_description: 'Kifizetés', action_payload: PAYMENT_PAYLOAD })
+  it('payment without a content_hash is refused at the POST (card a6eafcad): 400, no row, no message', async () => {
+    const out = await route('POST', '/api/approvals', { agent_id: 'marveen', action_description: 'Kifizetés', timeout_seconds: 3600, category: 'payment', action_payload: PAYMENT_PAYLOAD })
+    expect(out.status).toBe(400)
+    expect(out.body.field).toBe('content_hash')
     await ownerNotificationsSettled()
-    expect(calls).toHaveLength(1)
-    expectPlain(calls[0]!, id)
-    expect(sentLine()).toMatchObject({ buttons: false, buttons_withheld: 'not_email_send' })
+    expect(calls).toHaveLength(0)
     expect(issuedNonces).toHaveLength(0)
   })
 
