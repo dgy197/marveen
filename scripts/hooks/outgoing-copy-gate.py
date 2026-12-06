@@ -2572,6 +2572,78 @@ def _command_heads(toks, _d: int = 0):
         st[0] -= 1
 
 
+# card 687fe463 (U1): `sudo -s` / `sudo -i` / `doas -s` (also --shell / --login, grouped `-Es`, `-iu user`) with NO command word
+# start the user's shell, and that shell reads the segment's stdin as its program, exactly like `su` (_user_runner_head): the
+# segment gets one more head, `sh` + its redirections (here-string, `< FILE`; a pipe in comes with the segment). A form that
+# prints or validates (-h, -l, -v, -k, -K, -V and their long names) starts nothing and stays as it was. An unknown long
+# option without `=` may or may not take a value: both readings are tried, either one reading stdin counts (fail-closed).
+# Mirrored in email-send-gate.mjs (sudoShellHead).
+_SUDO_HELP_WORDS = frozenset(("-h", "--help", "-V", "--version", "-l", "--list", "-v", "--validate", "-k", "-K",
+                              "--reset-timestamp", "--remove-timestamp"))
+
+
+def _sudo_shell_head(toks, lead):
+    """toks starts with sudo / doas; lead is the stepped-over prefix (assignments, keywords, redirections). Returns the
+    `sh` head that reads the segment's stdin, or None."""
+    wi = _word_index(toks)
+    wset = set(wi)
+    words = [toks[i] for i in wi[1:]]
+    if any(w in _SUDO_HELP_WORDS for w in words):
+        return None
+    is_sudo = _basename(toks[0]) == "sudo"
+    short_val = "ughpCUrtDRT" if is_sudo else "uC"
+    shell_reading = False
+    for unknown_takes_value in (False, True):
+        shell, i = False, 0
+        while i < len(words):
+            w = words[i]
+            if w == "--":
+                i += 1
+                break
+            if w.startswith("--"):
+                name = w[2:].partition("=")[0]
+                if is_sudo:
+                    cands = [o for o in _SUDO_LONG_OPTIONS if o.startswith(name)]
+                    if name in _SUDO_LONG_OPTIONS:
+                        cands = [name]
+                else:
+                    cands = []
+                if len(cands) == 1 and cands[0] in ("shell", "login"):
+                    shell = True
+                if "=" in w:
+                    i += 1
+                elif len(cands) == 1:
+                    i += 2 if cands[0] in _SUDO_LONG_VALUES else 1
+                else:
+                    i += 2 if unknown_takes_value else 1
+                continue
+            if w.startswith("-") and len(w) > 1:
+                for n, ch in enumerate(w[1:], 1):
+                    if ch in "si":
+                        shell = True
+                    elif ch in short_val:
+                        if n == len(w) - 1:
+                            i += 1   # the value is the next word
+                        break
+                i += 1
+                continue
+            break
+        if shell and i >= len(words):
+            shell_reading = True
+            break
+    if not shell_reading:
+        return None
+    pre, j = [], 0
+    while j < len(lead):   # the redirections in front of the command word (`< "$F" sudo -s`)
+        if _ENV_ASSIGN.match(lead[j]) or lead[j] in _CMD_POSITION_KEYWORDS:
+            j += 1
+        else:
+            rw = _redir_width(lead, j) or 1
+            pre += lead[j:j + rw]
+            j += rw
+    return ["sh"] + pre + [toks[j] for j in range(1, len(toks)) if j not in wset]
+
+
 def _command_heads_walk(toks, _d: int = 0):
     """Every token list that can be the real command of this segment, after the
     leading assignments, command-position keywords and wrappers are stepped over."""
@@ -2583,6 +2655,7 @@ def _command_heads_walk(toks, _d: int = 0):
             skip += _redir_width(toks, skip)
         else:
             break
+    lead = toks[:skip]
     toks = toks[skip:] if skip else toks
     if not toks:
         return [toks]
@@ -2684,6 +2757,10 @@ def _command_heads_walk(toks, _d: int = 0):
             if cs is not None and cs not in seen:
                 seen.add(cs)
                 heads.append(["sh", "-c", _QuotedTok(cs)])
+    if w in ("sudo", "doas"):
+        sh = _sudo_shell_head(toks, lead)   # card 687fe463 (U1): sudo -s / -i without a command reads the stdin as its program
+        if sh is not None:
+            heads.append(sh)
     return heads + env_heads
 
 
@@ -5647,7 +5724,7 @@ def _consumer_walk(words):
             while k < n and words[k].startswith("-"):
                 k += 2 if words[k] in ("-s", "-g", "-G", "--shell", "--group", "--supp-group") else 1
             return "bash", min(k + 1, n)
-        if base == "sudo":
+        if base in ("sudo", "doas"):   # card 687fe463 (U1): doas -s / -i reads the heredoc like sudo -s
             shell = False
             while j < n:
                 t = words[j]

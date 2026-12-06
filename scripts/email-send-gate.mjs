@@ -2247,6 +2247,71 @@ function commandHeads(toksIn, d = 0) {
   }
 }
 
+// card 687fe463 (U1): `sudo -s` / `sudo -i` / `doas -s` (also --shell / --login, grouped `-Es`, `-iu user`) with NO command word
+// start the user's shell, which reads the segment's stdin as its program, like `su` (userRunnerHead): one more head, `sh` + the
+// segment's redirections. Print / validate forms (-h, -l, -v, -k, -K, -V and their long names) stay as they were. An unknown long
+// option without `=` may or may not take a value: both readings are tried (fail-closed). Mirrors _sudo_shell_head in the python twin.
+const SUDO_HELP_WORDS = new Set(['-h', '--help', '-V', '--version', '-l', '--list', '-v', '--validate', '-k', '-K', '--reset-timestamp', '--remove-timestamp'])
+function sudoShellHead(toks, lead) {
+  const wi = wordIndex(toks)
+  const wset = new Set(wi)
+  const words = []
+  for (let n = 1; n < wi.length; n++) words.push(toks[wi[n]])
+  if (words.some((w) => SUDO_HELP_WORDS.has(w))) return null
+  const isSudo = basename(toks[0]) === 'sudo'
+  const shortVal = isSudo ? 'ughpCUrtDRT' : 'uC'
+  let shellReading = false
+  for (const unknownTakesValue of [false, true]) {
+    let shell = false
+    let i = 0
+    while (i < words.length) {
+      const w = words[i]
+      if (w === '--') { i++; break }
+      if (w.startsWith('--')) {
+        const name = w.slice(2).split('=')[0]
+        let cands = isSudo ? SUDO_LONG_OPTIONS.filter((o) => o.startsWith(name)) : []
+        if (isSudo && SUDO_LONG_OPTIONS.includes(name)) cands = [name]
+        if (cands.length === 1 && (cands[0] === 'shell' || cands[0] === 'login')) shell = true
+        if (w.includes('=')) i += 1
+        else if (cands.length === 1) i += SUDO_LONG_VALUES.includes(cands[0]) ? 2 : 1
+        else i += unknownTakesValue ? 2 : 1
+        continue
+      }
+      if (w.startsWith('-') && w.length > 1) {
+        for (let n = 1; n < w.length; n++) {
+          const ch = w[n]
+          if (ch === 's' || ch === 'i') shell = true
+          else if (shortVal.includes(ch)) {
+            if (n === w.length - 1) i++ // the value is the next word
+            break
+          }
+        }
+        i++
+        continue
+      }
+      break
+    }
+    if (shell && i >= words.length) { shellReading = true; break }
+  }
+  if (!shellReading) return null
+  const idx = []
+  for (let j = 0; j < lead.length;) { // the redirections in front of the command word (`< "$F" sudo -s`)
+    if (ENV_ASSIGN.test(lead[j]) || CMD_POSITION_KEYWORDS.has(lead[j])) j++
+    else {
+      const rw = redirWidth(lead, j) || 1
+      for (let m = 0; m < rw; m++) idx.push(j + m)
+      j += rw
+    }
+  }
+  const head = pickTok(lead, idx, ['sh'])
+  const rest = []
+  for (let j = 1; j < toks.length; j++) if (!wset.has(j)) rest.push(j)
+  const tail = pickTok(toks, rest)
+  const out = [...head, ...tail]
+  if (toks.q || lead.q) out.q = [...(head.q || Array(head.length).fill(false)), ...(tail.q || Array(tail.length).fill(false))]
+  if (toks.r || lead.r) out.r = [...(head.r || Array(head.length).fill(false)), ...(tail.r || Array(tail.length).fill(false))]
+  return out
+}
 function commandHeadsWalk(toksIn, d = 0) {
   let skip = 0 // one slice at the end: a long run of leading redirections must not copy the list per step
   while (skip < toksIn.length) {
@@ -2255,6 +2320,7 @@ function commandHeadsWalk(toksIn, d = 0) {
     else if (rw) skip += rw // GLUEDREDIR1108: a redirection in front of the command
     else break
   }
+  const lead = skip ? sliceTok(toksIn, 0, skip) : toksIn.slice(0, 0)
   const toks = skip ? sliceTok(toksIn, skip) : toksIn
   if (!toks.length) return [toks]
   const w = basename(toks[0])
@@ -2345,6 +2411,10 @@ function commandHeadsWalk(toksIn, d = 0) {
         : t.startsWith('--command=') ? t.slice(10) : null
       if (cs !== null && !seen.has(cs)) { seen.add(cs); heads.push(shHead(cs)) }
     }
+  }
+  if (w === 'sudo' || w === 'doas') {
+    const sh = sudoShellHead(toks, lead) // card 687fe463 (U1): sudo -s / -i without a command reads the stdin as its program
+    if (sh) heads.push(sh)
   }
   return heads
 }
@@ -4686,7 +4756,7 @@ function consumerWalk(words) {
       while (k < n && words[k].startsWith('-')) k += ['-s', '-g', '-G', '--shell', '--group', '--supp-group'].includes(words[k]) ? 2 : 1
       return ['bash', Math.min(k + 1, n)]
     }
-    if (base === 'sudo') {
+    if (base === 'sudo' || base === 'doas') { // card 687fe463 (U1): doas -s / -i reads the heredoc like sudo -s
       let shell = false
       while (j < n) {
         const t = words[j]

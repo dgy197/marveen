@@ -15802,6 +15802,71 @@
       "name": "card 42d8f042 N2 E1: `sudo -s 2>&1 <<< 'ls'` is no send",
       "cmd": "sudo -s 2>&1 <<< 'ls'",
       "expected": false
+    },
+    {
+      "name": "card 687fe463 U1: `sudo -s <<< 'sendmail -t'`: the shell it starts runs the here-string",
+      "cmd": "sudo -s <<< 'sendmail -t'",
+      "expected": true
+    },
+    {
+      "name": "card 687fe463 U1: `echo 'sendmail -t' | sudo -s`: the shell it starts runs the piped text",
+      "cmd": "echo 'sendmail -t' | sudo -s",
+      "expected": true
+    },
+    {
+      "name": "card 687fe463 U1: `sudo -s < \"$F\"`: the shell it starts runs a file of unknown content",
+      "cmd": "sudo -s < \"$F\"",
+      "expected": true
+    },
+    {
+      "name": "card 687fe463 U1: `sudo -i <<EOF` with a sender body: the login shell runs the heredoc",
+      "cmd": "sudo -i <<EOF\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 687fe463 U1: `doas -s <<EOF` with a sender body: the shell runs the heredoc",
+      "cmd": "doas -s <<EOF\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 687fe463 U1: `sudo -Es <<EOF` (grouped flags) with a sender body: the shell runs the heredoc",
+      "cmd": "sudo -Es <<EOF\nsendmail -t\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 687fe463 U1: `sudo -iu user < \"$F\"`: -i with a user value, no command word, reads the file",
+      "cmd": "sudo -iu user < \"$F\"",
+      "expected": true
+    },
+    {
+      "name": "card 687fe463 U1: `< \"$F\" sudo -s`: a redirection in front of sudo is the shell's stdin too",
+      "cmd": "< \"$F\" sudo -s",
+      "expected": true
+    },
+    {
+      "name": "card 687fe463 U1: `sudo --shell < \"$F\"` / `--login`: the long forms read the file as well",
+      "cmd": "sudo --login < \"$F\"",
+      "expected": true
+    },
+    {
+      "name": "card 687fe463 U1: `sudo -s --help` prints the help, no shell starts",
+      "cmd": "sudo -s --help",
+      "expected": false
+    },
+    {
+      "name": "card 687fe463 U1: `sudo -l` lists the privileges, no shell starts",
+      "cmd": "sudo -l",
+      "expected": false
+    },
+    {
+      "name": "card 687fe463 U1: `sudo -v` validates the timestamp, no shell starts",
+      "cmd": "sudo -v",
+      "expected": false
+    },
+    {
+      "name": "card 687fe463 U1: `sudo -s ls < \"$F\"` has a command word: the file is ls's stdin, no shell program",
+      "cmd": "sudo -s ls < \"$F\"",
+      "expected": false
     }
   ]
 }
