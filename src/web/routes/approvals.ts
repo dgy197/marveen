@@ -1825,11 +1825,25 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
       }
       // Card 909093ea: what the owner reads must be what is approved. A duplicate key (JSON.parse keeps the
       // last, the dashboard shows both) and a format/bidi/zero-width character (Unicode Cf, raw or escaped) are refused.
-      if (findDuplicateKey(action_payload) !== null) {
+      // BE B2: a payload nested past the call stack throws in the scanner; that is a refusal (400), not a 500.
+      let strictDup: string | null
+      try {
+        strictDup = findDuplicateKey(action_payload)
+      } catch {
+        json(res, { error: 'action_payload is nested too deeply for payment', field: 'action_payload' }, 400)
+        return true
+      }
+      if (strictDup !== null) {
         json(res, { error: 'action_payload must not repeat a key within one object for payment', field: 'action_payload' }, 400)
         return true
       }
-      if (hasFormatChars(action_payload, parsedPayload)) {
+      let invisible: boolean
+      try {
+        invisible = hasFormatChars(action_payload, parsedPayload)
+      } catch {
+        invisible = true
+      }
+      if (invisible) {
         json(res, { error: 'action_payload must not contain invisible or bidi format characters for payment', field: 'action_payload' }, 400)
         return true
       }

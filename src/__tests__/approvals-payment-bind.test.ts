@@ -94,6 +94,15 @@ describe('POST /api/approvals, category payment', () => {
     ['an escaped U+202E', '{"to":"Minta\\u202eKft."}'],
     ['a raw U+2066', '{"to":"Minta⁦Kft."}'],
     ['a raw U+FEFF', '{"to":"Minta﻿Kft."}'],
+    ['a raw U+034F making a look-alike key (BE B1)', '{"iban":"A","iban\u034f":"B"}'],
+    ['a raw U+3164 filler', '{"to":"Minta\u3164Kft."}'],
+    ['a raw U+115F filler', '{"to":"Minta\u115fKft."}'],
+    ['a raw U+2800 braille blank', '{"to":"Minta\u2800Kft."}'],
+    ['a raw U+2028 line separator', '{"to":"Minta\u2028Kft."}'],
+    ['a raw U+0085 C1 control', '{"to":"Minta\u0085Kft."}'],
+    ['a raw U+FE0F variation selector', '{"to":"Minta\ufe0fKft."}'],
+    ['a raw U+E0100 variation selector', '{"to":"Minta\u{e0100}Kft."}'],
+    ['an escaped U+3164 in a key', '{"a\\u3164":"1"}'],
     ['a Cf character in a key', '{"am​ount":"10"}'],
   ])('a payload with %s: 400 naming action_payload, no row', async (_n, bad) => {
     const before = rowCount()
@@ -105,11 +114,21 @@ describe('POST /api/approvals, category payment', () => {
 
   it.each([
     ['the same key in two different objects', '{"a":{"x":1},"b":{"x":2}}'],
+    ['a pretty-printed payload (tab and newline stay allowed)', '{\n\t"amount": "10"\n}'],
     ['non-ASCII letters', '{"to":"Kovács Ődön Kft.","amount":"10"}'],
     ['a key-like text inside a string value', '{"a":"\\"b\\":1,\\"b\\":2","c":[1,{"d":null}]}'],
   ])('a payload with %s: 201', async (_n, ok) => {
     const r = await post({ category: 'payment', action_payload: ok, content_hash: sha(ok) })
     expect(r.status).toBe(201)
+  })
+
+  it('a payload nested past the scanner stack: 400 naming action_payload, not 500 (BE B2)', async () => {
+    const bad = '{"a":' + '['.repeat(30000) + ']'.repeat(30000) + '}'
+    const before = rowCount()
+    const r = await post({ category: 'payment', action_payload: bad, content_hash: sha(bad) })
+    expect(r.status).toBe(400)
+    expect(r.body.field).toBe('action_payload')
+    expect(rowCount()).toBe(before)
   })
 
   it('a payload with a foreign hash (the description says 10 000, the hash is another one): 400 naming content_hash, no row', async () => {
