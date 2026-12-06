@@ -565,12 +565,12 @@ async function main(): Promise<void> {
     logger.error({ err }, 'sender-role gate migration failed')
   }
 
-  // EMAILMAX3-1115: the autonomy-config seed merge (new categories; email_send ceiling 2 -> 3 only from the
-  // factory 2, the level untouched), the same script update.sh runs. Here it lands on the restart that
+  // EMAILMAX3-1115: the autonomy-config seed merge (new categories), the same script update.sh runs. Card
+  // 95042da9: the email_send ceiling is pinned at 2 here, and the merge lowers a drifted 3 (level untouched). Here it lands on the restart that
   // brings the new dist. Idempotent; a failure is logged and the config stays as it was.
   try {
     const merged = await mergeAutonomyConfigAtBoot()
-    if (merged?.wrote) logger.info({ merge: merged.line }, 'autonomy-config.json merged from the seed')
+    if (merged?.wrote) logger.info({ merge: merged.line, lowered: merged.lowered }, 'autonomy-config.json merged from the seed')
   } catch (err) {
     logger.warn({ err }, 'autonomy-config seed merge did not run; the file is unchanged')
   }

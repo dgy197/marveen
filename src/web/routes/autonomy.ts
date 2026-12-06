@@ -5,6 +5,7 @@ import { readBody, json } from '../http-helpers.js'
 import { logger } from '../../logger.js'
 import { setStoreWriteActor } from '../../store-watcher.js'
 import { mayActAsOwner, refuseOwner } from './auth.js'
+import { AUTONOMY_CEILING_PINS } from '../autonomy-ceiling-pins.js'
 import type { RouteContext } from './types.js'
 
 const CONFIG_PATH = join(PROJECT_ROOT, 'store', 'autonomy-config.json')
@@ -72,8 +73,13 @@ export async function tryHandleAutonomy(ctx: RouteContext): Promise<boolean> {
         return true
       }
 
-      if (level > cat.maxLevel) {
-        json(res, { error: `Category "${key}" max level is ${cat.maxLevel}` }, 400)
+      // Card 95042da9: the effective ceiling is the lower of the stored maxLevel (3 when it is not an integer)
+      // and the install's pin for the key, so a missing, null, string or drifted stored value cannot open it.
+      const pin = (AUTONOMY_CEILING_PINS as Record<string, number>)[key]
+      const stored = Number.isInteger(cat.maxLevel) ? cat.maxLevel : 3
+      const ceiling = pin === undefined ? stored : Math.min(stored, pin)
+      if (level > ceiling) {
+        json(res, { error: `Category "${key}" max level is ${ceiling}` }, 400)
         return true
       }
 

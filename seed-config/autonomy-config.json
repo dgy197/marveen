@@ -64,7 +64,7 @@
       "label": "Email kuldes / valasz",
       "level": 1,
       "locked": false,
-      "maxLevel": 3,
+      "maxLevel": 2,
       "timeout_minutes": 30
     },
     {

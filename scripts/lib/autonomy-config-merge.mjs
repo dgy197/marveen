@@ -9,17 +9,25 @@
 //      install still holds the factory value it replaces (MAX_LEVEL_RAISES). A ceiling the owner
 //      narrowed or changed stays as it is, and the category's level is never touched: raising the
 //      level itself stays the owner's step on the dashboard (an owner session, routes/autonomy.ts).
+//   3. Fork-local pin (CEILING_PINS, card 95042da9): a pinned category's maxLevel is LOWERED to the pin
+//      when it is above it or not an integer. Narrowing only; the level is never touched.
 //
 // Usage: node autonomy-config-merge.mjs <seed.json> <store/autonomy-config.json>
-// Prints one line, `added=<n> raised=<keys or ->`, and exits 0; a file that is missing or does not
+// Prints one line, `added=<n> raised=<keys or ->` (plus ` lowered=<keys>` when a ceiling was pinned down), and exits 0; a file that is missing or does not
 // parse is left alone (exit 1, nothing written).
 import { randomBytes } from 'node:crypto'
 import { readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-// EMAILMAX3-1115 (owner decision 2026-11-15): the email_send ceiling is 3. The install's own value
-// moves only from the factory 2 that every release up to v1.49.x shipped.
-export const MAX_LEVEL_RAISES = Object.freeze([Object.freeze({ key: 'email_send', from: 2, to: 3 })])
+// EMAILMAX3-1115 raised the email_send ceiling 2 -> 3 upstream. This install pins it at 2 (card 95042da9),
+// so the entry is dropped; the mechanism stays for a future raise that is not pinned.
+export const MAX_LEVEL_RAISES = Object.freeze([])
+
+// Card 95042da9, install decision (owner): email_send maxLevel is 2, level 3 is forbidden (at 3 the mail
+// approval gate waves every send through). The pins are applied AFTER the add and raise steps, so no raise
+// rule (or a freshly added seed category shipping 3) can lift a pinned key above its pin. Mirrored for the
+// POST route in src/web/autonomy-ceiling-pins.ts; a test keeps the two equal.
+export const CEILING_PINS = Object.freeze({ email_send: 2 })
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 
@@ -43,7 +51,17 @@ export function mergeAutonomyConfig(seed, live, raises = MAX_LEVEL_RAISES) {
     c.maxLevel = r.to
     raised.push(r.key)
   }
-  return { config: out, added, raised }
+  // Pins last: they only narrow, never raise, and a locked row is pinned too.
+  const lowered = []
+  for (const [key, pin] of Object.entries(CEILING_PINS)) {
+    const c = out.categories.find((x) => isObj(x) && x.key === key)
+    if (!c) continue
+    if (!Number.isInteger(c.maxLevel) || c.maxLevel > pin) {
+      c.maxLevel = pin
+      lowered.push(key)
+    }
+  }
+  return { config: out, added, raised, lowered }
 }
 
 /**
@@ -54,8 +72,8 @@ export function mergeAutonomyConfig(seed, live, raises = MAX_LEVEL_RAISES) {
 export function mergeAutonomyConfigFiles(seedPath, targetPath) {
   const seed = JSON.parse(readFileSync(seedPath, 'utf8'))
   const live = JSON.parse(readFileSync(targetPath, 'utf8'))
-  const { config, added, raised } = mergeAutonomyConfig(seed, live)
-  if (!added && !raised.length) return { added, raised, wrote: false }
+  const { config, added, raised, lowered } = mergeAutonomyConfig(seed, live)
+  if (!added && !raised.length && !lowered.length) return { added, raised, lowered, wrote: false }
   config.updated_at = Math.floor(Date.now() / 1000)
   let mode = 0o644
   try { mode = statSync(targetPath).mode & 0o777 } catch { /* keep the default */ }
@@ -64,11 +82,12 @@ export function mergeAutonomyConfigFiles(seedPath, targetPath) {
   // (a planted link would otherwise send the config text into another file).
   writeFileSync(tmp, JSON.stringify(config, null, 2) + '\n', { mode, flag: 'wx' })
   renameSync(tmp, targetPath)
-  return { added, raised, wrote: true }
+  return { added, raised, lowered, wrote: true }
 }
 
 /** The one line both callers print or log. */
-export const describeMerge = ({ added, raised }) => `added=${added} raised=${raised.length ? raised.join(',') : '-'}`
+export const describeMerge = ({ added, raised, lowered = [] }) =>
+  `added=${added} raised=${raised.length ? raised.join(',') : '-'}${lowered.length ? ` lowered=${lowered.join(',')}` : ''}`
 
 function main(argv) {
   const [seedPath, targetPath] = argv

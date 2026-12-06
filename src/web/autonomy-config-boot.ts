@@ -1,5 +1,6 @@
 // EMAILMAX3-1115: the dashboard runs the autonomy-config seed merge at start, so a release that raises a
-// ceiling (email_send maxLevel 2 -> 3) reaches an existing install on the restart that brings the new dist,
+// ceiling reaches an existing install on the restart that brings the new dist. Card 95042da9: here the
+// email_send ceiling is pinned at 2, and the merge lowers a drifted 3 back to 2 (CEILING_PINS),
 // the same day, not one update.sh run later. One logic: this imports scripts/lib/autonomy-config-merge.mjs,
 // the file update.sh runs. Idempotent (no change, no write); the level is never touched; a raise applies
 // only while the install still holds the factory value. The dashboard process may write
@@ -13,6 +14,7 @@ import { PROJECT_ROOT, STORE_DIR } from '../config.js'
 export interface AutonomyBootMergeResult {
   readonly added: number
   readonly raised: readonly string[]
+  readonly lowered: readonly string[]
   readonly wrote: boolean
   readonly line: string
 }
@@ -27,8 +29,8 @@ export async function mergeAutonomyConfigAtBoot(
   const target = join(opts.store ?? STORE_DIR, 'autonomy-config.json')
   if (!existsSync(script) || !existsSync(seed) || !existsSync(target)) return null
   const mod = (await import(pathToFileURL(script).href)) as {
-    mergeAutonomyConfigFiles: (seedPath: string, targetPath: string) => { added: number; raised: string[]; wrote: boolean }
-    describeMerge: (r: { added: number; raised: string[] }) => string
+    mergeAutonomyConfigFiles: (seedPath: string, targetPath: string) => { added: number; raised: string[]; lowered: string[]; wrote: boolean }
+    describeMerge: (r: { added: number; raised: string[]; lowered: string[] }) => string
   }
   const r = mod.mergeAutonomyConfigFiles(seed, target)
   return { ...r, line: mod.describeMerge(r) }

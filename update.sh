@@ -1444,9 +1444,9 @@ run_unit_maintenance
 # runs the old copy of this file. Here it runs on every update.sh run, the
 # dashboard button and the seeded auto-update task included, and it is
 # idempotent (a second run writes nothing). What it does is in the script:
-# categories the install lacks are added, and a raised ceiling (email_send
-# maxLevel 2 -> 3) is applied only while the install still holds the factory 2;
-# a level is never touched. The script runs here, on the update path: an agent
+# categories the install lacks are added; the email_send ceiling is pinned at 2
+# (card 95042da9), so a drifted 3 is lowered back to 2 (the line then ends in
+# lowered=email_send); a level is never touched. The script runs here, on the update path: an agent
 # session may not write store/autonomy-config.json (db-write-gate).
 autonomy_config_merge() {
   local seed="$INSTALL_DIR/seed-config/autonomy-config.json" target="$INSTALL_DIR/store/autonomy-config.json" out

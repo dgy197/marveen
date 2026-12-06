@@ -46,12 +46,16 @@ const TOKEN_AUTH: RouteContext['auth'] = { kind: 'token' }
 const SESSION_AUTH: RouteContext['auth'] = { kind: 'session', user: 'owner' }
 const DEVICE_AUTH: RouteContext['auth'] = { kind: 'device', device: 'phone', deviceId: 1, scope: 'full' }
 
-function seed(emailLevel: unknown = 2): void {
+const MISSING = Symbol('missing')
+function seed(emailLevel: unknown = 2, emailMax: unknown = 3): void {
+  const email: Record<string, unknown> = { key: 'email_send', label: 'Email', level: emailLevel, locked: false }
+  if (emailMax !== MISSING) email.maxLevel = emailMax
   h.file = JSON.stringify({
     version: 1, updated_at: 0,
     categories: [
-      { key: 'email_send', label: 'Email', level: emailLevel, locked: false, maxLevel: 3 },
+      email,
       { key: 'data_delete', label: 'Delete', level: 1, locked: true, maxLevel: 1 },
+      { key: 'deploy_retry', label: 'Retry', level: 1, locked: false, maxLevel: 3 },
     ],
   })
   h.writes = 0
@@ -91,12 +95,13 @@ beforeEach(() => {
 
 describe('first-run setup (no dashboard user yet): the token cannot raise either', () => {
   // OWNERGATE4-1104: raising a level is no first-run path; refuseOwner says to create the login first.
-  it('a raise of email_send to 3 is refused with setup_required and nothing is written', async () => {
-    const r = await setLevel(TOKEN_AUTH, 'email_send', 3)
+  it('a raise of email_send to 2 is refused with setup_required and nothing is written', async () => {
+    seed(1)
+    const r = await setLevel(TOKEN_AUTH, 'email_send', 2)
     expect(r.status).toBe(403)
     expect(r.json().code).toBe('owner_session_required')
     expect(r.json().setup_required).toBe(true)
-    expect(levelOf('email_send')).toBe(2)
+    expect(levelOf('email_send')).toBe(1)
     expect(h.writes).toBe(0)
   })
 })
@@ -123,15 +128,16 @@ describe('once a login exists, the token cannot raise a level', () => {
   })
 
   it('a raise is refused and nothing is written', async () => {
-    const r = await setLevel(TOKEN_AUTH, 'email_send', 3)
+    seed(1)
+    const r = await setLevel(TOKEN_AUTH, 'email_send', 2)
     expect(r.status).toBe(403)
     expect(r.json().code).toBe('owner_session_required')
-    expect(levelOf('email_send')).toBe(2)
+    expect(levelOf('email_send')).toBe(1)
     expect(h.writes).toBe(0)
   })
 
   it('a full device key cannot raise either', async () => {
-    expect((await setLevel(DEVICE_AUTH, 'email_send', 3)).status).toBe(403)
+    expect((await setLevel(DEVICE_AUTH, 'deploy_retry', 3)).status).toBe(403)
     expect(h.writes).toBe(0)
   })
 
@@ -147,24 +153,53 @@ describe('once a login exists, the token cannot raise a level', () => {
     expect(levelOf('email_send')).toBe(1)
   })
 
-  it('the owner session raises, up to maxLevel; a locked category stays locked', async () => {
-    expect((await setLevel(SESSION_AUTH, 'email_send', 3)).status).toBe(200)
-    expect(levelOf('email_send')).toBe(3)
+  it('the owner session raises, up to the ceiling; a locked category stays locked', async () => {
+    seed(1, 2)
+    expect((await setLevel(SESSION_AUTH, 'email_send', 2)).status).toBe(200)
+    expect(levelOf('email_send')).toBe(2)
     expect((await setLevel(SESSION_AUTH, 'data_delete', 2)).status).toBe(403)
     expect(levelOf('data_delete')).toBe(1)
+  })
+
+  it('card 95042da9: an owner session cannot set email_send level 3, whatever the stored maxLevel is (missing, null, "3", 3, 99)', async () => {
+    for (const stored of [MISSING, null, '3', 3, 99]) {
+      seed(1, stored)
+      const r = await setLevel(SESSION_AUTH, 'email_send', 3)
+      expect(r.status, String(stored)).toBe(400)
+      expect(r.json().error).toBe('Category "email_send" max level is 2')
+      expect(levelOf('email_send')).toBe(1)
+      expect(h.writes).toBe(0)
+      // level 2 is still allowed, also with a drifted stored ceiling
+      expect((await setLevel(SESSION_AUTH, 'email_send', 2)).status, String(stored)).toBe(200)
+      expect(levelOf('email_send')).toBe(2)
+    }
+  })
+
+  it('a stored ceiling below the pin still wins (1 stays 1)', async () => {
+    seed(1, 1)
+    const r = await setLevel(SESSION_AUTH, 'email_send', 2)
+    expect(r.status).toBe(400)
+    expect(r.json().error).toBe('Category "email_send" max level is 1')
+  })
+
+  it('other categories are unchanged: a non-pinned category with maxLevel 3 still takes 3 from an owner', async () => {
+    expect((await setLevel(SESSION_AUTH, 'deploy_retry', 3)).status).toBe(200)
+    expect(levelOf('deploy_retry')).toBe(3)
+    expect((await setLevel(SESSION_AUTH, 'deploy_retry', 4)).status).toBe(400)
   })
 
   it("the owner's browser that also keeps the token: a valid session cookie alongside it is the owner", async () => {
     const u = getDashboardUser('owner')!
     const cookie = `${SESSION_COOKIE_NAME}=${createSession({ userId: u.id, username: u.username })}`
-    expect((await setLevel(TOKEN_AUTH, 'email_send', 3, { cookie })).status).toBe(200)
-    expect(levelOf('email_send')).toBe(3)
+    expect((await setLevel(TOKEN_AUTH, 'email_send', 3, { cookie })).status).toBe(400)
+    expect((await setLevel(TOKEN_AUTH, 'email_send', 2, { cookie })).status).toBe(200)
+    expect(levelOf('email_send')).toBe(2)
   })
 })
 
-// EMAILMAX3-1115: with the shipped seed (email_send level 1, ceiling 3) the new ceiling is reachable only
-// by the owner: the shared token still gets 403 for 2 and for 3, the owner's session reaches 3.
-describe('the shipped seed: email_send ceiling 3, raising it stays the owner', () => {
+// Card 95042da9 (was EMAILMAX3-1115): with the shipped seed (email_send level 1, ceiling 2) the ceiling is
+// reachable only by the owner: the shared token still gets 403 for 2 and for 3, the owner's session reaches 2.
+describe('the shipped seed: email_send ceiling 2, raising it stays the owner', () => {
   const SHIPPED = (() => {
     const real = vi.importActual<typeof import('node:fs')>('node:fs')
     return real.then((fs) => fs.readFileSync(new URL('../../seed-config/autonomy-config.json', import.meta.url), 'utf8') as string)
@@ -176,24 +211,24 @@ describe('the shipped seed: email_send ceiling 3, raising it stays the owner', (
     h.writes = 0
   })
 
-  it('the seed under test is the shipped one: level 1, ceiling 3', () => {
+  it('the seed under test is the shipped one: level 1, ceiling 2', () => {
     const e = (JSON.parse(h.file).categories as Array<{ key: string; level: number; maxLevel: number }>).find((c) => c.key === 'email_send')!
-    expect([e.level, e.maxLevel]).toEqual([1, 3])
+    expect([e.level, e.maxLevel]).toEqual([1, 2])
   })
 
-  it('the token cannot raise to 2 or to 3: 403, nothing written', async () => {
-    for (const level of [2, 3]) {
-      const r = await setLevel(TOKEN_AUTH, 'email_send', level)
-      expect(r.status, String(level)).toBe(403)
-      expect(r.json().code).toBe('owner_session_required')
-    }
+  it('the token cannot raise to 2: 403, nothing written (3 is past the ceiling: 400)', async () => {
+    const r = await setLevel(TOKEN_AUTH, 'email_send', 2)
+    expect(r.status).toBe(403)
+    expect(r.json().code).toBe('owner_session_required')
+    expect((await setLevel(TOKEN_AUTH, 'email_send', 3)).status).toBe(400)
     expect(levelOf('email_send')).toBe(1)
     expect(h.writes).toBe(0)
   })
 
-  it('the owner session raises to 3, and not past it', async () => {
-    expect((await setLevel(SESSION_AUTH, 'email_send', 3)).status).toBe(200)
-    expect(levelOf('email_send')).toBe(3)
-    expect((await setLevel(SESSION_AUTH, 'email_send', 4)).status).toBe(400)
+  it('the owner session raises to 2, and not past it', async () => {
+    expect((await setLevel(SESSION_AUTH, 'email_send', 2)).status).toBe(200)
+    expect(levelOf('email_send')).toBe(2)
+    expect((await setLevel(SESSION_AUTH, 'email_send', 3)).status).toBe(400)
+    expect(levelOf('email_send')).toBe(2)
   })
 })
