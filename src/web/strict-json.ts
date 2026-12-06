@@ -54,8 +54,9 @@ export function findDuplicateKey(text: string): string | null {
 
 // BE B1 (909093ea): Cf alone misses default-ignorable letters and fillers (U+034F, U+115F, U+3164, U+FFA0,
 // U+180B, U+FE0F, U+E0100, U+17B4), braille blank U+2800, line/paragraph separators and C1/DEL controls. Not \p{Cc}:
-// that also matches the tab and newline of a pretty-printed payload.
-const CF = /[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\u2800\u007F-\u009F]/u
+// that also matches the tab and newline of a pretty-printed payload. BE B4: the C0 controls other than tab, LF and CR
+// (U+0000-0008, 000B, 000C, 000E-001F) arrive as JSON escapes and make the same look-alike key ("iban" vs "iban\u0000").
+const CF = /[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\u2800\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/u
 
 function decodedHasCf(v: unknown): boolean {
   if (typeof v === 'string') return CF.test(v)

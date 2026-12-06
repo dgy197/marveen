@@ -103,6 +103,9 @@ describe('POST /api/approvals, category payment', () => {
     ['a raw U+FE0F variation selector', '{"to":"Minta\ufe0fKft."}'],
     ['a raw U+E0100 variation selector', '{"to":"Minta\u{e0100}Kft."}'],
     ['an escaped U+3164 in a key', '{"a\\u3164":"1"}'],
+    ['an escaped U+0000 in a key (BE B4)', '{"a\\u0000":"1"}'],
+    ['an escaped U+001B in a value (BE B4)', '{"to":"Minta\\u001bKft."}'],
+    ['an escaped U+0000 making a look-alike key (BE B4)', '{"iban":"A","iban\\u0000":"B"}'],
     ['a Cf character in a key', '{"am​ount":"10"}'],
   ])('a payload with %s: 400 naming action_payload, no row', async (_n, bad) => {
     const before = rowCount()
@@ -115,6 +118,7 @@ describe('POST /api/approvals, category payment', () => {
   it.each([
     ['the same key in two different objects', '{"a":{"x":1},"b":{"x":2}}'],
     ['a pretty-printed payload (tab and newline stay allowed)', '{\n\t"amount": "10"\n}'],
+    ['escaped tab, LF and CR inside a value', '{"note":"a\\tb\\nc\\rd"}'],
     ['non-ASCII letters', '{"to":"Kovács Ődön Kft.","amount":"10"}'],
     ['a key-like text inside a string value', '{"a":"\\"b\\":1,\\"b\\":2","c":[1,{"d":null}]}'],
   ])('a payload with %s: 201', async (_n, ok) => {
