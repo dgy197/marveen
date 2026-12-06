@@ -31,7 +31,8 @@ vi.mock('../web/agent-config.js', async (importOriginal) => ({
   readAgentChannelProvider: () => null,
 }))
 
-vi.mock('../web/agent-process.js', () => ({
+vi.mock('../web/agent-process.js', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   withTmuxBatch: (fn: () => unknown) => fn(),
   clearFeedbackModalAndRecheck: () => false,
   agentSessionName: (name: string) => `agent-${name}`,

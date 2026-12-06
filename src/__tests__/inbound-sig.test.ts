@@ -348,10 +348,10 @@ describe('a pending signed row closed without delivery is spent (F2)', () => {
     expect(dbm.signedRowReplayed(m.id)).toBe(true)
   })
 
-  it('abandon credit: an unsigned row abandoned and revived needs no log row (no-op, still revived)', () => {
+  it('abandon credit: an unsigned row abandoned is NOT revived (aa93af76: requeue only takes signed rows), no log row', () => {
     const id = rawInsert('alice', MAIN_AGENT_ID, 'unsigned, target absent')
     expect(dbm.markPendingMessageFailed(id, dbm.ABANDONED_SESSION_ABSENT)).toBe(true)
-    expect(dbm.requeueAbandonedForAgent(MAIN_AGENT_ID)).toEqual([id])
+    expect(dbm.requeueAbandonedForAgent(MAIN_AGENT_ID)).toEqual([])
     expect(db().prepare('SELECT 1 FROM inbound_sig_log WHERE msg_id = ?').get(id)).toBeUndefined()
   })
 })
