@@ -116,9 +116,9 @@ describe('POST /api/approvals, the other generic button categories', () => {
     expect((await post({ category: 'routine_trivial_fix' })).status).toBe(201)
   })
 
-  it('data_delete keeps its own anchor: a payload under a hash that is not its sha256 is not refused by this check', async () => {
+  it('data_delete is never filed through this route (card ba394c0b L1): 403 before any pair check', async () => {
     const r = await post({ category: 'data_delete', action_payload: '{"memory_id":1}', content_hash: sha('anchor of another kind') })
-    expect(r.status).toBe(201)
+    expect(r.status).toBe(403)
   })
 
   it('a category off the list is untouched by the pair check', async () => {
