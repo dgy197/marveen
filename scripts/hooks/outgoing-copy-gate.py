@@ -714,8 +714,14 @@ _CODE_GOG_VERB = re.compile(r"""['"](?:send|post)['"]""", re.I)
 #      stated limit above _CODE_SEND).
 #   Open, card 6d637454 (review of card 6a527354, round 1; not regressions, base the same): an at / batch / su here-doc
 #      runner after a reserved word (`then`, `do`, `{`) or after a quoted env value with a blank is not read (R2);
-#      tmux run-shell / respawn-pane / if-shell / send-keys are not read as exec paths (only new / new-session /
-#      new-window / split-window are); one word `${X:-gog} [a[a[a...` is quadratic in the glob test (py 15.9 s at 32 KB).
+#      one word `${X:-gog} [a[a[a...` is quadratic in the glob test (py 15.9 s at 32 KB).
+#      Card 6d637454 N1 closed: a node / bun template-literal sender (Bun.$`sendmail x`, zx, execa, execSync) and the tmux
+#      exec paths run-shell / respawn-pane / respawn-window / if-shell / pipe-pane / display-popup (and `tmux -c STR`), by exact
+#      name, alias or unambiguous prefix. STILL RESIDUAL: tmux send-keys (the keys go to the target pane's program, which the
+#      text does not show: the fleet's own delivery types prose into agent panes, so reading keys as shell text would
+#      misfire); a second tmux command after `\;`; a tmux command nested more than one level (if-shell in if-shell,
+#      run-shell -C in if-shell); detach-client -E,
+#      bind-key / set-hook / confirm-before / command-prompt / display-menu commands and #() formats.
 # Mirrored in email-send-gate.mjs (codeHiddenGog).
 # Linear (a regex that finds a shape INSIDE a word backtracks cubically on a run of backticks or `$(`): a word is found
 # once (non-overlapping), then tested with bounded checks; the rest is walked word by word from the word's end, and the
@@ -3583,30 +3589,170 @@ def _runner_body_sends(m, body: str, prog, words, depth: int, names) -> bool:
 # after the options are that command (`tmux new -d 'STR'`, `tmux neww sendmail x@y`), joined by a space. The value of a value
 # option (-c -e -F -n -s -t -x -y -l -p, also at the end of a letter cluster) is stepped over, so a session NAMED sendmail
 # is no command. Twin: tmuxCommandStrings.
-_TMUX_NEW_CMDS = frozenset(("new-session", "new", "new-window", "neww", "split-window", "splitw"))
-_TMUX_VALUE_FLAGS = frozenset("cenFstxylp")
+#
+# card 6d637454 (N1, F3b): the table is built from the tmux 3.6a man page (2026-12-06; the older set-window-option /
+# show-window-options aliases are not in it). A command word is an exact name, an exact alias, or an UNAMBIGUOUS prefix of a
+# name. That tmux accepts such a prefix is NOT verified (the man page does not say it); it is read as a command anyway --
+# fail-closed: if tmux refused the short form, nothing would run. Each shell-taking command lists its value options
+# (synopsis; new / new-window / split-window keep the older, wider set, read both by getopt and by the old last-letter rule,
+# so no earlier deny turns into an allow) and how its shell text is read: tail = the words after the options joined by a space, run = tail, or a tmux command with
+# -C, if = the first word (not with -F) is the shell text and the 2nd / 3rd are tmux commands. A tmux command inside a tmux
+# command (if-shell's branches, run-shell -C) is read ONE level deep; deeper stays RESIDUAL, as do send-keys, detach-client
+# -E, bind-key / set-hook / confirm-before / command-prompt / display-menu and #() formats. Twin: tmuxShellOf.
+_TMUX_NAMES = frozenset((
+    "attach-session bind-key break-pane capture-pane choose-buffer choose-client choose-tree clear-history "
+    "clear-prompt-history clock-mode command-prompt confirm-before copy-mode customize-mode delete-buffer detach-client display-menu "
+    "display-message display-panes display-popup find-window has-session if-shell join-pane kill-pane kill-server kill-session "
+    "kill-window last-pane last-window link-window list-buffers list-clients list-commands list-keys list-panes list-sessions "
+    "list-windows load-buffer lock-client lock-server lock-session move-pane move-window new-session new-window next-layout "
+    "next-window paste-buffer pipe-pane previous-layout previous-window refresh-client rename-session rename-window resize-pane "
+    "resize-window respawn-pane respawn-window rotate-window run-shell save-buffer select-layout select-pane select-window "
+    "send-keys send-prefix server-access set-buffer set-environment set-hook set-option show-buffer "
+    "show-environment show-hooks show-messages show-options show-prompt-history source-file split-window "
+    "start-server suspend-client swap-pane swap-window switch-client unbind-key unlink-window wait-for").split())
+_TMUX_ALIASES = dict(p.split("=") for p in (
+    "attach=attach-session bind=bind-key breakp=break-pane capturep=capture-pane clearhist=clear-history "
+    "clearphist=clear-prompt-history confirm=confirm-before deleteb=delete-buffer detach=detach-client display=display-message "
+    "displayp=display-panes findw=find-window has=has-session if=if-shell joinp=join-pane killp=kill-pane killw=kill-window "
+    "last=last-window lastp=last-pane linkw=link-window loadb=load-buffer lock=lock-server lockc=lock-client locks=lock-session "
+    "ls=list-sessions lsb=list-buffers lsc=list-clients lscm=list-commands lsk=list-keys lsp=list-panes lsw=list-windows "
+    "menu=display-menu movep=move-pane movew=move-window new=new-session neww=new-window next=next-window nextl=next-layout "
+    "pasteb=paste-buffer pipep=pipe-pane popup=display-popup prev=previous-window prevl=previous-layout refresh=refresh-client "
+    "rename=rename-session renamew=rename-window resizep=resize-pane resizew=resize-window respawnp=respawn-pane "
+    "respawnw=respawn-window rotatew=rotate-window run=run-shell saveb=save-buffer selectl=select-layout selectp=select-pane "
+    "selectw=select-window send=send-keys set=set-option setb=set-buffer setenv=set-environment "
+    "show=show-options showb=show-buffer showenv=show-environment showmsgs=show-messages showphist=show-prompt-history "
+    "source=source-file splitw=split-window start=start-server suspendc=suspend-client swapp=swap-pane "
+    "swapw=swap-window switchc=switch-client unbind=unbind-key unlinkw=unlink-window wait=wait-for").split())
+_TMUX_SHELL_CMDS = {
+    "new-session": ("cenFstxylp", "tail"), "new-window": ("cenFstxylp", "tail"), "split-window": ("cenFstxylp", "tail"),
+    "respawn-pane": ("cet", "tail"), "respawn-window": ("cet", "tail"), "run-shell": ("cdt", "run"),
+    "if-shell": ("t", "if"), "pipe-pane": ("t", "tail"), "display-popup": ("bcdehsStTwxy", "tail"),
+}
+
+
+def _tmux_resolve(w):
+    if w in _TMUX_ALIASES:
+        return _TMUX_ALIASES[w]
+    if w in _TMUX_NAMES:
+        return w
+    if not re.fullmatch(r"[a-z][a-z-]*", w):
+        return None
+    hit = None
+    for name in _TMUX_NAMES:
+        if not name.startswith(w):
+            continue
+        if hit:
+            return None   # ambiguous prefix: tmux refuses it
+        hit = name
+    return hit
+
+
+def _tmux_split_commands(s):
+    """A tmux command string (an if-shell branch, run-shell -C): words as tmux reads them (quotes, backslash), commands split
+    at an unquoted `;`; one linear pass, an unclosed quote runs to the end. Twin: tmuxSplitCommands."""
+    cmds, cur, w, has, q, i, n = [], [], [], False, "", 0, len(s)
+    while i < n:
+        c = s[i]
+        i += 1
+        if q:
+            if c == q:
+                q = ""
+            elif c == "\\" and q == '"' and i < n:
+                w.append(s[i])
+                i += 1
+            else:
+                w.append(c)
+            continue
+        if c in "'\"":
+            q, has = c, True
+            continue
+        if c == "\\" and i < n:
+            w.append(s[i])
+            i += 1
+            has = True
+            continue
+        if c == ";" or c in " \t\n\r\f\v":   # explicit blanks, as the twin (isspace / \s differ on Unicode spaces)
+            if has:
+                cur.append("".join(w))
+                w, has = [], False
+            if c == ";" and cur:
+                cmds.append(cur)
+                cur = []
+            continue
+        w.append(c)
+        has = True
+    if has:
+        cur.append("".join(w))
+    if cur:
+        cmds.append(cur)
+    return cmds
+
+
+def _tmux_shell_of(words, nested):
+    """The shell texts of ONE tmux command (words[0] is the command word); nested = it came out of another tmux command's text."""
+    spec = _TMUX_SHELL_CMDS.get(_tmux_resolve(words[0]))
+    if not spec:
+        return []
+    value_flags, kind = spec
+    n, seen, i = len(words), "", 1
+    while i < n:
+        w = words[i]
+        if w == "--":
+            i += 1
+            break
+        if not (w.startswith("-") and len(w) > 1):
+            break
+        i += 1
+        if not re.fullmatch(r"-[A-Za-z]+", w):
+            continue
+        # getopt: the first value letter takes the rest of the word, or the next word when it ends the word
+        for k in range(1, len(w)):
+            seen += w[k]
+            if w[k] in value_flags:
+                if k == len(w) - 1:
+                    i += 1
+                break
+    tail = words[i:]
+    if not tail:
+        return []
+
+    def nest(s):
+        return [] if nested else [t for c in _tmux_split_commands(s) for t in _tmux_shell_of(c, True)]
+    if kind == "tail":
+        # the old walk (a cluster takes the next word when its LAST letter is a value option) is read too: a deny of the base stays a deny
+        li = 1
+        while value_flags == "cenFstxylp" and li < n:   # only new / new-window / split-window had the old walk
+            w = words[li]
+            if w == "--":
+                li += 1
+                break
+            if not (w.startswith("-") and len(w) > 1):
+                break
+            li += 2 if re.fullmatch(r"-[A-Za-z]+", w) and w[-1] in value_flags else 1
+        extra = [" ".join(words[li:])] if value_flags == "cenFstxylp" and li != i and li < n else []
+        return [" ".join(tail)] + extra
+    if kind == "run":
+        return nest(" ".join(tail)) if "C" in seen else [" ".join(tail)]
+    return ([] if "F" in seen else [tail[0]]) + [t for b in tail[1:3] for t in nest(b)]   # if-shell
 
 
 def _tmux_command_strings(prog, rest):
     if prog != "tmux":
         return []
     words = [rest[k] for k in _word_index(rest)]
-    i, n = 0, len(words)
+    out, i, n, c_seen = [], 0, len(words), False
     while i < n and words[i].startswith("-") and len(words[i]) > 1:
-        i += 2 if words[i] in ("-f", "-L", "-S", "-T") else 1
-    if i >= n or words[i] not in _TMUX_NEW_CMDS:
-        return []
-    i += 1
-    while i < n:
-        w = words[i]
-        if w == "--":
-            i += 1
-            break
-        if w.startswith("-") and len(w) > 1:
-            i += 2 if re.fullmatch(r"-[A-Za-z]+", w) and w[-1] in _TMUX_VALUE_FLAGS else 1
-            continue
-        break
-    return [" ".join(words[i:])] if i < n else []
+        if words[i] == "-c" and i + 1 < n and not c_seen:   # tmux -c STR: the default shell runs STR; the old reading (-c a flag) stays too
+            c_seen = True
+            out.append(words[i + 1])
+            if not words[i + 1].startswith("-"):
+                out.extend(_tmux_shell_of(words[i + 1:], False))
+        i += 2 if words[i] in ("-c", "-f", "-L", "-S", "-T") else 1
+    # a second tmux command after `\;` stays RESIDUAL: the two segmenters cut that word differently (this one splits the line there)
+    if i < n:
+        out.extend(_tmux_shell_of(words[i:], False))
+    return out
 
 
 def _wrapper_c_strings(prog, rest):
@@ -5302,6 +5448,9 @@ def wrapper_depth_hit(cmd: str) -> bool:
 # PIPED (Samu/Geri, #1855): `cat <<'EOF' | bash` or `| python3 -` hands the body to the
 # program through the pipe on the heredoc's opening line, and it is judged the same way.
 _HEREDOC_SENDER_ARGV = re.compile(r"""['"](?:[^'"\s]*/)?(?:sendmail|msmtp|swaks|send\.py)(?=['"\s])""")
+# card 6d637454 (N1, F1j): in a JS / node body a backtick opens the literal too -- a template string (Bun.$`sendmail x`,
+# zx $`...`, execa(`...`)). Only there: in a Python body a backticked word is prose (a comment, a docstring).
+_HEREDOC_SENDER_ARGV_JS = re.compile(r"""['"`](?:[^'"`\s]*/)?(?:sendmail|msmtp|swaks|send\.py)(?=['"`\s])""")
 
 
 def _heredoc_body_sends(body: str, lang=None) -> bool:
@@ -5320,7 +5469,7 @@ def _heredoc_body_sends_raw(body: str, lang=None) -> bool:
         _GOG_SEEN[0] = True   # card f2d5627b (N2): recorded before the early return below; the verdict is unchanged
     if _CODE_SEND.search(masked) or _CODE_SEND_MODULE.search(masked) or _string_code_sends(masked, body):
         return True
-    return bool(_CODE_EXECISH.search(masked) and (_HEREDOC_SENDER_ARGV.search(body) or _code_gog_sends(body)))
+    return bool(_CODE_EXECISH.search(masked) and ((_HEREDOC_SENDER_ARGV_JS if lang == "js" else _HEREDOC_SENDER_ARGV).search(body) or _code_gog_sends(body)))
 
 
 def _lang_of(prog: str):

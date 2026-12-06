@@ -548,8 +548,11 @@ function gogWordThenSend(code) {
 // STILL a stated limit: a head with no `gmail` word before the send (`${X:-gog} send`) is read only at a command
 // position (tier 1); a rest word with `{`, `(`, `;`, `&`, `|` or a backtick ends the walk (the hidden word on the way
 // is its own start). Open, card 6d637454 (review round 1, base the same): an at / batch / su here-doc runner after a
-// reserved word or a quoted env value with a blank; tmux run-shell / respawn-pane / if-shell / send-keys; one word
-// `${X:-gog} [a[a[a...` quadratic in the glob test (see the twin).
+// reserved word or a quoted env value with a blank; one word `${X:-gog} [a[a[a...` quadratic in the glob test (see the twin).
+// Card 6d637454 N1 closed: a node / bun template-literal sender and the tmux exec paths run-shell / respawn-pane /
+// respawn-window / if-shell / pipe-pane / display-popup (and `tmux -c STR`). STILL RESIDUAL (reasons in the twin): tmux
+// send-keys; a second tmux command after `\;`; a tmux command nested more than one level; detach-client -E, bind-key / set-hook / confirm-before /
+// command-prompt / display-menu commands and #() formats.
 // Linear, as the twin: a word is found once (non-overlapping), tested with bounded checks, and the rest is walked word
 // by word from the word's end with the answer kept per position (a shape-inside-a-word regex backtracks cubically on a
 // run of backticks or `$(`; card 86bd9a81 F1: matching the rest from every start was quadratic).
@@ -3368,26 +3371,142 @@ function runnerBodySends(m, body, prog, words, depth, names) {
 }
 // card 4637a9ac (M4d N2): tmux starts the shell command of new-session / new-window / split-window in a shell: the words after
 // the options are that command (`tmux new -d 'STR'`), joined by a space; value options are stepped over. Mirrors _tmux_command_strings.
-const TMUX_NEW_CMDS = new Set(['new-session', 'new', 'new-window', 'neww', 'split-window', 'splitw'])
-const TMUX_VALUE_FLAGS = 'cenFstxylp'
-function tmuxCommandStrings(prog, rest) {
-  if (prog !== 'tmux') return []
-  const words = wordIndex(rest).map((k) => rest[k])
-  let i = 0
+// card 6d637454 (N1, F3b): the table is built from the tmux 3.6a man page (2026-12-06; the older set-window-option /
+// show-window-options aliases are not in it). A command word is an exact name, an exact alias, or an UNAMBIGUOUS prefix of a
+// name. That tmux accepts such a prefix is NOT verified (the man page does not say it); it is read as a command anyway --
+// fail-closed: if tmux refused the short form, nothing would run. Each shell-taking command lists its value options
+// (synopsis; new / new-window / split-window keep the older, wider set, read both by getopt and by the old last-letter rule,
+// so no earlier deny turns into an allow) and how its
+// shell text is read: tail = the words after the options joined by a space, run = tail, or a tmux command with -C,
+// if = the first word (not with -F) is the shell text and the 2nd / 3rd are tmux commands. A tmux command inside a tmux
+// command (if-shell's branches, run-shell -C) is read ONE level deep; deeper stays RESIDUAL, as do send-keys, detach-client -E,
+// bind-key / set-hook / confirm-before / command-prompt / display-menu and #() formats. Mirrors _tmux_command_strings.
+const TMUX_NAMES = new Set(('attach-session bind-key break-pane capture-pane choose-buffer choose-client choose-tree clear-history ' +
+  'clear-prompt-history clock-mode command-prompt confirm-before copy-mode customize-mode delete-buffer detach-client display-menu ' +
+  'display-message display-panes display-popup find-window has-session if-shell join-pane kill-pane kill-server kill-session ' +
+  'kill-window last-pane last-window link-window list-buffers list-clients list-commands list-keys list-panes list-sessions ' +
+  'list-windows load-buffer lock-client lock-server lock-session move-pane move-window new-session new-window next-layout ' +
+  'next-window paste-buffer pipe-pane previous-layout previous-window refresh-client rename-session rename-window resize-pane ' +
+  'resize-window respawn-pane respawn-window rotate-window run-shell save-buffer select-layout select-pane select-window ' +
+  'send-keys send-prefix server-access set-buffer set-environment set-hook set-option show-buffer ' +
+  'show-environment show-hooks show-messages show-options show-prompt-history source-file split-window ' +
+  'start-server suspend-client swap-pane swap-window switch-client unbind-key unlink-window wait-for').split(' '))
+const TMUX_ALIASES = new Map(('attach=attach-session bind=bind-key breakp=break-pane capturep=capture-pane clearhist=clear-history ' +
+  'clearphist=clear-prompt-history confirm=confirm-before deleteb=delete-buffer detach=detach-client display=display-message ' +
+  'displayp=display-panes findw=find-window has=has-session if=if-shell joinp=join-pane killp=kill-pane killw=kill-window ' +
+  'last=last-window lastp=last-pane linkw=link-window loadb=load-buffer lock=lock-server lockc=lock-client locks=lock-session ' +
+  'ls=list-sessions lsb=list-buffers lsc=list-clients lscm=list-commands lsk=list-keys lsp=list-panes lsw=list-windows ' +
+  'menu=display-menu movep=move-pane movew=move-window new=new-session neww=new-window next=next-window nextl=next-layout ' +
+  'pasteb=paste-buffer pipep=pipe-pane popup=display-popup prev=previous-window prevl=previous-layout refresh=refresh-client ' +
+  'rename=rename-session renamew=rename-window resizep=resize-pane resizew=resize-window respawnp=respawn-pane ' +
+  'respawnw=respawn-window rotatew=rotate-window run=run-shell saveb=save-buffer selectl=select-layout selectp=select-pane ' +
+  'selectw=select-window send=send-keys set=set-option setb=set-buffer setenv=set-environment ' +
+  'show=show-options showb=show-buffer showenv=show-environment showmsgs=show-messages showphist=show-prompt-history ' +
+  'source=source-file splitw=split-window start=start-server suspendc=suspend-client swapp=swap-pane ' +
+  'swapw=swap-window switchc=switch-client unbind=unbind-key unlinkw=unlink-window wait=wait-for').split(' ').map((p) => p.split('=')))
+const TMUX_SHELL_CMDS = new Map([
+  ['new-session', ['cenFstxylp', 'tail']], ['new-window', ['cenFstxylp', 'tail']], ['split-window', ['cenFstxylp', 'tail']],
+  ['respawn-pane', ['cet', 'tail']], ['respawn-window', ['cet', 'tail']], ['run-shell', ['cdt', 'run']],
+  ['if-shell', ['t', 'if']], ['pipe-pane', ['t', 'tail']], ['display-popup', ['bcdehsStTwxy', 'tail']],
+])
+function tmuxResolve(w) {
+  if (TMUX_ALIASES.has(w)) return TMUX_ALIASES.get(w)
+  if (TMUX_NAMES.has(w)) return w
+  if (!/^[a-z][a-z-]*$/.test(w)) return null
+  let hit = null
+  for (const name of TMUX_NAMES) {
+    if (!name.startsWith(w)) continue
+    if (hit) return null // ambiguous prefix: tmux refuses it
+    hit = name
+  }
+  return hit
+}
+// A tmux command string (an if-shell branch, run-shell -C): words as tmux reads them (quotes, backslash), commands split at an
+// unquoted `;`; one linear pass, an unclosed quote runs to the end.
+function tmuxSplitCommands(s) {
+  const cmds = []
+  let cur = []
+  let w = ''
+  let has = false
+  let q = ''
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]
+    if (q) {
+      if (c === q) q = ''
+      else if (c === '\\' && q === '"' && i + 1 < s.length) w += s[++i]
+      else w += c
+      continue
+    }
+    if (c === "'" || c === '"') { q = c; has = true; continue }
+    if (c === '\\' && i + 1 < s.length) { w += s[++i]; has = true; continue }
+    if (c === ';' || ' \t\n\r\f\v'.includes(c)) {
+      if (has) { cur.push(w); w = ''; has = false }
+      if (c === ';' && cur.length) { cmds.push(cur); cur = [] }
+      continue
+    }
+    w += c
+    has = true
+  }
+  if (has) cur.push(w)
+  if (cur.length) cmds.push(cur)
+  return cmds
+}
+// The shell texts of ONE tmux command (words[0] is the command word); `nested` = it came out of another tmux command's text.
+function tmuxShellOf(words, nested) {
+  const spec = TMUX_SHELL_CMDS.get(tmuxResolve(words[0]))
+  if (!spec) return []
+  const [valueFlags, kind] = spec
   const n = words.length
-  while (i < n && words[i].startsWith('-') && words[i].length > 1) i += ['-f', '-L', '-S', '-T'].includes(words[i]) ? 2 : 1
-  if (i >= n || !TMUX_NEW_CMDS.has(words[i])) return []
-  i++
+  let seen = ''
+  let i = 1
   while (i < n) {
     const w = words[i]
     if (w === '--') { i++; break }
-    if (w.startsWith('-') && w.length > 1) {
-      i += /^-[A-Za-z]+$/.test(w) && TMUX_VALUE_FLAGS.includes(w[w.length - 1]) ? 2 : 1
-      continue
+    if (!(w.startsWith('-') && w.length > 1)) break
+    i++
+    if (!/^-[A-Za-z]+$/.test(w)) continue
+    // getopt: the first value letter takes the rest of the word, or the next word when it ends the word
+    for (let k = 1; k < w.length; k++) {
+      seen += w[k]
+      if (valueFlags.includes(w[k])) { if (k === w.length - 1) i++; break }
     }
-    break
   }
-  return i < n ? [words.slice(i).join(' ')] : []
+  const tail = words.slice(i)
+  if (!tail.length) return []
+  const nest = (s) => (nested ? [] : tmuxSplitCommands(s).flatMap((c) => tmuxShellOf(c, true)))
+  if (kind === 'tail') {
+    // the old walk (a cluster takes the next word when its LAST letter is a value option) is read too: a deny of the base stays a deny
+    const oldWalk = valueFlags === 'cenFstxylp' // only new / new-window / split-window had the old walk
+    let li = oldWalk ? 1 : i
+    while (oldWalk && li < n) {
+      const w = words[li]
+      if (w === '--') { li++; break }
+      if (!(w.startsWith('-') && w.length > 1)) break
+      li += /^-[A-Za-z]+$/.test(w) && valueFlags.includes(w[w.length - 1]) ? 2 : 1
+    }
+    return li !== i && li < n ? [tail.join(' '), words.slice(li).join(' ')] : [tail.join(' ')]
+  }
+  if (kind === 'run') return seen.includes('C') ? nest(tail.join(' ')) : [tail.join(' ')]
+  return [...(seen.includes('F') ? [] : [tail[0]]), ...tail.slice(1, 3).flatMap(nest)] // if-shell
+}
+function tmuxCommandStrings(prog, rest) {
+  if (prog !== 'tmux') return []
+  const words = wordIndex(rest).map((k) => rest[k])
+  const out = []
+  let i = 0
+  const n = words.length
+  let cSeen = false
+  while (i < n && words[i].startsWith('-') && words[i].length > 1) {
+    if (words[i] === '-c' && i + 1 < n && !cSeen) { // tmux -c STR: the default shell runs STR; the old reading (-c a flag) stays too
+      cSeen = true
+      out.push(words[i + 1])
+      if (!words[i + 1].startsWith('-')) out.push(...tmuxShellOf(words.slice(i + 1), false))
+    }
+    i += ['-c', '-f', '-L', '-S', '-T'].includes(words[i]) ? 2 : 1
+  }
+  // a second tmux command after `\;` stays RESIDUAL: the two segmenters cut that word differently (the twin splits the line there)
+  if (i < n) out.push(...tmuxShellOf(words.slice(i), false))
+  return out
 }
 
 function wrapperCStrings(prog, rest) {
@@ -4422,6 +4541,9 @@ export function buildWrapperDepthMsg() {
 // PIPED (#1855): `cat <<'EOF' | bash` or `| python3 -` hands the body over the pipe on the
 // heredoc's opening line; it is judged the same way.
 const HEREDOC_SENDER_ARGV = /['"](?:[^'"\s]*\/)?(?:sendmail|msmtp|swaks|send\.py)(?=['"\s])/
+// card 6d637454 (N1, F1j): in a JS / node body a backtick opens the literal too -- a template string (Bun.$`sendmail x`,
+// zx $`...`, execa(`...`)). Only there: in a Python body a backticked word is prose (a comment, a docstring).
+const HEREDOC_SENDER_ARGV_JS = /['"`](?:[^'"`\s]*\/)?(?:sendmail|msmtp|swaks|send\.py)(?=['"`\s])/
 // MAILGATEHEREDOCFP1027 (upstream): a send marker that only sits in a prose literal or comment is masked
 const heredocBodySends = (body, lang = null) => {
   if (heredocBodySendsRaw(body, lang)) return true // NFKCPYIDENT1116 (card 9b8e0141)
@@ -4431,7 +4553,7 @@ const heredocBodySends = (body, lang = null) => {
 const heredocBodySendsRaw = (body, lang = null) => {
   const masked = maskProseLiterals(body, lang)
   return CODE_SEND.test(masked) || CODE_SEND_MODULE.test(masked) || stringCodeSends(masked, body) ||
-    (CODE_EXECISH.test(masked) && (HEREDOC_SENDER_ARGV.test(body) || codeGogSends(body)))
+    (CODE_EXECISH.test(masked) && ((lang === 'js' ? HEREDOC_SENDER_ARGV_JS : HEREDOC_SENDER_ARGV).test(body) || codeGogSends(body)))
 }
 // CCDA9C57 (N4b, root cause H1): the shell is a WHOLE word -- `\b` took a path component such as
 // `scripts/hooks/bash-egress-parser.mjs` on the opener line for a shell and judged a JS body as a script.
