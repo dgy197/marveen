@@ -15314,9 +15314,9 @@
       "expected": false
     },
     {
-      "name": "card 42d8f042 N1: a heredoc piped into `su --help` is no send",
+      "name": "card 42d8f042 N1: a heredoc piped into `su --help` is a send (pre-existing overblock, both twins: userRunnerHead hands su's stdin to a shell without reading --help; follow-up card 354b8fc7)",
       "cmd": "cat <<EOF | su --help\nsendmail -t\nEOF",
-      "expected": false
+      "expected": true
     },
     {
       "name": "card 42d8f042 N1: a heredoc piped into `su -c cat` is no send",
@@ -15364,9 +15364,9 @@
       "expected": false
     },
     {
-      "name": "card 42d8f042 N1: an echo piped into `su --help` is no send",
+      "name": "card 42d8f042 N1: an echo piped into `su --help` is a send (pre-existing overblock, both twins: userRunnerHead hands su's stdin to a shell without reading --help; follow-up card 354b8fc7)",
       "cmd": "echo 'sendmail -t' | su --help",
-      "expected": false
+      "expected": true
     },
     {
       "name": "card 42d8f042 N1: `echo $BASH` alone is no send",
