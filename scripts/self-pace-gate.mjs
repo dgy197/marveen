@@ -3161,7 +3161,23 @@ const SQL_GAP = String.raw`(?:\s|/\*(?:[^*]|\*(?!/))*\*/|--[^\n]*\n)`
 // it (Dani 56276, measured on a throwaway database). So writable_schema in any
 // form and any write on a schema table are denied as well.
 export const SCHEMA_TABLES = ['sqlite_master', 'sqlite_schema', 'sqlite_temp_master', 'sqlite_temp_schema']
-const sqlIdent = (names) => String.raw`(?:\[?\w+\]?${SQL_GAP}*\.${SQL_GAP}*)?\[?(?:${names.join('|')})\]?(?![\w$])`
+// One identifier form (card ff5c4e91, B11): every way SQLite reads a name. Quoted with "..." ('' style doubling: `""`),
+// backticks (doubled), '...' (doubled) or [...] (ends at the first `]`); or a bare run. The bare run is every character
+// that is not blank, `.`, `;`, `,`, a parenthesis, a quote or a bracket (so `$` and non-ASCII letters belong to it),
+// and also not `/` or `-`: those start an SQL comment, which SQL_GAP reads around the dot, and keeping them out of the
+// run keeps the match linear (a `/*` or `--` inside the run would be retried at every length). The quoted forms are
+// written unrolled (`"[^"]*(?:""[^"]*)*"`), so a failed match backtracks over one run, not one step per character.
+const SQL_BT = '`'
+const SQL_QUOTED_NAME = String.raw`(?:"[^"]*(?:""[^"]*)*"|${SQL_BT}[^${SQL_BT}]*(?:${SQL_BT}${SQL_BT}[^${SQL_BT}]*)*${SQL_BT}|'[^']*(?:''[^']*)*'|\[[^\]]*\])`
+const SQL_BARE_NAME = String.raw`[^\s.;,()"'${SQL_BT}\[\]/-]+`
+const SQL_SCHEMA_NAME = `(?:${SQL_QUOTED_NAME}|${SQL_BARE_NAME})`
+// The table name itself: bare (then not followed by a word character: `approvalsx`, `approvals_archive` are other
+// tables), or quoted in one of the four forms (the closing quote ends it).
+const sqlTableName = (names) => {
+  const alt = names.join('|')
+  return String.raw`(?:(?:${alt})(?![\w$])|"(?:${alt})"|'(?:${alt})'|${SQL_BT}(?:${alt})${SQL_BT}|\[(?:${alt})\])`
+}
+const sqlIdent = (names) => String.raw`(?:${SQL_SCHEMA_NAME}${SQL_GAP}*\.${SQL_GAP}*)?${sqlTableName(names)}`
 const SQL_IDENT = sqlIdent([...SECURITY_TABLES, ...SCHEMA_TABLES])
 const SQL_WRITE_HEADS = [
   String.raw`insert(?:${SQL_GAP}+or${SQL_GAP}+\w+)?${SQL_GAP}+into`,
@@ -3172,12 +3188,27 @@ const SQL_WRITE_HEADS = [
   String.raw`alter${SQL_GAP}+table`,
   String.raw`create${SQL_GAP}+(?:temp\w*${SQL_GAP}+)?(?:table|view)(?:${SQL_GAP}+if${SQL_GAP}+not${SQL_GAP}+exists)?`,
 ]
+// The statement-head and PRAGMA part. The trigger / index ON clause is NOT in this regex any more: a fixed window
+// between `create trigger` and `ON <table>` was a padding bypass (400 blanks or a comment), and an unbounded lazy scan
+// inside the regex is quadratic. securitySqlWrite() adds it in code; use that, not this regex alone.
 export const SECURITY_SQL_WRITE_RX = new RegExp(
   String.raw`\b(?:${SQL_WRITE_HEADS.join('|')})${SQL_GAP}+${SQL_IDENT}` +
-  String.raw`|\bcreate${SQL_GAP}+(?:(?:temp\w*|unique)${SQL_GAP}+)?(?:trigger|index)\b[\s\S]{0,300}?\bon${SQL_GAP}+${SQL_IDENT}` +
-  String.raw`|\bpragma${SQL_GAP}+(?:\[?\w+\]?${SQL_GAP}*\.${SQL_GAP}*)?\[?writable_schema\b`,
+  String.raw`|\bpragma${SQL_GAP}+(?:${SQL_SCHEMA_NAME}${SQL_GAP}*\.${SQL_GAP}*)?(?:writable_schema\b|"writable_schema"|'writable_schema'|${SQL_BT}writable_schema${SQL_BT}|\[writable_schema\])`,
   'i',
 )
+const SQL_TRIGGER_HEAD_RX = new RegExp(String.raw`\bcreate${SQL_GAP}+(?:(?:temp\w*|unique)${SQL_GAP}+)?(?:trigger|index)\b`, 'i')
+const SQL_TRIGGER_ON_RX = new RegExp(String.raw`\bon${SQL_GAP}+${SQL_IDENT}`, 'i')
+// Is there an SQL write on a security / schema table in this text? The statement heads and the PRAGMA through the
+// regex; a trigger or index ON one of the tables in code: find the FIRST `create [temp|unique] trigger|index`, then
+// look for `ON <table>` anywhere after it, once (a trigger or index on a security table, however long the text between
+// the head and the ON is; the first head is enough, because the search runs to the end of the text).
+export function securitySqlWrite(text) {
+  const s = String(text)
+  if (SECURITY_SQL_WRITE_RX.test(s)) return true
+  const head = SQL_TRIGGER_HEAD_RX.exec(s)
+  if (!head) return false
+  return SQL_TRIGGER_ON_RX.test(s.slice(head.index + head[0].length))
+}
 
 // CHANINBOUNDFORGE1125 (default-deny since card f652e1b0, B6/B7): agent_messages is not written by direct SQL, with one
 // narrow exception. The message router frames a row as the owner speaking (channel-inbound) or as a system directive by
@@ -3750,7 +3781,7 @@ export function scheduleSurfaceRefs(text, opts) {
       api: false,
       dir: false,
       cli: false,
-      sql: vs.some((v) => SECURITY_SQL_WRITE_RX.test(v)) || agentMessagesForgeWrite(text, { ...opts, variants: vs }),
+      sql: vs.some((v) => securitySqlWrite(v)) || agentMessagesForgeWrite(text, { ...opts, variants: vs }),
       db: vs.some((v) => DASHBOARD_DB_REF_RX.test(v)) || globRefs(text, opts).db,
     }
   }
