@@ -605,7 +605,7 @@ _PYTHON = re.compile(r"^python(3(\.\d+t?)?)?$", re.I)
 # felismeres-szemantikat visel, es ezt kozos eset-lista orzi
 # (send-invocation-cases.json + konformancia-teszt): a divergencia
 # teszt-hibakent jelenjen meg, ne incidenskent (Marveen, msg 14289).
-_NODEISH = re.compile(r"^(node|nodejs|tsx|ts-node|deno|bun|npx)$", re.I)   # card c811d144 (M7a): nodejs is node
+_NODEISH = re.compile(r"^(node|nodejs|tsx|ts-node|deno|bun|npx|zx)$", re.I)   # card c811d144 (M7a): nodejs is node
 _GRAPHMAIL = re.compile(r"^graph-mail(\.ts|\.js)?$", re.I)
 # graph-forward (Brainy 2958): the Graph CLI learned a second outbound subcommand
 # (forward), and the old rule above knew only the word `send` -- a forward, an
@@ -675,7 +675,7 @@ _CODE_EXECISH = re.compile(
     r"|from\s*['\"](?:bun|zx|execa)['\"]|\b(?:require|import)\s*\(\s*['\"\x60](?:bun|zx|execa)['\"\x60]\s*\)"
     r"|\bpexpect\s*\.\s*(?:run|spawn|popen_spawn)\b"
     # card 1db8bc72 (M3): system( (from os import system, os . system), fork_exec, process from-imports
-    r"|\bsystem\s*\(|\bfork_exec\b|\bfrom\s+(?:os|posix|subprocess|pty|_posixsubprocess)\s+import\b",
+    r"|\bsystem\s*\(|\bfork_exec\b|\bfrom\s+(?:os|posix|subprocess|pty|_posixsubprocess)\s+import\b|(?<![\w$.])\$`",
     re.I,
 )
 # card bb81ffdf (BE2-B1): code that runs a STRING as code. The prose masker blanks string literals with
@@ -721,7 +721,8 @@ _CODE_GOG_VERB = re.compile(r"""['"](?:send|post)['"]""", re.I)
 #      text does not show: the fleet's own delivery types prose into agent panes, so reading keys as shell text would
 #      misfire); a second tmux command after `\;`; a tmux command nested more than one level (if-shell in if-shell,
 #      run-shell -C in if-shell); detach-client -E,
-#      bind-key / set-hook / confirm-before / command-prompt / display-menu commands and #() formats.
+#      bind-key / set-hook / confirm-before / command-prompt / display-menu commands and #() formats; tmux commands read from stdin
+#      (`tmux -C` fed by a heredoc or a pipe, `source-file -`): the text of the commands is not on the command line (B4, base the same).
 # Mirrored in email-send-gate.mjs (codeHiddenGog).
 # Linear (a regex that finds a shape INSIDE a word backtracks cubically on a run of backticks or `$(`): a word is found
 # once (non-overlapping), then tested with bounded checks; the rest is walked word by word from the word's end, and the
@@ -1010,7 +1011,7 @@ def _web_mail_sends(text: str) -> bool:
 _PY_STR_PREFIX = re.compile(r"(?i)(?:rb|br|fr|rf|r|b|u|f)$")
 
 
-def _mask_prose_literals(text: str, lang) -> str:
+def _mask_prose_literals(text: str, lang, comments_only=False) -> str:
     if lang not in ("py", "js"):
         return text
     out = []
@@ -1094,6 +1095,10 @@ def _mask_prose_literals(text: str, lang) -> str:
                 # Raw up to where the scan stopped: its text is not read again as code (a `//` in it is no comment).
                 out.append(text[i:j])
                 i = j
+                continue
+            if comments_only:   # FIX1: comments blanked, every literal kept raw
+                out.append(text[i:j + len(quote)])
+                i = j + len(quote)
                 continue
             parts.append((False, "".join(buf)))
             # ASCII whitespace only, the same set in both twins (str.isspace and JS \s differ outside ASCII).
@@ -3622,7 +3627,7 @@ _TMUX_ALIASES = dict(p.split("=") for p in (
     "respawnw=respawn-window rotatew=rotate-window run=run-shell saveb=save-buffer selectl=select-layout selectp=select-pane "
     "selectw=select-window send=send-keys set=set-option setb=set-buffer setenv=set-environment "
     "show=show-options showb=show-buffer showenv=show-environment showmsgs=show-messages showphist=show-prompt-history "
-    "source=source-file splitw=split-window start=start-server suspendc=suspend-client swapp=swap-pane "
+    "source=source-file split-pane=split-window splitp=split-window splitw=split-window start=start-server suspendc=suspend-client swapp=swap-pane "
     "swapw=swap-window switchc=switch-client unbind=unbind-key unlinkw=unlink-window wait=wait-for").split())
 _TMUX_SHELL_CMDS = {
     "new-session": ("cenFstxylp", "tail"), "new-window": ("cenFstxylp", "tail"), "split-window": ("cenFstxylp", "tail"),
@@ -3650,7 +3655,7 @@ def _tmux_resolve(w):
 
 def _tmux_split_commands(s):
     """A tmux command string (an if-shell branch, run-shell -C): words as tmux reads them (quotes, backslash), commands split
-    at an unquoted `;`; one linear pass, an unclosed quote runs to the end. Twin: tmuxSplitCommands."""
+    at an unquoted `;` or newline; one linear pass, an unclosed quote runs to the end. Twin: tmuxSplitCommands."""
     cmds, cur, w, has, q, i, n = [], [], [], False, "", 0, len(s)
     while i < n:
         c = s[i]
@@ -3676,7 +3681,7 @@ def _tmux_split_commands(s):
             if has:
                 cur.append("".join(w))
                 w, has = [], False
-            if c == ";" and cur:
+            if c in ";\n" and cur:   # an unquoted newline ends a command like `;` (tmux man page)
                 cmds.append(cur)
                 cur = []
             continue
@@ -3752,6 +3757,28 @@ def _tmux_command_strings(prog, rest):
     # a second tmux command after `\;` stays RESIDUAL: the two segmenters cut that word differently (this one splits the line there)
     if i < n:
         out.extend(_tmux_shell_of(words[i:], False))
+    # card 6d637454 (FIX1, B2): the same walk by getopt (2c:CDdf:hlL:NqS:T:uUvV): a grouped flag word (`-vf FILE`, `-2c STR`) takes its value
+    # from the rest of the word or the next word; the value of -c is shell text. The old reading above stays (union, nothing turns into an allow).
+    g = 0
+    while g < n and words[g].startswith("-") and len(words[g]) > 1:
+        w = words[g]
+        g += 1
+        if w == "--":
+            break
+        for k in range(1, len(w)):
+            if w[k] not in "cfLST":
+                continue
+            val = None
+            if k < len(w) - 1:
+                val = w[k + 1:]
+            elif g < n:
+                val = words[g]
+                g += 1
+            if w[k] == "c" and val is not None:
+                out.append(val)
+            break
+    if g != i and g < n:
+        out.extend(_tmux_shell_of(words[g:], False))
     return out
 
 
@@ -5449,7 +5476,9 @@ def wrapper_depth_hit(cmd: str) -> bool:
 # program through the pipe on the heredoc's opening line, and it is judged the same way.
 _HEREDOC_SENDER_ARGV = re.compile(r"""['"](?:[^'"\s]*/)?(?:sendmail|msmtp|swaks|send\.py)(?=['"\s])""")
 # card 6d637454 (N1, F1j): in a JS / node body a backtick opens the literal too -- a template string (Bun.$`sendmail x`,
-# zx $`...`, execa(`...`)). Only there: in a Python body a backticked word is prose (a comment, a docstring).
+# zx $`...`, execa(`...`)). Only there: in a Python body a backticked word is prose (a comment, a docstring). FIX1 (BN1 / E1): the
+# backtick form is read on the body with its comments blanked (a backticked word in a // or /* */ comment is prose); a regex literal holding
+# a quote can shift that scan (stated limit of the lexer).
 _HEREDOC_SENDER_ARGV_JS = re.compile(r"""['"`](?:[^'"`\s]*/)?(?:sendmail|msmtp|swaks|send\.py)(?=['"`\s])""")
 
 
@@ -5469,7 +5498,7 @@ def _heredoc_body_sends_raw(body: str, lang=None) -> bool:
         _GOG_SEEN[0] = True   # card f2d5627b (N2): recorded before the early return below; the verdict is unchanged
     if _CODE_SEND.search(masked) or _CODE_SEND_MODULE.search(masked) or _string_code_sends(masked, body):
         return True
-    return bool(_CODE_EXECISH.search(masked) and ((_HEREDOC_SENDER_ARGV_JS if lang == "js" else _HEREDOC_SENDER_ARGV).search(body) or _code_gog_sends(body)))
+    return bool(_CODE_EXECISH.search(masked) and (_HEREDOC_SENDER_ARGV.search(body) or (lang == "js" and _HEREDOC_SENDER_ARGV_JS.search(_mask_prose_literals(body, "js", True))) or _code_gog_sends(body)))
 
 
 def _lang_of(prog: str):
@@ -5489,7 +5518,7 @@ def _lang_of(prog: str):
 _HEREDOC_SHELL = re.compile(r"(?:^|[\s;&|(])['\"]*(?:\S*/)?(?:bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)(?![\w.+-])[^\n]*$", re.I)
 _HEREDOC_SOURCE = re.compile(r"(?:^|[;&|(])[ \t]*(?:source|\.)[ \t]+[^\n]*$")
 _HEREDOC_INTERP = re.compile(
-    r"(?:^|[\s;&|(])(?:\S*/)?(python3?(?:\.\d+)?|node(?:js)?|tsx|ts-node|deno|bun)\b[^\n<]*$", re.I
+    r"(?:^|[\s;&|(])(?:\S*/)?(python3?(?:\.\d+)?|node(?:js)?|tsx|ts-node|deno|bun|zx)\b[^\n<]*$", re.I
 )
 
 
@@ -5502,7 +5531,7 @@ _HEREDOC_INTERP = re.compile(
 # bash blank (space, tab, newline) or a `|`, because bash keeps U+FEFF, \x1c-\x1f, \x85 and the other Unicode spaces
 # inside a word (`| /x<U+FEFF>/bash` runs a shell); its first character is no separator, which keeps it linear.
 # More than 16 prefix items is read as a shell (fail-closed: past the bound the consumer is out of sight). Built from one source string; mirrored in email-send-gate.mjs.
-_HEREDOC_PIPE = re.compile(r"\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}(?:(?:[^\s\x1c-\x1f\x85\ufeff|][^ \t\n|]*)?/)?(python3?(?:\.[0-9]+)?|node(?:js)?|tsx|ts-node|deno|bun|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish|at|batch|su|ksu|runuser)(?![A-Za-z0-9_])", re.I)
+_HEREDOC_PIPE = re.compile(r"\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}(?:(?:[^\s\x1c-\x1f\x85\ufeff|][^ \t\n|]*)?/)?(python3?(?:\.[0-9]+)?|node(?:js)?|tsx|ts-node|deno|bun|zx|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish|at|batch|su|ksu|runuser)(?![A-Za-z0-9_])", re.I)
 _HEREDOC_PIPE_VAR = re.compile(r"\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}\$(?:SHELL(?![A-Za-z0-9_])|\{SHELL\})")
 _HEREDOC_PIPE_OVER = re.compile(r"\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){17}", re.I)
 _HEREDOC_UNQUOTE = re.compile(r"[\"'\\]")

@@ -413,7 +413,7 @@ const SENDPY = /^send\.py$/i
 // the free-threaded python3.13t) is the same python; the old /^python3?$/ let it
 // through as "not an interpreter".
 const PYTHON = /^python(3(\.\d+t?)?)?$/i
-const NODEISH = /^(node|nodejs|tsx|ts-node|deno|bun|npx)$/i // card c811d144 (M7a): nodejs is node
+const NODEISH = /^(node|nodejs|tsx|ts-node|deno|bun|npx|zx)$/i // card c811d144 (M7a): nodejs is node
 const GRAPHMAIL = /^graph-mail(\.ts|\.js)?$/i
 // graph-forward (Brainy 2958): the CLI dispatches on the one word after its file
 // name; verify/list/show are the reads, every other word (forward, send, FORWARD,
@@ -517,7 +517,7 @@ const CODE_SEND = /\bsmtplib\b|SMTP\s*\(|\bsendMail\s*\(|\bforwardMail\s*\(|\bse
 // card 6a527354 (M4 N1): Deno / Bun also reached by `?.[`, a template-literal key (Deno[`Command`]), globalThis / self /
 // window (`globalThis["Deno"]`), `Bun["spawn"]` / `Bun?.["spawnSync"]`, a plain alias (`= Bun;`), Reflect.get(Deno ...),
 // and the zx / execa / bun packages by from / require / import("..."); pexpect's runners.
-const CODE_EXECISH = /\bsubprocess\b|os\.system|\bpopen\b|child_process|\bexec[A-Za-z]*\s*\(|\bspawn[A-Za-z]*\s*\(|\beval\s*\(|\bcompile\s*\(|\bFunction\s*\(|subprocess_(?:shell|exec)\b|\bposix_spawnp?\b|\}\s*=\s*(?:Deno|Bun)\b|\b(?:globalThis|self|window)\s*(?:\?\.\s*(?:\[\s*['"\x60]\s*)?|\.\s*|\[\s*['"\x60]\s*)(?:Deno|Bun)\b|\bDeno\s*(?:\?\.\s*(?:\[\s*['"\x60]\s*)?|\.\s*|\[\s*['"\x60]\s*)(?:Command|run)\b|\bBun\s*(?:\?\.\s*(?:\[\s*['"\x60]\s*)?|\.\s*|\[\s*['"\x60]\s*)(?:\$|spawn(?:Sync)?\b)|=\s*(?:Deno|Bun)\s*(?:[;,)\n]|$)|\bReflect\s*\.\s*get\s*\(\s*(?:Deno|Bun)\b|from\s*['"](?:bun|zx|execa)['"]|\b(?:require|import)\s*\(\s*['"\x60](?:bun|zx|execa)['"\x60]\s*\)|\bpexpect\s*\.\s*(?:run|spawn|popen_spawn)\b|\bsystem\s*\(|\bfork_exec\b|\bfrom\s+(?:os|posix|subprocess|pty|_posixsubprocess)\s+import\b/i
+const CODE_EXECISH = /\bsubprocess\b|os\.system|\bpopen\b|child_process|\bexec[A-Za-z]*\s*\(|\bspawn[A-Za-z]*\s*\(|\beval\s*\(|\bcompile\s*\(|\bFunction\s*\(|subprocess_(?:shell|exec)\b|\bposix_spawnp?\b|\}\s*=\s*(?:Deno|Bun)\b|\b(?:globalThis|self|window)\s*(?:\?\.\s*(?:\[\s*['"\x60]\s*)?|\.\s*|\[\s*['"\x60]\s*)(?:Deno|Bun)\b|\bDeno\s*(?:\?\.\s*(?:\[\s*['"\x60]\s*)?|\.\s*|\[\s*['"\x60]\s*)(?:Command|run)\b|\bBun\s*(?:\?\.\s*(?:\[\s*['"\x60]\s*)?|\.\s*|\[\s*['"\x60]\s*)(?:\$|spawn(?:Sync)?\b)|=\s*(?:Deno|Bun)\s*(?:[;,)\n]|$)|\bReflect\s*\.\s*get\s*\(\s*(?:Deno|Bun)\b|from\s*['"](?:bun|zx|execa)['"]|\b(?:require|import)\s*\(\s*['"\x60](?:bun|zx|execa)['"\x60]\s*\)|\bpexpect\s*\.\s*(?:run|spawn|popen_spawn)\b|\bsystem\s*\(|\bfork_exec\b|\bfrom\s+(?:os|posix|subprocess|pty|_posixsubprocess)\s+import\b|(?<![\w$.])\$\x60/i
 // card bb81ffdf (BE2-B1): code that runs a STRING as code (twin of _CODE_RUNS_STRING in outgoing-copy-gate.py).
 // The prose masker blanks string literals with whitespace, so exec("import smtplib\n...") would hide the send
 // from the masked scan; when such a runner is in the code, the send markers are also read on the raw text.
@@ -552,7 +552,8 @@ function gogWordThenSend(code) {
 // Card 6d637454 N1 closed: a node / bun template-literal sender and the tmux exec paths run-shell / respawn-pane /
 // respawn-window / if-shell / pipe-pane / display-popup (and `tmux -c STR`). STILL RESIDUAL (reasons in the twin): tmux
 // send-keys; a second tmux command after `\;`; a tmux command nested more than one level; detach-client -E, bind-key / set-hook / confirm-before /
-// command-prompt / display-menu commands and #() formats.
+// command-prompt / display-menu commands and #() formats; tmux commands read from stdin (`tmux -C` fed by a heredoc or a pipe,
+// `source-file -`): the text of the commands is not on the command line (card 6d637454 B4, base the same).
 // Linear, as the twin: a word is found once (non-overlapping), tested with bounded checks, and the rest is walked word
 // by word from the word's end with the answer kept per position (a shape-inside-a-word regex backtracks cubically on a
 // run of backticks or `$(`; card 86bd9a81 F1: matching the rest from every start was quadratic).
@@ -1016,7 +1017,7 @@ const PY_STR_PREFIX = /^(?:rb|br|fr|rf|r|b|u|f)$/i
 const isAlpha = (ch) => /^\p{L}$/u.test(ch)
 const isWordish = (ch) => /^[\p{L}\p{N}_]$/u.test(ch)
 const blankText = (s) => Array.from(s, (ch) => (ch === '\n' ? '\n' : ' ')).join('')
-export function maskProseLiterals(text, lang) {
+export function maskProseLiterals(text, lang, commentsOnly = false) {
   if (lang !== 'py' && lang !== 'js') return text
   const chars = Array.from(text)
   const n = chars.length
@@ -1089,6 +1090,7 @@ export function maskProseLiterals(text, lang) {
         i = j
         continue
       }
+      if (commentsOnly) { out.push(slice(i, j + quote.length)); i = j + quote.length; continue } // FIX1: comments blanked, every literal kept raw
       parts.push([false, buf])
       const prose = parts.some(([code, s]) => !code && Array.from(s).some(isSpace))
       out.push(quote)
@@ -3402,7 +3404,7 @@ const TMUX_ALIASES = new Map(('attach=attach-session bind=bind-key breakp=break-
   'respawnw=respawn-window rotatew=rotate-window run=run-shell saveb=save-buffer selectl=select-layout selectp=select-pane ' +
   'selectw=select-window send=send-keys set=set-option setb=set-buffer setenv=set-environment ' +
   'show=show-options showb=show-buffer showenv=show-environment showmsgs=show-messages showphist=show-prompt-history ' +
-  'source=source-file splitw=split-window start=start-server suspendc=suspend-client swapp=swap-pane ' +
+  'source=source-file split-pane=split-window splitp=split-window splitw=split-window start=start-server suspendc=suspend-client swapp=swap-pane ' +
   'swapw=swap-window switchc=switch-client unbind=unbind-key unlinkw=unlink-window wait=wait-for').split(' ').map((p) => p.split('=')))
 const TMUX_SHELL_CMDS = new Map([
   ['new-session', ['cenFstxylp', 'tail']], ['new-window', ['cenFstxylp', 'tail']], ['split-window', ['cenFstxylp', 'tail']],
@@ -3422,7 +3424,7 @@ function tmuxResolve(w) {
   return hit
 }
 // A tmux command string (an if-shell branch, run-shell -C): words as tmux reads them (quotes, backslash), commands split at an
-// unquoted `;`; one linear pass, an unclosed quote runs to the end.
+// unquoted `;` or newline; one linear pass, an unclosed quote runs to the end.
 function tmuxSplitCommands(s) {
   const cmds = []
   let cur = []
@@ -3441,7 +3443,7 @@ function tmuxSplitCommands(s) {
     if (c === '\\' && i + 1 < s.length) { w += s[++i]; has = true; continue }
     if (c === ';' || ' \t\n\r\f\v'.includes(c)) {
       if (has) { cur.push(w); w = ''; has = false }
-      if (c === ';' && cur.length) { cmds.push(cur); cur = [] }
+      if ((c === ';' || c === '\n') && cur.length) { cmds.push(cur); cur = [] } // an unquoted newline ends a command like `;` (tmux man page)
       continue
     }
     w += c
@@ -3506,6 +3508,22 @@ function tmuxCommandStrings(prog, rest) {
   }
   // a second tmux command after `\;` stays RESIDUAL: the two segmenters cut that word differently (the twin splits the line there)
   if (i < n) out.push(...tmuxShellOf(words.slice(i), false))
+  // card 6d637454 (FIX1, B2): the same walk by getopt (2c:CDdf:hlL:NqS:T:uUvV): a grouped flag word (`-vf FILE`, `-2c STR`) takes its value
+  // from the rest of the word or the next word; the value of -c is shell text. The old reading above stays (union, nothing turns into an allow).
+  let g = 0
+  while (g < n && words[g].startsWith('-') && words[g].length > 1) {
+    const w = words[g++]
+    if (w === '--') break
+    for (let k = 1; k < w.length; k++) {
+      if (!'cfLST'.includes(w[k])) continue
+      let val = null
+      if (k < w.length - 1) val = w.slice(k + 1)
+      else if (g < n) val = words[g++]
+      if (w[k] === 'c' && val !== null) out.push(val)
+      break
+    }
+  }
+  if (g !== i && g < n) out.push(...tmuxShellOf(words.slice(g), false))
   return out
 }
 
@@ -4542,7 +4560,9 @@ export function buildWrapperDepthMsg() {
 // heredoc's opening line; it is judged the same way.
 const HEREDOC_SENDER_ARGV = /['"](?:[^'"\s]*\/)?(?:sendmail|msmtp|swaks|send\.py)(?=['"\s])/
 // card 6d637454 (N1, F1j): in a JS / node body a backtick opens the literal too -- a template string (Bun.$`sendmail x`,
-// zx $`...`, execa(`...`)). Only there: in a Python body a backticked word is prose (a comment, a docstring).
+// zx $`...`, execa(`...`)). Only there: in a Python body a backticked word is prose (a comment, a docstring). FIX1 (BN1 / E1): the
+// backtick form is read on the body with its comments blanked (a backticked word in a // or /* */ comment is prose); a regex literal holding
+// a quote can shift that scan (stated limit of the lexer).
 const HEREDOC_SENDER_ARGV_JS = /['"`](?:[^'"`\s]*\/)?(?:sendmail|msmtp|swaks|send\.py)(?=['"`\s])/
 // MAILGATEHEREDOCFP1027 (upstream): a send marker that only sits in a prose literal or comment is masked
 const heredocBodySends = (body, lang = null) => {
@@ -4553,7 +4573,7 @@ const heredocBodySends = (body, lang = null) => {
 const heredocBodySendsRaw = (body, lang = null) => {
   const masked = maskProseLiterals(body, lang)
   return CODE_SEND.test(masked) || CODE_SEND_MODULE.test(masked) || stringCodeSends(masked, body) ||
-    (CODE_EXECISH.test(masked) && ((lang === 'js' ? HEREDOC_SENDER_ARGV_JS : HEREDOC_SENDER_ARGV).test(body) || codeGogSends(body)))
+    (CODE_EXECISH.test(masked) && ((lang === 'js' ? HEREDOC_SENDER_ARGV.test(body) || HEREDOC_SENDER_ARGV_JS.test(maskProseLiterals(body, 'js', true)) : HEREDOC_SENDER_ARGV.test(body)) || codeGogSends(body)))
 }
 // CCDA9C57 (N4b, root cause H1): the shell is a WHOLE word -- `\b` took a path component such as
 // `scripts/hooks/bash-egress-parser.mjs` on the opener line for a shell and judged a JS body as a script.
@@ -4563,14 +4583,14 @@ const heredocBodySendsRaw = (body, lang = null) => {
 // (`bash-egress-parser.mjs`, `bash.sh`, `bash2`). `source F` / `. F` read a heredoc the same way when F is stdin.
 const HEREDOC_SHELL = /(?:^|[\s;&|(])['"]*(?:\S*\/)?(?:bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)(?![\w.+-])[^\n]*$/i
 const HEREDOC_SOURCE = /(?:^|[;&|(])[ \t]*(?:source|\.)[ \t]+[^\n]*$/
-const HEREDOC_INTERP = /(?:^|[\s;&|(])(?:\S*\/)?(python3?(?:\.\d+)?|node(?:js)?|tsx|ts-node|deno|bun)\b[^\n<]*$/i
+const HEREDOC_INTERP = /(?:^|[\s;&|(])(?:\S*\/)?(python3?(?:\.\d+)?|node(?:js)?|tsx|ts-node|deno|bun|zx)\b[^\n<]*$/i
 // s6 (s4a review F4/F5), s7 (s6 review N1-N4): group or subshell opener, exec / command / env / sudo / doas / nice /
 // nohup / time / timeout / stdbuf with options, assignment prefix, quoted or escaped consumer word, `$SHELL`; explicit
 // classes identical to the Python twin, no prefix item crosses a `|`, past 16 prefix items a shell (fail-closed).
 // s7-r1: the consumer's path prefix stops only at a bash blank (space, tab, newline) or a `|`, as bash keeps U+FEFF,
 // \x1c-\x1f, \x85 and the other Unicode spaces inside a word; its first character is no separator (linear).
 // Mirrors _HEREDOC_PIPE / _HEREDOC_PIPE_VAR / _HEREDOC_PIPE_OVER / _heredoc_pipe.
-const HEREDOC_PIPE = /\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}(?:(?:[^\s\x1c-\x1f\x85\ufeff|][^ \t\n|]*)?\/)?(python3?(?:\.[0-9]+)?|node(?:js)?|tsx|ts-node|deno|bun|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish|at|batch|su|ksu|runuser)(?![A-Za-z0-9_])/i
+const HEREDOC_PIPE = /\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}(?:(?:[^\s\x1c-\x1f\x85\ufeff|][^ \t\n|]*)?\/)?(python3?(?:\.[0-9]+)?|node(?:js)?|tsx|ts-node|deno|bun|zx|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish|at|batch|su|ksu|runuser)(?![A-Za-z0-9_])/i
 const HEREDOC_PIPE_VAR = /\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}\$(?:SHELL(?![A-Za-z0-9_])|\{SHELL\})/
 const HEREDOC_PIPE_OVER = /\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){17}/i
 const heredocPipe = (src) => {
