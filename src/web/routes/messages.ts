@@ -13,7 +13,7 @@ import {
 import { detectHomoglyphs, formatHomoglyphWarning } from '../../homoglyph.js'
 import { logger } from '../../logger.js'
 import { COORDINATOR_AGENT_ID, VOICE_CHANNEL_AGENT_ID } from '../../channel-coordinator/ingest.js'
-import { rowSigOk } from '../../inbound-sig.js'
+import { rowSigOk, verifyRowSig } from '../../inbound-sig.js'
 import { SYSTEM_DIRECTIVE_SENDER } from '../system-directive.js'
 import { OWNER_UI_SENDER } from '../reserved-senders.js'
 import { COMPANION_SENDER_ID } from '../sanitize.js'
@@ -347,6 +347,20 @@ export function resultSummary(id: number, result: string | undefined | null): st
 // row is evidence (the system-directive rule compares `content` byte for byte
 // against the quoted directive), so the body must stay untouched.
 export type AgentMessageWithFreshness = AgentMessage & { freshness: MessageFreshness }
+
+/**
+ * aa93af76 (review R2): the GET /api/messages listing must not hand out the text of a row the server did not sign.
+ * Every listed row carries sig_ok. A pending row (what a pull agent reads as work) whose signature does not verify has
+ * its content replaced and its origin_note dropped, and a v1 row's origin_note is dropped too (v1 does not sign it).
+ * Older, non-pending rows keep their text for the history view and are only flagged (sig_ok: false).
+ */
+export const WITHHELD_UNVERIFIED_CONTENT = '[withheld: this row has no valid server signature]'
+export function guardListedMessage<T extends AgentMessage>(m: T): T & { sig_ok: boolean } {
+  const v = verifyRowSig(m)
+  if (v.ok) return { ...m, origin_note: v.version === 'v2' ? m.origin_note : null, sig_ok: true }
+  if (m.status === 'pending') return { ...m, content: WITHHELD_UNVERIFIED_CONTENT, origin_note: null, sig_ok: false }
+  return { ...m, sig_ok: false }
+}
 
 export function attachFreshness(messages: AgentMessage[]): AgentMessageWithFreshness[] {
   const nowMs = Date.now()
@@ -898,7 +912,7 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
       messages = listAgentMessages(limit)
     }
 
-    jsonMaybeGzip(req, res, attachFreshness(messages))
+    jsonMaybeGzip(req, res, attachFreshness(messages.map(guardListedMessage)))
     return true
   }
 

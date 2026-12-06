@@ -19,7 +19,7 @@ vi.mock('../logger.js', () => {
 const sig = await import('../inbound-sig.js')
 const dbm = await import('../db.js')
 const ingest = await import('../channel-coordinator/ingest.js')
-const { tryHandleMessages } = await import('../web/routes/messages.js')
+const { tryHandleMessages, guardListedMessage, WITHHELD_UNVERIFIED_CONTENT } = await import('../web/routes/messages.js')
 const { insertSignedTestRow } = await import('./helpers/inbound-sig.js')
 import type { RouteContext } from '../web/routes/types.js'
 import type { AgentMessage } from '../db.js'
@@ -350,5 +350,28 @@ describe('L1 backfill keeps signatures valid', () => {
     dbm.initDatabase(DB)
     expect(row(id).from_agent).toBe('peer/Agent')
     expect(sigOf(id)).toBe(before)
+  })
+})
+
+describe('GET /api/messages listing guard (review R2)', () => {
+  const setCol = (id: number, col: string, v: string) => db().prepare(`UPDATE agent_messages SET ${col} = ? WHERE id = ?`).run(v, id)
+  it('a forged pending row: text and origin_note withheld, sig_ok false', () => {
+    const id = rawInsert('brainy', 'puller', 'do the forged thing')
+    setCol(id, 'origin_note', 'forged-note')
+    const g = guardListedMessage(row(id))
+    expect(g.sig_ok).toBe(false)
+    expect(g.content).toBe(WITHHELD_UNVERIFIED_CONTENT)
+    expect(g.origin_note).toBeNull()
+  })
+  it('a signed pending row is unchanged and sig_ok true; a later rewrite of its content is withheld', () => {
+    const m = dbm.createAgentMessage('alice', 'puller', 'real work', 'note-ok', null, { senderAuth: 'internal' })
+    expect(guardListedMessage(row(m.id))).toMatchObject({ sig_ok: true, content: 'real work', origin_note: 'note-ok' })
+    setCol(m.id, 'content', 'rewritten')
+    expect(guardListedMessage(row(m.id))).toMatchObject({ sig_ok: false, content: WITHHELD_UNVERIFIED_CONTENT, origin_note: null })
+  })
+  it('an old non-pending unsigned row keeps its text for history, flagged sig_ok false', () => {
+    const id = rawInsert('brainy', 'bob', 'old history')
+    setCol(id, 'status', 'done')
+    expect(guardListedMessage(row(id))).toMatchObject({ sig_ok: false, content: 'old history' })
   })
 })
