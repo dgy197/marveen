@@ -109,10 +109,8 @@ export const INVENTORY: Entry[] = [
   { file: 'src/web/channel-monitor.ts', match: 'A \\`tmux respawn-pane -k\\` kerülendő', status: 'text', note: 'operator alert text (stuck-input alert, says NOT to use respawn-pane)' },
   { file: 'src/web/channel-monitor.ts', match: "'hard restart failed: tmux respawn-pane failed'", status: 'text', note: 'error message' },
   { file: 'src/web/agent-process.ts', match: "'failed to stop the relay daemon after tmux new-session failed'", status: 'text', note: 'log message' },
-  // card 4637a9ac (M4d N2): the send gates list the tmux subcommands whose shell command they read; a word list, no tmux call.
-  { file: 'scripts/email-send-gate.mjs', match: "const TMUX_NEW_CMDS = new Set(['new-session',", status: 'text', note: 'send-gate word list (tmux subcommands it reads), not a sink' },
-  { file: 'scripts/hooks/outgoing-copy-gate.py', match: '_TMUX_NEW_CMDS = frozenset(("new-session",', status: 'text', note: 'copy-gate word list (tmux subcommands it reads), not a sink' },
-  // card 6d637454 (FIX1 / N1): the send gate's tmux shell-command table: a map of subcommand to the flags / tail it reads, no tmux call.
+  // card 6d637454 (FIX1 / N1): the send gate's tmux shell-command table (it replaced the card 4637a9ac TMUX_NEW_CMDS word
+  // lists in both twins): a map of subcommand to the flags / tail it reads, no tmux call.
   { file: 'scripts/email-send-gate.mjs', match: "['new-session', ['cenFstxylp',", status: 'text', note: 'send-gate tmux command table, not a sink' },
   { file: 'scripts/email-send-gate.mjs', match: "['respawn-pane', ['cet',", status: 'text', note: 'send-gate tmux command table, not a sink' },
 ]

@@ -453,6 +453,8 @@ describe('tmux typing lives only in the listed files', () => {
     'scripts/stuck-modal-guard.sh': 'C',
     'scripts/self-pace-gate.mjs': 'no typing: the gate that FORBIDS it matches on these words',
     'src/web/main-model.ts': 'no typing: one owner-facing sentence names the command',
+    'scripts/email-send-gate.mjs': 'no typing: the mail gate\'s tmux command table names every subcommand it reads (card 6d637454)',
+    'scripts/hooks/outgoing-copy-gate.py': 'no typing: the copy-gate twin of the same tmux command table (card 6d637454)',
   }
   // Deliberately crude: the subcommand as a whole word, or a call of the tmux-keys.ts argument builders, on
   // any line that is not a comment. A precise "is this an invocation" pattern can be dodged by a new variable
@@ -483,8 +485,8 @@ describe('tmux typing lives only in the listed files', () => {
   it('no buffer-paste typing exists (a second typing mechanism would bypass the mapping)', () => {
     const hits = [...walk(join(ROOT, 'src'), []), ...walk(join(ROOT, 'scripts'), [])]
       .filter((p) => readFileSync(p, 'utf-8').split('\n').some((l) => !/^\s*(\/\/|#|\*|\/\*)/.test(l) && BUFFER_RX.test(l)))
-      // the self-pace gate lists the words it forbids
-      .filter((p) => relative(ROOT, p) !== 'scripts/self-pace-gate.mjs')
+      // the self-pace gate lists the words it forbids; the two mail-gate twins carry tmux's full command table (card 6d637454)
+      .filter((p) => !['scripts/self-pace-gate.mjs', 'scripts/email-send-gate.mjs', 'scripts/hooks/outgoing-copy-gate.py'].includes(relative(ROOT, p)))
     expect(hits.map((p) => relative(ROOT, p))).toEqual([])
   })
 
