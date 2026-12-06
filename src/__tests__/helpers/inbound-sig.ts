@@ -19,7 +19,17 @@ export function signRowsInPlace(ids?: number[]): void {
     ? ids.map((id) => db.prepare('SELECT * FROM agent_messages WHERE id = ?').get(id))
     : db.prepare('SELECT * FROM agent_messages').all()) as Array<SignedRowFields | undefined>
   const upd = db.prepare('UPDATE agent_messages SET inbound_sig = ? WHERE id = ?')
-  for (const r of rows) if (r) upd.run(signRow(r, key()), r.id)
+  for (const r of rows) {
+    if (!r) continue
+    upd.run(signRow(r, key()), r.id)
+    ensureLogRow(r.id)
+  }
+}
+
+// Card ff5c4e91 (E10): a signed row without a delivery-log row reads as a replay, so a test row signed here gets the
+// (delivered 0, allowed 1) row the server creates at signing time. INSERT OR IGNORE keeps an existing row's counts.
+function ensureLogRow(id: number): void {
+  getDb().prepare('INSERT OR IGNORE INTO inbound_sig_log (msg_id, delivered, allowed) VALUES (?, 0, 1)').run(id)
 }
 
 export interface TestRowInit {
@@ -57,6 +67,7 @@ export function insertSignedTestRow(init: TestRowInit): number {
   const stored = db.prepare('SELECT * FROM agent_messages WHERE id = ?').get(id) as unknown as VerifiableRow
   const inboundSig = init.version === 'v1' ? signRow(stored, key()) : signRowV2(stored, key())
   db.prepare('UPDATE agent_messages SET inbound_sig = ? WHERE id = ?').run(inboundSig, id)
+  ensureLogRow(id)
   return id
 }
 

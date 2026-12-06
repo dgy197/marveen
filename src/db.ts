@@ -1504,6 +1504,9 @@ export function initDatabase(dbPathOverride?: string): void {
     )
   `)
 
+  // Card ff5c4e91 (E10): runs after the L1 folded-id backfill above and needs the flag table just created.
+  backfillSignedPendingLogRows()
+
   db.exec(`
     CREATE TABLE IF NOT EXISTS background_tasks (
       id TEXT PRIMARY KEY,
@@ -5697,6 +5700,9 @@ export function createAgentMessage(
     }, key)
     const upd = db.prepare('UPDATE agent_messages SET inbound_sig = ? WHERE id = ?').run(inboundSig, newId)
     if (Number(upd.changes) !== 1) throw new Error('agent message not written: the inbound signature was not stored')
+    // Card ff5c4e91 (E10): the delivery log row is born with the signature, in this same transaction (a failing insert
+    // rolls the row back, like a failing signature), so a signed row WITHOUT a log row can only mean a deleted one.
+    db.prepare('INSERT INTO inbound_sig_log (msg_id, delivered, allowed) VALUES (?, 0, 1) ON CONFLICT(msg_id) DO NOTHING').run(newId)
     return newId
   })()
   return {
@@ -5776,11 +5782,46 @@ export function getPendingMessages(toAgent?: string): AgentMessage[] {
   return withTrustedFlags(rows)
 }
 
+// Card ff5c4e91 (E10): one-shot boot migration. Rows signed before the log row was created at signing time (and rows
+// an old coordinator wrote, see the deploy order in the commit message) have no log row yet; a missing row now reads as
+// a replay, so every PENDING signed row gets its (delivered 0, allowed 1) row once. Delivered rows already got theirs at
+// their delivery, and a failed never-delivered row must stay un-revivable, so only pending rows are covered. The flag
+// is set in the same transaction EVEN when nothing was inserted: a boot that re-ran the insert would hand a deleted log
+// row a fresh grant. The flag lives in scheduled_task_registry_state (the only key/value store in this schema); that
+// table is not in SECURITY_TABLES, so "delete the flag + delete the log row + pending + restart" is part of the
+// residual described at signedRowReplayed. The L1 folded-id backfill (initDatabase) deliberately creates no log row: it
+// only re-signs rows, and this migration, which runs after it, covers the pending ones once.
+// Returns the number of rows inserted, or null when the migration already ran.
+export const SIGNED_PENDING_LOG_BACKFILL_FLAG = 'inbound_sig_log_pending_backfill_v1'
+export function backfillSignedPendingLogRows(): number | null {
+  if (getScheduledTaskRegistryState(SIGNED_PENDING_LOG_BACKFILL_FLAG) !== undefined) return null
+  const inserted = db.transaction(() => {
+    const n = Number(db.prepare(
+      `INSERT INTO inbound_sig_log (msg_id, delivered, allowed)
+         SELECT id, 0, 1 FROM agent_messages WHERE status = 'pending' AND inbound_sig IS NOT NULL
+       ON CONFLICT(msg_id) DO NOTHING`,
+    ).run().changes)
+    setScheduledTaskRegistryState(SIGNED_PENDING_LOG_BACKFILL_FLAG, String(Math.floor(Date.now() / 1000)))
+    return n
+  })()
+  logger.info({ inserted }, 'inbound_sig_log: pending signed rows without a log row got one (card ff5c4e91, one-shot)')
+  return inserted
+}
+
 // HMACINBOUND1125: the delivery log (inbound_sig_log). True when this row's deliveries already used up what the
 // server granted: a delivered signed row that was put back to pending without a server re-queue.
+// Card ff5c4e91 (E10): a MISSING log row is a replay too. Every writer of a signed row creates its log row (0, 1) in
+// the same transaction as the row (createAgentMessage, the coordinator's createHandoffMessage) and the one-shot boot
+// migration (backfillSignedPendingLogRows) covers the pending rows that predate this; so a signed row without one had
+// its log deleted. Every caller reaches this only for a row whose signature already verified (deliveryVerdict after
+// verifyRowSig, withTrustedFlags after rowSigOk, classifyAgentMessage after rowSigOk); an unsigned row never gets here.
+//
+// KNOWN RESIDUAL (out of scope, card c83bbcd2): `UPDATE inbound_sig_log SET delivered = 0` (or allowed = allowed + 1,
+// or a REPLACE) plus status = 'pending' still replays a delivered row. That is held only by the text gate
+// (SECURITY_TABLES in scripts/self-pace-gate.mjs) until the key / DB has an OS boundary.
 export function signedRowReplayed(id: number): boolean {
   const r = db.prepare('SELECT delivered, allowed FROM inbound_sig_log WHERE msg_id = ?').get(id) as { delivered: number; allowed: number } | undefined
-  return r !== undefined && r.delivered >= r.allowed
+  return r === undefined || r.delivered >= r.allowed
 }
 
 // Card aa93af76: may this row be delivered (typed into a pane, sent to a partner) at all? Only a row the server signed
@@ -6285,6 +6326,8 @@ export function requeueAbandonedForAgent(agent: string, opts: RequeueAbandonedOp
     const skip = db.prepare(
       "UPDATE agent_messages SET requeue_skipped_at = ? WHERE id = ? AND status = 'failed' AND result = ? AND requeued_at IS NULL AND requeue_skipped_at IS NULL AND delivered_at IS NULL"
     )
+    // Card ff5c4e91: deliberately NOT an upsert. A missing log row means no abandon credit, so no grant; the revived
+    // row is then refused as a replay at delivery (fail-closed). Only requeueDeliveredOpenForAgent may create one.
     const grantSignedRedelivery = db.prepare('UPDATE inbound_sig_log SET allowed = allowed + 1, abandon_credit = 0 WHERE msg_id = ? AND abandon_credit = 1')
     return {
       rows,
@@ -6394,7 +6437,11 @@ export function requeueDeliveredOpenForAgent(agent: string, opts: RequeueDeliver
     )
     // HMACINBOUND1125: this server re-queue is a granted redelivery, so a signed row it puts back may speak once more
     // (a raw UPDATE back to pending has no such grant and is caught as a replay).
-    const grant = db.prepare('UPDATE inbound_sig_log SET allowed = allowed + 1 WHERE msg_id = ?')
+    // Card ff5c4e91: an upsert, because a missing log row now reads as a replay: a server re-queue is a legitimate
+    // grant, so the row it puts back gets (delivered 0, allowed 1) when it had none.
+    const grant = db.prepare(
+      'INSERT INTO inbound_sig_log (msg_id, delivered, allowed) VALUES (?, 0, 1) ON CONFLICT(msg_id) DO UPDATE SET allowed = allowed + 1',
+    )
     return {
       rows,
       revive: (m) => {

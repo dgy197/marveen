@@ -120,6 +120,16 @@ export function initIngestDb(dbPath = join(STORE_DIR, DB_FILENAME)): Database.Da
   ]) {
     try { handle.exec(`ALTER TABLE agent_messages ADD COLUMN ${col}`) } catch { /* exists */ }
   }
+  // Card ff5c4e91 (E10): createHandoffMessage creates the delivery-log row with the signature, so the table must exist
+  // here too (the coordinator can win the boot race). Same definition as db.ts initDatabase, abandon_credit included.
+  handle.exec(`
+    CREATE TABLE IF NOT EXISTS inbound_sig_log (
+      msg_id INTEGER PRIMARY KEY,
+      delivered INTEGER NOT NULL DEFAULT 0,
+      allowed INTEGER NOT NULL DEFAULT 1
+    )
+  `)
+  try { handle.exec('ALTER TABLE inbound_sig_log ADD COLUMN abandon_credit INTEGER NOT NULL DEFAULT 0') } catch { /* exists */ }
 
   db = handle
   return db
@@ -211,6 +221,9 @@ export function createHandoffMessage(content: string): number {
     const sig = signRowV2({ id: newId, from_agent: COORDINATOR_AGENT_ID, to_agent: MAIN_AGENT_ID, content, created_at: now }, key)
     const upd = handle.prepare('UPDATE agent_messages SET inbound_sig = ? WHERE id = ?').run(sig, newId)
     if (Number(upd.changes) !== 1) throw new Error('channel-coordinator: handoff row not written: the inbound signature was not stored')
+    // Card ff5c4e91 (E10): the delivery-log row (0, 1) is born with the signature, same transaction: a signed row with
+    // no log row reads as a replay at delivery. A failing insert rolls the row back, like a failing signature.
+    handle.prepare('INSERT INTO inbound_sig_log (msg_id, delivered, allowed) VALUES (?, 0, 1) ON CONFLICT(msg_id) DO NOTHING').run(newId)
     return newId
   })()
 }
