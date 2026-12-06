@@ -19077,7 +19077,7 @@ async function _resolveApproval(id, decision) {
     // Card a6eafcad: a payment is approved on the description AND the full action_payload the hash names
     // (never truncated, set as text), and the click sends back the hash the owner was shown.
     if (row && row.category === 'payment' && decision === 'approved') {
-      if (!row.action_payload || !row.content_hash) { showToast(t('approvals.payment.no_payload'), 'error'); return }
+      if (!row.action_payload || !row.content_hash) { showToast(t('approvals.payment.no_payload'), 'warn'); return }
       const wrap = document.createElement('div')
       const desc = document.createElement('p')
       desc.textContent = row.action_description
