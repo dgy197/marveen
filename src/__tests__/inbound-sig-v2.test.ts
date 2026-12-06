@@ -170,6 +170,11 @@ describe('the test-key seam', () => {
 })
 
 describe('rows the server writes are v2 and never unsigned', () => {
+  it('a lone surrogate in content or origin_note (stored by SQLite as U+FFFD) still verifies after the read (review R1)', () => {
+    const m = dbm.createAgentMessage('alice', 'bob', 'x\uD800y', 'n\uDC00', null, { senderAuth: 'internal' })
+    expect(dbm.deliveryVerdict(row(m.id))).toEqual({ ok: true, version: 'v2' })
+  })
+
   it('createAgentMessage: a v2 signature over every field, valid on the stored row; deliveryVerdict says ok v2', () => {
     const m = dbm.createAgentMessage('alice', 'bob', 'hi', 'note-1', null, { senderAuth: 'internal', remoteRef: 'ref-9', urgent: true, priority: 1, affectsCurrentWork: 'unblocks' })
     const r = row(m.id)

@@ -160,12 +160,19 @@ function normFederatedId(id: string): string {
  * The v2 canonical bytes: "v2:" and a JSON array of the v1 fields (ids in their folded form) plus origin_note,
  * remote_ref and sender_auth, so every field the panel shows is covered.
  */
+// A lone UTF-16 surrogate cannot be stored: SQLite keeps U+FFFD in its place, while JSON.stringify would escape it.
+// Every string is brought to its stored (well-formed) shape first, so the row signed at INSERT verifies after a read.
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
+function storedShape(v: unknown): unknown {
+  return typeof v === 'string' ? v.replace(LONE_SURROGATE_RE, '\uFFFD') : v
+}
+
 export function canonicalSignedRowV2(r: VerifiableRow): string {
   return `${SIG_VERSION_V2}:${JSON.stringify([
     r.id, normFederatedId(r.from_agent), normFederatedId(r.to_agent), r.content, r.created_at,
     r.stop_authorized ?? 0, r.urgent ?? 0, r.priority ?? 0, r.affects_current_work ?? null,
     r.origin_note ?? null, r.remote_ref ?? null, r.sender_auth ?? null,
-  ])}`
+  ].map(storedShape))}`
 }
 
 /** The stored v2 signature: 'v2:' and the HMAC as 64 lower-case hex digits. */
