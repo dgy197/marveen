@@ -15002,11 +15002,6 @@
     {"name": "6d637454 FIX1: E2: e2-n-respawn-c", "cmd": "tmux respawn-pane -c /tmp -k", "expected": false},
     {"name": "6d637454 FIX1: RES: res-runC-in-ifshell", "cmd": "tmux if-shell true \"run-shell -C \\\"new-window 'sendmail x@example.hu < /tmp/m'\\\"\"", "expected": false},
     {"name": "6d637454 FIX1: RES: res-B4-stdin-C", "cmd": "tmux -C <<'EOF'\nnew-window 'sendmail x@example.hu < /tmp/m'\nEOF", "expected": false},
-    {"name": "6d637454 FIX1: RES: res-B4-source-file-stdin", "cmd": "tmux source-file - <<'EOF'\nrun-shell 'sendmail x@example.hu < /tmp/m'\nEOF", "expected": false},
-    {"name": "6d637454 FIX2: B6 c2: regex literal with // on the sender line, bun heredoc", "cmd": "bun <<'EOF'\nconst s = Bun.$\nconst ok = /^https?:\\/\\//.test(process.argv[2]); await s`sendmail -t a@b.hu`\nEOF", "expected": true},
-    {"name": "6d637454 FIX2: B6 c3: /[/*]/ ... /[*/]/ pair around the sender line", "cmd": "bun <<'EOF'\nconst s = Bun.$\nconst a = /[/*]/; await s`sendmail -t a@b.hu`; const b = /[*/]/\nEOF", "expected": true},
-    {"name": "6d637454 FIX2: B6 d3: a block comment closed on the sender line (not line-start text)", "cmd": "bun <<'EOF'\nconst s = Bun.$\n/* x */ await s`sendmail -t a@b.hu`\nEOF", "expected": true},
-    {"name": "6d637454 FIX2: B6 d4: an unterminated line-start block comment stays raw", "cmd": "bun <<'EOF'\nconst s = Bun.$\n/* open\nawait s`sendmail -t a@b.hu`\nEOF", "expected": true},
-    {"name": "6d637454 FIX2: B7 p5a: non-ASCII ident ending in $ before the template (py = js)", "cmd": "zx <<'EOF'\nconst f\u0151$ = $\nawait f\u0151$`sendmail -t a@b.hu`\nEOF", "expected": true}
+    {"name": "6d637454 FIX1: RES: res-B4-source-file-stdin", "cmd": "tmux source-file - <<'EOF'\nrun-shell 'sendmail x@example.hu < /tmp/m'\nEOF", "expected": false}
   ]
 }

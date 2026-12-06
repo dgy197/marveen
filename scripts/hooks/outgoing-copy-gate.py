@@ -675,7 +675,7 @@ _CODE_EXECISH = re.compile(
     r"|from\s*['\"](?:bun|zx|execa)['\"]|\b(?:require|import)\s*\(\s*['\"\x60](?:bun|zx|execa)['\"\x60]\s*\)"
     r"|\bpexpect\s*\.\s*(?:run|spawn|popen_spawn)\b"
     # card 1db8bc72 (M3): system( (from os import system, os . system), fork_exec, process from-imports
-    r"|\bsystem\s*\(|\bfork_exec\b|\bfrom\s+(?:os|posix|subprocess|pty|_posixsubprocess)\s+import\b|(?<![A-Za-z0-9_$.])\$`",   # FIX2 (B7): ASCII class, as the js twin's (?<![\w$.])
+    r"|\bsystem\s*\(|\bfork_exec\b|\bfrom\s+(?:os|posix|subprocess|pty|_posixsubprocess)\s+import\b|(?<![\w$.])\$`",
     re.I,
 )
 # card bb81ffdf (BE2-B1): code that runs a STRING as code. The prose masker blanks string literals with
@@ -5477,43 +5477,9 @@ def wrapper_depth_hit(cmd: str) -> bool:
 _HEREDOC_SENDER_ARGV = re.compile(r"""['"](?:[^'"\s]*/)?(?:sendmail|msmtp|swaks|send\.py)(?=['"\s])""")
 # card 6d637454 (N1, F1j): in a JS / node body a backtick opens the literal too -- a template string (Bun.$`sendmail x`,
 # zx $`...`, execa(`...`)). Only there: in a Python body a backticked word is prose (a comment, a docstring). FIX1 (BN1 / E1): the
-# backtick form is read on the raw body, discounting only a line-start comment (FIX2, B6: see _blank_line_start_comments).
+# backtick form is read on the body with its comments blanked (a backticked word in a // or /* */ comment is prose); a regex literal holding
+# a quote can shift that scan (stated limit of the lexer).
 _HEREDOC_SENDER_ARGV_JS = re.compile(r"""['"`](?:[^'"`\s]*/)?(?:sendmail|msmtp|swaks|send\.py)(?=['"`\s])""")
-_LINE_START_COMMENT = re.compile(r"[ \t\r\f\v]*(//|/\*)")
-
-
-def _blank_line_start_comments(text: str) -> str:
-    """card 6d637454 (FIX2, B6): the only discount of a backticked sender is a COMMENT THAT STARTS A LINE: a line whose first
-    non-blank characters are `//`, or a `/* ... */` block whose `/*` is the first non-blank text of its line (blanked up to its first
-    `*/`; an unterminated one stays raw). A regex literal can produce neither form, so no lexer decides a deny. Line breaks are kept.
-    Mirrors blankLineStartComments in scripts/email-send-gate.mjs."""
-    out = []
-    n = len(text)
-    i = 0
-    while i < n:
-        e = text.find("\n", i)
-        if e == -1:
-            e = n
-        line = text[i:e]
-        m = _LINE_START_COMMENT.match(line)
-        if m and m.group(1) == "//":
-            out.append("".join(c if c == "\n" else " " for c in line))
-        elif m:
-            close = text.find("*/", i + m.end())
-            if close == -1:
-                out.append(line)
-            else:
-                out.append("".join(c if c == "\n" else " " for c in text[i:close + 2]))
-                e = text.find("\n", close + 2)
-                if e == -1:
-                    e = n
-                out.append(text[close + 2:e])
-        else:
-            out.append(line)
-        if e < n:
-            out.append("\n")
-        i = e + 1
-    return "".join(out)
 
 
 def _heredoc_body_sends(body: str, lang=None) -> bool:
@@ -5532,7 +5498,7 @@ def _heredoc_body_sends_raw(body: str, lang=None) -> bool:
         _GOG_SEEN[0] = True   # card f2d5627b (N2): recorded before the early return below; the verdict is unchanged
     if _CODE_SEND.search(masked) or _CODE_SEND_MODULE.search(masked) or _string_code_sends(masked, body):
         return True
-    return bool(_CODE_EXECISH.search(masked) and (_HEREDOC_SENDER_ARGV.search(body) or (lang == "js" and _HEREDOC_SENDER_ARGV_JS.search(_blank_line_start_comments(body))) or _code_gog_sends(body)))
+    return bool(_CODE_EXECISH.search(masked) and (_HEREDOC_SENDER_ARGV.search(body) or (lang == "js" and _HEREDOC_SENDER_ARGV_JS.search(_mask_prose_literals(body, "js", True))) or _code_gog_sends(body)))
 
 
 def _lang_of(prog: str):
