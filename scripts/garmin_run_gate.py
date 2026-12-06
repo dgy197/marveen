@@ -40,6 +40,7 @@ finds the run again.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -179,6 +180,24 @@ def current_activity_id() -> str:
         return "?"
 
 
+def add_send_key(req: urllib.request.Request, sender: str) -> bool:
+    """Sign the POST with the sender's key from MARVEEN_AGENT_KEY_FILE (card c83bbcd2 N1).
+
+    scripts/lib/sender_key.py decides; without a usable key the notice goes out unsigned, as before,
+    with one stderr line. Any failure here costs the key only, never the notice."""
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "sender_key", Path(__file__).resolve().parent / "lib" / "sender_key.py"
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.add_key_header(req, sender, "garmin-run-gate")
+    except Exception:
+        print("WARN: no usable send key (garmin-run-gate: key reader unavailable); sending unsigned.",
+              file=sys.stderr)
+        return False
+
+
 def notify_main_agent(activity_id: str) -> None:
     """Wake Seven. Raises on any failure so the caller can roll the state back."""
     # SENDER AND RECIPIENT ARE BOTH THE MAIN AGENT, and the sender is not a
@@ -207,6 +226,7 @@ def notify_main_agent(activity_id: str) -> None:
             "Authorization": f"Bearer {token}",
         },
     )
+    add_send_key(req, agent)
     # 15s -- see the note in memoria_heartbeat_gate.wake_agent. The dashboard is
     # not slow (~3ms); it used to be frozen by the very spawnSync that started
     # this script, so no timeout on this side could have helped. This path would

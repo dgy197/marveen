@@ -921,6 +921,22 @@ def recovered_text(previous, results):
             "A %s óta jelzett hiba lezárható." % (az(total), total, deps, when, previous.get("first_seen", "?")))
 
 
+def add_send_key(req, sender):
+    """Sign the alert with the sender's key from MARVEEN_AGENT_KEY_FILE (card c83bbcd2 N1): scripts/lib/sender_key.py
+    decides, from this script's own directory (not ROOT, which tests and HOOK_LOAD_WATCH_ROOT move). Without a usable
+    key the alert goes out unsigned, as before, with one stderr line; any failure here costs the key only."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "sender_key", os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib", "sender_key.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.add_key_header(req, sender, SENDER_ID)
+    except Exception:
+        print("WARN: no usable send key (%s: key reader unavailable); sending unsigned." % SENDER_ID, file=sys.stderr)
+        return False
+
+
 def send(content):
     """Honest delivery: True only for an HTTP 2xx answer that carries a message id."""
     if os.environ.get("HOOK_LOAD_WATCH_ALERT_DRYRUN") == "1":
@@ -942,6 +958,7 @@ def send(content):
     req = urllib.request.Request(base + "/api/messages", method="POST",
                                  data=json.dumps({"from": sender, "to": to, "content": content}).encode(),
                                  headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
+    add_send_key(req, sender)
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
             code, body = resp.status, resp.read(2000)

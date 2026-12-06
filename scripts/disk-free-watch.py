@@ -93,6 +93,36 @@ def save_state(path, state):
     os.replace(tmp, path)
 
 
+def main_agent_id(root):
+    """MAIN_AGENT_ID from <root>/.env, read without sourcing it (it carries tokens), the first line wins, like
+    hook-load-watch.py; "marveen" when absent, the same fallback as src/config.ts."""
+    try:
+        with open(os.path.join(root, ".env"), encoding="utf-8") as fh:
+            for line in fh:
+                k, sep, v = line.rstrip("\n").partition("=")
+                if sep and k == "MAIN_AGENT_ID" and v.strip():
+                    return v.strip()
+    except (OSError, UnicodeDecodeError):
+        pass
+    return "marveen"
+
+
+def add_send_key(req, sender):
+    """Sign the message with the sender's key from MARVEEN_AGENT_KEY_FILE (card c83bbcd2 N1): scripts/lib/sender_key.py
+    decides, from this script's own directory. Without a usable key it goes out unsigned, as before, with one stderr
+    line; any failure here costs the key only, never the message."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "sender_key", os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib", "sender_key.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.add_key_header(req, sender, "disk-free-watch")
+    except Exception:
+        print("WARN: no usable send key (disk-free-watch: key reader unavailable); sending unsigned.", file=sys.stderr)
+        return False
+
+
 def send(text, root):
     """Slack to the owner (notify.sh), and an inter-agent message to the main agent. True if at
     least one went out. The token never reaches an argv (Dani 50671 (1)): urllib, no subprocess."""
@@ -104,9 +134,12 @@ def send(text, root):
     try:
         token = open(os.path.join(root, "store", ".dashboard-token")).read().strip()
         # The main agent's self-notice form (CLAUDE.md, level 1): an unregistered sender id would be refused.
-        body = json.dumps({"from": "marveen", "to": "marveen", "content": "[DISKFREEWATCH1027] " + text}).encode("utf-8")
+        # Card c83bbcd2 N1: the install's configured main agent id, not a hard-coded "marveen".
+        main_id = main_agent_id(root)
+        body = json.dumps({"from": main_id, "to": main_id, "content": "[DISKFREEWATCH1027] " + text}).encode("utf-8")
         req = urllib.request.Request("http://localhost:3420/api/messages", data=body, method="POST",
                                      headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
+        add_send_key(req, main_id)
         with urllib.request.urlopen(req, timeout=30) as r:
             agent = r.status == 200
     except (OSError, ValueError):

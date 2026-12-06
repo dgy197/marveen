@@ -131,6 +131,7 @@ conservative marker, not for the loop.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import sqlite3
 import sys
@@ -339,6 +340,24 @@ def count_new(since: int, key: str) -> int:
         con.close()
 
 
+def add_send_key(req: urllib.request.Request, sender: str) -> bool:
+    """Sign the POST with the sender's key from MARVEEN_AGENT_KEY_FILE (card c83bbcd2 N1).
+
+    scripts/lib/sender_key.py decides; without a usable key the wake goes out unsigned, as before,
+    with one stderr line. Any failure here costs the key only, never the wake."""
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "sender_key", Path(__file__).resolve().parent / "lib" / "sender_key.py"
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.add_key_header(req, sender, "memoria-heartbeat-gate")
+    except Exception:
+        print("WARN: no usable send key (memoria-heartbeat-gate: key reader unavailable); sending unsigned.",
+              file=sys.stderr)
+        return False
+
+
 def wake_agent(seen: dict[str, int], maxima: dict[str, int]) -> None:
     """Wake the main agent. Raises on failure; nothing here writes a marker."""
     token = TOKEN_FILE.read_text().strip()
@@ -363,6 +382,7 @@ def wake_agent(seen: dict[str, int], maxima: dict[str, int]) -> None:
             "Authorization": f"Bearer {token}",
         },
     )
+    add_send_key(req, AGENT)
     # 15s is plenty: the endpoint only inserts a row and returns, ~3ms measured.
     #
     # An earlier reading of this raised it to 60s on the theory that the server
