@@ -2086,8 +2086,10 @@ export function initDatabase(dbPathOverride?: string): void {
     )
   `)
   // Card ba394c0b: the durable "the SERVER filed this row" mark. A row here = the
-  // approval was created by createServerFiledApproval (the memory DELETE route's
-  // own filing), never by POST /api/approvals. The data_delete consume requires
+  // approval was created by createServerFiledApproval (fileServerApproval: the memory
+  // DELETE route's data_delete filing AND the second_review filing), never by POST
+  // /api/approvals. The mark says WHO filed the row, not its category: a reader must
+  // also check the category it expects. The data_delete consume requires
   // it, so a caller-filed row that carries a live memory's anchor under a harmless
   // text cannot delete that memory. Written only by createServerFiledApproval, in
   // the same transaction as the approvals row. Old data_delete rows have no mark
@@ -9517,8 +9519,8 @@ export function createApproval(params: {
 
 // Card ba394c0b: createApproval plus the server-filed mark (approval_server_filed),
 // in ONE transaction: either both rows exist or neither. The only writer of that
-// table; the route that files a request on the server's own words (fileServerApproval)
-// is the only caller.
+// table; fileServerApproval (data_delete from the memory DELETE route, second_review from
+// review-action) is the only caller, so the mark is not category-specific.
 export function createServerFiledApproval(params: Parameters<typeof createApproval>[0], nowS?: number): Approval {
   const now = nowS ?? Math.floor(Date.now() / 1000)
   return db.transaction((): Approval => {
