@@ -2085,6 +2085,20 @@ export function initDatabase(dbPathOverride?: string): void {
       issued_at INTEGER NOT NULL
     )
   `)
+  // Card ba394c0b: the durable "the SERVER filed this row" mark. A row here = the
+  // approval was created by createServerFiledApproval (the memory DELETE route's
+  // own filing), never by POST /api/approvals. The data_delete consume requires
+  // it, so a caller-filed row that carries a live memory's anchor under a harmless
+  // text cannot delete that memory. Written only by createServerFiledApproval, in
+  // the same transaction as the approvals row. Old data_delete rows have no mark
+  // and are NOT backfilled: it cannot be told who filed them, so they are not
+  // consumable (fail-closed, by design); the approval_id-less DELETE files a new one.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS approval_server_filed (
+      approval_id TEXT PRIMARY KEY,
+      filed_at INTEGER NOT NULL
+    )
+  `)
 
   // --- Control-bot custom commands (CMD920 3.12) ---
   // The owner's own slash commands. DB, not a file, so a later web admin writes
@@ -9501,6 +9515,25 @@ export function createApproval(params: {
   }
 }
 
+// Card ba394c0b: createApproval plus the server-filed mark (approval_server_filed),
+// in ONE transaction: either both rows exist or neither. The only writer of that
+// table; the route that files a request on the server's own words (fileServerApproval)
+// is the only caller.
+export function createServerFiledApproval(params: Parameters<typeof createApproval>[0], nowS?: number): Approval {
+  const now = nowS ?? Math.floor(Date.now() / 1000)
+  return db.transaction((): Approval => {
+    const approval = createApproval(params)
+    db.prepare('INSERT INTO approval_server_filed (approval_id, filed_at) VALUES (?, ?)').run(approval.id, now)
+    return approval
+  }).immediate()
+}
+
+/** Whether the server filed this approval (card ba394c0b). False for an unknown id and for every row filed before the mark existed. */
+export function isServerFiledApproval(id: string): boolean {
+  if (typeof id !== 'string' || id === '') return false
+  return db.prepare('SELECT 1 AS filed FROM approval_server_filed WHERE approval_id = ?').get(id) !== undefined
+}
+
 // 345f34e2: every column an approval read hands out, in table order. The
 // callback-nonce hashes are deliberately left out: they stay inside this file,
 // so no API response, list or log line built from an Approval can carry them. A
@@ -10323,6 +10356,8 @@ export function clearSpentEmailPayloads(windowSeconds: number, nowS?: number): n
 // the write itself never depends on a read that could go stale.
 export type ApprovalConsumeRefusal =
   | 'not_found' | 'wrong_category' | 'already_consumed' | 'not_approved' | 'hash_mismatch' | 'expired' | 'unbound'
+  // Card ba394c0b: the row exists and matches the anchor, but the server did not file it / its stored payload is not the bound shape.
+  | 'not_server_filed' | 'payload_mismatch'
 
 export interface ApprovalConsumeResult {
   ok: boolean
@@ -10347,17 +10382,28 @@ export function consumeApproval(params: {
   // MARVEENGAPS1020 (a): the memory delete consumes a data_delete approval on
   // the same one-shot terms. Every existing caller is the email path.
   category?: string
+  // Card ba394c0b: only a row the SERVER filed (approval_server_filed) may be spent. Default false: the
+  // email path and the DB-level tests do not pass it. Old rows without the mark are not consumable.
+  requireServerFiled?: boolean
+  // Card ba394c0b: when given, the stored action_payload must equal this string exactly (a second, independent
+  // binding next to content_hash). Absent = no payload condition.
+  requirePayload?: string
 }): ApprovalConsumeResult {
   const now = params.nowS ?? Math.floor(Date.now() / 1000)
   const ref = params.messageId ?? null
   const category = params.category ?? 'email_send'
+  const needMark = params.requireServerFiled === true ? 1 : 0
+  const needPayload = params.requirePayload ?? null
   return db.transaction((): ApprovalConsumeResult => {
     const changes = db.prepare(`
       UPDATE approvals SET consumed_at = ?, consumed_by = ?, consumed_ref = ?,
              action_payload = CASE WHEN category = 'email_send' AND ${IS_ENVELOPE_V1} THEN ? ELSE action_payload END
        WHERE id = ? AND category = ? AND status = 'approved' AND consumed_at IS NULL
          AND content_hash = ? AND resolved_at IS NOT NULL AND resolved_at >= ?
-    `).run(now, params.consumer, ref, CLEARED_EMAIL_PAYLOAD, params.id, category, params.contentHash, now - params.windowSeconds).changes
+         AND (? = 0 OR EXISTS (SELECT 1 FROM approval_server_filed s WHERE s.approval_id = approvals.id))
+         AND (? IS NULL OR action_payload = ?)
+    `).run(now, params.consumer, ref, CLEARED_EMAIL_PAYLOAD, params.id, category, params.contentHash, now - params.windowSeconds,
+      needMark, needPayload, needPayload).changes
     const event = db.prepare(`
       INSERT INTO approval_events (approval_id, event, reason, actor, ref, created_at) VALUES (?, ?, ?, ?, ?, ?)
     `)
@@ -10372,6 +10418,8 @@ export function consumeApproval(params: {
     else if (row.consumed_at != null) reason = 'already_consumed'
     else if (row.status !== 'approved') reason = 'not_approved'
     else if (row.content_hash !== params.contentHash) reason = 'hash_mismatch'
+    else if (needMark === 1 && !isServerFiledApproval(params.id)) reason = 'not_server_filed'
+    else if (needPayload !== null && row.action_payload !== needPayload) reason = 'payload_mismatch'
     else reason = 'expired'
     if (row) event.run(params.id, 'consume_refused', reason, params.consumer, ref, now)
     return { ok: false, reason, approval: row }

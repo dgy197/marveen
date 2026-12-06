@@ -445,25 +445,23 @@ describe('everything else keeps today\'s plain path', () => {
 })
 
 describe('data_delete: only the server-filed memory delete gets buttons (S1-A)', () => {
-  it('a client-POSTed data_delete with a perfect memory shape and a live anchor: plain, and a press is the legacy wrong_category', async () => {
+  // Card ba394c0b L1: the POST no longer files a data_delete at all (it used to answer 201 and send a plain
+  // notification, with a press ending in wrong_category). 403, no row, no notification.
+  it('a client-POSTed data_delete with a perfect memory shape and a live anchor: 403, no row, nothing sent', async () => {
     const { id: memoryId } = saveAgentMemory('leanscout', 'Régi jegyzet a telepítésről', 'hot')
     const version = genericMemoryVersion(getMemoryById(memoryId)!.content)
-    const id = await post({
+    const out = await route('POST', '/api/approvals', {
+      agent_id: 'marveen', action_description: 'Ártalmatlan rendrakás', timeout_seconds: 3600,
       category: 'data_delete',
-      action_description: 'Ártalmatlan rendrakás',
       action_payload: JSON.stringify({ memory_id: memoryId, version }),
       content_hash: genericMemoryDeleteAnchor(memoryId, version),
     })
     await ownerNotificationsSettled()
-    // The row WOULD bind: only the missing server filing keeps the buttons off.
-    expect(genericBinding(getApproval(id)!, getMemoryById).bound).toBe(true)
-    expect(calls).toHaveLength(1)
-    expectPlain(calls[0]!, id)
-    expect(sentLine()).toMatchObject({ buttons: false, buttons_withheld: 'not_email_send' })
+    expect(out.status).toBe(403)
+    expect(out.body.error).toBe('category data_delete is filed by the server only (DELETE /api/memories/:id)')
+    expect(getDb().prepare("SELECT COUNT(*) AS n FROM approvals WHERE category = 'data_delete'").get()).toEqual({ n: 0 })
+    expect(calls).toHaveLength(0)
     expect(issuedNonces).toHaveLength(0)
-    const out = await pressed(press(id, newCallbackNonce(), 1000))
-    expect(out).toMatchObject({ status: 409, body: { ok: false, reason: 'wrong_category' } })
-    expect(getApproval(id)!.status).toBe('pending')
   })
 
   it('the server-filed memory delete: buttons over the live memory text; approved, the DELETE runs once', async () => {

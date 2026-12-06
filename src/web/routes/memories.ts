@@ -166,11 +166,16 @@ export function memoryDeleteAnchor(id: number, content: string | null | undefine
 // Looked up by the anchor in SQL, not by scanning a capped list: with more than
 // 500 data_delete requests on the table, a list scan missed the open one and
 // filed a duplicate (#2090 review).
+// Card ba394c0b: only a row the SERVER filed (approval_server_filed) is offered
+// again; a caller-filed row that carries this anchor is never handed back, so the
+// owner gets the server's own request instead of the caller's wording. Rows from
+// before the mark existed are not offered either (not backfilled, by design).
 function openDeleteApproval(anchor: string): Approval | undefined {
   const freshAfter = Math.floor(Date.now() / 1000) - approvalWindowSeconds()
   return getDb().prepare(`
     SELECT * FROM approvals
      WHERE category = 'data_delete' AND content_hash = ? AND consumed_at IS NULL
+       AND EXISTS (SELECT 1 FROM approval_server_filed s WHERE s.approval_id = approvals.id)
        AND (status = 'pending' OR (status = 'approved' AND resolved_at >= ?))
      ORDER BY requested_at DESC LIMIT 1
   `).get(anchor, freshAfter) as Approval | undefined
@@ -1067,12 +1072,14 @@ Respond ONLY with JSON, nothing else:
     if (deleteLevel.level < 3) {
       const anchor = memoryDeleteAnchor(id, before.content)
       const approvalId = url.searchParams.get('approval_id')
+      // The one shape the server files; the consume below binds the stored payload to it again (card ba394c0b).
+      const deletePayload = JSON.stringify({ memory_id: id, version: memoryVersion(before.content) })
       if (!approvalId) {
         const approval = openDeleteApproval(anchor) ?? fileServerApproval({
           agent_id: ctx.auth?.agent || 'unknown',
           category: 'data_delete',
           action_description: (lang) => memoryDeleteDescription(before, ctx.auth?.agent, lang),
-          action_payload: JSON.stringify({ memory_id: id, version: memoryVersion(before.content) }),
+          action_payload: deletePayload,
           content_hash: anchor,
         })
         json(res, {
@@ -1093,6 +1100,9 @@ Respond ONLY with JSON, nothing else:
         consumer: 'memory-delete',
         messageId: null,
         windowSeconds: approvalWindowSeconds(),
+        // Card ba394c0b: L2 the server filed this row, L3 its payload is exactly the server shape for THIS memory state.
+        requireServerFiled: true,
+        requirePayload: deletePayload,
       })
       if (!consumed.ok) {
         logger.warn({ memoryId: id, approvalId, reason: consumed.reason }, 'Memory delete refused: approval not usable')

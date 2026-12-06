@@ -10,7 +10,7 @@ import {
   createAgentMessage, setApprovalTelegramMessageId, resolveApprovalFromTelegram,
   setApprovalCallbackNonceHashes, getDb, isOwnerVerified, PAYLOAD_MISMATCH_RESOLVER,
   getMemoryById, setGenericButtonBinds, resolveGenericApprovalFromTelegram, isGenericButtonIssued,
-  decideApproval, markApprovalNotified,
+  decideApproval, markApprovalNotified, createServerFiledApproval, isServerFiledApproval,
   type Approval, type ApprovalTelegramRefusal,
 } from '../../db.js'
 import { logger } from '../../logger.js'
@@ -1051,7 +1051,8 @@ export function fileServerApproval(params: {
 }): Approval {
   const lang = (reactionDeps.lang ?? approvalTextLang)()
   const description = typeof params.action_description === 'function' ? params.action_description(lang) : params.action_description
-  const approval = createApproval({
+  // Card ba394c0b: the row and its durable server-filed mark go in together (one transaction).
+  const approval = createServerFiledApproval({
     id: randomUUID(),
     agent_id: params.agent_id,
     category: params.category,
@@ -1489,7 +1490,8 @@ function startProdMerge(id: string, ownerId: string): void {
 async function sendGenericOwnerNotification(
   token: string, ownerChat: string, approval: Approval, lang: ApprovalLang, serverFiled: boolean,
 ): Promise<OwnerSendResult> {
-  if (approval.category === 'data_delete' && !serverFiled) return sendOwnerNotification(token, ownerChat, approval)
+  // Card ba394c0b: the durable mark counts as well as the in-memory parameter, so a later resend is judged the same way.
+  if (approval.category === 'data_delete' && !(serverFiled || isServerFiledApproval(approval.id))) return sendOwnerNotification(token, ownerChat, approval)
   const binding = genericBinding(approval, getMemoryById)
   if (!binding.bound || !APPROVAL_ID_RE.test(approval.id)) return sendOwnerNotification(token, ownerChat, approval)
   const text = buildGenericApprovalText(approval, binding, lang)
@@ -1678,6 +1680,13 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     // exact call as payload. A caller-filed row could carry a call's hash under a harmless text.
     if (category.trim() === 'second_review') {
       json(res, { error: 'category second_review is reserved for the server' }, 403)
+      return true
+    }
+    // Card ba394c0b: data_delete rows are filed by the server only (the memory DELETE route, fileServerApproval),
+    // in its own words and with the durable server-filed mark. A caller-filed row could carry a live memory's
+    // anchor under a harmless text. Refused before any born-approved or owner_approved_message_id branch; no row.
+    if (category.trim() === 'data_delete') {
+      json(res, { error: 'category data_delete is filed by the server only (DELETE /api/memories/:id)' }, 403)
       return true
     }
     if (typeof action_description !== 'string' || !action_description.trim()) {
