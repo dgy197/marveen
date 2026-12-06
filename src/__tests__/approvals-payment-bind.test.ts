@@ -84,6 +84,34 @@ describe('POST /api/approvals, category payment', () => {
     expect(rowCount()).toBe(before)
   })
 
+  it.each([
+    ['a duplicate top-level key', '{"amount":"10","amount":"99999"}'],
+    ['a duplicate nested key', '{"a":{"x":1,"x":2},"b":1}'],
+    ['a duplicate key written with an escape', '{"a":"1","\\u0061":"2"}'],
+    ['a duplicate key inside an array element', '{"l":[{"k":1,"k":2}]}'],
+    ['a raw U+202E', '{"to":"Minta‮Kft."}'],
+    ['an escaped U+200B', '{"to":"Minta\\u200bKft."}'],
+    ['an escaped U+202E', '{"to":"Minta\\u202eKft."}'],
+    ['a raw U+2066', '{"to":"Minta⁦Kft."}'],
+    ['a raw U+FEFF', '{"to":"Minta﻿Kft."}'],
+    ['a Cf character in a key', '{"am​ount":"10"}'],
+  ])('a payload with %s: 400 naming action_payload, no row', async (_n, bad) => {
+    const before = rowCount()
+    const r = await post({ category: 'payment', action_payload: bad, content_hash: sha(bad) })
+    expect(r.status).toBe(400)
+    expect(r.body.field).toBe('action_payload')
+    expect(rowCount()).toBe(before)
+  })
+
+  it.each([
+    ['the same key in two different objects', '{"a":{"x":1},"b":{"x":2}}'],
+    ['non-ASCII letters', '{"to":"Kovács Ődön Kft.","amount":"10"}'],
+    ['a key-like text inside a string value', '{"a":"\\"b\\":1,\\"b\\":2","c":[1,{"d":null}]}'],
+  ])('a payload with %s: 201', async (_n, ok) => {
+    const r = await post({ category: 'payment', action_payload: ok, content_hash: sha(ok) })
+    expect(r.status).toBe(201)
+  })
+
   it('a payload with a foreign hash (the description says 10 000, the hash is another one): 400 naming content_hash, no row', async () => {
     const before = rowCount()
     const other = JSON.stringify({ amount: '1000000', currency: 'HUF', to: 'Masik Kft.' })

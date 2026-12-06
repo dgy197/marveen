@@ -14,6 +14,7 @@ import {
   type Approval, type ApprovalTelegramRefusal,
 } from '../../db.js'
 import { logger } from '../../logger.js'
+import { findDuplicateKey, hasFormatChars } from '../strict-json.js'
 import { readBody, readBodyOrRefuse, json } from '../http-helpers.js'
 import { approvalGranteeOf, approvalNotGrantedReason, identityDenialBody } from '../auth-gate.js'
 import { ownerAlertChatOverride, resolveOwnerChatId, resolveAlertOwnerChat } from '../../owner-chat.js'
@@ -1820,6 +1821,16 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
       }
       if (typeof parsedPayload !== 'object' || parsedPayload === null || Array.isArray(parsedPayload) || Object.keys(parsedPayload).length === 0) {
         json(res, { error: 'action_payload must be a non-empty JSON object for payment', field: 'action_payload' }, 400)
+        return true
+      }
+      // Card 909093ea: what the owner reads must be what is approved. A duplicate key (JSON.parse keeps the
+      // last, the dashboard shows both) and a format/bidi/zero-width character (Unicode Cf, raw or escaped) are refused.
+      if (findDuplicateKey(action_payload) !== null) {
+        json(res, { error: 'action_payload must not repeat a key within one object for payment', field: 'action_payload' }, 400)
+        return true
+      }
+      if (hasFormatChars(action_payload, parsedPayload)) {
+        json(res, { error: 'action_payload must not contain invisible or bidi format characters for payment', field: 'action_payload' }, 400)
         return true
       }
       if (createHash('sha256').update(action_payload, 'utf8').digest('hex') !== content_hash) {
