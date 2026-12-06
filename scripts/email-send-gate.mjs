@@ -3309,7 +3309,7 @@ function xargsCurlSends(h, toks, prev, depth, names) {
 // card 71750834 (M9, BE-72f599a5 R6): a hidden program and a hidden argument behind an UNKNOWN wrapper (`arch $G $V`,
 // `nice $G $V`, `arch $G "${A[@]}"`, `arch $G $@`): the value of the argument may be the whole send path, and the
 // program the sender. A segment whose head is NOT a known data program (VARARGS_DATA_PROGS) and not itself a pure
-// expansion (a hidden program IN program position stays the MAILGATEVARARGS1020 documented limit), whose first operand
+// expansion (a hidden program IN program position is read by the HEAD1 rule below, card 71750834), whose first operand
 // after the head's options is a pure expansion, and whose next word (gog plain options stepped over) is one too, is a
 // send (fail-closed). The BE measured it on the fleet corpus: 2 of 14 523 ALLOW rows flip. Mirrors
 // _varargs_hidden_sends in hooks/outgoing-copy-gate.py.
@@ -3334,6 +3334,59 @@ function varargsHiddenSends(toks) {
   }
   return q < toks.length && VARARGS_PURE.test(toks[q])
 }
+
+// card 71750834 (HEAD1): the M9 rule above, applied to every command head and widened (BE-72f599a5 R6). A word list
+// (redirections removed) is a send when the hidden program (a pure expansion, or an unknown program followed by one
+// operand-position hidden word) is followed, after the gog options, by a hidden argument. Differences from M9: every head
+// commandHeads walks is judged, not only the raw segment; every gog option spelling is stepped over (`-ame`,
+// `--account=me`, `--acct me`, `--yes`, `--color=never`) but NOT `-c` (a hidden program's -c string stays the
+// MAILGATEVARARGS1020 documented limit); `$1` / `${1}` are hidden words, `$((...))` is not; at most one literal operand
+// (and its options) is stepped over before the hidden program (`taskset 1 $G $V`); the head itself may be the hidden
+// program (`$G $V`, `$@`) unless the line assigns that name a literal (R1 decides it). Fail-closed by decision for every
+// `$X $Y` line that sets no literal (`$EDITOR $FILE`). Twin: _varargs_hidden_head.
+const VARARGS_PURE_N = /^(?!\$\(\()(?:\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9]|\$\{[^}]*\}|\$\([\s\S]*\)|`[\s\S]*`|\$[@*]|\$\{[A-Za-z_]\w*\[[@*]\]\})$/
+const GOG_VALUE_OPTS_ALL = new Set([...GOG_VALUE_OPTS, '--acct'])
+const GOG_OPT_WORD = /^(?:--(?:account|client|color|enable-commands|select|acct)=[\s\S]*|-a[\s\S]+|-[hjpnyv]{2,})$/
+function varargsHiddenGlob(w) {
+  if (['{}', '[[', ']]', '[', ']'].includes(w) || /[\s$`]/.test(w)) return false
+  return /[?*[]/.test(w) || /\{[^{}]*(?:,|\.\.)[^{}]*\}/.test(w)
+}
+function varargsHiddenHead(toks, names = null) {
+  let k = 0
+  while (k < toks.length && ENV_ASSIGN.test(toks[k])) k++
+  if (toks.length - k < 2) return false
+  const head = toks[k]
+  const hb = basename(head)
+  if (CMD_POSITION_KEYWORDS.has(head) || ['(', '[[', 'coproc', 'time'].includes(head)) return false
+  let j
+  if (VARARGS_PURE_N.test(head)) {
+    if (names && names.lit) {
+      const mt = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/.exec(head)
+      if (mt && names.lit.has(mt[1])) return false
+    }
+    j = k + 1
+  } else {
+    if (toks.length - k < 3) return false
+    if (head.startsWith('#') || head.startsWith('-') || VARARGS_DATA_PROGS.has(hb) || PYTHON.test(hb) || NODEISH.test(hb)) return false
+    j = k + 1
+    while (j < toks.length && toks[j].startsWith('-') && toks[j].length > 1) j++
+    if (j < toks.length && !VARARGS_PURE_N.test(toks[j]) && !/[?*[{$`]/.test(toks[j])) {
+      j++ // one literal operand (`taskset 1`, `chroot /srv`, `op run --`, `strace -o log`) and its options
+      while (j < toks.length && toks[j].startsWith('-') && toks[j].length > 1) j++
+    }
+    if (j >= toks.length || !(VARARGS_PURE_N.test(toks[j]) || varargsHiddenGlob(toks[j]))) return false
+    j++
+  }
+  let q = j
+  for (;;) {
+    if (q < toks.length && GOG_PLAIN_OPTS.has(toks[q])) q++
+    else if (q + 1 < toks.length && GOG_VALUE_OPTS_ALL.has(toks[q])) q += 2
+    else if (q < toks.length && (GOG_OPT_WORD.test(toks[q]) || GOG_STRICT_PLAIN_OPTS.has(toks[q]))) q++
+    else break
+  }
+  return q < toks.length && VARARGS_PURE_N.test(toks[q])
+}
+
 
 // card 1334a061 (M6): a sender behind a program the head walk does not know as a wrapper (`arch -arm64 sendmail x@y`,
 // `taskset 1 msmtp x@y`, `strace -f swaks --to x`, `op run -- mail -s s x@y`) was no send, the twin of the gog rule of
@@ -4104,12 +4157,16 @@ function segmentIsSend(toksIn, depth, names = null, prev = null, structural = fa
   const hasStdin = stdin || structural || stdinInherited || toksIn.some((t, i) => plainTok(toksIn, i) && STDIN_ANY_REDIRECT.test(t))
   if (xargsCommandFromStdin(toksIn)) return true // HIGH-2
   if (!cont && varargsHiddenSends(toksIn)) return true // card 71750834 (M9)
+  if (!cont && varargsHiddenHead(wordIndex(toksIn).map((i) => toksIn[i]), names)) return true // card 71750834 (HEAD1): the raw segment
   // s5a-r2: a segment whose first word starts with `#` is a comment line (`#!/usr/bin/env bash` in a here-doc body):
   // the env wrapper must not turn its `bash` into a stdin-reading head
   const comment = toksIn.length > 0 && plainTok(toksIn, 0) && toksIn[0].startsWith('#')
+  const heads0 = commandHeads(foldSubstValues(toksIn))
+  // card 71750834 (HEAD1): every head the walk finds, read as written (before the 687fe463 B1 alias)
+  for (const h0 of heads0) if (h0 && h0.length && !cont && varargsHiddenHead(wordIndex(h0).map((i) => h0[i]), names)) return true
   // 42d8f042 (N2): a shell variable as the head (`$BASH -c STR`, `$0 <<< STR`) reads as `bash`; card 687fe463 (BE B1): AND as
   // itself, so the variable resolution (`SHELL=sendmail; $SHELL x@y < f`) still sees the original head
-  for (const h of bashAliasHeads(commandHeads(foldSubstValues(toksIn)))) {
+  for (const h of bashAliasHeads(heads0)) {
     if (headIsSendInheriting(h, depth, names, hasStdin)) return true
     if (hasStdin && h && h.length && senderAnyPositionSends(h, true)) return true // card c811d144 (M6c): a pipe-fed later sender
     // M6c (BE-1e568e15): the shell of `docker|podman exec ... sh` reads the segment's stdin as its program

@@ -3522,9 +3522,9 @@ def _xargs_curl_sends(h, toks, prev, depth: int, names=None) -> bool:
 # card 71750834 (M9, BE-72f599a5 R6): a hidden program and a hidden argument behind an UNKNOWN wrapper (`arch $G $V`,
 # `nice $G $V`, `arch $G "${A[@]}"`, `arch $G $@`): the value of the argument may be the whole send path, and the
 # program the sender. A segment whose head is NOT a known data program (_VARARGS_DATA_PROGS) and not itself a pure
-# expansion (a hidden program IN program position stays the MAILGATEVARARGS1020 documented limit), whose first operand
-# after the head's options is a pure expansion, and whose next word (gog plain options stepped over) is one too, is a
-# send (fail-closed). The BE measured it on the fleet corpus: 2 of 14 523 ALLOW rows flip. Mirrored in the JS twin.
+# expansion, whose first operand after the head's options is a pure expansion, and whose next word (gog plain options
+# stepped over) is one too, is a send (fail-closed). The BE measured it on the fleet corpus: 2 of 14 523 ALLOW rows flip.
+# A hidden program IN program position (`$G $V`) is read by the HEAD1 rule below (card 71750834). Mirrored in the JS twin.
 _VARARGS_PURE = re.compile(r"^(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^}]*\}|\$\(.*\)|`.*`|\$[@*]|\$\{[A-Za-z_]\w*\[[@*]\]\})\Z", re.S)
 _VARARGS_DATA_PROGS = frozenset("python python3 node deno bun diff comm cmp cp mv rm ln ls cat head tail wc grep egrep rg sed awk sort uniq cut tr echo printf test [ shasum sha256sum md5 stat file du df find xargs tee jq git diff3 patch tar zip unzip pdftotext pdfinfo tesseract ffmpeg ffprobe magick convert sips open curl wget rsync scp ssh mkdir rmdir touch chmod chown realpath readlink basename dirname do then else done for while if bash sh zsh dash ksh until case select elif time [[".split())
 
@@ -3554,6 +3554,80 @@ def _varargs_hidden_sends(toks) -> bool:
         else:
             break
     return q < len(toks) and bool(_VARARGS_PURE.match(toks[q]))
+
+
+# card 71750834 (HEAD1): the M9 rule above, applied to every command head and widened (BE-72f599a5 R6, measured on the
+# precheck probe set and the 16875-row corpus). A word list (redirections removed) is a send when the hidden program
+# (a pure expansion, or an unknown program followed by one operand-position hidden word) is followed, after the gog
+# options, by a hidden argument. Differences from M9: (1) every head `_command_heads` walks (for / if / while / { } / ! /
+# time / coproc, sudo / nice / timeout / env / exec prefixes, a redirection between `$G` and `$V`) is judged, not only the
+# raw segment; (2) every gog option spelling is stepped over (`-ame`, `--account=me`, `--acct me`, `--yes`,
+# `--color=never`), but NOT `-c`: a hidden program's -c string stays the MAILGATEVARARGS1020 documented limit
+# (`sandbox-exec -p P $PY -c "$T"`); (3) `$1` / `${1}` are hidden words, `$((...))` is not (r3: a number); (4) at most one
+# literal operand (and its options) is stepped over before the hidden program (`taskset 1 $G $V`, `chroot /srv $G $V`,
+# `op run -- $G $V`); (5) the head itself may be the hidden program (`$G $V`, `"${A[@]}"`, `$@`), unless the line assigns
+# that name a literal (R1 decides it). Fail-closed by decision for every `$X $Y` line that sets no literal (`$EDITOR $FILE`).
+# A keyword head (`(`, `[[`, `coproc`, `time`) is no program, `{}` `[[` `[` `]]` `]` are literal words, not globs (r2).
+# Mirrored in the JS twin (varargsHiddenHead).
+_VARARGS_PURE_N = re.compile(r"^(?!\$\(\()(?:\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9]|\$\{[^}]*\}|\$\(.*\)|`.*`|\$[@*]|\$\{[A-Za-z_]\w*\[[@*]\]\})\Z", re.S)
+_GOG_VALUE_OPTS_ALL = frozenset(_GOG_VALUE_OPTS | {"--acct"})
+_GOG_OPT_WORD = re.compile(r"^(?:--(?:account|client|color|enable-commands|select|acct)=.*|-a.+|-[hjpnyv]{2,})\Z", re.S)
+
+
+def _words_of(toks):
+    return [toks[i] for i in _word_index(toks)]
+
+
+def _varargs_hidden_glob(w: str) -> bool:
+    """A glob (`?`, `*`, `[`) or a real brace expansion (`{a,b}`, `{1..3}`) in one word with no `$`, backtick or blank; `{}`
+    (xargs / find placeholder) and the test brackets are literal words."""
+    if w in ("{}", "[[", "]]", "[", "]") or re.search(r"[\s$`]", w):
+        return False
+    return bool(re.search(r"[?*\[]", w) or re.search(r"\{[^{}]*(?:,|\.\.)[^{}]*\}", w))
+
+
+def _varargs_hidden_head(toks, names=None) -> bool:
+    k = 0
+    while k < len(toks) and _ENV_ASSIGN.match(toks[k]):
+        k += 1
+    if len(toks) - k < 2:
+        return False
+    head = toks[k]
+    hb = _basename(head)
+    if head in _CMD_POSITION_KEYWORDS or head in ("(", "[[", "coproc", "time"):
+        return False
+    if _VARARGS_PURE_N.match(head):
+        if names:   # a name the line assigns a literal is resolved by R1, not guessed here
+            mt = re.match(r"^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?\Z", head)
+            if mt and mt.group(1) in names[0]:
+                return False
+        j = k + 1
+    else:
+        if len(toks) - k < 3:
+            return False
+        if head.startswith(("#", "-")) or hb in _VARARGS_DATA_PROGS or _PYTHON.match(hb) or _NODEISH.match(hb):
+            return False
+        j = k + 1
+        while j < len(toks) and toks[j].startswith("-") and len(toks[j]) > 1:
+            j += 1
+        if j < len(toks) and not _VARARGS_PURE_N.match(toks[j]) and not re.search(r"[?*\[{$`]", toks[j]):
+            j += 1   # one literal operand (`taskset 1`, `chroot /srv`, `op run --`, `strace -o log`) and its options
+            while j < len(toks) and toks[j].startswith("-") and len(toks[j]) > 1:
+                j += 1
+        if j >= len(toks) or not (_VARARGS_PURE_N.match(toks[j]) or _varargs_hidden_glob(toks[j])):
+            return False
+        j += 1
+    q = j
+    while True:
+        if q < len(toks) and toks[q] in _GOG_PLAIN_OPTS:
+            q += 1
+        elif q + 1 < len(toks) and toks[q] in _GOG_VALUE_OPTS_ALL:
+            q += 2
+        elif q < len(toks) and (_GOG_OPT_WORD.match(toks[q]) or toks[q] in _GOG_STRICT_PLAIN_OPTS):
+            q += 1
+        else:
+            break
+    return q < len(toks) and bool(_VARARGS_PURE_N.match(toks[q]))
 
 
 # card 1334a061 (M6): a sender behind a program the head walk does not know as a wrapper (`arch -arm64 sendmail x@y`,
@@ -4471,12 +4545,18 @@ def _segment_is_send(toks, depth: int, names=None, prev=None, structural: bool =
         return True
     if not cont and _varargs_hidden_sends(toks):   # card 71750834 (M9)
         return True
+    if not cont and _varargs_hidden_head(_words_of(toks), names):   # card 71750834 (HEAD1): the raw segment
+        return True
     # s5a-r2: a segment whose first word starts with `#` is a comment line (`#!/usr/bin/env bash` in a here-doc body):
     # the env wrapper must not turn its `bash` into a stdin-reading head
     comment = bool(toks) and _plain_tok(toks[0]) and toks[0].startswith("#")
+    heads0 = _command_heads(_fold_subst_values(toks))
+    # card 71750834 (HEAD1): every head the walk finds, read as written (before the 687fe463 B1 alias)
+    if not cont and any(h and _varargs_hidden_head(_words_of(h), names) for h in heads0):
+        return True
     # 42d8f042 (N2): a shell variable as the head (`$BASH -c STR`, `$0 <<< STR`) reads as `bash`; card 687fe463 (BE B1): AND as
     # itself, so the variable resolution (`SHELL=sendmail; $SHELL x@y < f`) still sees the original head
-    for h in _bash_alias_heads(_command_heads(_fold_subst_values(toks))):
+    for h in _bash_alias_heads(heads0):
         if _head_is_send_inheriting(h, depth, names, has_stdin):
             return True
         if has_stdin and h and _sender_any_position_sends(h, True):   # card c811d144 (M6c): a pipe-fed later sender

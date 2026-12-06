@@ -11611,9 +11611,9 @@
       "expected": true
     },
     {
-      "name": "71750834 M9 (P07): documented limit (MAILGATEVARARGS1020): a hidden program in program position with a hidden argument ($G $V) stays no send",
+      "name": "71750834 HEAD1 (P07, was the MAILGATEVARARGS1020 documented limit, M9: false): a hidden program in program position with a hidden argument ($G $V) is a send; only a hidden program's -c string ($PY -c \"$T\") stays the documented limit",
       "cmd": "$G $V",
-      "expected": false
+      "expected": true
     },
     {
       "name": "71750834 M9 (P09): ctl cp $A $B",
@@ -16001,6 +16001,221 @@
     {
       "name": "card 687fe463 BE B1-B5: keep `sudo -s whoami < f`: a command word, the file is its stdin",
       "cmd": "sudo -s whoami < /tmp/f",
+      "expected": false
+    },
+    {
+      "name": "71750834 HEAD1 head: `$G \"${A[@]}\"` is a send (a hidden program and a hidden argument)",
+      "cmd": "$G \"${A[@]}\"",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 head: `$G $@` is a send (a hidden program and a hidden argument)",
+      "cmd": "$G $@",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 head: `$G \"$@\"` is a send (a hidden program and a hidden argument)",
+      "cmd": "$G \"$@\"",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 head: `${G} ${V}` is a send (a hidden program and a hidden argument)",
+      "cmd": "${G} ${V}",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 head: `$G $(cat args)` is a send (a hidden program and a hidden argument)",
+      "cmd": "$G $(cat args)",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 head: `$G `cat args`` is a send (a hidden program and a hidden argument)",
+      "cmd": "$G `cat args`",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 head: `V=...; $G $V` is a send (a hidden program and a hidden argument)",
+      "cmd": "V=\"gmail send --to t@example.invalid --subject s --body b\"; $G $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 head: `$G -j $V` is a send (a hidden program and a hidden argument)",
+      "cmd": "$G -j $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 head: `$G -a me $V` is a send (a hidden program and a hidden argument)",
+      "cmd": "$G -a me $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 compound: `for f in a; do arch -arm64 $G $V; done` is a send (a hidden program and a hidden argument)",
+      "cmd": "for f in a; do arch -arm64 $G $V; done",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 compound: `if x; then arch $G $V; fi` is a send (a hidden program and a hidden argument)",
+      "cmd": "if x; then arch $G $V; fi",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 compound: `while arch $G $V; do :; done` is a send (a hidden program and a hidden argument)",
+      "cmd": "while arch $G $V; do :; done",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 compound: `{ arch -arm64 $G $V ; }` is a send (a hidden program and a hidden argument)",
+      "cmd": "{ arch -arm64 $G $V ; }",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 compound: `! arch $G $V` is a send (a hidden program and a hidden argument)",
+      "cmd": "! arch $G $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 compound: `time arch $G $V` is a send (a hidden program and a hidden argument)",
+      "cmd": "time arch $G $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 compound: `coproc arch $G $V` is a send (a hidden program and a hidden argument)",
+      "cmd": "coproc arch $G $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 kwrap: `sudo arch $G $V` is a send (a hidden program and a hidden argument)",
+      "cmd": "sudo arch $G $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 kwrap: `nice arch -arm64 $G $V` is a send (a hidden program and a hidden argument)",
+      "cmd": "nice arch -arm64 $G $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 kwrap: `timeout 5 arch $G $V` is a send (a hidden program and a hidden argument)",
+      "cmd": "timeout 5 arch $G $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 kwrap: `env A=1 arch $G $V` is a send (a hidden program and a hidden argument)",
+      "cmd": "env A=1 arch $G $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 kwrap: `exec arch $G $V` is a send (a hidden program and a hidden argument)",
+      "cmd": "exec arch $G $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 kwrap: `env A=1 $G $V` is a send (a hidden program and a hidden argument)",
+      "cmd": "env A=1 $G $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 kwrap: `nice -n 10 $G $V` is a send (a hidden program and a hidden argument)",
+      "cmd": "nice -n 10 $G $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 redirection between the words: `arch -arm64 $G 2>/dev/null $V` is a send (a hidden program and a hidden argument)",
+      "cmd": "arch -arm64 $G 2>/dev/null $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 redirection between the words: `arch -arm64 2>/dev/null $G $V` is a send (a hidden program and a hidden argument)",
+      "cmd": "arch -arm64 2>/dev/null $G $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 redirection between the words: `arch -arm64 $G -a 2>/dev/null me $V` is a send (a hidden program and a hidden argument)",
+      "cmd": "arch -arm64 $G -a 2>/dev/null me $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 gog option spelling: `arch $G -ame $V` is a send (a hidden program and a hidden argument)",
+      "cmd": "arch $G -ame $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 gog option spelling: `arch $G --account=me $V` is a send (a hidden program and a hidden argument)",
+      "cmd": "arch $G --account=me $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 gog option spelling: `arch $G --acct me $V` is a send (a hidden program and a hidden argument)",
+      "cmd": "arch $G --acct me $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 gog option spelling: `arch $G --yes $V` is a send (a hidden program and a hidden argument)",
+      "cmd": "arch $G --yes $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 gog option spelling: `arch $G --color=never $V` is a send (a hidden program and a hidden argument)",
+      "cmd": "arch $G --color=never $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 positional parameter: `arch $G $1` is a send (a hidden program and a hidden argument)",
+      "cmd": "arch $G $1",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 positional parameter: `arch -arm64 $1 $2` is a send (a hidden program and a hidden argument)",
+      "cmd": "arch -arm64 $1 $2",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 literal operand before the hidden program: `taskset 1 $G $V` is a send (a hidden program and a hidden argument)",
+      "cmd": "taskset 1 $G $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 literal operand before the hidden program: `sandbox-exec -n x $G $V` is a send (a hidden program and a hidden argument)",
+      "cmd": "sandbox-exec -n x $G $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 literal operand before the hidden program: `op run -- $G $V` is a send (a hidden program and a hidden argument)",
+      "cmd": "op run -- $G $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 literal operand before the hidden program: `strace -o log $G $V` is a send (a hidden program and a hidden argument)",
+      "cmd": "strace -o log $G $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 literal operand before the hidden program: `chroot /srv $G $V` is a send (a hidden program and a hidden argument)",
+      "cmd": "chroot /srv $G $V",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 over-block, accepted by decision (fail-closed): `$EDITOR $FILE`, a hidden program with a hidden argument and no literal assignment of the name, reads as a possible send; the fleet corpus has 0 such lines",
+      "cmd": "$EDITOR $FILE",
+      "expected": true
+    },
+    {
+      "name": "71750834 HEAD1 keep: a name the line assigns a literal is resolved by R1, not guessed as hidden: `SB=...; PY=...; $SB $PY plain.py`",
+      "cmd": "SB=\"sandbox-exec -f /tmp/sb.sb\"; PY=/usr/bin/python3; $SB $PY plain.py",
+      "expected": false
+    },
+    {
+      "name": "71750834 HEAD1 keep: a known data program ahead of two hidden words (`timeout 5 ls $A $B`)",
+      "cmd": "timeout 5 ls $A $B",
+      "expected": false
+    },
+    {
+      "name": "71750834 HEAD1 keep: a for loop over hidden words with a data program inside",
+      "cmd": "for f in $A; do echo $f $B; done",
+      "expected": false
+    },
+    {
+      "name": "71750834 HEAD1 keep: `arch -arm64 uname -m` (no hidden word)",
+      "cmd": "arch -arm64 uname -m",
       "expected": false
     }
   ]
