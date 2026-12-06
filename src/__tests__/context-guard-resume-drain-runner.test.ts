@@ -90,6 +90,8 @@ vi.mock('../web/main-agent.js', () => ({ MAIN_CHANNELS_SESSION: 'main-channels' 
 vi.mock('../notify.js', () => ({ notifyChannel: async () => {} }))
 vi.mock('../db.js', () => ({
   createAgentMessage: () => ({ id: 1 }),
+  // aa93af76: the drain verifies every row; this fixture row stands for a signed one.
+  deliveryVerdict: () => ({ ok: true, version: 'v2' }),
   getPendingMessages: (name: string) => name === 'agent-x' ? [{
     id: 4201,
     from_agent: 'agent-y',

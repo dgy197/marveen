@@ -73,7 +73,7 @@ describe('served message rows carry no sender_auth', () => {
       const rows = JSON.parse(r.raw) as Record<string, unknown>[]
       expect(rows.some((x) => x.id === id), q).toBe(true)
       expect(r.raw, q).not.toContain('sender_auth')
-      for (const row of rows) expect(Object.keys(row).sort(), q).toEqual([...servedColumns(), 'freshness'].sort())
+      for (const row of rows) expect(Object.keys(row).sort(), q).toEqual([...servedColumns(), 'freshness', 'sig_ok'].sort())
     }
   })
 

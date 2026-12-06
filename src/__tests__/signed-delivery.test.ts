@@ -54,7 +54,8 @@ import {
 } from '../db.js'
 import { _setInboundSigKeyForTest } from '../inbound-sig.js'
 import { runMessageRouterTick, deliverFederatedBatch } from '../web/message-router.js'
-import { selectDrainableRows } from '../web/resume-queue-drain.js'
+import { selectDrainableRows, sendResumeWithDrain } from '../web/resume-queue-drain.js'
+import * as agentProcess from '../web/agent-process.js'
 import { tryHandleAgents } from '../web/routes/agents.js'
 import {
   REFUSAL_ALERT_PREFIX, REFUSED_REASON, ALERT_WINDOW_MS, refuseUndeliverableRow, _resetRefusalStateForTest,
@@ -235,6 +236,32 @@ describe('resume drain: a row that does not verify is not drained', () => {
     expect(kept).toContain(good)
     expect(kept).not.toContain(forged)
     // the drain writes nothing: the row is still pending for the router to refuse
+    expect(row(forged).status).toBe('pending')
+  })
+
+  it('sendResumeWithDrain: the directive goes out with the signed row; the forged row is left out (Brainy 16909)', async () => {
+    const good = createAgentMessage('carol', 'fay', 'SIGNED-ROW-TEXT').id
+    const forged = forge('erin', 'fay', 'FORGED-ROW-TEXT')
+    const send = vi.mocked(agentProcess.sendPromptToSession)
+    send.mockClear()
+    const outcome = await sendResumeWithDrain('fay', 'agent-fay', 'RESUME-DIRECTIVE')
+    expect(outcome).toBe('sent')
+    const calls = JSON.stringify(send.mock.calls.filter((c) => c[0] === 'agent-fay'))
+    expect(calls).toContain('RESUME-DIRECTIVE')
+    expect(calls).toContain('SIGNED-ROW-TEXT')
+    expect(calls).not.toContain('FORGED-ROW-TEXT')
+    expect(row(good).status).toBe('delivered')
+    expect(row(forged).status).toBe('pending')
+  })
+
+  it('sendResumeWithDrain: only a forged row pending -> the directive still goes out, alone', async () => {
+    const forged = forge('erin', 'gil', 'FORGED-ONLY-TEXT')
+    const send = vi.mocked(agentProcess.sendPromptToSession)
+    send.mockClear()
+    expect(await sendResumeWithDrain('gil', 'agent-gil', 'RESUME-DIRECTIVE-2')).toBe('sent')
+    const calls = JSON.stringify(send.mock.calls.filter((c) => c[0] === 'agent-gil'))
+    expect(calls).toContain('RESUME-DIRECTIVE-2')
+    expect(calls).not.toContain('FORGED-ONLY-TEXT')
     expect(row(forged).status).toBe('pending')
   })
 })
