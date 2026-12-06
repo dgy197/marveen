@@ -3191,13 +3191,16 @@ const SQL_WRITE_HEADS = [
 // The statement-head and PRAGMA part. The trigger / index ON clause is NOT in this regex any more: a fixed window
 // between `create trigger` and `ON <table>` was a padding bypass (400 blanks or a comment), and an unbounded lazy scan
 // inside the regex is quadratic. securitySqlWrite() adds it in code; use that, not this regex alone.
+// Between a keyword and the name: blanks / comments, or nothing at all when the name starts with a quote or a bracket
+// (SQLite tokenizes `update"approvals"` and `delete from[t]` as two tokens; card ff5c4e91, BE B2).
+const SQL_KW_TO_NAME = String.raw`(?:${SQL_GAP}+|(?=["'\x60\[]))`
 export const SECURITY_SQL_WRITE_RX = new RegExp(
-  String.raw`\b(?:${SQL_WRITE_HEADS.join('|')})${SQL_GAP}+${SQL_IDENT}` +
-  String.raw`|\bpragma${SQL_GAP}+(?:${SQL_SCHEMA_NAME}${SQL_GAP}*\.${SQL_GAP}*)?(?:writable_schema\b|"writable_schema"|'writable_schema'|${SQL_BT}writable_schema${SQL_BT}|\[writable_schema\])`,
+  String.raw`\b(?:${SQL_WRITE_HEADS.join('|')})${SQL_KW_TO_NAME}${SQL_IDENT}` +
+  String.raw`|\bpragma${SQL_KW_TO_NAME}(?:${SQL_SCHEMA_NAME}${SQL_GAP}*\.${SQL_GAP}*)?(?:writable_schema\b|"writable_schema"|'writable_schema'|${SQL_BT}writable_schema${SQL_BT}|\[writable_schema\])`,
   'i',
 )
 const SQL_TRIGGER_HEAD_RX = new RegExp(String.raw`\bcreate${SQL_GAP}+(?:(?:temp\w*|unique)${SQL_GAP}+)?(?:trigger|index)\b`, 'i')
-const SQL_TRIGGER_ON_RX = new RegExp(String.raw`\bon${SQL_GAP}+${SQL_IDENT}`, 'i')
+const SQL_TRIGGER_ON_RX = new RegExp(String.raw`\bon${SQL_KW_TO_NAME}${SQL_IDENT}`, 'i')
 // Is there an SQL write on a security / schema table in this text? The statement heads and the PRAGMA through the
 // regex; a trigger or index ON one of the tables in code: find the FIRST `create [temp|unique] trigger|index`, then
 // look for `ON <table>` anywhere after it, once (a trigger or index on a security table, however long the text between

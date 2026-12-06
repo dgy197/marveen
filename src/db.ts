@@ -1504,7 +1504,7 @@ export function initDatabase(dbPathOverride?: string): void {
     )
   `)
 
-  // Card ff5c4e91 (E10): runs after the L1 folded-id backfill above and needs the flag table just created.
+  // Card ff5c4e91 (E10): runs after the L1 folded-id backfill above; its done-marker is inbound_sig_log msg_id 0.
   backfillSignedPendingLogRows()
 
   db.exec(`
@@ -5793,9 +5793,22 @@ export function getPendingMessages(toAgent?: string): AgentMessage[] {
 // only re-signs rows, and this migration, which runs after it, covers the pending ones once.
 // Returns the number of rows inserted, or null when the migration already ran.
 export const SIGNED_PENDING_LOG_BACKFILL_MARKER_ID = 0
+export function signedPendingWithoutLogCount(): number {
+  const r = db.prepare(
+    `SELECT COUNT(*) AS n FROM agent_messages m WHERE m.status = 'pending' AND m.inbound_sig IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM inbound_sig_log l WHERE l.msg_id = m.id)`,
+  ).get() as { n: number }
+  return r.n
+}
 export function backfillSignedPendingLogRows(): number | null {
   const done = () => db.prepare('SELECT 1 FROM inbound_sig_log WHERE msg_id = ?').get(SIGNED_PENDING_LOG_BACKFILL_MARKER_ID) !== undefined
-  if (done()) return null
+  if (done()) {
+    // BE B1 (rollback window): an older build writes signed rows without a log row; after a roll-forward the marker
+    // keeps the migration off and those rows are refused as replay. Read only: name the count, change nothing.
+    const stranded = signedPendingWithoutLogCount()
+    if (stranded > 0) logger.warn({ stranded }, 'inbound_sig_log: signed pending rows without a log row will be refused as replay (card ff5c4e91); after a rollback window the owner closes them or removes the marker (msg_id 0)')
+    return null
+  }
   const inserted = db.transaction(() => {
     if (done()) return null
     const n = Number(db.prepare(

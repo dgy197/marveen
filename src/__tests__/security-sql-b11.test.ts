@@ -244,3 +244,38 @@ describe('B11: 200 000-character inputs decide in under 1000 ms', () => {
     expect(Date.now() - t0).toBeLessThan(3000)
   })
 })
+
+describe('B2 (BE ff5c4e91): no blank between the keyword and a quoted name', () => {
+  const gapless: string[] = [
+    'update"approvals" set v=1',
+    'delete from[inbound_sig_log]',
+    'insert into`approvals`(id, v) values (9, 9)',
+    'replace into"inbound_sig_log"(msg_id) values (9)',
+    'update"a b".inbound_sig_log set delivered=0',
+    'create trigger t after insert on"approvals" begin select 1; end',
+    'create index i on[approvals](id)',
+    'pragma"writable_schema"=1',
+    'pragma"a b".writable_schema=1',
+  ]
+  it.each(gapless)('%s is denied', (sql) => {
+    expect(denied(sql)).toBe(true)
+  })
+  it('the gapless forms are real SQLite', () => {
+    const db = new Database(':memory:')
+    db.exec('CREATE TABLE approvals (id INTEGER, v INTEGER)')
+    db.exec('INSERT INTO approvals VALUES (1, 1)')
+    db.exec('update"approvals" set v=2')
+    db.exec('insert into`approvals`(id, v) values (9, 9)')
+    db.exec('delete from[approvals] where id = 9')
+    db.exec('create index i on[approvals](id)')
+    expect(db.prepare('SELECT v FROM approvals WHERE id = 1').get()).toEqual({ v: 2 })
+    db.close()
+  })
+  it.each([
+    'select*from"approvals"',
+    'update"approvals_archive" set v=1',
+    'the word update"quoted" in prose',
+  ])('%s stays allowed', (text) => {
+    expect(securitySqlWrite(text)).toBe(false)
+  })
+})

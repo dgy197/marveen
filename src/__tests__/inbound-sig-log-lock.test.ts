@@ -258,6 +258,17 @@ describe('one-shot boot migration (backfillSignedPendingLogRows)', () => {
     expect(logRow(m.id)).toEqual({ delivered: 0, allowed: 1 })
   })
 
+  it('BE B1: after the migration ran, a signed pending row without a log row is counted (read only) and stays a replay', () => {
+    dbm.backfillSignedPendingLogRows() // make sure the marker is there (the migration has run)
+    const m = dbm.createAgentMessage('carol', 'dex', 'written by an older build')
+    dropLog(m.id)
+    expect(dbm.signedPendingWithoutLogCount()).toBe(1)
+    expect(dbm.backfillSignedPendingLogRows()).toBeNull()
+    expect(logRow(m.id)).toBeUndefined()
+    expect(dbm.deliveryVerdict(row(m.id))).toEqual({ ok: false, reason: 'replay' })
+    expect(dbm.signedPendingWithoutLogCount()).toBe(1)
+  })
+
   it('initDatabase runs it once: the flag exists after a boot', () => {
     dbm.initDatabase(DB)
     expect(db().prepare('SELECT delivered, allowed FROM inbound_sig_log WHERE msg_id = ?').get(dbm.SIGNED_PENDING_LOG_BACKFILL_MARKER_ID)).toEqual({ delivered: 0, allowed: 0 })
