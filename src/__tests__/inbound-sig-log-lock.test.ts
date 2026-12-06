@@ -69,7 +69,7 @@ const rawInsert = (from: string, to: string, content: string, status = 'pending'
   Number(db().prepare('INSERT INTO agent_messages (from_agent, to_agent, content, status, created_at) VALUES (?, ?, ?, ?, ?)')
     .run(from, to, content, status, Math.floor(Date.now() / 1000)).lastInsertRowid)
 const textTo = (agent: string) => sent.calls.filter((c) => c.session === `agent-${agent}`).map((c) => c.text).join('\n')
-const clearFlag = () => { db().prepare('DELETE FROM scheduled_task_registry_state WHERE key = ?').run(dbm.SIGNED_PENDING_LOG_BACKFILL_FLAG) }
+const clearFlag = () => { db().prepare('DELETE FROM inbound_sig_log WHERE msg_id = ?').run(dbm.SIGNED_PENDING_LOG_BACKFILL_MARKER_ID) }
 
 async function tickUntilNotPending(id: number): Promise<void> {
   for (let i = 0; i < 3 && row(id).status === 'pending'; i++) await runMessageRouterTick()
@@ -260,7 +260,7 @@ describe('one-shot boot migration (backfillSignedPendingLogRows)', () => {
 
   it('initDatabase runs it once: the flag exists after a boot', () => {
     dbm.initDatabase(DB)
-    expect(db().prepare('SELECT 1 AS x FROM scheduled_task_registry_state WHERE key = ?').get(dbm.SIGNED_PENDING_LOG_BACKFILL_FLAG)).toEqual({ x: 1 })
+    expect(db().prepare('SELECT delivered, allowed FROM inbound_sig_log WHERE msg_id = ?').get(dbm.SIGNED_PENDING_LOG_BACKFILL_MARKER_ID)).toEqual({ delivered: 0, allowed: 0 })
   })
 })
 

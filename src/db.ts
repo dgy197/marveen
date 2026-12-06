@@ -5787,23 +5787,26 @@ export function getPendingMessages(toAgent?: string): AgentMessage[] {
 // a replay, so every PENDING signed row gets its (delivered 0, allowed 1) row once. Delivered rows already got theirs at
 // their delivery, and a failed never-delivered row must stay un-revivable, so only pending rows are covered. The flag
 // is set in the same transaction EVEN when nothing was inserted: a boot that re-ran the insert would hand a deleted log
-// row a fresh grant. The flag lives in scheduled_task_registry_state (the only key/value store in this schema); that
-// table is not in SECURITY_TABLES, so "delete the flag + delete the log row + pending + restart" is part of the
-// residual described at signedRowReplayed. The L1 folded-id backfill (initDatabase) deliberately creates no log row: it
+// row a fresh grant. The done-marker is a row of inbound_sig_log itself, msg_id 0 (no
+// message has id 0; delivered 0, allowed 0): it sits behind the same SECURITY_TABLES text gate as the log rows, so
+// removing it to re-arm the migration costs the same write as deleting a log row (the residual at signedRowReplayed). The L1 folded-id backfill (initDatabase) deliberately creates no log row: it
 // only re-signs rows, and this migration, which runs after it, covers the pending ones once.
 // Returns the number of rows inserted, or null when the migration already ran.
-export const SIGNED_PENDING_LOG_BACKFILL_FLAG = 'inbound_sig_log_pending_backfill_v1'
+export const SIGNED_PENDING_LOG_BACKFILL_MARKER_ID = 0
 export function backfillSignedPendingLogRows(): number | null {
-  if (getScheduledTaskRegistryState(SIGNED_PENDING_LOG_BACKFILL_FLAG) !== undefined) return null
+  const done = () => db.prepare('SELECT 1 FROM inbound_sig_log WHERE msg_id = ?').get(SIGNED_PENDING_LOG_BACKFILL_MARKER_ID) !== undefined
+  if (done()) return null
   const inserted = db.transaction(() => {
+    if (done()) return null
     const n = Number(db.prepare(
       `INSERT INTO inbound_sig_log (msg_id, delivered, allowed)
          SELECT id, 0, 1 FROM agent_messages WHERE status = 'pending' AND inbound_sig IS NOT NULL
        ON CONFLICT(msg_id) DO NOTHING`,
     ).run().changes)
-    setScheduledTaskRegistryState(SIGNED_PENDING_LOG_BACKFILL_FLAG, String(Math.floor(Date.now() / 1000)))
+    db.prepare('INSERT INTO inbound_sig_log (msg_id, delivered, allowed) VALUES (?, 0, 0)').run(SIGNED_PENDING_LOG_BACKFILL_MARKER_ID)
     return n
   })()
+  if (inserted === null) return null
   logger.info({ inserted }, 'inbound_sig_log: pending signed rows without a log row got one (card ff5c4e91, one-shot)')
   return inserted
 }
