@@ -143,7 +143,7 @@ const AGENT = 'og4agent'
 const AGENT_DIR = join(T.root, 'agents', AGENT)
 const TG_DIR = join(AGENT_DIR, '.claude', 'channels', 'telegram')
 const AUTONOMY = join(T.root, 'store', 'autonomy-config.json')
-const AUTONOMY_DOC = JSON.stringify({ version: 1, updated_at: 0, categories: [{ key: 'email_send', label: 'Email', level: 2, locked: false, maxLevel: 3 }] }, null, 2)
+const AUTONOMY_DOC = JSON.stringify({ version: 1, updated_at: 0, categories: [{ key: 'email_send', label: 'Email', level: 1, locked: false, maxLevel: 3 }] }, null, 2)
 
 type Handler = (ctx: any, webDir: string) => Promise<boolean>
 async function hit(handler: Handler, method: string, path: string, auth: Auth, body?: unknown, headers: Record<string, string> = {}) {
@@ -265,7 +265,7 @@ describe('zero dashboard users: the formerly-loose routes off the list refuse th
       run: async () => { const a = await pendingApproval(); (globalThis as any).__og4id = a.id; return hit(tryHandleApprovals, 'PATCH', `/api/approvals/${a.id}`, TOKEN, { status: 'approved', resolved_by: 'dashboard' }) },
       unchanged: () => { expect(getApproval((globalThis as any).__og4id)?.status).toBe('pending') } },
     { label: 'POST /api/autonomy (raise)',
-      run: () => hit(tryHandleAutonomy, 'POST', '/api/autonomy', TOKEN, { key: 'email_send', level: 3 }),
+      run: () => hit(tryHandleAutonomy, 'POST', '/api/autonomy', TOKEN, { key: 'email_send', level: 2 }),
       unchanged: () => { expect(readFileSync(AUTONOMY, 'utf-8')).toBe(AUTONOMY_DOC) } },
     { label: 'POST /api/settings (loosen BASH_SANDBOX_AGENTS)',
       run: () => { settings.set('BASH_SANDBOX_AGENTS', 'soma'); return hit(tryHandleSettings, 'POST', '/api/settings', TOKEN, { key: 'BASH_SANDBOX_AGENTS', value: '' }) },
