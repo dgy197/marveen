@@ -2575,11 +2575,10 @@ def _command_heads(toks, _d: int = 0):
 # card 687fe463 (U1): `sudo -s` / `sudo -i` / `doas -s` (also --shell / --login, grouped `-Es`, `-iu user`) with NO command word
 # start the user's shell, and that shell reads the segment's stdin as its program, exactly like `su` (_user_runner_head): the
 # segment gets one more head, `sh` + its redirections (here-string, `< FILE`; a pipe in comes with the segment). A form that
-# prints or validates (-h, -l, -v, -k, -K, -V and their long names) starts nothing and stays as it was. An unknown long
+# prints or validates (-h, -l, -v, -K, -V and their long names) starts nothing and stays as it was. An unknown long
 # option without `=` may or may not take a value: both readings are tried, either one reading stdin counts (fail-closed).
 # Mirrored in email-send-gate.mjs (sudoShellHead).
-_SUDO_HELP_WORDS = frozenset(("-h", "--help", "-V", "--version", "-l", "--list", "-v", "--validate", "-k", "-K",
-                              "--reset-timestamp", "--remove-timestamp"))
+_SUDO_HELP_LONG = ("help", "version", "list", "validate", "remove-timestamp")   # BE B3: -k (--reset-timestamp) is no help form
 
 
 def _sudo_shell_head(toks, lead):
@@ -2588,13 +2587,11 @@ def _sudo_shell_head(toks, lead):
     wi = _word_index(toks)
     wset = set(wi)
     words = [toks[i] for i in wi[1:]]
-    if any(w in _SUDO_HELP_WORDS for w in words):
-        return None
     is_sudo = _basename(toks[0]) == "sudo"
     short_val = "ughpCUrtDRT" if is_sudo else "uC"
     shell_reading = False
     for unknown_takes_value in (False, True):
-        shell, i = False, 0
+        shell, help_, i = False, False, 0   # BE B3: help is decided in the option walk, so an option VALUE (`sudo -p -V -s`) is no help word
         while i < len(words):
             w = words[i]
             if w == "--":
@@ -2610,6 +2607,8 @@ def _sudo_shell_head(toks, lead):
                     cands = []
                 if len(cands) == 1 and cands[0] in ("shell", "login"):
                     shell = True
+                if len(cands) == 1 and cands[0] in _SUDO_HELP_LONG:
+                    help_ = True
                 if "=" in w:
                     i += 1
                 elif len(cands) == 1:
@@ -2621,6 +2620,8 @@ def _sudo_shell_head(toks, lead):
                 for n, ch in enumerate(w[1:], 1):
                     if ch in "si":
                         shell = True
+                    elif ch in "hVlvK":
+                        help_ = True
                     elif ch in short_val:
                         if n == len(w) - 1:
                             i += 1   # the value is the next word
@@ -2628,7 +2629,7 @@ def _sudo_shell_head(toks, lead):
                 i += 1
                 continue
             break
-        if shell and i >= len(words):
+        if shell and not help_ and i >= len(words):
             shell_reading = True
             break
     if not shell_reading:
@@ -4473,9 +4474,9 @@ def _segment_is_send(toks, depth: int, names=None, prev=None, structural: bool =
     # s5a-r2: a segment whose first word starts with `#` is a comment line (`#!/usr/bin/env bash` in a here-doc body):
     # the env wrapper must not turn its `bash` into a stdin-reading head
     comment = bool(toks) and _plain_tok(toks[0]) and toks[0].startswith("#")
-    for h in _command_heads(_fold_subst_values(toks)):
-        if h and _shell_var_word(h[0]):   # 42d8f042 (N2): a shell variable as the head (`$BASH -c STR`, `$0 <<< STR`) reads as `bash`
-            h = ["bash"] + list(h[1:])
+    # 42d8f042 (N2): a shell variable as the head (`$BASH -c STR`, `$0 <<< STR`) reads as `bash`; card 687fe463 (BE B1): AND as
+    # itself, so the variable resolution (`SHELL=sendmail; $SHELL x@y < f`) still sees the original head
+    for h in _bash_alias_heads(_command_heads(_fold_subst_values(toks))):
         if _head_is_send_inheriting(h, depth, names, has_stdin):
             return True
         if has_stdin and h and _sender_any_position_sends(h, True):   # card c811d144 (M6c): a pipe-fed later sender
@@ -5647,7 +5648,8 @@ def _heredoc_pipe(src: str):
         return _HEREDOC_PIPE.search(s), s
     if _HEREDOC_PIPE_OVER.search(s):
         return _HEREDOC_PIPE.search("| bash"), "| bash"
-    return _heredoc_pipe_walk(s)
+    wm, wt = _heredoc_pipe_walk(src)   # BE B4: the walk reads the quotes itself (`flock "/tmp/a b" bash`)
+    return (wm, wt) if wm else (None, s)
 
 
 # 42d8f042 (N1): the consumer of a heredoc or a pipe behind a wrapper the _HEREDOC_PIPE prefix does not name
@@ -5668,15 +5670,90 @@ _CONSUMER_WRAPPERS_EXTRA = {
 _CONSUMER_LOOKUP = ("--find", "-f", "--help", "-h", "--version", "--kill-cache")
 _CONSUMER_NO_STDIN = ("xargs", "watch")
 _CONSUMER_STEPS = 16
-_SHELL_VAR_WORD = re.compile(r"\$(?:(?:BASH|0|SHELL)|\{(?:BASH|0|SHELL)(?::?[-=?+][^}]*)?\})")
+_SHELL_VAR_WORD = re.compile(r"\$(?:(?:BASH|0|SHELL|ZSH_NAME|ZSH_ARGZERO)|\{(?:BASH|0|SHELL|ZSH_NAME|ZSH_ARGZERO)(?::?[-=?+][^}]*)?\})")
 _CONSUMER_WORD = re.compile(r"[^\s\x1c-\x1f\x85﻿]+")
 _CONSUMER_SEG_END = re.compile(r"[|;&<>]")
-_FD_WORD = re.compile(r"(?:[0-9]+|\{[A-Za-z_]\w*\})\Z")
+_FD_WORD = re.compile(r"(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})\Z")   # ASCII only, as the JS \w (BE B6)
 _CONSUMER_REDIR = re.compile(r"(?:[0-9]+|\{[A-Za-z_]\w*\})?[<>]|&>")
 
 
 def _shell_var_word(w: str) -> bool:
     return _SHELL_VAR_WORD.fullmatch(w) is not None
+
+
+def _bash_alias_heads(heads):
+    for h0 in heads:
+        yield h0
+        if h0 and _shell_var_word(h0[0]):
+            yield ["bash"] + list(h0[1:])
+
+
+# card 687fe463 (BE B4): the words of s[start:end] as the shell reads them: quotes and backslashes resolved, a quoted blank stays
+# inside its word. One linear pass; [(index of the first char, text)]. The blank set is the union of the JS and the python
+# whitespace classes (mirrors consumerWords).
+_CONSUMER_BLANK = re.compile("[\\s\\x1c-\\x1f\\x85\\ufeff]")
+# the whitespace class of the JS `\s`, for the glued-fd test (BE B6): not python's str.isspace
+_JS_SPACE = re.compile("[\\t\\n\\v\\f\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]")
+
+
+def _consumer_words(s, start=0, end=None):
+    end = len(s) if end is None else end
+    out, i = [], start
+    while i < end:
+        while i < end and _CONSUMER_BLANK.match(s[i]):
+            i += 1
+        if i >= end:
+            break
+        first, text = i, []
+        while i < end and not _CONSUMER_BLANK.match(s[i]):
+            c = s[i]
+            if c in "'\"":
+                e = s.find(c, i + 1, end)
+                stop = end if e < 0 else e
+                text.append(s[i + 1:stop])
+                i = stop + 1
+            elif c == "\\" and i + 1 < end:
+                text.append(s[i + 1])
+                i += 2
+            else:
+                text.append(c)
+                i += 1
+        out.append((first, "".join(text)))
+    return out
+
+
+def _fd_glued(ws, seg):
+    '''The last word of a segment is the fd of a redirection glued to its operator (`2>&1`, `0<<EOF`, `{fd}>f`).'''
+    return bool(ws) and not _JS_SPACE.fullmatch(seg[-1:]) and _FD_WORD.match(ws[-1]) is not None
+
+
+def _sudo_long_name(name, base):
+    '''BE B2: a long sudo option as sudo reads it, an unambiguous prefix included (`--sh` = --shell, `--logi` = --login).'''
+    if base != "sudo" or name in _SUDO_LONG_OPTIONS:
+        return name
+    cands = [o for o in _SUDO_LONG_OPTIONS if o.startswith(name)]
+    return cands[0] if len(cands) == 1 else name
+
+
+def _heredoc_rest_consumer(head, opener, delim):
+    '''BE B2: a shell the heredoc feeds when the heredoc stands BEFORE the command word (`<<'EOF' su u`, `0<<'EOF' sudo -s 2>f`):
+    the words after the delimiter, up to the first redirection, read by _consumer_walk. Mirrors heredocRestConsumer.'''
+    last = re.split(r"[|;&<>(]", head)[-1]
+    hw = [w for _, w in _consumer_words(last)]
+    if _fd_glued(hw, last):
+        hw.pop()
+    if hw:
+        return None   # a command word stands in front of the heredoc: the words behind it are its arguments
+    rest = opener[opener.index(delim) + len(delim):]
+    if rest[:1] in ("'", '"'):
+        rest = rest[1:]
+    cm = re.search(r"[|;&<>]", rest)
+    seg = rest[:cm.start()] if cm else rest
+    ws = [w for _, w in _consumer_words(seg)]
+    if cm and cm.group() in ("<", ">") and _fd_glued(ws, seg):
+        ws.pop()
+    found = _consumer_walk(ws) if ws else None
+    return " ".join(ws[found[1]:]) if found and _WRAPPER_SHELL.match(found[0]) else None
 
 
 def _consumer_direct(words, k):
@@ -5734,7 +5811,7 @@ def _consumer_walk(words):
                 if not (t.startswith("-") and len(t) > 1):
                     break
                 if t.startswith("--"):
-                    nm = t[2:].split("=", 1)[0]
+                    nm = _sudo_long_name(t[2:].split("=", 1)[0], base)
                     if nm in ("list", "version", "help", "validate"):
                         return None
                     shell = shell or nm in ("shell", "login")
@@ -5805,8 +5882,8 @@ def _heredoc_head_consumer(head: str):
         at = m.end()
     segs.append((head[at:], ""))
     for seg, sep in segs:
-        ws = _CONSUMER_WORD.findall(seg)
-        if ws and sep in ("<", ">") and not seg[-1:].isspace() and _FD_WORD.match(ws[-1]):
+        ws = [w for _, w in _consumer_words(seg)]
+        if sep in ("<", ">", "") and _fd_glued(ws, seg):
             ws.pop()   # E1: the fd of a redirection glued to its operator (`2>&1`, `{fd}>f`) is no argument of the program
         found = _consumer_walk(ws) if ws else None
         if found and _WRAPPER_SHELL.match(found[0]):
@@ -5822,11 +5899,14 @@ def _heredoc_pipe_walk(s: str):
         start = pos + 2 if s.startswith("&", pos + 1) else pos + 1
         e = _CONSUMER_SEG_END.search(s, start)
         end = e.start() if e else len(s)
-        ws = list(_CONSUMER_WORD.finditer(s, start, end))
-        found = _consumer_walk([x.group() for x in ws])
+        ws = _consumer_words(s, start, end)
+        texts = [w for _, w in ws]
+        if end < len(s) and s[end] in "<>" and _fd_glued(texts, s[start:end]):
+            texts.pop()   # BE B2: `| sudo -s 2>/dev/null`
+        found = _consumer_walk(texts)
         if found and _HEREDOC_PIPE.search("| " + found[0]):   # a program the pattern does not name (npx) must not rescan the line
             prog, k = found
-            t = "| " + prog + " " + s[ws[k].start() if k < len(ws) else end:]
+            t = "| " + prog + " " + _HEREDOC_UNQUOTE.sub("", s[ws[k][0] if k < len(texts) else end:])
             m = _HEREDOC_PIPE.search(t)
             if m:
                 return m, t
@@ -6053,6 +6133,8 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
         # used to pick the interpreter branch alone and hide the shell body (present on the base too).
         sh = _HEREDOC_SHELL.search(head) or _HEREDOC_SOURCE.search(head)
         args = _after_first_word(sh.group(0)) if sh else _heredoc_head_consumer(head)
+        if args is None and not sh:
+            args = _heredoc_rest_consumer(head, m.group(1), m.group(2))
         if args is not None:
             data = _shell_runs_script_file(args)
             if (not data and _heredoc_body_unsure(m, body, names)) or depth >= 3 or _body_sends(body, depth, names, data):   # s5b

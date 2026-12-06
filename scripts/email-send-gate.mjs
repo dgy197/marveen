@@ -2249,20 +2249,20 @@ function commandHeads(toksIn, d = 0) {
 
 // card 687fe463 (U1): `sudo -s` / `sudo -i` / `doas -s` (also --shell / --login, grouped `-Es`, `-iu user`) with NO command word
 // start the user's shell, which reads the segment's stdin as its program, like `su` (userRunnerHead): one more head, `sh` + the
-// segment's redirections. Print / validate forms (-h, -l, -v, -k, -K, -V and their long names) stay as they were. An unknown long
+// segment's redirections. Print / validate forms (-h, -l, -v, -K, -V and their long names) stay as they were. An unknown long
 // option without `=` may or may not take a value: both readings are tried (fail-closed). Mirrors _sudo_shell_head in the python twin.
-const SUDO_HELP_WORDS = new Set(['-h', '--help', '-V', '--version', '-l', '--list', '-v', '--validate', '-k', '-K', '--reset-timestamp', '--remove-timestamp'])
+const SUDO_HELP_LONG = ['help', 'version', 'list', 'validate', 'remove-timestamp'] // BE B3: -k (--reset-timestamp) is no help form: `sudo -k -s` still starts a shell
 function sudoShellHead(toks, lead) {
   const wi = wordIndex(toks)
   const wset = new Set(wi)
   const words = []
   for (let n = 1; n < wi.length; n++) words.push(toks[wi[n]])
-  if (words.some((w) => SUDO_HELP_WORDS.has(w))) return null
   const isSudo = basename(toks[0]) === 'sudo'
   const shortVal = isSudo ? 'ughpCUrtDRT' : 'uC'
   let shellReading = false
   for (const unknownTakesValue of [false, true]) {
     let shell = false
+    let help = false // BE B3: decided in the option walk, so an option VALUE (`sudo -p -V -s`) is no help word
     let i = 0
     while (i < words.length) {
       const w = words[i]
@@ -2272,6 +2272,7 @@ function sudoShellHead(toks, lead) {
         let cands = isSudo ? SUDO_LONG_OPTIONS.filter((o) => o.startsWith(name)) : []
         if (isSudo && SUDO_LONG_OPTIONS.includes(name)) cands = [name]
         if (cands.length === 1 && (cands[0] === 'shell' || cands[0] === 'login')) shell = true
+        if (cands.length === 1 && SUDO_HELP_LONG.includes(cands[0])) help = true
         if (w.includes('=')) i += 1
         else if (cands.length === 1) i += SUDO_LONG_VALUES.includes(cands[0]) ? 2 : 1
         else i += unknownTakesValue ? 2 : 1
@@ -2281,6 +2282,7 @@ function sudoShellHead(toks, lead) {
         for (let n = 1; n < w.length; n++) {
           const ch = w[n]
           if (ch === 's' || ch === 'i') shell = true
+          else if ('hVlvK'.includes(ch)) help = true
           else if (shortVal.includes(ch)) {
             if (n === w.length - 1) i++ // the value is the next word
             break
@@ -2291,7 +2293,7 @@ function sudoShellHead(toks, lead) {
       }
       break
     }
-    if (shell && i >= words.length) { shellReading = true; break }
+    if (shell && !help && i >= words.length) { shellReading = true; break }
   }
   if (!shellReading) return null
   const idx = []
@@ -4105,9 +4107,9 @@ function segmentIsSend(toksIn, depth, names = null, prev = null, structural = fa
   // s5a-r2: a segment whose first word starts with `#` is a comment line (`#!/usr/bin/env bash` in a here-doc body):
   // the env wrapper must not turn its `bash` into a stdin-reading head
   const comment = toksIn.length > 0 && plainTok(toksIn, 0) && toksIn[0].startsWith('#')
-  for (const h0 of commandHeads(foldSubstValues(toksIn))) {
-    // 42d8f042 (N2): a shell variable as the head (`$BASH -c STR`, `$0 <<< STR`) reads as `bash`
-    const h = h0 && h0.length && shellVarWord(h0[0]) ? sliceTok(h0, 1, undefined, ['bash']) : h0
+  // 42d8f042 (N2): a shell variable as the head (`$BASH -c STR`, `$0 <<< STR`) reads as `bash`; card 687fe463 (BE B1): AND as
+  // itself, so the variable resolution (`SHELL=sendmail; $SHELL x@y < f`) still sees the original head
+  for (const h of bashAliasHeads(commandHeads(foldSubstValues(toksIn)))) {
     if (headIsSendInheriting(h, depth, names, hasStdin)) return true
     if (hasStdin && h && h.length && senderAnyPositionSends(h, true)) return true // card c811d144 (M6c): a pipe-fed later sender
     // M6c (BE-1e568e15): the shell of `docker|podman exec ... sh` reads the segment's stdin as its program
@@ -4692,7 +4694,8 @@ const heredocPipe = (src) => {
     return [HEREDOC_PIPE.exec(s), s]
   }
   if (HEREDOC_PIPE_OVER.test(s)) return [HEREDOC_PIPE.exec('| bash'), '| bash']
-  return heredocPipeWalk(s)
+  const [wm, wt] = heredocPipeWalk(src) // BE B4: the walk reads the quotes itself (`flock "/tmp/a b" bash`)
+  return wm ? [wm, wt] : [null, s]
 }
 // 42d8f042 (N1): the consumer of a heredoc or a pipe behind a wrapper the HEREDOC_PIPE prefix does not name
 // (`| caffeinate bash`, `| flock -w 5 /tmp/l bash`, `| arch -arm64 bash`), and a shell variable / `sudo -s` / `su` as the
@@ -4712,12 +4715,65 @@ const CONSUMER_WRAPPERS_EXTRA = new Map([
 const CONSUMER_LOOKUP = ['--find', '-f', '--help', '-h', '--version', '--kill-cache']
 const CONSUMER_NO_STDIN = ['xargs', 'watch']
 const CONSUMER_STEPS = 16
-const SHELL_VAR_WORD = /^\$(?:(?:BASH|0|SHELL)|\{(?:BASH|0|SHELL)(?::?[-=?+][^}]*)?\})$/
+const SHELL_VAR_WORD = /^\$(?:(?:BASH|0|SHELL|ZSH_NAME|ZSH_ARGZERO)|\{(?:BASH|0|SHELL|ZSH_NAME|ZSH_ARGZERO)(?::?[-=?+][^}]*)?\})$/
 const CONSUMER_WORD = /[^\s\x1c-\x1f\x85﻿]+/g
 const CONSUMER_SEG_END = /[|;&<>]/g
 const FD_WORD = /^(?:[0-9]+|\{[A-Za-z_]\w*\})$/
 const CONSUMER_REDIR = /^(?:[0-9]+|\{[A-Za-z_]\w*\})?[<>]|^&>/
 const shellVarWord = (w) => SHELL_VAR_WORD.test(w)
+function bashAliasHeads(heads) {
+  return heads.flatMap((h0) => (h0 && h0.length && shellVarWord(h0[0]) ? [h0, sliceTok(h0, 1, undefined, ['bash'])] : [h0]))
+}
+// card 687fe463 (BE B4): the words of s[from, to) as the shell reads them: quotes and backslashes resolved, a quoted blank
+// stays inside its word (`"/tmp/a b"`, `-p 'a b'`). One linear pass; [{text, index}] with the index of the word's first char.
+// The blank set is the union of the JS and the python whitespace classes (mirrors _consumer_words).
+const CONSUMER_BLANK = /[\s\x1c-\x1f\x85\ufeff]/
+function consumerWords(s, from = 0, to = s.length) {
+  const out = []
+  let i = from
+  while (i < to) {
+    while (i < to && CONSUMER_BLANK.test(s[i])) i++
+    if (i >= to) break
+    const first = i
+    let text = ''
+    while (i < to && !CONSUMER_BLANK.test(s[i])) {
+      const c = s[i]
+      if (c === "'" || c === '"') {
+        const e = s.indexOf(c, i + 1)
+        const stop = e < 0 || e >= to ? to : e
+        text += s.slice(i + 1, stop)
+        i = stop + 1
+      } else if (c === '\\' && i + 1 < to) { text += s[i + 1]; i += 2 } else { text += c; i++ }
+    }
+    out.push({ text, index: first })
+  }
+  return out
+}
+// the last word of a segment is the fd of a redirection glued to its operator (`2>&1`, `0<<EOF`, `{fd}>f`): no argument of the program
+const fdGlued = (ws, seg) => ws.length > 0 && !/\s$/.test(seg) && FD_WORD.test(ws[ws.length - 1])
+// BE B2: a long sudo option as sudo reads it, an unambiguous prefix included (`--sh` = --shell, `--logi` = --login)
+function sudoLongName(name, base) {
+  if (base !== 'sudo' || SUDO_LONG_OPTIONS.includes(name)) return name
+  const cands = SUDO_LONG_OPTIONS.filter((o) => o.startsWith(name))
+  return cands.length === 1 ? cands[0] : name
+}
+// BE B2: a shell the heredoc feeds when the heredoc stands BEFORE the command word (`<<'EOF' su u`, `0<<'EOF' sudo -s 2>f`):
+// the words after the delimiter, up to the first redirection, read by consumerWalk. head is the text before the `<<`, opener
+// the whole opener line from the `<<`, delim the marker. Mirrors _heredoc_rest_consumer.
+function heredocRestConsumer(head, opener, delim) {
+  const last = head.split(/[|;&<>(]/).pop()
+  const hw = consumerWords(last).map((x) => x.text)
+  if (fdGlued(hw, last)) hw.pop()
+  if (hw.length) return null // a command word stands in front of the heredoc: the words behind it are its arguments
+  let rest = opener.slice(opener.indexOf(delim) + delim.length)
+  if (/^['"]/.test(rest)) rest = rest.slice(1)
+  const cut = rest.search(/[|;&<>]/)
+  const seg = cut < 0 ? rest : rest.slice(0, cut)
+  const ws = consumerWords(seg).map((x) => x.text)
+  if (cut >= 0 && (rest[cut] === '<' || rest[cut] === '>') && fdGlued(ws, seg)) ws.pop()
+  const found = ws.length ? consumerWalk(ws) : null
+  return found && WRAPPER_SHELL.test(found[0]) ? ws.slice(found[1]).join(' ') : null
+}
 // The consumer at words[k] itself (no wrapper step): [program, index after it] or null.
 function consumerDirect(words, k) {
   if (k >= words.length) return null
@@ -4763,7 +4819,7 @@ function consumerWalk(words) {
         if (t === '--') { j++; break }
         if (!(t.startsWith('-') && t.length > 1)) break
         if (t.startsWith('--')) {
-          const nm = t.slice(2).split('=')[0]
+          const nm = sudoLongName(t.slice(2).split('=')[0], base)
           if (['list', 'version', 'help', 'validate'].includes(nm)) return null
           shell = shell || nm === 'shell' || nm === 'login'
           j += !t.includes('=') && spec[1].includes(nm) ? 2 : 1
@@ -4834,8 +4890,8 @@ function heredocHeadConsumer(head) {
   }
   segs.push([head.slice(at), ''])
   for (const [seg, sep] of segs) {
-    const ws = seg.match(CONSUMER_WORD) ?? []
-    if (ws.length && (sep === '<' || sep === '>') && !/\s$/.test(seg) && FD_WORD.test(ws[ws.length - 1])) ws.pop() // E1: the fd of a redirection glued to its operator (`2>&1`, `{fd}>f`) is no argument of the program
+    const ws = consumerWords(seg).map((x) => x.text)
+    if ((sep === '<' || sep === '>' || sep === '') && fdGlued(ws, seg)) ws.pop() // E1: the fd of a redirection glued to its operator (`2>&1`, `{fd}>f`) is no argument of the program
     const found = ws.length ? consumerWalk(ws) : null
     if (found && WRAPPER_SHELL.test(found[0])) return ws.slice(found[1]).join(' ')
   }
@@ -4850,11 +4906,13 @@ function heredocPipeWalk(s) {
     CONSUMER_SEG_END.lastIndex = start
     const e = CONSUMER_SEG_END.exec(s)
     const end = e ? e.index : s.length
-    const ws = [...s.slice(start, end).matchAll(CONSUMER_WORD)]
-    const found = consumerWalk(ws.map((x) => x[0]))
+    const ws = consumerWords(s, start, end)
+    const texts = ws.map((x) => x.text)
+    if (end < s.length && (s[end] === '<' || s[end] === '>') && fdGlued(texts, s.slice(start, end))) texts.pop() // BE B2: `| sudo -s 2>/dev/null`
+    const found = consumerWalk(texts)
     if (found && HEREDOC_PIPE.exec('| ' + found[0])) { // a program the pattern does not name (npx) must not rescan the line
       const [prog, k] = found
-      const t = '| ' + prog + ' ' + s.slice(k < ws.length ? start + ws[k].index : end)
+      const t = '| ' + prog + ' ' + s.slice(k < texts.length ? ws[k].index : end).replace(/["'\\]/g, '')
       const m = HEREDOC_PIPE.exec(t)
       if (m) return [m, t]
     }
@@ -5055,7 +5113,7 @@ function heredocProgramSends(cmd, depth = 0, names = null) {
     // interpreter reading: an interpreter word anywhere earlier on the line (`echo python3; bash <<EOF`)
     // used to pick the interpreter branch alone and hide the shell body (present on the base too).
     const sh = HEREDOC_SHELL.exec(head) ?? HEREDOC_SOURCE.exec(head)
-    const args = sh ? afterFirstWord(sh[0]) : heredocHeadConsumer(head)
+    const args = sh ? afterFirstWord(sh[0]) : (heredocHeadConsumer(head) ?? heredocRestConsumer(head, m[1], m[2]))
     if (args !== null) {
       const data = shellRunsScriptFile(args)
       if ((!data && heredocBodyUnsure(m, body, names)) || depth >= 3 || bodySends(body, depth, names, data)) return true // s5b

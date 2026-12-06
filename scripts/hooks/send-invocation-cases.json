@@ -15867,6 +15867,141 @@
       "name": "card 687fe463 U1: `sudo -s ls < \"$F\"` has a command word: the file is ls's stdin, no shell program",
       "cmd": "sudo -s ls < \"$F\"",
       "expected": false
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: B1 `SHELL=sendmail; $SHELL x@y < /tmp/m`: the variable head keeps its resolution next to the bash reading",
+      "cmd": "SHELL=sendmail; $SHELL x@example.hu < /tmp/m",
+      "expected": true
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: B1 `BASH=sendmail; $BASH x@y < /tmp/m`: the same through $BASH",
+      "cmd": "BASH=sendmail; $BASH x@example.hu < /tmp/m",
+      "expected": true
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: B1 `export SHELL=sendmail; ${SHELL} x@y < /tmp/m`: the same braced, after export",
+      "cmd": "export SHELL=sendmail; ${SHELL} x@example.hu < /tmp/m",
+      "expected": true
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: B2 `sudo -s 0<<'EOF'`: the fd 0 glued to the heredoc operator is no argument of sudo",
+      "cmd": "sudo -s 0<<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: B2 `0<<'EOF' sudo -s`: a heredoc before the command word feeds the shell",
+      "cmd": "0<<'EOF' sudo -s\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: B2 `<<'EOF' su u`: a heredoc before the command word feeds su's shell",
+      "cmd": "<<'EOF' su u\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: B2 `sudo --sh <<'EOF'`: an unambiguous long-option prefix is --shell",
+      "cmd": "sudo --sh <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: B2 `| sudo --logi`: an unambiguous long-option prefix is --login in a pipe consumer",
+      "cmd": "cat <<'EOF' | sudo --logi\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: B2 `| sudo -s 2>/dev/null`: a trailing fd redirection on the pipe consumer",
+      "cmd": "cat <<'EOF' | sudo -s 2>/dev/null\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: B3 `sudo -p -V -s < f`: -V is the value of -p, no help form",
+      "cmd": "sudo -p -V -s < /tmp/f",
+      "expected": true
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: B3 `sudo -p -h -s < f`: -h is the value of -p, no help form",
+      "cmd": "sudo -p -h -s < /tmp/f",
+      "expected": true
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: B3 `sudo -k -s < f`: -k resets the timestamp and still starts the shell",
+      "cmd": "sudo -k -s < /tmp/f",
+      "expected": true
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: B4 `\"$BASH\" <<'EOF'`: a quoted shell variable is the shell",
+      "cmd": "\"$BASH\" <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: B4 `sudo -p 'a b' -s <<'EOF'`: a quoted option value with a blank is one word",
+      "cmd": "sudo -p 'a b' -s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: B4 `| flock \"/tmp/a b\" bash`: a quoted path with a blank is one word of the pipe consumer",
+      "cmd": "cat <<'EOF' | flock \"/tmp/a b\" bash\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: B5 `$ZSH_NAME -c STR`: ZSH_NAME is the running shell",
+      "cmd": "$ZSH_NAME -c 'sendmail x@example.hu < /tmp/m'",
+      "expected": true
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: B5 `| $ZSH_NAME`: ZSH_NAME as the pipe consumer",
+      "cmd": "printf %s 'sendmail x@example.hu < /tmp/m' | $ZSH_NAME",
+      "expected": true
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: keep `sudo -s whoami`: a command word, no shell program",
+      "cmd": "sudo -s whoami",
+      "expected": false
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: keep `sudo -h` alone prints the help",
+      "cmd": "sudo -h",
+      "expected": false
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: keep `sudo -V` alone prints the version",
+      "cmd": "sudo -V",
+      "expected": false
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: keep `sudo -l` / `sudo -v` alone list and validate",
+      "cmd": "sudo -l -v",
+      "expected": false
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: keep `| xcrun -f bash` only looks the tool up",
+      "cmd": "cat <<'EOF' | xcrun -f bash\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": false
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: keep `sudo -s -h < f`: -h is the help form, no shell starts, with a stdin file",
+      "cmd": "sudo -s -h < /tmp/f",
+      "expected": false
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: keep `sudo -s -V < f`: -V is the version form, no shell starts, with a stdin file",
+      "cmd": "sudo -s -V < /tmp/f",
+      "expected": false
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: keep `sudo -l < f`: lists the privileges, with a stdin file",
+      "cmd": "sudo -l < /tmp/f",
+      "expected": false
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: keep `sudo -v < f`: validates the timestamp, with a stdin file",
+      "cmd": "sudo -v < /tmp/f",
+      "expected": false
+    },
+    {
+      "name": "card 687fe463 BE B1-B5: keep `sudo -s whoami < f`: a command word, the file is its stdin",
+      "cmd": "sudo -s whoami < /tmp/f",
+      "expected": false
     }
   ]
 }
