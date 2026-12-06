@@ -8,6 +8,8 @@ import { paneTyped } from '../web/pane-text.js'
 
 const dbMock = vi.hoisted(() => ({
   getPendingMessages: vi.fn(),
+  // Card aa93af76: the drain verifies every row; these tests are about the injection, not signatures.
+  deliveryVerdict: vi.fn(() => ({ ok: true, version: 'v2' })),
   createAgentMessage: vi.fn((_from: string, _to: string, _content: string) => ({ id: 4242 })),
   markMessageDelivered: vi.fn(() => true),
   markMessageFailed: vi.fn(),

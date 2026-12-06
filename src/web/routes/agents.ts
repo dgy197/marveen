@@ -18,11 +18,13 @@ import { restartOptsFromBody, scheduleMainRestartWake, wantsMainRestartWake } fr
 import { isModelProfileId, MODEL_PROFILE_IDS, resolveAgentModelFromConfig, type AgentModelConfig } from '../../model-profiles.js'
 import { MAIN_AGENT_ID, currentBotName, PROJECT_ROOT } from '../../config.js'
 import { listPendingChannelRequests, updateChannelRequestStatus, getDb, claimPendingForAgent, recordSignedDelivery, markMessageFailed, countNewerMessagesFromSameSender,
-  getAgentToolActivity, getAgentMessageActivity, getAgentCurrentCards, requeueDeliveredOpenForAgent } from '../../db.js'
+  getAgentToolActivity, getAgentMessageActivity, getAgentCurrentCards, requeueDeliveredOpenForAgent, deliveryVerdict } from '../../db.js'
+import { readInboundSigKey } from '../../inbound-sig.js'
 import { nicknameFor } from '../team-nicknames.js'
 import { deriveAgentStatus, AGENT_STATUS_THRESHOLDS } from '../agent-status.js'
 import type { AgentStatusSignals, AgentStatusRow } from '../agent-status.js'
 import { classifyAgentMessage, wrapAgentMessageForDelivery } from '../agent-message-wrap.js'
+import { refuseUndeliverableRow } from '../delivery-refusal.js'
 import { ensureFederationClaudeMdSection } from '../federation/onboarding.js'
 import { atomicWriteFileSync, writeMcpJsonFile } from '../atomic-write.js'
 import { agentIsolatedConfigDir, setCodeModeCaveats, syncCodeModeMarker } from '../code-mode-caveats.js'
@@ -2658,9 +2660,22 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       json(res, { error: 'drain-inbox is main-agent only (sub-agents use the router push path)' }, 400)
       return true
     }
+    // Card aa93af76 (N1a): with no key to check rows against, claim nothing: a claim marks the rows delivered, and a row
+    // that cannot be verified must wait pending, not be spent unseen.
+    if (!readInboundSigKey()) {
+      logger.error({ agent: name }, 'drain-inbox: no inbound signature key, nothing claimed, rows wait pending (card aa93af76)')
+      json(res, { count: 0, text: '' })
+      return true
+    }
     const claimed = claimPendingForAgent(name, INBOX_DRAIN_CAP)
     const blocks: string[] = []
     for (const msg of claimed) {
+      // The claim already made the row delivered, so a refusal here fails that row: it is never shown.
+      const verdict = deliveryVerdict(msg)
+      if (!verdict.ok) {
+        refuseUndeliverableRow(msg, verdict)
+        continue
+      }
       const cls = classifyAgentMessage(msg)
       if (!cls) {
         // The claim already flipped the row to 'delivered'; a silent skip
@@ -2681,7 +2696,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
         newerFromSameSender: countNewerMessagesFromSameSender(msg.from_agent, msg.to_agent, msg.id),
         redelivered: msg.redelivered_at != null,
       }
-      const { prefix, wrapped } = wrapAgentMessageForDelivery(cls.category, cls.safeFrom, msg.from_agent, msg.content, msg.id, msg.origin_note, freshness)
+      const { prefix, wrapped } = wrapAgentMessageForDelivery(cls.category, cls.safeFrom, msg.from_agent, msg.content, msg.id, verdict.version === 'v2' ? msg.origin_note : null, freshness)
       blocks.push(prefix + wrapped)
       // HMACINBOUND1125: the claim marked the row delivered without counting it; count it now, after the
       // classification read the delivery log.

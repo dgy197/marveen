@@ -39,6 +39,8 @@ vi.mock('../config.js', async (importOriginal) => ({
 
 const pending: unknown[] = []
 vi.mock('../db.js', () => ({
+  // Card aa93af76: the router verifies every row; these tests are about framing and timing, not signatures.
+  deliveryVerdict: () => ({ ok: true, version: 'v2' }),
   getPendingMessages: (toAgent?: string) => (toAgent ? [] : pending.splice(0)),
   getMessageStatus: () => 'pending',
   markMessageDelivered: () => true,

@@ -24,7 +24,7 @@
 // nothing to this recipient. Rows that arrive later than the fetch are NOT
 // drained: they wait for the turn to end like today (out of scope here).
 import { MAIN_AGENT_ID } from '../config.js'
-import { getPendingMessages, markMessageDelivered, countNewerMessagesFromSameSender, type AgentMessage } from '../db.js'
+import { getPendingMessages, markMessageDelivered, countNewerMessagesFromSameSender, deliveryVerdict, type AgentMessage } from '../db.js'
 import { classifyAgentMessage, wrapAgentMessageForDelivery } from './agent-message-wrap.js'
 import { isUrgentDelivery } from './message-router-window.js'
 import { batchInjectCapFor, composeBatchInjection, type BatchInjectItem } from './batch-inject.js'
@@ -43,12 +43,14 @@ export const RESUME_DRAIN_MAX = 8
 
 /**
  * Which pending rows a resume injection may drain, in this exact order of
- * rules: classify, drop unclassifiable, drop channel-inbound/federated, drop
- * urgent/STOP, sort ascending by id. Pure -- no DB access, no marking.
+ * rules: verify (card aa93af76: a row the server did not sign, or a replay, is dropped, never refused here: the router
+ * owns that), classify, drop unclassifiable, drop channel-inbound/federated, drop
+ * urgent/STOP, sort ascending by id. Reads the delivery log, writes nothing.
  */
 export function selectDrainableRows(rows: AgentMessage[], mainAgentId: string): AgentMessage[] {
   const kept: AgentMessage[] = []
   for (const row of rows) {
+    if (!deliveryVerdict(row).ok) continue
     const cls = classifyAgentMessage(row)
     // Unclassifiable sender: the router owns failing/closing such a row, the
     // drain must simply never touch it.
@@ -105,7 +107,8 @@ export async function sendResumeWithDrain(
     // classifyAgentMessage is pure, so this second call returns exactly the
     // classification selectDrainableRows kept the row by.
     const cls = classifyAgentMessage(row)
-    if (!cls) continue
+    const verdict = deliveryVerdict(row)
+    if (!cls || !verdict.ok) continue
     // Exactly the router's serial-path envelope (message-router.ts): own
     // prefix + wrapped block per row, freshness computed at injection time.
     const { prefix, wrapped } = wrapAgentMessageForDelivery(
@@ -114,7 +117,8 @@ export async function sendResumeWithDrain(
       row.from_agent,
       row.content,
       row.id,
-      row.origin_note,
+      // E6: a v1 signature does not cover origin_note, so the note is not shown.
+      verdict.version === 'v2' ? row.origin_note : null,
       {
         ageMs: Date.now() - row.created_at * 1000,
         newerFromSameSender: countNewerMessagesFromSameSender(row.from_agent, row.to_agent, row.id),

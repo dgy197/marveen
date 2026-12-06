@@ -21,6 +21,8 @@ vi.mock('../config.js', async (importOriginal) => ({
 }))
 
 vi.mock('../db.js', () => ({
+  // Card aa93af76: the router verifies every row; these tests are about framing and timing, not signatures.
+  deliveryVerdict: () => ({ ok: true, version: 'v2' }),
   getPendingMessages: (toAgent?: string) => {
     if (toAgent) return []
     return mockGetPendingMessages()

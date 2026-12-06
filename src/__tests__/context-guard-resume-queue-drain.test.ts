@@ -20,6 +20,8 @@ vi.mock('../web/system-directive.js', () => sysdirMock)
 
 const dbMock = vi.hoisted(() => ({
   getPendingMessages: vi.fn(),
+  // Card aa93af76: the drain verifies every row; these tests are about the injection, not signatures.
+  deliveryVerdict: vi.fn(() => ({ ok: true, version: 'v2' })),
   markMessageDelivered: vi.fn((_id: number) => true),
   countNewerMessagesFromSameSender: vi.fn(() => 0),
   createAgentMessage: vi.fn(),

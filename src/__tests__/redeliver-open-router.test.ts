@@ -58,6 +58,7 @@ import { initDatabase, getDb, createAgentMessage, markMessageDelivered, requeueD
 import { REDELIVERY_NOTE } from '../web/agent-message-wrap.js'
 import { UNTRUSTED_PREAMBLE } from '../prompt-safety.js'
 import { runMessageRouterTick } from '../web/message-router.js'
+import { signRowsInPlace } from './helpers/inbound-sig.js'
 
 const AT = String.fromCharCode(64)
 
@@ -78,6 +79,8 @@ describe('a row put back by requeueDeliveredOpenForAgent goes out through the no
     const back = createAgentMessage('carol', 'dex', 'please finish the report').id
     markMessageDelivered(back)
     getDb().prepare('UPDATE agent_messages SET created_at = ?, delivered_at = ? WHERE id = ?').run(nowSec - 300, nowSec - 295, back)
+    // created_at is signed: moving it breaks the signature, so the row is signed again (card aa93af76)
+    signRowsInPlace([back])
     expect(requeueDeliveredOpenForAgent('dex')).toEqual([back])
     expect(row(back).status).toBe('pending')
     // a plain new row from another sender, never delivered before

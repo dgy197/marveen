@@ -73,6 +73,8 @@ vi.mock('../db.js', async (importOriginal) => {
     }) as unknown as AgentMessage
   return {
     ...actual,
+    // Card aa93af76: the router verifies every row; the canned rows here are not signed, and this test is about spawns.
+    deliveryVerdict: (() => ({ ok: true, version: 'v2' })) as unknown as DbModule['deliveryVerdict'],
     getPendingMessages: ((agent?: string) =>
       h.rows.filter((r) => !agent || r.to === agent).map(msg)) as unknown as DbModule['getPendingMessages'],
     markMessageDone: ((id: number, note: string) => {

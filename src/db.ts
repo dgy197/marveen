@@ -6265,6 +6265,7 @@ export function requeueAbandonedForAgent(agent: string, opts: RequeueAbandonedOp
        WHERE m.to_agent = ? AND m.status = 'failed' AND m.result = ? AND m.created_at >= ?
          AND m.requeued_at IS NULL AND m.requeue_skipped_at IS NULL AND m.delivered_at IS NULL
          AND ${REQUEUE_NEVER_STOP_OR_URGENT_SQL}
+         AND m.inbound_sig IS NOT NULL
          AND NOT EXISTS (
            SELECT 1 FROM agent_messages n
            WHERE n.from_agent = m.from_agent AND n.to_agent = m.to_agent
@@ -6279,7 +6280,7 @@ export function requeueAbandonedForAgent(agent: string, opts: RequeueAbandonedOp
       'SELECT 1 FROM agent_messages n WHERE n.from_agent = ? AND n.id > ? AND n.created_at >= ? AND instr(n.content, ?) > 0 LIMIT 1'
     )
     const revive = db.prepare(
-      "UPDATE agent_messages SET status = 'pending', result = NULL, completed_at = NULL, delivered_at = NULL, requeued_at = ? WHERE id = ? AND status = 'failed' AND result = ? AND requeued_at IS NULL AND delivered_at IS NULL"
+      "UPDATE agent_messages SET status = 'pending', result = NULL, completed_at = NULL, delivered_at = NULL, requeued_at = ? WHERE id = ? AND status = 'failed' AND result = ? AND requeued_at IS NULL AND delivered_at IS NULL AND inbound_sig IS NOT NULL"
     )
     const skip = db.prepare(
       "UPDATE agent_messages SET requeue_skipped_at = ? WHERE id = ? AND status = 'failed' AND result = ? AND requeued_at IS NULL AND requeue_skipped_at IS NULL AND delivered_at IS NULL"
@@ -6380,9 +6381,11 @@ export function requeueDeliveredOpenForAgent(agent: string, opts: RequeueDeliver
          AND m.created_at >= ? AND m.from_agent != 'system'
          AND m.requeued_at IS NULL AND m.requeue_skipped_at IS NULL
          AND ${REQUEUE_NEVER_STOP_OR_URGENT_SQL}
+         AND m.inbound_sig IS NOT NULL
        ORDER BY m.created_at DESC, m.id DESC`
     ).all(agent, since) as { id: number }[]
-    const guards = `status = 'delivered' AND completed_at IS NULL AND from_agent != 'system' AND requeued_at IS NULL AND requeue_skipped_at IS NULL AND ${REQUEUE_NEVER_STOP_OR_URGENT_SQL}`
+    // Card aa93af76: only a signed row goes back; an unsigned one would be refused at delivery anyway.
+    const guards = `status = 'delivered' AND completed_at IS NULL AND from_agent != 'system' AND requeued_at IS NULL AND requeue_skipped_at IS NULL AND inbound_sig IS NOT NULL AND ${REQUEUE_NEVER_STOP_OR_URGENT_SQL}`
     const revive = db.prepare(
       `UPDATE agent_messages SET status = 'pending', requeued_at = ?, redelivered_at = ? WHERE id = ? AND ${guards}`
     )

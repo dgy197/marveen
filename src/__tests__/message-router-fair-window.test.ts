@@ -18,6 +18,8 @@ vi.mock('../config.js', async (importOriginal) => ({
   SUBAGENT_TELEGRAM_WAKE_ENABLED: false,
 }))
 vi.mock('../db.js', () => ({
+  // Card aa93af76: the router verifies every row; these tests are about framing and timing, not signatures.
+  deliveryVerdict: () => ({ ok: true, version: 'v2' }),
   getPendingMessages: (toAgent?: string) => {
     const all = mockGetPendingMessages() as Array<{ id: number; to_agent: string }>
     return toAgent ? all.filter((r) => r.to_agent === toAgent && liveStatus.get(r.id) === 'pending') : all

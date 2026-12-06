@@ -26,6 +26,8 @@ vi.mock('../config.js', async (importOriginal) => ({
 // snapshot's global cap -- the reviewer's case).
 const extraPendingForAgent = new Map<string, number[]>()
 vi.mock('../db.js', () => ({
+  // Card aa93af76: the router verifies every row; these tests are about framing and timing, not signatures.
+  deliveryVerdict: () => ({ ok: true, version: 'v2' }),
   getPendingMessages: (toAgent?: string) => {
     if (!toAgent) return mockGetPendingMessages()
     const snap = (mockGetPendingMessages() as Array<{ id: number; to_agent: string }>).filter((r) => r.to_agent === toAgent && liveStatus.get(r.id) === 'pending')

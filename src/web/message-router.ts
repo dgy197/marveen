@@ -6,6 +6,7 @@ import { resolveAgentChannelStateDir } from './voice-directive.js'
 import {
   getPendingMessages,
   getMessageStatus,
+  deliveryVerdict,
   markMessageDelivered,
   markMessageDone,
   markMessageFailed,
@@ -43,6 +44,7 @@ import {
 import { detectPaneState, detectQuotaWall, detectsBlockingMenu, detectsFirstRunGate, detectsHeldPeerMessage, detectsPermissionDialog, footerWordsOffAnchor, permissionPromptSummary, type FirstRunGateKind, type PaneState, type PermissionPromptSummary, type QuotaWall } from '../pane-state.js'
 import { setLastInboundModality } from './voice-modality.js'
 import { classifyAgentMessage, wrapAgentMessageForDelivery } from './agent-message-wrap.js'
+import { refuseUndeliverableRow, sanitizeRefusalId } from './delivery-refusal.js'
 import { shouldNotifySenderOfFailure as baseShouldNotifySenderOfFailure } from './requeue-notice.js'
 import { composeBatchInjection, batchInjectCapFor } from './batch-inject.js'
 import { maybeWakeSubAgentsForTelegram } from './telegram-inbox-wake.js'
@@ -641,6 +643,14 @@ export async function deliverFederatedBatch(federated: AgentMessage[], now: numb
   let abandons = 0
   const fedCfg = getFederationConfig()
   for (const msg of federated) {
+    // Card aa93af76 (N1b): a row goes to a partner only when the server signed it. Checked before anything else
+    // (the abandon notice below also carries the row's text), so a forged row never leaves this host.
+    const sendVerdict = deliveryVerdict(msg)
+    if (!sendVerdict.ok) {
+      // no_key: the row waits. A row another path closed since the snapshot is not refused again.
+      if (getMessageStatus(msg.id) === 'pending') refuseUndeliverableRow(msg, sendVerdict)
+      continue
+    }
     const ageMs = now - msg.created_at * 1000
     // The local queue's shouldAbandon() is session-existence-based and
     // meaningless here; mirror its window against wall-clock age instead.
@@ -744,6 +754,13 @@ function batchDeliverBacklog(agent: string, agentPending: AgentMessage[], now: n
   const old: typeof agentPending = []
   const recent: typeof agentPending = []
   for (const m of agentPending) {
+    // Card aa93af76 (N1b): the summary is a server-signed `system` row, so a row folded into it would be laundered
+    // into a trusted voice. Only rows that verify go in; a forged one is refused here, a no_key one waits untouched.
+    const verdict = deliveryVerdict(m)
+    if (!verdict.ok) {
+      if (getMessageStatus(m.id) === 'pending') refuseUndeliverableRow(m, verdict)
+      continue
+    }
     // Card ad771121: a row above normal is never folded into the summary; it is delivered on its own,
     // first. That is a STOP, an urgent row, a system or owner row (review point 1), or a granted high.
     if (deliveryRank(m) > 0) { recent.push(m); continue }
@@ -763,7 +780,7 @@ function batchDeliverBacklog(agent: string, agentPending: AgentMessage[], now: n
   ]
   const senders = new Map<string, number>()
   for (const m of old) {
-    const sender = m.from_agent || 'unknown'
+    const sender = sanitizeRefusalId(m.from_agent) || 'unknown'
     senders.set(sender, (senders.get(sender) ?? 0) + 1)
     const dt = formatBacklogTimestamp(m.created_at, APP_TZ)
     const preview = m.content.length > 120 ? m.content.slice(0, 120) + '…' : m.content
@@ -985,6 +1002,18 @@ export async function runMessageRouterTick(): Promise<void> {
       // abort-on-busy send, stale-spell escalation, owner alert, hourly budget),
       // so the router simply leaves the row for the PULL path to claim.
       if (isMainAgent) continue
+
+      // Card aa93af76 (N1a): nothing below may act on a row the server did not sign: the abandon and pull-stale notices
+      // copy the row's text into a signed system row, and the delivery types it into a pane. A refused row is failed
+      // (and the main agent alerted), a row with no key to check it against waits; a row another path closed since the
+      // snapshot (a batch mate, a drain) is skipped without a word. `shownOriginNote` is what the wrap may show.
+      const verdict = deliveryVerdict(msg)
+      if (!verdict.ok) {
+        if (getMessageStatus(msg.id) === 'pending') refuseUndeliverableRow(msg, verdict)
+        continue
+      }
+      // E6: a v1 signature covers neither origin_note nor remote_ref, so the note is not shown.
+      const shownOriginNote = verdict.version === 'v2' ? msg.origin_note : null
 
       // PULL-delivery agents (own machine, own scoped token, no session here)
       // skip the whole tmux path BEFORE any session lookup: there is nothing to
@@ -1352,7 +1381,7 @@ export async function runMessageRouterTick(): Promise<void> {
         const freshness = isChannelInbound
           ? undefined
           : { ageMs, newerFromSameSender: countNewerMessagesFromSameSender(msg.from_agent, msg.to_agent, msg.id), redelivered: msg.redelivered_at != null }
-        const { prefix, wrapped } = wrapAgentMessageForDelivery(category, safeFromAgent, msg.from_agent, content, msg.id, msg.origin_note, freshness, { urgent: msg.urgent === 1 })
+        const { prefix, wrapped } = wrapAgentMessageForDelivery(category, safeFromAgent, msg.from_agent, content, msg.id, shownOriginNote, freshness, { urgent: msg.urgent === 1 })
         // What the recipient inherits as trace context after this delivery:
         // the head's, unless a multi-envelope batch below ends on a later row.
         let traceCtxToRecord: { trace_id: string; span_id: string } | null = traceCtx
@@ -1554,6 +1583,10 @@ function collectBatchMates(
     // rows that follow it, so the old id comparison would have left them out of its batch.
     if (compareDeliveryOrder(m, head) <= 0) continue
     if (batchedMsgIdsThisTick.has(m.id)) continue
+    // Card aa93af76 (N1a): a mate that does not verify is skipped, nothing written: the serial path refuses it when
+    // its turn comes (or it waits, for no_key).
+    const mateVerdict = deliveryVerdict(m)
+    if (!mateVerdict.ok) continue
     const cls = classifyAgentMessage(m)
     // The owner's own messages (channel lanes, the desktop companion) are never folded into a peer batch.
     if (!cls || cls.category === 'channel-inbound' || cls.category === 'companion-inbound' || cls.category === 'federated') continue
@@ -1563,7 +1596,7 @@ function collectBatchMates(
       ? { trace_id: m.trace_id, span_id: m.span_id }
       : stampTraceOnMessage(m, now)
     const freshness = { ageMs: now - m.created_at * 1000, newerFromSameSender: countNewerMessagesFromSameSender(m.from_agent, m.to_agent, m.id), redelivered: m.redelivered_at != null }
-    const { prefix, wrapped } = wrapAgentMessageForDelivery(cls.category, cls.safeFrom, m.from_agent, m.content, m.id, m.origin_note, freshness)
+    const { prefix, wrapped } = wrapAgentMessageForDelivery(cls.category, cls.safeFrom, m.from_agent, m.content, m.id, mateVerdict.version === 'v2' ? m.origin_note : null, freshness)
     items.push({ prefix, wrapped })
     rows.push(m)
     if (effective) lastTraceCtx = effective
