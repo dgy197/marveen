@@ -22,9 +22,9 @@ import { runScheduledTaskNow } from '../schedule-runner.js'
 import { buildCliUpdateStatus, cliUpdateDepsForRoute, startCliUpdate, VERSION_RE } from '../cli-update.js'
 import type { RouteContext } from './types.js'
 import { mayActAsOwner, ownerCookieSession, refuseOwner } from './auth.js'
-import { computeTimeoutAt } from './approvals.js'
-import { createApproval, getApproval, resolveApproval } from '../../db.js'
-import { computeRebasePlan, UPDATE_REBASE_CATEGORY, UPDATE_REBASE_WINDOW_S, type PlanGitRunner } from '../../update-rebase-plan.js'
+import { computeTimeoutAt, fileServerApproval, isAttributionText, claimsTelegramOwner } from './approvals.js'
+import { createServerFiledApproval, getApproval, isServerFiledApproval, resolveApproval } from '../../db.js'
+import { computeRebasePlan, rebaseRequestDescription, UPDATE_REBASE_CATEGORY, UPDATE_REBASE_WINDOW_S, type PlanGitRunner } from '../../update-rebase-plan.js'
 import { randomUUID } from 'node:crypto'
 import { deployment, MANAGED_BY_IMAGE } from '../deployment.js'
 import { ownerMergeLockLive } from '../owner-merge/executor.js'
@@ -66,6 +66,9 @@ const APPROVAL_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 async function checkRebaseApproval(id: string): Promise<{ ok: true } | { ok: false; reason: string; message: string }> {
   const a = getApproval(id)
   if (!a || a.category !== UPDATE_REBASE_CATEGORY) return { ok: false, reason: 'rebase-approval-not-found', message: 'No update_rebase approval with this id.' }
+  // Card e3099456: only a row the server filed (the owner's one-step dialog, or POST /api/updates/rebase-request)
+  // is spendable; a caller-filed row carries a plan hash under words of the caller's choosing.
+  if (!isServerFiledApproval(id)) return { ok: false, reason: 'rebase-approval-not-server-filed', message: 'This approval was not filed by the server (POST /api/updates/rebase-request, or the dashboard update dialog); ask for a new one.' }
   if (a.status !== 'approved') return { ok: false, reason: 'rebase-approval-not-approved', message: 'The owner has not approved this update yet.' }
   if (a.consumed_at != null) return { ok: false, reason: 'rebase-approval-used', message: 'This approval was already used; ask for a new one.' }
   const nowS = Math.floor(Date.now() / 1000)
@@ -243,6 +246,35 @@ export async function tryHandleUpdates(ctx: RouteContext): Promise<boolean> {
     return true
   }
 
+  // Card e3099456: the agent's way to ask the owner for an update_rebase. The server computes the plan itself and
+  // files the row in its own words (fileServerApproval: description, payload and content_hash all from the plan,
+  // the durable server-filed mark, owner and main-agent notification). The caller names only itself: POST
+  // /api/approvals refuses the category, so no caller-worded row can carry a plan hash. The pending timeout is the
+  // category's configured one (computeTimeoutAt(category, undefined)), as the old agent path got when it sent no
+  // timeout_seconds; the spend window after the approval is UPDATE_REBASE_WINDOW_S either way.
+  if (path === '/api/updates/rebase-request' && method === 'POST') {
+    const buf = await readBodyOrRefuse(ctx.req, res)
+    if (!buf) return true
+    let agentId: unknown
+    try { agentId = (JSON.parse(buf.toString()) as { agent_id?: unknown }).agent_id } catch { /* checked below */ }
+    if (typeof agentId !== 'string' || !agentId.trim()) { json(res, { error: 'agent_id is required' }, 400); return true }
+    if (!isAttributionText(agentId.trim())) { json(res, { error: 'agent_id may only contain printable ASCII and Hungarian letters' }, 400); return true }
+    if (claimsTelegramOwner(agentId)) { json(res, { error: 'agent_id may not use the reserved owner:telegram: prefix' }, 400); return true }
+    const r = await computeRebasePlan(planGit)
+    if (!r.ok) { json(res, { error: `The update plan cannot be computed (${r.reason}).`, reason: 'rebase-plan-unavailable' }, 409); return true }
+    if (!r.plan.diverged) { json(res, { error: 'There is nothing to replay: the install is not diverged.', reason: 'not-diverged' }, 409); return true }
+    if (r.plan.willFail) { json(res, { error: `This update would fail for sure (${r.plan.willFail}).`, reason: 'rebase-will-fail' }, 409); return true }
+    const approval = fileServerApproval({
+      agent_id: agentId.trim(),
+      category: UPDATE_REBASE_CATEGORY,
+      action_description: rebaseRequestDescription(r.plan),
+      action_payload: JSON.stringify({ branch: r.plan.branch, head: r.plan.head, target: r.plan.target, commits: r.plan.commits.map((c) => c.sha) }),
+      content_hash: r.plan.hash,
+    })
+    json(res, { id: approval.id, hash: r.plan.hash }, 201)
+    return true
+  }
+
   // Dani F2: the owner approves what the dialog SHOWED. The dialog sends back the plan's hash; the server
   // recomputes the plan now and refuses (409 plan_changed) when it differs. Owner only; the row is created AND
   // approved by the owner's session in one step, and says so (agent_id and resolved_by both "owner:<user>").
@@ -269,7 +301,8 @@ export async function tryHandleUpdates(ctx: RouteContext): Promise<boolean> {
     }
     const owner = (ctx.auth?.kind === 'session' ? ctx.auth.user : null) ?? ownerCookieSession(req) ?? 'owner'
     const id = randomUUID()
-    createApproval({
+    // Card e3099456: the owner's own row carries the server-filed mark too, or it would not be spendable.
+    createServerFiledApproval({
       id,
       agent_id: `owner:${owner}`,
       category: UPDATE_REBASE_CATEGORY,

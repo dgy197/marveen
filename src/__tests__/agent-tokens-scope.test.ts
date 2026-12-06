@@ -1052,7 +1052,7 @@ const ALLOWLIST_SAMPLES: Array<[string, string]> = [
   ['POST', '/api/agent-taskstate/alfa'], ['GET', '/api/agent-taskstate/alfa'], ['GET', '/api/agent-taskstate/alfa/replay'], ['POST', '/api/agent-taskstate/alfa/consume'],
   ['POST', '/api/skill-usage'], ['POST', '/api/tool-log'], ['GET', '/api/voice/directive'], ['POST', '/api/voice/tts'],
   ['POST', '/api/skills/propose'], ['GET', '/api/updates'],
-  ['GET', '/api/updates/rebase-plan'], ['GET', '/api/claude-plans/state'], ['GET', '/api/claude-plans/readiness'],
+  ['GET', '/api/updates/rebase-plan'], ['POST', '/api/updates/rebase-request'], ['GET', '/api/claude-plans/state'], ['GET', '/api/claude-plans/readiness'],
 ]
 
 // MEASURED on one production fleet: every dashboard call five sub-agents issued

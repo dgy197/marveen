@@ -88,3 +88,14 @@ export async function computeRebasePlan(git: PlanGitRunner): Promise<RebasePlanR
     },
   }
 }
+
+// Card e3099456: the words of a server-filed update_rebase request, built from the plan alone (no caller text).
+// A commit subject is repo data: control characters are dropped, each subject and the commit list are capped.
+const REQUEST_MAX_COMMITS = 10
+const REQUEST_MAX_SUBJECT = 80
+export function rebaseRequestDescription(plan: Pick<RebasePlan, 'branch' | 'ahead' | 'target' | 'head' | 'commits'>): string {
+  const clean = (s: string): string => Array.from(s).filter((ch) => ch.codePointAt(0)! >= 0x20 && ch.codePointAt(0)! !== 0x7f).join('').trim().slice(0, REQUEST_MAX_SUBJECT)
+  const shown = plan.commits.slice(0, REQUEST_MAX_COMMITS).map((c) => `${c.sha.slice(0, 7)} ${clean(c.subject)}`)
+  const more = plan.ahead > shown.length ? `; +${plan.ahead - shown.length} more` : ''
+  return `Update of branch ${plan.branch} with ${plan.ahead} local commit(s) replayed onto ${plan.target.slice(0, 12)} (local head ${plan.head.slice(0, 12)}): ${shown.join('; ')}${more}`
+}

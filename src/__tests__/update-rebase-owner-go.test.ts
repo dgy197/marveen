@@ -22,7 +22,8 @@ vi.mock('../web/telegram.js', async (importOriginal) => {
   return { ...real, sendTelegramMessage: vi.fn(async () => null) }
 })
 
-import { initDatabase, getApproval, createDashboardUser } from '../db.js'
+import { randomUUID } from 'node:crypto'
+import { initDatabase, getApproval, createDashboardUser, createServerFiledApproval } from '../db.js'
 import { gateRequest, SESSION_COOKIE_NAME } from '../web/auth-gate.js'
 import { createSession, _clearSessionCacheForTest } from '../web/auth-sessions.js'
 import { tryHandleApprovals } from '../web/routes/approvals.js'
@@ -88,15 +89,21 @@ async function api(method: string, path: string, body: unknown, asOwner: boolean
   return { status: r.status, body: await r.json().catch(() => null) }
 }
 
-/** The agent files the request (shared token), the owner approves it (owner session), as on the dashboard. */
+/** Card e3099456: POST /api/approvals refuses update_rebase, so the request is filed the way the server files it
+ *  (createServerFiledApproval, as POST /api/updates/rebase-request does); the owner approves it (owner session), as on the dashboard. */
+function fileRequest(hash: string): string {
+  return createServerFiledApproval({
+    id: randomUUID(), agent_id: 'geri', category: 'update_rebase', action_description: 'rebase', action_payload: null,
+    timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: hash,
+  }).id
+}
 async function ownerGo(hash: string, approve = true): Promise<string> {
-  const f = await api('POST', '/api/approvals', { agent_id: 'geri', category: 'update_rebase', action_description: 'rebase', content_hash: hash }, false)
-  expect(f.status, JSON.stringify(f.body)).toBe(201)
+  const id = fileRequest(hash)
   if (approve) {
-    const a = await api('PATCH', `/api/approvals/${f.body.id}`, { status: 'approved', resolved_by: 'owner' }, true)
+    const a = await api('PATCH', `/api/approvals/${id}`, { status: 'approved', resolved_by: 'owner' }, true)
     expect(a.status, JSON.stringify(a.body)).toBe(200)
   }
-  return f.body.id as string
+  return id
 }
 
 // ---- a throwaway diverged install ----------------------------------------------------------------------------
@@ -242,10 +249,10 @@ describe('update.sh auto-rebase needs the owner GO (AUTOUPDATEDIVERG1110)', () =
 
   it('the shared token cannot approve its own request: the PATCH without an owner session is refused', async () => {
     const { head, target } = divergedInstall(port)
-    const f = await api('POST', '/api/approvals', { agent_id: 'geri', category: 'update_rebase', action_description: 'rebase', content_hash: hashFor('main', head, target) }, false)
-    const a = await api('PATCH', `/api/approvals/${f.body.id}`, { status: 'approved', resolved_by: 'owner' }, false)
+    const fid = fileRequest(hashFor('main', head, target))
+    const a = await api('PATCH', `/api/approvals/${fid}`, { status: 'approved', resolved_by: 'owner' }, false)
     expect(a.status).toBe(403)
-    expect(getApproval(f.body.id)!.status).toBe('pending')
+    expect(getApproval(fid)!.status).toBe('pending')
   })
 
   it('WEB_PORT in the environment cannot point the check at a server of the caller own: the install config wins', async () => {

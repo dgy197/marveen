@@ -1690,6 +1690,14 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
       json(res, { error: 'category data_delete is filed by the server only (DELETE /api/memories/:id)' }, 403)
       return true
     }
+    // Card e3099456: update_rebase rows are filed by the server only (POST /api/updates/rebase-request, or the
+    // owner's one-step update dialog), bound to the plan hash the server computed, in the server's own words and
+    // with the durable server-filed mark. A caller-filed row could carry a live plan hash under a harmless text.
+    // Refused before any born-approved or owner_approved_message_id branch; no row.
+    if (category.trim() === 'update_rebase') {
+      json(res, { error: 'category update_rebase is filed by the server only (POST /api/updates/rebase-request, or approve in the dashboard update dialog)' }, 403)
+      return true
+    }
     if (typeof action_description !== 'string' || !action_description.trim()) {
       json(res, { error: 'action_description is required' }, 400)
       return true

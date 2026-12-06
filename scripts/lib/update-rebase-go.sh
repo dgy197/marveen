@@ -15,7 +15,10 @@
 #
 # The flow:
 #   1. scripts/update-rebase-request.sh prints the hash (and the request command) for this install now.
-#   2. The agent files the request: approval-request <agent> update_rebase <timeout> <file> --content-hash <h>.
+#   2. The agent has the SERVER file the request: bash scripts/update-rebase-request.sh --file <agent> (this file's
+#      update_rebase_file -> POST /api/updates/rebase-request; card e3099456). The server computes the plan and words
+#      the row; POST /api/approvals refuses the category, and only a row the server filed (the owner's one-step
+#      dashboard dialog included) can be applied or consumed.
 #   3. The owner approves it (dashboard Approvals page, Bridge).
 #   4. UPDATE_REBASE_APPROVAL=<id> bash update.sh: after its fetch, update.sh runs THIS FILE as a program
 #      (`rebase` below) in a CLEAN process; it consumes the approval and, only on HTTP 200, rebases.
@@ -97,6 +100,32 @@ update_rebase_consume() {
   code="${out##*$'\n'}"
   if [ "$code" = "200" ] && printf '%s' "$out" | grep -q '"ok":true'; then return 0; fi
   reason="$(printf '%s' "$out" | sed -n 's/.*"reason":"\([a-z_]*\)".*/\1/p' | head -1)"
+  echo "${reason:-http-$code}"
+  return 1
+}
+
+# update_rebase_file <install-dir> <agent> -> rc 0 and the new approval id on stdout; rc 1 + reason on stdout.
+# Card e3099456: asks the server to file the update_rebase request itself (POST /api/updates/rebase-request). The
+# token travels in a curl config on stdin (never in an argv), -q first, exactly as update_rebase_consume does.
+update_rebase_file() {
+  local dir="$1" agent="$2" port tok out code body id reason
+  case "$agent" in ''|*[!A-Za-z0-9_.-]*) echo 'bad-agent'; return 1 ;; esac
+  [ -r "$dir/store/.dashboard-token" ] || { echo 'no-token'; return 1; }
+  tok="$(tr -d '\r\n' < "$dir/store/.dashboard-token")"
+  case "$tok" in ''|*\"*|*\\*) echo 'no-token'; return 1 ;; esac
+  port="$(update_rebase_port "$dir")"
+  body="$(printf '{"agent_id":"%s"}' "$agent")"
+  out="$(printf 'header = "Authorization: Bearer %s"\n' "$tok" | /usr/bin/curl -q -K - -sS -m 20 \
+    -o - -w '\n%{http_code}' -H 'Content-Type: application/json' -X POST --data-binary "$body" \
+    "http://127.0.0.1:${port}/api/updates/rebase-request" 2>/dev/null)" || { echo 'dashboard-unreachable'; return 1; }
+  code="${out##*$'\n'}"
+  if [ "$code" = "201" ]; then
+    id="$(printf '%s' "$out" | sed -n 's/.*"id":"\([0-9a-f-]*\)".*/\1/p' | head -1)"
+    [ -n "$id" ] || { echo 'no-id'; return 1; }
+    printf '%s' "$id"
+    return 0
+  fi
+  reason="$(printf '%s' "$out" | sed -n 's/.*"reason":"\([a-z_-]*\)".*/\1/p' | head -1)"
   echo "${reason:-http-$code}"
   return 1
 }

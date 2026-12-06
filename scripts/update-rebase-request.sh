@@ -4,11 +4,23 @@
 #
 # Read-only apart from `git fetch origin <branch>` (the same fetch update.sh runs first). Prints the
 # branch, HEAD, the upstream target, the local commits, the hash the approval must carry, and the
-# request and update commands. It files nothing and changes nothing.
+# request and update commands. Without --file it files nothing and changes nothing.
+#
+# --file <agent> (card e3099456): after the printout, asks the dashboard to file the update_rebase request itself
+# (POST /api/updates/rebase-request, via update_rebase_file); the server computes the plan and words the row, so
+# only a server-filed row can be approved and spent. Prints the approval id; the owner approves it.
 set -uo pipefail
 INSTALL_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 . "$INSTALL_DIR/scripts/lib/update-rebase-go.sh"
 cd "$INSTALL_DIR" || exit 2
+
+FILE_AGENT=''
+if [ "${1:-}" = "--file" ]; then
+  FILE_AGENT="${2:-}"
+  [ -n "$FILE_AGENT" ] || { echo "usage: update-rebase-request.sh [--file <agent>]" >&2; exit 2; }
+elif [ $# -gt 0 ]; then
+  echo "usage: update-rebase-request.sh [--file <agent>]" >&2; exit 2
+fi
 
 BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
 if [ -z "$BRANCH" ] || [ "$BRANCH" = "HEAD" ]; then
@@ -34,8 +46,16 @@ echo "local commits that would be replayed:"
 git log --format='  %h %s' "${TARGET_SHA}..HEAD"
 echo "content_hash: $HASH"
 echo
-echo "1. Ask the owner (category $UPDATE_REBASE_CATEGORY; the description file says what and why):"
-echo "   bash scripts/marveen-api.sh approval-request <agent> $UPDATE_REBASE_CATEGORY 3600 <description-file> --content-hash $HASH"
+echo "1. Ask the owner: the server files the request itself (category $UPDATE_REBASE_CATEGORY; approval-request refuses it):"
+echo "   bash scripts/update-rebase-request.sh --file <agent>"
+echo "   (or the owner approves in the dashboard update dialog, one step)"
+if [ -n "$FILE_AGENT" ]; then
+  if ID="$(update_rebase_file "$INSTALL_DIR" "$FILE_AGENT")"; then
+    echo "   filed: approval id $ID (the owner approves it on the Approvals page)"
+  else
+    echo "   NOT filed: $ID" >&2; exit 3
+  fi
+fi
 echo "2. After the owner approved it (within 30 minutes of the approval):"
 echo "   UPDATE_REBASE_APPROVAL=<approval-id> bash update.sh"
 echo "A new local or upstream commit before step 2 changes the hash: the approval is then refused, ask again."

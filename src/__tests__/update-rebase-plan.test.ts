@@ -29,7 +29,7 @@ H.root = join(base, 'inst')
 afterAll(() => { rmSync(base, { recursive: true, force: true }) })
 
 const { tryHandleUpdates } = await import('../web/routes/updates.js')
-const { initDatabase, getApproval, createApproval, resolveApproval } = await import('../db.js')
+const { initDatabase, getApproval, createServerFiledApproval, resolveApproval } = await import('../db.js')
 const { rebaseHash, computeRebasePlan } = await import('../update-rebase-plan.js')
 const config = await import('../config.js')
 if (config.PROJECT_ROOT !== H.root) throw new Error('refusing to run: PROJECT_ROOT is not the temporary root')
@@ -139,7 +139,8 @@ describe('POST /api/updates/rebase-approve', () => {
 describe('POST /api/updates/apply with rebaseApproval', () => {
   const approve = async (hash: string, approved = true): Promise<string> => {
     const id = crypto.randomUUID()
-    createApproval({ id, agent_id: 'geri', category: 'update_rebase', action_description: 't', content_hash: hash })
+    // Card e3099456: only a server-filed row is spendable (a caller-filed one is 409 rebase-approval-not-server-filed).
+    createServerFiledApproval({ id, agent_id: 'geri', category: 'update_rebase', action_description: 't', content_hash: hash })
     if (approved) resolveApproval(id, 'approved', 'owner:tulaj')
     return id
   }

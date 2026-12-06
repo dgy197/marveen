@@ -454,6 +454,9 @@ export const AGENT_TOKEN_ALLOWLIST: readonly AgentAllowEntry[] = [
   { methods: ['GET'], pattern: /^\/api\/updates$/, why: 'update status (read): version, conflict guard, deployment kind' },
   // AUTOUPDATEDIVERG1110 (Dani F3): read-only, no fetch; an agent reads the hash it files its update_rebase request with.
   { methods: ['GET'], pattern: /^\/api\/updates\/rebase-plan$/, why: 'update rebase plan (read): local commits, upstream, the hash an approval binds' },
+  // Card e3099456: the only way an agent files an update_rebase request (POST /api/approvals refuses the category); the
+  // server computes the plan and words the row itself, the identity binding below pins agent_id to the caller.
+  { methods: ['POST'], pattern: /^\/api\/updates\/rebase-request$/, why: 'update rebase request: the server files the update_rebase row from its own plan (update-rebase-request.sh --file)' },
   { methods: ['GET'], pattern: /^\/api\/claude-plans\/(?:state|readiness)$/, why: 'plan rotation telemetry and readiness (read); rotation and plan writes stay the main agent\'s' },
 ]
 
@@ -605,6 +608,8 @@ const KANBAN_CARD = '[^/]+'
 export const AGENT_IDENTITY_BINDINGS: readonly IdentityBinding[] = [
   { methods: ['POST'], pattern: /^\/api\/approvals$/, bodyFields: ['agent_id'], ownerLaneFields: ['owner_approved_message_id', 'for_agent'],
     why: 'a request is filed as the caller; a born-approved row (owner_approved_message_id) and a grant to a sub-agent (for_agent) are the owner lane' },
+  { methods: ['POST'], pattern: /^\/api\/updates\/rebase-request$/, bodyFields: ['agent_id'],
+    why: 'an update_rebase request is filed as the caller (the server words the row; agent_id is the only caller input)' },
   { methods: ['POST'], pattern: /^\/api\/approvals\/([^/]+)\/consume$/, rowGrantee: (m, lk) => lk.approvalGrantee(m[1]!),
     why: 'a sub-agent consumes only its own request or a row the main agent granted to it (for_agent), never another agent\'s' },
   { methods: ['POST'], pattern: /^\/api\/messages$/, bodyFields: ['from'], why: 'a message is sent as the caller' },
