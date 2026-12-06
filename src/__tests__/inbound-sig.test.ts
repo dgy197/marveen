@@ -39,6 +39,8 @@ const category = (id: number) => wrap.classifyAgentMessage(row(id))?.category
 
 beforeAll(() => {
   process.env.NODE_ENV = 'test'
+  // This file tests the real key file in its own temp store: switch the worker-wide test-key seam off (card aa93af76).
+  sig._setInboundSigKeyForTest(undefined)
   expect(sig.ensureInboundSigKey(TMP)).not.toBeNull()
   dbm.initDatabase(DB)
   ingest.initIngestDb(DB)
@@ -76,7 +78,7 @@ describe('the key', () => {
 describe('the owner\'s voice needs the server\'s signature', () => {
   it('a row the server writes is signed and is channel-inbound', () => {
     const m = dbm.createAgentMessage(COORD, MAIN_AGENT_ID, 'owner says hi')
-    expect(m.inbound_sig).toMatch(/^[0-9a-f]{64}$/)
+    expect(m.inbound_sig).toMatch(/^v2:[0-9a-f]{64}$/)
     expect(row(m.id).inbound_sig).toBe(m.inbound_sig)
     expect(category(m.id)).toBe('channel-inbound')
   })
@@ -183,25 +185,20 @@ describe('the flags need the signature', () => {
 describe('the coordinator\'s own insert', () => {
   it('signs its handoff row: the owner\'s voice', () => {
     const id = ingest.createHandoffMessage('<channel source="telegram">hi</channel>')
-    expect(row(id).inbound_sig).toMatch(/^[0-9a-f]{64}$/)
+    expect(row(id).inbound_sig).toMatch(/^v2:[0-9a-f]{64}$/)
     expect(category(id)).toBe('channel-inbound')
   })
 
-  it('without the key: the row is written unsigned, delivered as untrusted (not lost), and a warning says so', () => {
+  it('without the key: nothing is written and the call throws (card aa93af76: no unsigned row is ever created)', () => {
     const p = sig.inboundSigKeyPath(TMP)
     const saved = readFileSync(p)
     unlinkSync(p)
     sig._resetInboundSigKeyCacheForTest()
     try {
-      const id = ingest.createHandoffMessage('<channel source="telegram">while the key is missing</channel>')
-      expect(row(id).inbound_sig).toBeNull()
-      expect(row(id).status).toBe('pending')
-      expect(warned.some((w) => w.includes('UNSIGNED'))).toBe(true)
+      const before = (db().prepare('SELECT count(*) AS n FROM agent_messages').get() as { n: number }).n
+      expect(() => ingest.createHandoffMessage('<channel source="telegram">while the key is missing</channel>')).toThrow(/key is missing/)
+      expect((db().prepare('SELECT count(*) AS n FROM agent_messages').get() as { n: number }).n).toBe(before)
       expect(existsSync(p)).toBe(false)
-      // restore the same key, so the rest of the file verifies against it
-      require('node:fs').writeFileSync(p, saved, { mode: 0o600 })
-      sig._resetInboundSigKeyCacheForTest()
-      expect(category(id)).toBe('untrusted')
     } finally {
       if (!existsSync(p)) require('node:fs').writeFileSync(p, saved, { mode: 0o600 })
       sig._resetInboundSigKeyCacheForTest()

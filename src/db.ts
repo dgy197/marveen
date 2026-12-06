@@ -17,7 +17,7 @@ import { PROD_MERGE_CATEGORY } from './web/owner-merge/approval-payload.js'
 import { STRICT_OWNER_CATEGORIES, isStrictOwnerCategory, strictOwnerBinding } from './web/owner-merge/strict-owner.js'
 import { ensureOwnerMergeSchema } from './web/owner-merge/schema.js'
 import { GENERIC_BUTTON_CATEGORIES, genericBinding, isGenericButtonCategory } from './web/approval-generic-buttons.js'
-import { ensureInboundSigKey, rowSigOk, signRow } from './inbound-sig.js'
+import { ensureInboundSigKey, readInboundSigKey, rowSigOk, signRowV2, verifyRowSig, type SigVersion, type VerifiableRow } from './inbound-sig.js'
 import { toBudapestTs, type TsRange } from './date-range.js'
 import { migrateMemoryGate } from './memory-gate/schema.js'
 
@@ -1361,18 +1361,36 @@ export function initDatabase(dbPathOverride?: string): void {
   // segment keeps its case -- it is the peer's namespace). Idempotent: an
   // already-lowercase prefix compares equal and is skipped, so this is a
   // safe no-op after the first run and on fresh installs.
-  db.exec(`
-    UPDATE agent_messages
-       SET from_agent = lower(substr(from_agent, 1, instr(from_agent, '/') - 1)) || substr(from_agent, instr(from_agent, '/'))
-     WHERE instr(from_agent, '/') > 0
-       AND substr(from_agent, 1, instr(from_agent, '/') - 1) <> lower(substr(from_agent, 1, instr(from_agent, '/') - 1))
-  `)
-  db.exec(`
-    UPDATE agent_messages
-       SET to_agent = lower(substr(to_agent, 1, instr(to_agent, '/') - 1)) || substr(to_agent, instr(to_agent, '/'))
-     WHERE instr(to_agent, '/') > 0
-       AND substr(to_agent, 1, instr(to_agent, '/') - 1) <> lower(substr(to_agent, 1, instr(to_agent, '/') - 1))
-  `)
+  //
+  // Card aa93af76: the fold rewrites from_agent / to_agent, which a signature covers. A v2 signature signs the folded
+  // form (inbound-sig.ts normFederatedId), so it stays valid. A v1 signature signs the stored form: a v1 row that
+  // verifies BEFORE the fold is signed again as v2 in the same transaction (it would fail after the fold otherwise).
+  // A row that did not verify before gets no signature here: the backfill never turns an unproven row into a proven one.
+  const foldedRows = db.prepare(`
+    SELECT * FROM agent_messages
+     WHERE (instr(from_agent, '/') > 0 AND substr(from_agent, 1, instr(from_agent, '/') - 1) <> lower(substr(from_agent, 1, instr(from_agent, '/') - 1)))
+        OR (instr(to_agent, '/') > 0 AND substr(to_agent, 1, instr(to_agent, '/') - 1) <> lower(substr(to_agent, 1, instr(to_agent, '/') - 1)))
+  `).all() as unknown as VerifiableRow[]
+  const resignKey = foldedRows.length > 0 ? readInboundSigKey() : null
+  const resignIds = resignKey ? foldedRows.filter((r) => { const v = verifyRowSig(r); return v.ok && v.version === 'v1' }).map((r) => r.id) : []
+  db.transaction(() => {
+    db.exec(`
+      UPDATE agent_messages
+         SET from_agent = lower(substr(from_agent, 1, instr(from_agent, '/') - 1)) || substr(from_agent, instr(from_agent, '/'))
+       WHERE instr(from_agent, '/') > 0
+         AND substr(from_agent, 1, instr(from_agent, '/') - 1) <> lower(substr(from_agent, 1, instr(from_agent, '/') - 1))
+    `)
+    db.exec(`
+      UPDATE agent_messages
+         SET to_agent = lower(substr(to_agent, 1, instr(to_agent, '/') - 1)) || substr(to_agent, instr(to_agent, '/'))
+       WHERE instr(to_agent, '/') > 0
+         AND substr(to_agent, 1, instr(to_agent, '/') - 1) <> lower(substr(to_agent, 1, instr(to_agent, '/') - 1))
+    `)
+    for (const id of resignIds) {
+      const folded = db.prepare('SELECT * FROM agent_messages WHERE id = ?').get(id) as unknown as VerifiableRow
+      db.prepare('UPDATE agent_messages SET inbound_sig = ? WHERE id = ?').run(signRowV2(folded, resignKey!), id)
+    }
+  })()
 
   // --- Pending Channel Requests (Slack channel opt-in workflow) ---
   db.exec(`
@@ -5659,24 +5677,28 @@ export function createAgentMessage(
   const remoteRef = opts?.remoteRef ?? null
   const affectsCurrentWork = opts?.affectsCurrentWork ?? null
   // HMACINBOUND1125: insert and sign in one transaction; the signature covers the id, which exists only after the
-  // insert. The dashboard creates the key at boot; this creates it too when missing (this process is the server). A
-  // store that cannot hold it leaves the row unsigned: delivered as an ordinary, untrusted row.
+  // insert. The dashboard creates the key at boot; this creates it too when missing (this process is the server).
   // sender_auth (our card 0d7e2c04) stays in the same INSERT, so a row never exists with the signature but without
   // its sender verdict (or the reverse): both land in this one transaction.
+  // Card aa93af76: the signature is v2 (it also covers origin_note, remote_ref and sender_auth), and a row is never
+  // written unsigned: without the key nothing is inserted and the call throws; a signature that cannot be stored rolls
+  // the whole transaction back, so no unsigned row exists for a delivery path to wave through.
   const key = ensureInboundSigKey()
-  let inboundSig: string | null = null
+  if (!key) throw new Error('agent message not written: the inbound signature key is missing (store/.inbound-sig-key)')
+  let inboundSig = ''
   const id = db.transaction(() => {
     const info = db.prepare(
       'INSERT INTO agent_messages (from_agent, to_agent, content, status, created_at, origin_note, trace_id, span_id, parent_span_id, urgent, stop_authorized, priority, sender_auth, remote_ref, affects_current_work) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(from, to, content, 'pending', now, originNote ?? null, traceCtx?.trace_id ?? null, traceCtx?.span_id ?? null, traceCtx?.parent_span_id ?? null, urgent, stopAuthorized, priority, senderAuth, remoteRef, affectsCurrentWork)
     const newId = Number(info.lastInsertRowid)
-    if (key) {
-      inboundSig = signRow({ id: newId, from_agent: from, to_agent: to, content, created_at: now, stop_authorized: stopAuthorized, urgent, priority, affects_current_work: affectsCurrentWork }, key)
-      db.prepare('UPDATE agent_messages SET inbound_sig = ? WHERE id = ?').run(inboundSig, newId)
-    }
+    inboundSig = signRowV2({
+      id: newId, from_agent: from, to_agent: to, content, created_at: now, stop_authorized: stopAuthorized, urgent, priority,
+      affects_current_work: affectsCurrentWork, origin_note: originNote ?? null, remote_ref: remoteRef, sender_auth: senderAuth,
+    }, key)
+    const upd = db.prepare('UPDATE agent_messages SET inbound_sig = ? WHERE id = ?').run(inboundSig, newId)
+    if (Number(upd.changes) !== 1) throw new Error('agent message not written: the inbound signature was not stored')
     return newId
   })()
-  if (!key) logger.warn({ id, from, to }, 'agent message written unsigned: the inbound signature key is missing (store/.inbound-sig-key)')
   return {
     id,
     from_agent: from, to_agent: to, content, status: 'pending',
@@ -5759,6 +5781,21 @@ export function getPendingMessages(toAgent?: string): AgentMessage[] {
 export function signedRowReplayed(id: number): boolean {
   const r = db.prepare('SELECT delivered, allowed FROM inbound_sig_log WHERE msg_id = ?').get(id) as { delivered: number; allowed: number } | undefined
   return r !== undefined && r.delivered >= r.allowed
+}
+
+// Card aa93af76: may this row be delivered (typed into a pane, sent to a partner) at all? Only a row the server signed
+// (v1 or v2) that is not a replay of a delivered one. Reads the key file / seam and the delivery log, writes nothing:
+// the caller decides what a refusal does (the router refuses the row, a drain skips it). `version` tells a caller
+// whether origin_note / remote_ref were proven (v2) or not (v1).
+export type DeliveryVerdict =
+  | { ok: true; version: SigVersion }
+  | { ok: false; reason: 'unsigned' | 'malformed' | 'bad_signature' | 'no_key' | 'replay' }
+
+export function deliveryVerdict(row: AgentMessage): DeliveryVerdict {
+  const verdict = verifyRowSig(row)
+  if (!verdict.ok) return verdict
+  if (signedRowReplayed(row.id)) return { ok: false, reason: 'replay' }
+  return verdict
 }
 
 // HMACINBOUND1125 (Dani, #3117 review 2): true when a signed row was DELIVERED more often than the server allowed: a
@@ -6155,7 +6192,7 @@ export function claimPendingForAgent(toAgent: string, limit: number): AgentMessa
          ORDER BY ${rank.sql} DESC, created_at ASC, id ASC
          LIMIT ?
        )
-     RETURNING id, from_agent, to_agent, content, status, result, created_at, delivered_at, seen_at, completed_at, priority, urgent, stop_authorized, redelivered_at, affects_current_work, inbound_sig`,
+     RETURNING id, from_agent, to_agent, content, status, result, created_at, delivered_at, seen_at, completed_at, priority, urgent, stop_authorized, redelivered_at, affects_current_work, inbound_sig, origin_note, remote_ref, sender_auth`,
   ).all(now, now, toAgent, ...rank.params, limit) as AgentMessage[]
   // RETURNING row order is unspecified; restore the delivery order (card ad771121: high first, then
   // FIFO with id as the tiebreaker for same-second inserts). HMACINBOUND1125: untrusted flags neutralized first.

@@ -86,6 +86,7 @@ export default defineConfig({
       './src/__tests__/setup/default-ssh-dir-seam.ts',
       './src/__tests__/setup/no-live-ollama.ts',
       './src/__tests__/setup/embed-endpoint-seam.ts',
+      './src/__tests__/setup/inbound-sig-test-key.ts',
     ],
   },
 })
