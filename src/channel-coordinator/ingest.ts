@@ -105,6 +105,21 @@ export function initIngestDb(dbPath = join(STORE_DIR, DB_FILENAME)): Database.Da
       completed_at INTEGER
     )
   `)
+  // aa93af76: createHandoffMessage signs every row (v2) and never writes an unsigned one, so the columns the signature
+  // covers and the inbound_sig column itself must exist even when the coordinator wins the boot race. The same guarded
+  // ALTERs as db.ts initDatabase (identical definitions; a duplicate column throws and is ignored on both sides).
+  for (const col of [
+    'origin_note TEXT',
+    'priority INTEGER NOT NULL DEFAULT 0',
+    'urgent INTEGER NOT NULL DEFAULT 0',
+    'stop_authorized INTEGER NOT NULL DEFAULT 0',
+    'sender_auth TEXT',
+    'remote_ref TEXT',
+    'affects_current_work TEXT',
+    'inbound_sig TEXT',
+  ]) {
+    try { handle.exec(`ALTER TABLE agent_messages ADD COLUMN ${col}`) } catch { /* exists */ }
+  }
 
   db = handle
   return db
