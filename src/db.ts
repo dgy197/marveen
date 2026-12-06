@@ -9519,8 +9519,9 @@ export function createApproval(params: {
 
 // Card ba394c0b: createApproval plus the server-filed mark (approval_server_filed),
 // in ONE transaction: either both rows exist or neither. The only writer of that
-// table; fileServerApproval (data_delete from the memory DELETE route, second_review from
-// review-action) is the only caller, so the mark is not category-specific.
+// table; its callers are fileServerApproval (data_delete from the memory DELETE route, second_review from
+// review-action, update_rebase from POST /api/updates/rebase-request) and the owner's one-step update dialog
+// (POST /api/updates/rebase-approve, card e3099456), so the mark is not category-specific.
 export function createServerFiledApproval(params: Parameters<typeof createApproval>[0], nowS?: number): Approval {
   const now = nowS ?? Math.floor(Date.now() / 1000)
   return db.transaction((): Approval => {
@@ -10434,6 +10435,10 @@ export function consumeApproval(params: {
 // approval into an open-ended one.
 // Card a6eafcad: the one generic category whose consume also binds the stored payload.
 const PAYMENT_APPROVAL_CATEGORY = 'payment'
+// Card e3099456: categories whose rows are spent only when the SERVER filed them (approval_server_filed). update_rebase:
+// the agent files it through POST /api/updates/rebase-request, the owner through the update dialog, both server-filed; a
+// caller-filed row (POST /api/approvals refuses the category, an older row may exist) is refused 'not_server_filed'.
+const SERVER_FILED_ONLY_CATEGORIES: readonly string[] = ['update_rebase']
 export const CATEGORY_CONSUME_DEFAULT_WINDOW_S = 1800
 export const CATEGORY_CONSUME_MAX_WINDOW_S = 24 * 3600
 
@@ -10507,10 +10512,13 @@ export function consumeCategoryApproval(params: {
         bindArgs.push(payload ?? null)
       }
     }
+    // Card e3099456: the mark is part of the same UPDATE, so it cannot be checked and then lost between read and write.
+    const needMark = SERVER_FILED_ONLY_CATEGORIES.includes(params.category)
+    const markBinding = needMark ? ' AND EXISTS (SELECT 1 FROM approval_server_filed s WHERE s.approval_id = approvals.id)' : ''
     const changes = db.prepare(`
       UPDATE approvals SET consumed_at = ?, consumed_by = ?, consumed_ref = ?
        WHERE id = ? AND category = ? AND category NOT IN (${excluded}) AND status = 'approved' AND consumed_at IS NULL
-         AND content_hash IS ? AND resolved_at IS NOT NULL AND resolved_at >= ?${payloadBinding}
+         AND content_hash IS ? AND resolved_at IS NOT NULL AND resolved_at >= ?${payloadBinding}${markBinding}
     `).run(now, params.consumer, ref, params.id, params.category, ...NOT_GENERICALLY_CONSUMED, params.contentHash, now - params.windowSeconds, ...bindArgs).changes
     const row = getApproval(params.id)
     if (changes === 1) {
@@ -10523,6 +10531,7 @@ export function consumeCategoryApproval(params: {
     else if (row.consumed_at != null) reason = 'already_consumed'
     else if (row.status !== 'approved') reason = 'not_approved'
     else if ((row.content_hash ?? null) !== params.contentHash) reason = 'hash_mismatch'
+    else if (needMark && !isServerFiledApproval(params.id)) reason = 'not_server_filed'
     else reason = 'expired'
     if (row) event.run(params.id, 'consume_refused', reason, params.consumer, ref, now)
     return { ok: false, reason, approval: row }

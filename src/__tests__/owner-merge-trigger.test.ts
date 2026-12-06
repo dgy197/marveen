@@ -897,8 +897,9 @@ describe('pins: the owner merge has one trigger', () => {
   })
 
   it('the sub-agent token allowlist: unchanged length, and no way to the decision or a merge route', () => {
-    // 34 entries at the branch base (d4d764b9); the owner merge adds none.
-    expect(AGENT_TOKEN_ALLOWLIST).toHaveLength(34)
+    // 34 entries at the branch base (d4d764b9); the owner merge adds none. Card e3099456 adds one (POST
+    // /api/updates/rebase-request, the server-filed update_rebase request), which is neither a merge nor a decision route.
+    expect(AGENT_TOKEN_ALLOWLIST).toHaveLength(35)
     for (const e of AGENT_TOKEN_ALLOWLIST) expect(e.pattern.source).not.toMatch(/merge|telegram/i)
     const id = randomUUID()
     const noAcl = (() => ({})) as unknown as Parameters<typeof isAgentAllowed>[3]

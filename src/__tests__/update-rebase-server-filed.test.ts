@@ -157,7 +157,7 @@ describe('apply and consume only on a server-filed row', () => {
 
   // STOPPED, card e3099456 item 3: consumeCategoryApproval has no requireServerFiled option yet (only consumeApproval has
   // it), so a generic consume still spends a caller-filed row. Enable when the coordinator picks the db.ts design.
-  it.skip('a caller-filed legacy row: the generic consume is refused not_server_filed and the row stays unconsumed', () => {
+  it('a caller-filed legacy row: the generic consume is refused not_server_filed and the row stays unconsumed', () => {
     const id = legacyRow(HASH)
     expect(consumeCategoryApproval({ id, category: 'update_rebase', contentHash: HASH, consumer: 't', windowSeconds: 1800 }))
       .toMatchObject({ ok: false, reason: 'not_server_filed' })
