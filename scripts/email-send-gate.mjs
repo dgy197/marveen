@@ -4561,9 +4561,37 @@ export function buildWrapperDepthMsg() {
 const HEREDOC_SENDER_ARGV = /['"](?:[^'"\s]*\/)?(?:sendmail|msmtp|swaks|send\.py)(?=['"\s])/
 // card 6d637454 (N1, F1j): in a JS / node body a backtick opens the literal too -- a template string (Bun.$`sendmail x`,
 // zx $`...`, execa(`...`)). Only there: in a Python body a backticked word is prose (a comment, a docstring). FIX1 (BN1 / E1): the
-// backtick form is read on the body with its comments blanked (a backticked word in a // or /* */ comment is prose); a regex literal holding
-// a quote can shift that scan (stated limit of the lexer).
+// backtick form is read on the raw body, discounting only a line-start comment (FIX2, B6: see blankLineStartComments).
 const HEREDOC_SENDER_ARGV_JS = /['"`](?:[^'"`\s]*\/)?(?:sendmail|msmtp|swaks|send\.py)(?=['"`\s])/
+// card 6d637454 (FIX2, B6): the only discount of a backticked sender is a COMMENT THAT STARTS A LINE: a line whose first non-blank
+// characters are `//`, or a `/* ... */` block whose `/*` is the first non-blank text of its line (blanked up to its first `*/`; an
+// unterminated one stays raw). A regex literal can produce neither form, so no lexer decides a deny: `/^https?:\/\//.test(x); await s`sendmail`
+// on one line stays a match. Line breaks are kept. Mirrors _blank_line_start_comments in hooks/outgoing-copy-gate.py.
+const blankLineStartComments = (text) => {
+  const out = []
+  const n = text.length
+  let i = 0
+  while (i < n) {
+    let e = text.indexOf('\n', i)
+    if (e === -1) e = n
+    const line = text.slice(i, e)
+    const m = /^[ \t\r\f\v]*(\/\/|\/\*)/.exec(line)
+    if (m && m[1] === '//') out.push(blankText(line))
+    else if (m) {
+      const close = text.indexOf('*/', i + m[0].length)
+      if (close === -1) out.push(line)
+      else {
+        out.push(blankText(text.slice(i, close + 2)))
+        e = text.indexOf('\n', close + 2)
+        if (e === -1) e = n
+        out.push(text.slice(close + 2, e))
+      }
+    } else out.push(line)
+    if (e < n) out.push('\n')
+    i = e + 1
+  }
+  return out.join('')
+}
 // MAILGATEHEREDOCFP1027 (upstream): a send marker that only sits in a prose literal or comment is masked
 const heredocBodySends = (body, lang = null) => {
   if (heredocBodySendsRaw(body, lang)) return true // NFKCPYIDENT1116 (card 9b8e0141)
@@ -4573,7 +4601,7 @@ const heredocBodySends = (body, lang = null) => {
 const heredocBodySendsRaw = (body, lang = null) => {
   const masked = maskProseLiterals(body, lang)
   return CODE_SEND.test(masked) || CODE_SEND_MODULE.test(masked) || stringCodeSends(masked, body) ||
-    (CODE_EXECISH.test(masked) && ((lang === 'js' ? HEREDOC_SENDER_ARGV.test(body) || HEREDOC_SENDER_ARGV_JS.test(maskProseLiterals(body, 'js', true)) : HEREDOC_SENDER_ARGV.test(body)) || codeGogSends(body)))
+    (CODE_EXECISH.test(masked) && ((lang === 'js' ? HEREDOC_SENDER_ARGV.test(body) || HEREDOC_SENDER_ARGV_JS.test(blankLineStartComments(body)) : HEREDOC_SENDER_ARGV.test(body)) || codeGogSends(body)))
 }
 // CCDA9C57 (N4b, root cause H1): the shell is a WHOLE word -- `\b` took a path component such as
 // `scripts/hooks/bash-egress-parser.mjs` on the opener line for a shell and judged a JS body as a script.
