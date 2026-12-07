@@ -29,6 +29,11 @@ Olvasás (Read, Grep, Glob): TILTÓLISTA.
   `**/.credentials.json`, `.cred*`, `claudeclaw.*` tiltott, `*` és `**/*` nem. Egy csupa-joker Grep engedett gyökér alatt
   így is beolvas ilyen fájlt: a teljes lezárás a B1 szelet Seatbelt read-deny-ja.
 
+A `dist/` mostantól a `scripts/hooks` mappával együtt működik: a `dist/web/agent-scaffold.js` a
+`scripts/hooks/self-protect-paths.mjs`-et importálja (közös lista a kapuval). Élő út, ami a `dist`-et nélküle futtatná, nincs
+(a LaunchAgent és a Linux-telepítő a telepítési fán belül indít, a csomag privát); egy csak a `dist`-et másoló tesztfixture-nek
+ezt a modult is másolnia kell.
+
 Az útvonal feloldása realpath-szal megy (symlink, `..`, még nem létező mappa, kis- és nagybetű).
 
 ## Módok ügynökönként

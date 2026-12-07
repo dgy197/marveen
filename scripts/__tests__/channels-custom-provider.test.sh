@@ -70,8 +70,11 @@ fi
 root="$(mktemp -d "$INSTALL_DIR/tmp.provtest.XXXXXX")"
 trap 'rm -rf "$root"' EXIT
 
-# Copy dist/ and the helper script.
+# Copy dist/ and the helper script. dist/web/agent-scaffold.js imports ../../scripts/hooks/self-protect-paths.mjs
+# (card c83bbcd2 B0): dist runs only next to scripts/hooks, so the fixture carries that module too.
 cp -r "$INSTALL_DIR/dist" "$root/dist"
+mkdir -p "$root/scripts/hooks"
+cp "$INSTALL_DIR/scripts/hooks/self-protect-paths.mjs" "$root/scripts/hooks/"
 
 # KEYCHAIN ISOLATION, second and third layer (card 31a6e54d). The build check
 # above only asks whether dist/ EXISTS, so a dist built before the keychain.ts
