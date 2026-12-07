@@ -4965,19 +4965,22 @@ function heredocRestConsumer(head, opener, delim) {
     let at = 0
     // Card 354b8fc7 (B13): the second reading keeps the redirections in front of the heredoc in the command (`>f <<'EOF' sudo -s`)
     // and drops their words, so they do not cut the command in two; the `&` of `2>&1` / `&>f` is no separator there.
-    const hend = (from) => {
-      let e = consumerSegEnd(head, from, aware, redir ? '|;&(' : '|;&<>(')
-      while (redir && e < head.length && head[e] === '&' && (head[e - 1] === '>' || head[e - 1] === '<' || head[e + 1] === '>')) e = consumerSegEnd(head, e + 1, aware, '|;&(')
+    const segEnd = (str, from) => {
+      let e = consumerSegEnd(str, from, aware, redir ? '|;&(' : '|;&<>(')
+      while (redir && e < str.length && str[e] === '&' && (str[e - 1] === '>' || str[e - 1] === '<' || str[e + 1] === '>')) e = consumerSegEnd(str, e + 1, aware, '|;&(')
       return e
     }
+    const hend = (from) => segEnd(head, from)
     for (let e = hend(0); e < head.length; e = hend(at)) at = e + 1
     const last = head.slice(at)
     const hw = redir ? commandWords(last) : consumerWords(last).map((x) => x.text)
     if (fdGlued(hw, last)) hw.pop()
-    const cut = consumerSegEnd(rest, 0, aware)
+    // Card 354b8fc7 (B14): the second reading drops the redirections behind the heredoc too (`<<'EOF' >f sudo -s`,
+    // `<<'EOF' sudo >f -s`, `<<'EOF' 2>/dev/null sudo -s`): the segment is not cut at them, their words are skipped.
+    const cut = redir ? segEnd(rest, 0) : consumerSegEnd(rest, 0, aware)
     const seg = rest.slice(0, cut)
-    const ws = consumerWords(seg).map((x) => x.text)
-    if (cut < rest.length && (rest[cut] === '<' || rest[cut] === '>') && fdGlued(ws, seg)) ws.pop()
+    const ws = redir ? commandWords(seg) : consumerWords(seg).map((x) => x.text)
+    if (!redir && cut < rest.length && (rest[cut] === '<' || rest[cut] === '>') && fdGlued(ws, seg)) ws.pop()
     const all = hw.concat(ws)
     const found = all.length ? consumerWalk(all) : null
     if (found && WRAPPER_SHELL.test(found[0])) return all.slice(found[1]).join(' ')

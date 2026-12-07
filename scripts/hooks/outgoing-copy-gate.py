@@ -5995,24 +5995,26 @@ def _heredoc_rest_consumer(head, opener, delim):
         # (`>f <<'EOF' sudo -s`) and drops their words, so they do not cut the command in two; the `&` of `2>&1` / `&>f` is no separator there.
         ops = "|;&(" if redir else "|;&<>("
 
-        def hend(frm):
-            e = _consumer_seg_end(head, frm, aware, ops)
-            while redir and e < len(head) and head[e] == "&" and (head[e - 1:e] in (">", "<") or head[e + 1:e + 2] == ">"):
-                e = _consumer_seg_end(head, e + 1, aware, ops)
+        def seg_end(txt, frm):
+            e = _consumer_seg_end(txt, frm, aware, ops)
+            while redir and e < len(txt) and txt[e] == "&" and (txt[e - 1:e] in (">", "<") or txt[e + 1:e + 2] == ">"):
+                e = _consumer_seg_end(txt, e + 1, aware, ops)
             return e
         at = 0
-        e = hend(0)
+        e = seg_end(head, 0)
         while e < len(head):
             at = e + 1
-            e = hend(at)
+            e = seg_end(head, at)
         last = head[at:]
         hw = _command_words(last) if redir else [w for _, w in _consumer_words(last)]
         if _fd_glued(hw, last):
             hw.pop()
-        cut = _consumer_seg_end(rest, 0, aware)
+        # Card 354b8fc7 (B14): the second reading drops the redirections behind the heredoc too (`<<'EOF' >f sudo -s`,
+        # `<<'EOF' sudo >f -s`, `<<'EOF' 2>/dev/null sudo -s`): the segment is not cut at them, their words are skipped.
+        cut = seg_end(rest, 0) if redir else _consumer_seg_end(rest, 0, aware)
         seg = rest[:cut]
-        ws = [w for _, w in _consumer_words(seg)]
-        if cut < len(rest) and rest[cut] in ("<", ">") and _fd_glued(ws, seg):
+        ws = _command_words(seg) if redir else [w for _, w in _consumer_words(seg)]
+        if not redir and cut < len(rest) and rest[cut] in ("<", ">") and _fd_glued(ws, seg):
             ws.pop()
         allw = hw + ws
         found = _consumer_walk(allw) if allw else None

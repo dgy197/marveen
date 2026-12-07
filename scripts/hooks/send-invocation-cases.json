@@ -16412,6 +16412,46 @@
       "name": "354b8fc7 B12/B13 B13 keep: `>sudo <<'EOF' cat`: a redirection target named sudo is no command, cat reads the body",
       "cmd": ">sudo <<'EOF' cat\nsendmail x@example.hu < /tmp/m\nEOF",
       "expected": false
+    },
+    {
+      "name": "354b8fc7 B14 B14 (b14a): `<<'EOF' >f sudo -s`: a redirection behind the heredoc does not hide the shell",
+      "cmd": "<<'EOF' >f sudo -s\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 B14 B14 (b14b): `<<'EOF' sudo >f -s`: a redirection between the command words does not hide the shell",
+      "cmd": "<<'EOF' sudo >f -s\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 B14 B14 (b14c): `<<'EOF' 2>/dev/null sudo -s`: a fd redirection behind the heredoc does not hide the shell",
+      "cmd": "<<'EOF' 2>/dev/null sudo -s\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 B14 B14 (b14g): `<<'EOF' {fd}>f sudo -s`: a named-fd redirection behind the heredoc does not hide the shell",
+      "cmd": "<<'EOF' {fd}>f sudo -s\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 B14 B14 keep (b14d): `<<'EOF' sudo -s 2>&1`: a trailing redirection, already denied",
+      "cmd": "<<'EOF' sudo -s 2>&1\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 B14 B14 keep (b14e): `<<'EOF' &>f bash`: an &> redirection behind the heredoc, already denied",
+      "cmd": "<<'EOF' &>f bash\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 B14 B14 keep: `<<'EOF' >f cat`: a redirection behind a heredoc whose command is no shell, a harmless body",
+      "cmd": "<<'EOF' >f cat\nhello\nEOF",
+      "expected": false
+    },
+    {
+      "name": "354b8fc7 B14 B14 keep: `<<'EOF' cat >f -n`: a redirection between cat and its option, a harmless body",
+      "cmd": "<<'EOF' cat >f -n\nhello\nEOF",
+      "expected": false
     }
   ]
 }
