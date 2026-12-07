@@ -3,16 +3,24 @@
 //
 // The hook command is `node tool-path-gate.mjs <agent id>` (agent-scaffold writes the id). For that agent it decides:
 //   1. the write tools (Write, Edit, MultiEdit, NotebookEdit) work on an ALLOWLIST: the agent's own folder
-//      (<root>/agents/<id>), ~/worktrees/<id>, the temp dirs (os.tmpdir(), /private/tmp/claude-<uid>), the paths the
-//      owner listed for it in store/tool-path-gate.json (agents.<id>.write) and in store/bash-sandbox-write-paths.json
-//      (agents.<id>). A hard deny wins over every allow: anything under <root>/store, under another agent's folder,
-//      the files of the own folder that run code at the agent's next start (.mcp.json, .claude/settings.json,
-//      .claude/settings.local.json, .claude/hooks/**, .claude-config/settings.json, .claude-config/.claude.json,
-//      .claude-config/.mcp.json), and an existing target with more than one hard link;
+//      (<root>/agents/<id>), ~/worktrees/<id>, the agent's OWN scratch slug dir /private/tmp/claude-<uid>/<slug> (not the
+//      temp root, not another slug), the paths the owner listed for it in store/tool-path-gate.json (agents.<id>.write)
+//      and in store/bash-sandbox-write-paths.json (agents.<id>). A hard deny wins over every allow: anything under
+//      <root>/store, under another agent's folder, the files of the own folder that run code at the agent's next
+//      start (.mcp.json, .claude/settings.json, .claude/settings.local.json, .claude/hooks|agents|skills|commands|
+//      sandbox/**, .claude-config/settings.json, .claude-config/.claude.json, .claude-config/.mcp.json,
+//      .claude-config/.credentials.json), the shared strict self-protect list (scripts/hooks/self-protect-paths.mjs, the
+//      same list strictSelfProtectDeny turns into settings deny rules: <root>/scripts, templates/profiles, .env,
+//      ~/.claude/hooks, the store config files, the own .claude-config plugin/skill/hook dirs), an existing target
+//      with more than one hard link, and any path argument longer than 4096 characters (too-long);
 //   2. the read tools (Read, Grep, Glob) may not read <root>/store, another agent's folder, a key / DB / credential
 //      file by name anywhere (KEY_NAMES, an .agent-keys path component), or a regular file with more than one hard
 //      link. A Grep or Glob rooted at an ANCESTOR of store/ or of the agents dir is denied too: a recursive search
 //      reads them without naming them. A Grep `glob` or a Glob pattern does not narrow that (text, not a boundary).
+//      The key-name rule also runs on the LAST component of a Grep `glob` / Glob `pattern`, read as a glob (with at
+//      least 3 literal characters): `**/.credentials.json`, `.cred*`, `claudeclaw.*` deny; `*` and `**/*` do not. So a
+//      pure-wildcard Grep under an allowed root still reads such a file; the full closure is the Seatbelt read-deny of
+//      slice B1.
 // Every path is keyed as self-pace-gate's pathKey does: the real path of the deepest existing ancestor plus the
 // missing tail as given (so a symlink, a dangling symlink and a `..` after a symlinked dir land where the OS would
 // write), in every nameForms() fold (APFS is case-insensitive). A deny reads every fold; an allow reads only the
@@ -40,14 +48,16 @@
 // a broken module denies in enforce instead of exiting non-zero (which the harness would treat as allow).
 
 import { appendFileSync, readdirSync, readFileSync, realpathSync, renameSync, statSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 let paths = null
+let selfProtect = null
 let pathsLoadError = null
 try {
   paths = await import('../self-pace-gate.mjs')
+  selfProtect = await import('./self-protect-paths.mjs')
 } catch (err) {
   pathsLoadError = err
 }
@@ -74,7 +84,13 @@ export const KEY_DIR_COMPONENT = '.agent-keys'
 export const OWN_STARTUP_PATHS = Object.freeze([
   '.mcp.json', '.claude/settings.json', '.claude/settings.local.json', '.claude/hooks',
   '.claude-config/settings.json', '.claude-config/.claude.json', '.claude-config/.mcp.json',
+  '.claude-config/.credentials.json',
+  '.claude/agents', '.claude/skills', '.claude/commands', '.claude/sandbox',
 ])
+// A path (any tool) longer than this is not a real path: deny in enforce, before any realpath work.
+export const MAX_PATH_CHARS = 4096
+// A glob's last component must keep this many literal (non-wildcard) characters to count as naming a key file.
+const MIN_GLOB_LITERALS = 3
 
 // ---------------------------------------------------------------- config
 
@@ -152,11 +168,17 @@ export function loadBashSandboxPaths(file, agent) {
   }
 }
 
-export function defaultTmpDirs() {
-  const out = []
-  try { out.push(realpathSync(tmpdir())) } catch { out.push(tmpdir()) }
-  if (typeof process.getuid === 'function') out.push(`/private/tmp/claude-${process.getuid()}`)
-  return out
+// The agent's OWN scratch dir only: /private/tmp/claude-<uid>/<slug>, slug = the real path of <root>/agents/<id> with
+// every "/" turned into "-" (Claude Code's project slug). Not the generic claude-<uid> root and not os.tmpdir():
+// another agent's scratch slug, or a file straight in the temp root, is a deny (and a shadow log line).
+// `tmpBase` and `uid` are injectable for tests.
+export function defaultTmpDirs(projectRoot, agent, { tmpBase, uid } = {}) {
+  const own = join(projectRoot, 'agents', agent)
+  let real = own
+  try { real = realpathSync(own) } catch { /* the agent dir is checked elsewhere */ }
+  const id = uid ?? (typeof process.getuid === 'function' ? process.getuid() : null)
+  const base = tmpBase ?? (id === null ? null : `/private/tmp/claude-${id}`)
+  return base === null ? [] : [join(base, real.replace(/\//g, '-'))]
 }
 
 // TESTS ONLY override, see the header. Anything but an absolute dir holding the marker file: the script's repo root.
@@ -225,6 +247,46 @@ function literalPrefix(pattern) {
   return pattern.startsWith('/') && prefix === '' ? '/' : prefix
 }
 
+// One level of {a,b} brace expansion, repeated (capped): `.credentials.{json,bak}` -> two names.
+function braceVariants(s, cap = 64) {
+  let out = [s]
+  for (let guard = 0; guard < 8; guard++) {
+    const next = []
+    let changed = false
+    for (const w of out) {
+      const m = /\{([^{}]*)\}/.exec(w)
+      if (!m) { next.push(w); continue }
+      changed = true
+      for (const alt of m[1].split(',')) next.push(w.slice(0, m.index) + alt + w.slice(m.index + m[0].length))
+    }
+    out = next
+    if (!changed || out.length > cap) break
+  }
+  return out.slice(0, cap)
+}
+
+// The key-name rule on a Grep `glob` / Glob `pattern`: its LAST path component, read as a glob, matches a key name
+// and keeps at least MIN_GLOB_LITERALS literal characters (so `*` and `**/*` stay allowed, `.cred*` and
+// `**/.credentials.json` are not). A pure-wildcard search under an allowed root still reads such a file: the full
+// closure is the Seatbelt read-deny of slice B1.
+function globNamesKey(pattern) {
+  for (const token of pattern.split(/\s+/)) {
+    const last = token.split('/').pop() ?? ''
+    for (const v of braceVariants(last)) {
+      if (v.replace(/[*?[\]{}]/g, '').length < MIN_GLOB_LITERALS) continue
+      if ([...KEY_NAMES, KEY_DIR_COMPONENT].some((n) => paths.globMatchesName(v, n))) return true
+    }
+  }
+  return false
+}
+
+// A path-ish argument over MAX_PATH_CHARS: the first one found, or null. `pattern` counts for Glob only (Grep's is a regex).
+function tooLongArg(name, input) {
+  const fields = ['file_path', 'notebook_path', 'path', 'glob', ...(name === 'Glob' ? ['pattern'] : [])]
+  for (const f of fields) if (typeof input[f] === 'string' && input[f].length > MAX_PATH_CHARS) return input[f]
+  return null
+}
+
 // ---------------------------------------------------------------- the decision
 
 function verdict(decision, reason, path) {
@@ -248,6 +310,9 @@ function areas(ctx) {
     agents: key(join(root, 'agents')),
     own: key(own),
     startup: OWN_STARTUP_PATHS.map((rel) => key(join(own, rel))),
+    protect: selfProtect.selfProtectPaths({
+      agentRoot: own, home: ctx.home, projectRoot: root, storeDir: join(root, 'store'),
+    }).map((p) => key(p.endsWith('/**') ? p.slice(0, -3) : p)),
   }
 }
 
@@ -267,6 +332,7 @@ function writeVerdict(raw, ctx, a) {
   if (underAny(k, a.store)) return verdict('deny', 'store', abs)
   if (underAny(k, a.agents) && !underRaw(k, a.own)) return verdict('deny', 'other-agent', abs)
   if (a.startup.some((s) => underAny(k, s))) return verdict('deny', 'own-startup', abs)
+  if (a.protect.some((s) => underAny(k, s))) return verdict('deny', 'self-protect', abs)
   if (hardlinked(k[0])) return verdict('deny', 'hardlink', abs)
   const allow = [
     join(ctx.projectRoot, 'agents', ctx.agent),
@@ -313,11 +379,13 @@ export function gateDecision(toolName, toolInput, ctx = {}) {
     ...ctx,
     agent: String(ctx.agent ?? ''),
     home: typeof ctx.home === 'string' && isAbsolute(ctx.home) ? ctx.home : homedir(),
-    tmpDirs: Array.isArray(ctx.tmpDirs) ? ctx.tmpDirs : defaultTmpDirs(),
   }
-  if (!knownAgent(c.projectRoot, c.agent)) return verdict('deny', 'unknown-agent', null)
-  const a = areas(c)
   const input = plainObject(toolInput) ? toolInput : {}
+  const long = tooLongArg(name, input)
+  if (long !== null) return verdict('deny', 'too-long', `${long.slice(0, 200)}...`)
+  if (!knownAgent(c.projectRoot, c.agent)) return verdict('deny', 'unknown-agent', null)
+  c.tmpDirs = Array.isArray(ctx.tmpDirs) ? ctx.tmpDirs : defaultTmpDirs(c.projectRoot, c.agent, c.tmpOpts)
+  const a = areas(c)
   if (WRITE_TOOLS.has(name)) {
     const targets = ['file_path', 'notebook_path'].map((k) => str(input, k)).filter((p) => p !== null && p !== '')
     if (!targets.length) return verdict('deny', 'no-path', null)
@@ -334,7 +402,10 @@ export function gateDecision(toolName, toolInput, ctx = {}) {
   }
   if (name === 'Grep') {
     const p = str(input, 'path') || c.cwd
-    return typeof p === 'string' && p ? searchRootVerdict(p, c, a) : verdict('deny', 'no-cwd', null)
+    if (typeof p !== 'string' || !p) return verdict('deny', 'no-cwd', null)
+    const rv = searchRootVerdict(p, c, a)
+    const g = str(input, 'glob')
+    return rv.decision === 'allow' && g && globNamesKey(g) ? verdict('deny', 'key-name', g) : rv
   }
   // Glob: the base dir, and the literal prefix of the pattern (absolute, ~, or relative to the base).
   const base = str(input, 'path') || (typeof c.cwd === 'string' ? c.cwd : '')
@@ -348,6 +419,7 @@ export function gateDecision(toolName, toolInput, ctx = {}) {
     else if (prefix) roots.push(`${base.replace(/\/+$/, '')}/${prefix}`)
   }
   if (!roots.length) return verdict('deny', 'no-cwd', null)
+  if (pattern && globNamesKey(pattern)) return verdict('deny', 'key-name', pattern)
   let last = null
   for (const r of roots) {
     last = searchRootVerdict(r, c, a)
@@ -399,8 +471,13 @@ export const DENY_MSG = {
   'other-agent': 'utvonal-kapu: masik agens mappaja. Ha onnan kell valami, kerd Brainyt vagy az agenst ' +
     'inter-agent uzenetben.',
   'own-startup': 'utvonal-kapu: a sajat mappadban ez a fajl a kovetkezo inditaskor kodot futtat (.mcp.json, ' +
-    '.claude/settings*.json, .claude/hooks, .claude-config/settings.json, .claude.json, .mcp.json). Ezt csak a gazda ' +
+    '.claude/settings*.json, .claude/hooks, .claude/agents|skills|commands|sandbox, .claude-config/settings.json, ' +
+    '.credentials.json, .claude.json, .mcp.json). Ezt csak a gazda ' +
     'vagy Brainy modosithatja: kerd Brainyt.',
+  'self-protect': 'utvonal-kapu: ez a fajl a rendszer vagy a sajat korlataid resze (scripts/, hookok, sablonok, .env, ' +
+    'a store/ beallitasai, a sajat .claude-config plugin/skill/hook mappaid). Ezt csak a gazda vagy Brainy ' +
+    'modosithatja: kerd Brainyt.',
+  'too-long': `utvonal-kapu: egy utvonal- vagy minta-argumentum hosszabb ${MAX_PATH_CHARS} karakternel.`,
   hardlink: 'utvonal-kapu: a fajlnak tobb hard linkje van, igy egy vedett fajl masik neve lehet. Kerd Brainyt.',
   'outside-allow': 'utvonal-kapu: ide nem irhatsz. Irhato: a sajat mappad, a ~/worktrees/<id>, a temp mappak es ' +
     'a gazda altal felvett utak.' + ASK,
@@ -461,7 +538,7 @@ if (isInvokedDirectly()) {
     process.exit(0)
   }
   const v = applyGate(payload?.tool_name, payload?.tool_input, {
-    agent, projectRoot: root, home: homedir(), tmpDirs: defaultTmpDirs(), config, cwd: payload?.cwd, logPath,
+    agent, projectRoot: root, home: homedir(), config, cwd: payload?.cwd, logPath,
     bashSandboxPaths: loadBashSandboxPaths(join(root, 'store', BASH_SANDBOX_PATHS_NAME), agent),
   })
   if (v.decision === 'deny') deny(denyMessage(v, config))

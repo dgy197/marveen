@@ -10,16 +10,24 @@ Ez a kapu az OS-határ terv (c83bbcd2, v2) B0 szelete.
 ## Mit enged és mit tilt
 
 Írás (Write, Edit, MultiEdit, NotebookEdit): ALLOWLIST.
-- Írható: az ágens saját mappája (`agents/<id>`), a `~/worktrees/<id>`, a temp-mappák, és amit a gazda neki megad
-  (`store/tool-path-gate.json` `write` listája, valamint a `store/bash-sandbox-write-paths.json` ugyanazon ágensre szóló sorai).
+- Írható: az ágens saját mappája (`agents/<id>`), a `~/worktrees/<id>`, a SAJÁT scratch-mappája
+  (`/private/tmp/claude-<uid>/<slug>`, ahol a slug az `agents/<id>` valódi útja a `/` jeleket `-`-re cserélve; a temp-gyökér
+  és más ágens slugja tiltott), és amit a gazda neki megad (`store/tool-path-gate.json` `write` listája, valamint a
+  `store/bash-sandbox-write-paths.json` ugyanazon ágensre szóló sorai).
 - Mindig tiltott, minden engedély ellenére: a `store/`, más ágens mappája, a saját mappában a következő indításkor kódot
-  futtató fájlok (`.mcp.json`, `.claude/settings.json`, `.claude/settings.local.json`, `.claude/hooks/`,
-  `.claude-config/settings.json`, `.claude-config/.claude.json`, `.claude-config/.mcp.json`), és a már létező fájl, amelynek
-  egynél több hardlinkje van.
+  futtató fájlok (`.mcp.json`, `.claude/settings.json`, `.claude/settings.local.json`, `.claude/hooks|agents|skills|commands|sandbox/`,
+  `.claude-config/settings.json`, `.claude-config/.claude.json`, `.claude-config/.mcp.json`, `.claude-config/.credentials.json`),
+  a szigorú profil önvédő listája (`scripts/hooks/self-protect-paths.mjs`: ugyanez a lista adja a `strictSelfProtectDeny`
+  szabályait; `scripts/`, `templates/profiles/`, `.env`, `~/.claude/hooks/`, a `store/` konfigfájljai, a saját
+  `.claude-config` plugin/skill/hook mappák), a már létező fájl, amelynek egynél több hardlinkje van, és a 4096 karakternél
+  hosszabb útvonal- vagy minta-argumentum (`too-long`).
 
 Olvasás (Read, Grep, Glob): TILTÓLISTA.
 - Tiltott: a `store/`, más ágens mappája, kulcs-, adatbázis- és hitelesítő fájl a nevéről bárhol, hardlinkelt fájl, és a
   Grep/Glob olyan gyökérrel, ami a `store/` vagy egy másik ágens mappájának őse (a rekurzív keresés beolvasná őket).
+- A Grep `glob` és a Glob `pattern` UTOLSÓ komponensére is fut a kulcsnév-szabály (legalább 3 literális karakterrel):
+  `**/.credentials.json`, `.cred*`, `claudeclaw.*` tiltott, `*` és `**/*` nem. Egy csupa-joker Grep engedett gyökér alatt
+  így is beolvas ilyen fájlt: a teljes lezárás a B1 szelet Seatbelt read-deny-ja.
 
 Az útvonal feloldása realpath-szal megy (symlink, `..`, még nem létező mappa, kis- és nagybetű).
 

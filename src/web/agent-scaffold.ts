@@ -35,6 +35,8 @@ import {
 import { FLEET_ROSTER_BEGIN, PACKAGE_SHELL_PREFIX_TEXT, hasPackageManifestFile } from './agent-package/marker.js'
 import { EXTRA_HOOKS_DIR, EXTRA_HOOKS_FILE, EXTRA_HOOKS_SWITCH_KEY, applyExtraHookEntries, checkExtraHooksDigestState, extraHooksDigest, loadExtraHookEntries, type ExtraHookDeps, type ExtraHookEntry } from './extra-hook-entries.js'
 import { SENDER_ROLE_GATES_FILE } from './sender-role-gate-store.js'
+// Plain .mjs typed by the sibling .d.mts; tsc keeps the specifier, so src/web/ and dist/web/ both reach scripts/.
+import { selfProtectPaths } from '../../scripts/hooks/self-protect-paths.mjs'
 
 // Resolve the base URL agents should use to reach the dashboard API.
 //
@@ -2373,36 +2375,11 @@ export function strictSelfProtectDeny(
   const home = opts.home ?? homedir()
   const projectRoot = opts.projectRoot ?? PROJECT_ROOT
   const storeDir = opts.storeDir ?? STORE_DIR
-  return [
-    join(agentRoot, '.claude', 'settings.json'),
-    join(agentRoot, '.claude', 'settings.local.json'),
-    // The limit-defining entries of the isolated config dir, not the whole dir: projects/ (Claude Code's own file
-    // memory for this agent) stays writable.
-    join(agentRoot, '.claude-config', 'settings.json'),
-    join(agentRoot, '.claude-config', 'settings.local.json'),
-    join(agentRoot, '.claude-config', '.claude.json'),
-    join(agentRoot, '.claude-config', 'plugins', '**'),
-    join(agentRoot, '.claude-config', 'skills', '**'),
-    join(agentRoot, '.claude-config', 'hooks', '**'),
-    join(agentRoot, '.claude-config', 'agents', '**'),
-    join(agentRoot, '.claude-config', 'commands', '**'),
-    join(projectRoot, 'scripts', '**'),
-    join(home, '.claude', 'hooks', '**'),
-    join(storeDir, 'bash-sandbox', '**'),
-    join(storeDir, 'egress-vendor-hosts.json'),
-    join(storeDir, 'bash-sandbox-write-paths.json'),
-    // Dani B1: the files that SELECT or DEFINE the profile and the gates. securityProfile lives in agent-config.json:
-    // a strict agent that rewrote or deleted it would come up in bypass at its next start.
-    join(agentRoot, 'agent-config.json'),
-    join(agentRoot, '.mcp.json'),
-    join(projectRoot, 'templates', 'profiles', '**'),
-    join(projectRoot, '.env'),
-    join(projectRoot, EXTRA_HOOKS_DIR, '**'),
-    join(storeDir, EXTRA_HOOKS_FILE),
-    join(storeDir, 'autonomy-config.json'),
-    join(storeDir, SENDER_ROLE_GATES_FILE),
-    join(storeDir, 'config-overrides.json'),
-  ].flatMap(p => [absolutizeFileRule(`Edit(${p})`), absolutizeFileRule(`Write(${p})`)])
+  // The path list is shared with the tool-path gate (scripts/hooks/self-protect-paths.mjs): one source, no copy.
+  return selfProtectPaths({
+    agentRoot, home, projectRoot, storeDir,
+    extraHooksDir: EXTRA_HOOKS_DIR, extraHooksFile: EXTRA_HOOKS_FILE, senderRoleGatesFile: SENDER_ROLE_GATES_FILE,
+  }).flatMap(p => [absolutizeFileRule(`Edit(${p})`), absolutizeFileRule(`Write(${p})`)])
 }
 
 // VAULTLOGINFOLLOW1123 N1 (Dani #3071): the agent browser's Playwright MCP has a tool that runs arbitrary code in the
