@@ -2245,6 +2245,33 @@ def _nul_segments(segments):
     return segments
 
 
+# card 354b8fc7 (S1, B8): the ONE table of the sudo / doas options (man sudo), read by the shell head (_sudo_shell_head) and by
+# the consumer walk (_consumer_walk) through _sudo_short_cluster / _sudo_long_resolve, so the two walks cannot disagree on where
+# a value or a cluster ends. short_val: short options with a value (separate or attached); short_host: `h` in a cluster is help
+# ONLY as its last char, any chars after it are the host value (`-hHOST`, `-shHOST`) and the cluster ends there; flags: the rest
+# (any other char is ignored); help: the chars that print and exit, for the shell head; list_forms: the same for the consumer
+# walk (`-K` is no stop there, as before); long_val: long options that take a value (`--opt v` or `--opt=v`); long_flags: long
+# flags; long_eq_val: a value only in the `=` form (`--preserve-env=list`). doas has no help forms and no long options.
+# Mirrored in email-send-gate.mjs (SUDO_OPT_TABLE).
+_SUDO_OPT_TABLE = {
+    "sudo": {
+        "short_val": "CDgpRrTtUu",
+        "short_host": "h",
+        "flags": "ABbEeHiKklNnPSsVv",
+        "help": "hVlvK",
+        "list_forms": "hVlv",
+        "long_val": ("auth-type", "chdir", "chroot", "close-from", "command-timeout", "group", "host", "other-user", "prompt",
+                     "role", "type", "user"),
+        "long_flags": ("askpass", "background", "bell", "edit", "help", "list", "login", "no-update", "non-interactive",
+                       "preserve-groups", "remove-timestamp", "reset-timestamp", "set-home", "shell", "stdin", "validate",
+                       "version"),
+        "long_eq_val": ("preserve-env",),
+    },
+    "doas": {"short_val": "uC", "short_host": "", "flags": "Lns", "help": "", "list_forms": "", "long_val": (),
+             "long_flags": (), "long_eq_val": ()},
+}
+_SUDO_SHORT_VALUED = _SUDO_OPT_TABLE["sudo"]["short_val"] + _SUDO_OPT_TABLE["sudo"]["short_host"]   # S2/S3 (S1-R1): the short sudo options that take a value, host `h` included; _WRAPPERS and _CHDIR_SPECS read it
+
 # SENDWRAP924: a wrapper in front of the sender -- `sudo sendmail x`,
 # `time -p sendmail x`, `env -i sendmail x`, `timeout 10 sendmail x` -- made
 # the wrapper the "program", so the send was not recognised and the copy audit
@@ -2261,7 +2288,7 @@ def _nul_segments(segments):
 # binds the two.
 _WRAPPERS = {
     "time": ("fo", ("format", "output"), 0),
-    "sudo": ("ughpCUrtDRT", ("user", "group", "host", "prompt", "close-from", "other-user",
+    "sudo": (_SUDO_SHORT_VALUED, ("user", "group", "host", "prompt", "close-from", "other-user",
                              "role", "type", "chdir", "chroot", "command-timeout"), 0),
     # ENVOPTHEAD1104: env is read by _env_heads (a structural parser); the entry keeps env a wrapper for the depth bound
     "env": ("uCSPaLU", ("unset", "chdir", "split-string", "argv0"), 0),
@@ -2579,32 +2606,6 @@ def _command_heads(toks, _d: int = 0):
 # option without `=` may or may not take a value: both readings are tried, either one reading stdin counts (fail-closed).
 # Mirrored in email-send-gate.mjs (sudoShellHead).
 _SUDO_HELP_LONG = ("help", "version", "list", "validate", "remove-timestamp")   # BE B3: -k (--reset-timestamp) is no help form
-
-# card 354b8fc7 (S1, B8): the ONE table of the sudo / doas options (man sudo), read by the shell head (_sudo_shell_head) and by
-# the consumer walk (_consumer_walk) through _sudo_short_cluster / _sudo_long_resolve, so the two walks cannot disagree on where
-# a value or a cluster ends. short_val: short options with a value (separate or attached); short_host: `h` in a cluster is help
-# ONLY as its last char, any chars after it are the host value (`-hHOST`, `-shHOST`) and the cluster ends there; flags: the rest
-# (any other char is ignored); help: the chars that print and exit, for the shell head; list_forms: the same for the consumer
-# walk (`-K` is no stop there, as before); long_val: long options that take a value (`--opt v` or `--opt=v`); long_flags: long
-# flags; long_eq_val: a value only in the `=` form (`--preserve-env=list`). doas has no help forms and no long options.
-# Mirrored in email-send-gate.mjs (SUDO_OPT_TABLE).
-_SUDO_OPT_TABLE = {
-    "sudo": {
-        "short_val": "CDgpRrTtUu",
-        "short_host": "h",
-        "flags": "ABbEeHiKklNnPSsVv",
-        "help": "hVlvK",
-        "list_forms": "hVlv",
-        "long_val": ("auth-type", "chdir", "chroot", "close-from", "command-timeout", "group", "host", "other-user", "prompt",
-                     "role", "type", "user"),
-        "long_flags": ("askpass", "background", "bell", "edit", "help", "list", "login", "no-update", "non-interactive",
-                       "preserve-groups", "remove-timestamp", "reset-timestamp", "set-home", "shell", "stdin", "validate",
-                       "version"),
-        "long_eq_val": ("preserve-env",),
-    },
-    "doas": {"short_val": "uC", "short_host": "", "flags": "Lns", "help": "", "list_forms": "", "long_val": (),
-             "long_flags": (), "long_eq_val": ()},
-}
 
 
 def _sudo_short_cluster(t, is_sudo):
@@ -4739,7 +4740,7 @@ def _long_name(t, names):
 # program -> (short options that take a value, the short chdir letter, long option names, long ones with a value).
 # env's entry is added below _ENV_SHORT_VALUE / _ENV_LONG_VALUE, so both readers share one list.
 _CHDIR_SPECS = {
-    "sudo": ("ughpCUrtDRT", "D", _SUDO_LONG_OPTIONS, _SUDO_LONG_VALUES),
+    "sudo": (_SUDO_SHORT_VALUED, "D", _SUDO_LONG_OPTIONS, _SUDO_LONG_VALUES),
 }
 
 
@@ -5822,21 +5823,44 @@ _JS_SPACE = re.compile("[\\t\\n\\v\\f\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u
 
 
 def _consumer_words(s, start=0, end=None):
+    """Card 354b8fc7 S2/S3 (B9): inside double quotes a backslash escapes only `"`, `\\`, `$`, backtick and a newline (the
+    others keep it), so `"a\\" b"` is ONE word; a backslash-newline (a line continuation) outside single quotes is no text."""
     end = len(s) if end is None else end
     out, i = [], start
+
+    def cont(k):   # a line continuation at k
+        return s[k] == "\\" and k + 1 < end and s[k + 1] == "\n"
+
     while i < end:
-        while i < end and _CONSUMER_BLANK.match(s[i]):
-            i += 1
+        while i < end and (_CONSUMER_BLANK.match(s[i]) or cont(i)):
+            i += 1 if _CONSUMER_BLANK.match(s[i]) else 2
         if i >= end:
             break
         first, text = i, []
         while i < end and not _CONSUMER_BLANK.match(s[i]):
             c = s[i]
-            if c in "'\"":
+            if c == "'":
                 e = s.find(c, i + 1, end)
                 stop = end if e < 0 else e
                 text.append(s[i + 1:stop])
                 i = stop + 1
+            elif c == '"':
+                k = i + 1
+                while k < end and s[k] != '"':
+                    if s[k] == "\\" and k + 1 < end:
+                        d = s[k + 1]
+                        if d == "\n":
+                            k += 2
+                            continue
+                        if d in '"\\$`':
+                            text.append(d)
+                            k += 2
+                            continue
+                    text.append(s[k])
+                    k += 1
+                i = k + 1
+            elif cont(i):
+                i += 2
             elif c == "\\" and i + 1 < end:
                 text.append(s[i + 1])
                 i += 2
@@ -5847,6 +5871,74 @@ def _consumer_words(s, start=0, end=None):
     return out
 
 
+def _consumer_seg_end(s, start, aware, ops="|;&<>"):
+    """The index of the first `[|;&<>]` (_heredoc_rest_consumer: also `(`) at or after `start` that no quote or backslash
+    hides, else len(s). Read IN ADDITION to the plain reading by the callers (the union only turns A into D); an
+    unterminated quote hides the rest. Mirrors consumerSegEnd."""
+    n, i = len(s), start
+    while i < n:
+        c = s[i]
+        if aware and c == "\\":
+            i += 2
+            continue
+        if aware and c == "'":
+            e = s.find("'", i + 1)
+            if e < 0:
+                return n
+            i = e + 1
+            continue
+        if aware and c == '"':
+            k = i + 1
+            while k < n and s[k] != '"':
+                k += 2 if s[k] == "\\" else 1
+            if k >= n:
+                return n
+            i = k + 1
+            continue
+        if c in ops:
+            return i
+        i += 1
+    return n
+
+
+def _logical_head(cmd, at):
+    """The logical line before index `at`: the physical lines joined across the backslash-newline continuations bash removes
+    before it reads words (kept inside single quotes), so `sudo -s \\<nl><<'EOF'` has its head on one line. Mirrors logicalHead."""
+    ls = cmd.rfind("\n", 0, at) + 1
+    while ls >= 2:
+        b = ls - 2
+        while b >= 0 and cmd[b] == "\\":
+            b -= 1
+        if (ls - 2 - b) % 2 == 0:   # an even run of backslashes before the newline escapes itself
+            break
+        ls = cmd.rfind("\n", 0, ls - 2) + 1
+    s = cmd[ls:at]
+    out, q, i = [], "", 0
+    while i < len(s):
+        c = s[i]
+        if q == "'":
+            out.append(c)
+            if c == "'":
+                q = ""
+        elif c == "\\":
+            if s[i + 1:i + 2] == "\n":
+                i += 2
+                continue
+            out.append(s[i:i + 2])
+            i += 2
+            continue
+        elif q == '"':
+            out.append(c)
+            if c == '"':
+                q = ""
+        else:
+            if c in "'\"":
+                q = c
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
 def _fd_glued(ws, seg):
     '''The last word of a segment is the fd of a redirection glued to its operator (`2>&1`, `0<<EOF`, `{fd}>f`).'''
     return bool(ws) and not _JS_SPACE.fullmatch(seg[-1:]) and _FD_WORD.match(ws[-1]) is not None
@@ -5854,23 +5946,33 @@ def _fd_glued(ws, seg):
 
 def _heredoc_rest_consumer(head, opener, delim):
     '''BE B2: a shell the heredoc feeds when the heredoc stands BEFORE the command word (`<<'EOF' su u`, `0<<'EOF' sudo -s 2>f`):
-    the words after the delimiter, up to the first redirection, read by _consumer_walk. Mirrors heredocRestConsumer.'''
-    last = re.split(r"[|;&<>(]", head)[-1]
-    hw = [w for _, w in _consumer_words(last)]
-    if _fd_glued(hw, last):
-        hw.pop()
-    if hw:
-        return None   # a command word stands in front of the heredoc: the words behind it are its arguments
+    the words after the delimiter, up to the first redirection, read by _consumer_walk. Card 354b8fc7 S2/S3 (B7): the heredoc
+    is a redirection, not a word, so the words in front of it and behind it are ONE command (`sudo <<'EOF' -s`,
+    `A=1 <<'EOF' sudo -s`); a plain command word in front (`cat <<EOF -n`) still ends the walk as no shell. Read with the
+    quote-aware segment end and, in addition, the plain one. Mirrors heredocRestConsumer.'''
     rest = opener[opener.index(delim) + len(delim):]
     if rest[:1] in ("'", '"'):
         rest = rest[1:]
-    cm = re.search(r"[|;&<>]", rest)
-    seg = rest[:cm.start()] if cm else rest
-    ws = [w for _, w in _consumer_words(seg)]
-    if cm and cm.group() in ("<", ">") and _fd_glued(ws, seg):
-        ws.pop()
-    found = _consumer_walk(ws) if ws else None
-    return " ".join(ws[found[1]:]) if found and _WRAPPER_SHELL.match(found[0]) else None
+    for aware in (True, False):
+        at = 0
+        e = _consumer_seg_end(head, 0, aware, "|;&<>(")
+        while e < len(head):
+            at = e + 1
+            e = _consumer_seg_end(head, at, aware, "|;&<>(")
+        last = head[at:]
+        hw = [w for _, w in _consumer_words(last)]
+        if _fd_glued(hw, last):
+            hw.pop()
+        cut = _consumer_seg_end(rest, 0, aware)
+        seg = rest[:cut]
+        ws = [w for _, w in _consumer_words(seg)]
+        if cut < len(rest) and rest[cut] in ("<", ">") and _fd_glued(ws, seg):
+            ws.pop()
+        allw = hw + ws
+        found = _consumer_walk(allw) if allw else None
+        if found and _WRAPPER_SHELL.match(found[0]):
+            return " ".join(allw[found[1]:])
+    return None
 
 
 def _consumer_direct(words, k):
@@ -5990,18 +6092,21 @@ def _consumer_walk(words):
 def _heredoc_head_consumer(head: str):
     """42d8f042 (N2): the arguments of the shell that a heredoc opened on this line feeds (`$BASH <<EOF`, `sudo -s <<EOF`,
     `su - user <<EOF`), or None. One linear pass over the segments of the text before the heredoc, read by _consumer_walk."""
-    segs, at = [], 0
-    for m in _CONSUMER_SEG_END.finditer(head):
-        segs.append((head[at:m.start()], m.group()))
-        at = m.end()
-    segs.append((head[at:], ""))
-    for seg, sep in segs:
-        ws = [w for _, w in _consumer_words(seg)]
-        if sep in ("<", ">", "") and _fd_glued(ws, seg):
-            ws.pop()   # E1: the fd of a redirection glued to its operator (`2>&1`, `{fd}>f`) is no argument of the program
-        found = _consumer_walk(ws) if ws else None
-        if found and _WRAPPER_SHELL.match(found[0]):
-            return " ".join(ws[found[1]:])
+    for aware in (True, False):   # S2/S3 (B9): the quote-aware segment end first, the plain one in addition
+        at = 0
+        while True:
+            e = _consumer_seg_end(head, at, aware)
+            seg = head[at:e]
+            sep = head[e] if e < len(head) else ""
+            ws = [w for _, w in _consumer_words(seg)]
+            if sep in ("<", ">", "") and _fd_glued(ws, seg):
+                ws.pop()   # E1: the fd of a redirection glued to its operator (`2>&1`, `{fd}>f`) is no argument of the program
+            found = _consumer_walk(ws) if ws else None
+            if found and _WRAPPER_SHELL.match(found[0]):
+                return " ".join(ws[found[1]:])
+            if e >= len(head):
+                break
+            at = e + 1
     return None
 
 
@@ -6011,20 +6116,21 @@ def _heredoc_pipe_walk(s: str):
     pos = s.find("|")
     while pos >= 0:
         start = pos + 2 if s.startswith("&", pos + 1) else pos + 1
-        e = _CONSUMER_SEG_END.search(s, start)
-        end = e.start() if e else len(s)
-        ws = _consumer_words(s, start, end)
-        texts = [w for _, w in ws]
-        if end < len(s) and s[end] in "<>" and _fd_glued(texts, s[start:end]):
-            texts.pop()   # BE B2: `| sudo -s 2>/dev/null`
-        found = _consumer_walk(texts)
-        if found and _HEREDOC_PIPE.search("| " + found[0]):   # a program the pattern does not name (npx) must not rescan the line
-            prog, k = found
-            t = "| " + prog + " " + _HEREDOC_UNQUOTE.sub("", s[ws[k][0] if k < len(texts) else end:])
-            m = _HEREDOC_PIPE.search(t)
-            if m:
-                return m, t
-        pos = s.find("|", end if end > pos else pos + 1)
+        # S2/S3 (B7a3): the quote-aware segment end (`flock "/tmp/a;b" bash`) first, the plain one in addition (it is never later)
+        plain_end = _consumer_seg_end(s, start, False)
+        for end in dict.fromkeys((_consumer_seg_end(s, start, True), plain_end)):
+            ws = _consumer_words(s, start, end)
+            texts = [w for _, w in ws]
+            if end < len(s) and s[end] in "<>" and _fd_glued(texts, s[start:end]):
+                texts.pop()   # BE B2: `| sudo -s 2>/dev/null`
+            found = _consumer_walk(texts)
+            if found and _HEREDOC_PIPE.search("| " + found[0]):   # a program the pattern does not name (npx) must not rescan the line
+                prog, k = found
+                t = "| " + prog + " " + _HEREDOC_UNQUOTE.sub("", s[ws[k][0] if k < len(texts) else end:])
+                m = _HEREDOC_PIPE.search(t)
+                if m:
+                    return m, t
+        pos = s.find("|", plain_end if plain_end > pos else pos + 1)
     return None, s
 
 
@@ -6235,8 +6341,7 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
                     return True
             elif _heredoc_body_sends(pbody, _lang_of(piped.group(1))):
                 return True
-        line_start = cmd.rfind("\n", 0, m.start()) + 1
-        head = cmd[line_start:m.start()]
+        head = _logical_head(cmd, m.start())   # S2/S3 (B7 g5): the continuation lines in front of the opener belong to its head
         body = cmd[m.end(1) + 1:m.end() - len(m.group(2))]
         interp = _HEREDOC_INTERP.search(head)
         if interp and _heredoc_body_sends(body, _lang_of(interp.group(1))):

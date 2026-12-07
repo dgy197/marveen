@@ -1888,13 +1888,37 @@ function bothReadings(cmd) {
   return segs
 }
 
+// card 354b8fc7 (S1, B8): the ONE table of the sudo / doas options (man sudo), read by the shell head (sudoShellHead) and by the
+// consumer walk (consumerWalk) through sudoShortCluster / sudoLongResolve, so the two walks cannot disagree on where a value or
+// a cluster ends. shortVal: short options with a value (separate or attached); shortHost: `h` in a cluster is help ONLY as its
+// last char, any chars after it are the host value (`-hHOST`, `-shHOST`) and the cluster ends there; flags: the rest (any other
+// char is ignored); help: the chars that print and exit, for the shell head; listForms: the same for the consumer walk (`-K` is
+// no stop there, as before); longVal: long options that take a value (`--opt v` or `--opt=v`); longFlags: long flags;
+// longEqVal: a value only in the `=` form (`--preserve-env=list`). doas has no help forms and no long options.
+const SUDO_OPT_TABLE = {
+  sudo: {
+    shortVal: 'CDgpRrTtUu',
+    shortHost: 'h',
+    flags: 'ABbEeHiKklNnPSsVv',
+    help: 'hVlvK',
+    listForms: 'hVlv',
+    longVal: ['auth-type', 'chdir', 'chroot', 'close-from', 'command-timeout', 'group', 'host', 'other-user', 'prompt', 'role',
+      'type', 'user'],
+    longFlags: ['askpass', 'background', 'bell', 'edit', 'help', 'list', 'login', 'no-update', 'non-interactive',
+      'preserve-groups', 'remove-timestamp', 'reset-timestamp', 'set-home', 'shell', 'stdin', 'validate', 'version'],
+    longEqVal: ['preserve-env'],
+  },
+  doas: { shortVal: 'uC', shortHost: '', flags: 'Lns', help: '', listForms: '', longVal: [], longFlags: [], longEqVal: [] },
+}
+const SUDO_SHORT_VALUED = SUDO_OPT_TABLE.sudo.shortVal + SUDO_OPT_TABLE.sudo.shortHost // S2/S3 (S1-R1): the short sudo options that take a value, host `h` included; WRAPPERS and CHDIR_SPECS read it
+
 // SENDWRAP924: a wrapper in front of the sender is stepped over WITH its own
 // flags -- see the full rationale at _WRAPPERS in outgoing-copy-gate.py (the
 // python twin). An unknown long flag without `=` is read both ways, so it errs
 // toward auditing. send-invocation-cases.json binds the two copies.
 const WRAPPERS = new Map([
   ['time', ['fo', ['format', 'output'], 0]],
-  ['sudo', ['ughpCUrtDRT', ['user', 'group', 'host', 'prompt', 'close-from', 'other-user',
+  ['sudo', [SUDO_SHORT_VALUED, ['user', 'group', 'host', 'prompt', 'close-from', 'other-user',
     'role', 'type', 'chdir', 'chroot', 'command-timeout'], 0]],
   // ENVOPTHEAD1104: env is read by envHeads (a structural parser); the entry keeps env a wrapper for the depth bound
   ['env', ['uCSPaLU', ['unset', 'chdir', 'split-string', 'argv0'], 0]],
@@ -2252,28 +2276,6 @@ function commandHeads(toksIn, d = 0) {
 // segment's redirections. Print / validate forms (-h, -l, -v, -K, -V and their long names) stay as they were. An unknown long
 // option without `=` may or may not take a value: both readings are tried (fail-closed). Mirrors _sudo_shell_head in the python twin.
 const SUDO_HELP_LONG = ['help', 'version', 'list', 'validate', 'remove-timestamp'] // BE B3: -k (--reset-timestamp) is no help form: `sudo -k -s` still starts a shell
-// card 354b8fc7 (S1, B8): the ONE table of the sudo / doas options (man sudo), read by the shell head (sudoShellHead) and by the
-// consumer walk (consumerWalk) through sudoShortCluster / sudoLongResolve, so the two walks cannot disagree on where a value or
-// a cluster ends. shortVal: short options with a value (separate or attached); shortHost: `h` in a cluster is help ONLY as its
-// last char, any chars after it are the host value (`-hHOST`, `-shHOST`) and the cluster ends there; flags: the rest (any other
-// char is ignored); help: the chars that print and exit, for the shell head; listForms: the same for the consumer walk (`-K` is
-// no stop there, as before); longVal: long options that take a value (`--opt v` or `--opt=v`); longFlags: long flags;
-// longEqVal: a value only in the `=` form (`--preserve-env=list`). doas has no help forms and no long options.
-const SUDO_OPT_TABLE = {
-  sudo: {
-    shortVal: 'CDgpRrTtUu',
-    shortHost: 'h',
-    flags: 'ABbEeHiKklNnPSsVv',
-    help: 'hVlvK',
-    listForms: 'hVlv',
-    longVal: ['auth-type', 'chdir', 'chroot', 'close-from', 'command-timeout', 'group', 'host', 'other-user', 'prompt', 'role',
-      'type', 'user'],
-    longFlags: ['askpass', 'background', 'bell', 'edit', 'help', 'list', 'login', 'no-update', 'non-interactive',
-      'preserve-groups', 'remove-timestamp', 'reset-timestamp', 'set-home', 'shell', 'stdin', 'validate', 'version'],
-    longEqVal: ['preserve-env'],
-  },
-  doas: { shortVal: 'uC', shortHost: '', flags: 'Lns', help: '', listForms: '', longVal: [], longFlags: [], longEqVal: [] },
-}
 // one short-option word (`-sEhHOST`): the flag chars in order, up to the first value option or the host `h`; valueNext = the
 // value is the next word
 function sudoShortCluster(t, isSudo) {
@@ -4830,24 +4832,90 @@ function bashAliasHeads(heads) {
 // stays inside its word (`"/tmp/a b"`, `-p 'a b'`). One linear pass; [{text, index}] with the index of the word's first char.
 // The blank set is the union of the JS and the python whitespace classes (mirrors _consumer_words).
 const CONSUMER_BLANK = /[\s\x1c-\x1f\x85\ufeff]/
+// Card 354b8fc7 S2/S3 (B9): inside double quotes a backslash escapes only `"`, `\`, `$`, backtick and a newline (the
+// others keep it), so `"a\" b"` is ONE word; a backslash-newline (a line continuation) outside single quotes is no text.
 function consumerWords(s, from = 0, to = s.length) {
   const out = []
   let i = from
+  const cont = (k) => s[k] === '\\' && s[k + 1] === '\n' && k + 1 < to // a line continuation at k
   while (i < to) {
-    while (i < to && CONSUMER_BLANK.test(s[i])) i++
+    while (i < to && (CONSUMER_BLANK.test(s[i]) || cont(i))) i += CONSUMER_BLANK.test(s[i]) ? 1 : 2
     if (i >= to) break
     const first = i
     let text = ''
     while (i < to && !CONSUMER_BLANK.test(s[i])) {
       const c = s[i]
-      if (c === "'" || c === '"') {
+      if (c === "'") {
         const e = s.indexOf(c, i + 1)
         const stop = e < 0 || e >= to ? to : e
         text += s.slice(i + 1, stop)
         i = stop + 1
-      } else if (c === '\\' && i + 1 < to) { text += s[i + 1]; i += 2 } else { text += c; i++ }
+      } else if (c === '"') {
+        let k = i + 1
+        while (k < to && s[k] !== '"') {
+          if (s[k] === '\\' && k + 1 < to) {
+            const d = s[k + 1]
+            if (d === '\n') { k += 2; continue }
+            if (d === '"' || d === '\\' || d === '$' || d === '`') { text += d; k += 2; continue }
+          }
+          text += s[k]
+          k++
+        }
+        i = k + 1
+      } else if (cont(i)) i += 2
+      else if (c === '\\' && i + 1 < to) { text += s[i + 1]; i += 2 } else { text += c; i++ }
     }
     out.push({ text, index: first })
+  }
+  return out
+}
+// The index of the first `[|;&<>]` (heredocLast: also `(`) at or after `from` that no quote or backslash hides, else s.length.
+// Read IN ADDITION to the plain first-character reading by the callers (the union only turns A into D); an unterminated
+// quote hides the rest. Mirrors _consumer_seg_end.
+function consumerSegEnd(s, from, aware, ops = '|;&<>') {
+  const n = s.length
+  let i = from
+  while (i < n) {
+    const c = s[i]
+    if (aware && c === '\\') { i += 2; continue }
+    if (aware && c === "'") { const e = s.indexOf("'", i + 1); if (e < 0) return n; i = e + 1; continue }
+    if (aware && c === '"') {
+      let k = i + 1
+      while (k < n && s[k] !== '"') k += s[k] === '\\' ? 2 : 1
+      if (k >= n) return n
+      i = k + 1
+      continue
+    }
+    if (ops.includes(c)) return i
+    i++
+  }
+  return n
+}
+// The logical line before index `at`: the physical lines joined across the backslash-newline continuations bash removes
+// before it reads words (kept inside single quotes), so `sudo -s \<nl><<'EOF'` has its head on one line. Mirrors _logical_head.
+function logicalHead(cmd, at) {
+  let ls = cmd.lastIndexOf('\n', at - 1) + 1
+  for (;;) {
+    let b = ls - 2
+    while (b >= 0 && cmd[b] === '\\') b--
+    if (ls < 2 || (ls - 2 - b) % 2 === 0) break // an even run of backslashes before the newline escapes itself
+    ls = cmd.lastIndexOf('\n', ls - 3) + 1
+  }
+  const s = cmd.slice(ls, at)
+  let out = ''
+  let q = ''
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]
+    if (q === "'") { out += c; if (c === "'") q = ''; continue }
+    if (c === '\\') {
+      if (s[i + 1] === '\n') { i++; continue }
+      out += c + (i + 1 < s.length ? s[i + 1] : '')
+      i++
+      continue
+    }
+    if (q === '"') { out += c; if (c === '"') q = ''; continue }
+    if (c === "'" || c === '"') q = c
+    out += c
   }
   return out
 }
@@ -4856,19 +4924,27 @@ const fdGlued = (ws, seg) => ws.length > 0 && !/\s$/.test(seg) && FD_WORD.test(w
 // BE B2: a shell the heredoc feeds when the heredoc stands BEFORE the command word (`<<'EOF' su u`, `0<<'EOF' sudo -s 2>f`):
 // the words after the delimiter, up to the first redirection, read by consumerWalk. head is the text before the `<<`, opener
 // the whole opener line from the `<<`, delim the marker. Mirrors _heredoc_rest_consumer.
+// Card 354b8fc7 S2/S3 (B7): the heredoc is a redirection, not a word, so the words in front of it and behind it are ONE command
+// (`sudo <<'EOF' -s`, `A=1 <<'EOF' sudo -s`); a plain command word in front (`cat <<EOF -n`) still ends the walk as no shell.
+// Read with the quote-aware segment end and, in addition, the plain one.
 function heredocRestConsumer(head, opener, delim) {
-  const last = head.split(/[|;&<>(]/).pop()
-  const hw = consumerWords(last).map((x) => x.text)
-  if (fdGlued(hw, last)) hw.pop()
-  if (hw.length) return null // a command word stands in front of the heredoc: the words behind it are its arguments
   let rest = opener.slice(opener.indexOf(delim) + delim.length)
   if (/^['"]/.test(rest)) rest = rest.slice(1)
-  const cut = rest.search(/[|;&<>]/)
-  const seg = cut < 0 ? rest : rest.slice(0, cut)
-  const ws = consumerWords(seg).map((x) => x.text)
-  if (cut >= 0 && (rest[cut] === '<' || rest[cut] === '>') && fdGlued(ws, seg)) ws.pop()
-  const found = ws.length ? consumerWalk(ws) : null
-  return found && WRAPPER_SHELL.test(found[0]) ? ws.slice(found[1]).join(' ') : null
+  for (const aware of [true, false]) {
+    let at = 0
+    for (let e = consumerSegEnd(head, 0, aware, '|;&<>('); e < head.length; e = consumerSegEnd(head, at, aware, '|;&<>(')) at = e + 1
+    const last = head.slice(at)
+    const hw = consumerWords(last).map((x) => x.text)
+    if (fdGlued(hw, last)) hw.pop()
+    const cut = consumerSegEnd(rest, 0, aware)
+    const seg = rest.slice(0, cut)
+    const ws = consumerWords(seg).map((x) => x.text)
+    if (cut < rest.length && (rest[cut] === '<' || rest[cut] === '>') && fdGlued(ws, seg)) ws.pop()
+    const all = hw.concat(ws)
+    const found = all.length ? consumerWalk(all) : null
+    if (found && WRAPPER_SHELL.test(found[0])) return all.slice(found[1]).join(' ')
+  }
+  return null
 }
 // The consumer at words[k] itself (no wrapper step): [program, index after it] or null.
 function consumerDirect(words, k) {
@@ -4975,18 +5051,19 @@ function consumerWalk(words) {
 // 42d8f042 (N2): the arguments of the shell that a heredoc opened on this line feeds (`$BASH <<EOF`, `sudo -s <<EOF`,
 // `su - user <<EOF`), or null. One linear pass over the segments of the text before the heredoc, read by consumerWalk.
 function heredocHeadConsumer(head) {
-  const segs = []
-  let at = 0
-  for (const m of head.matchAll(/[|;&<>]/g)) { // a fresh regex: matchAll would start at the shared CONSUMER_SEG_END's lastIndex
-    segs.push([head.slice(at, m.index), m[0]])
-    at = m.index + 1
-  }
-  segs.push([head.slice(at), ''])
-  for (const [seg, sep] of segs) {
-    const ws = consumerWords(seg).map((x) => x.text)
-    if ((sep === '<' || sep === '>' || sep === '') && fdGlued(ws, seg)) ws.pop() // E1: the fd of a redirection glued to its operator (`2>&1`, `{fd}>f`) is no argument of the program
-    const found = ws.length ? consumerWalk(ws) : null
-    if (found && WRAPPER_SHELL.test(found[0])) return ws.slice(found[1]).join(' ')
+  for (const aware of [true, false]) { // S2/S3 (B9): the quote-aware segment end first, the plain one in addition
+    let at = 0
+    for (;;) {
+      const e = consumerSegEnd(head, at, aware)
+      const seg = head.slice(at, e)
+      const sep = e < head.length ? head[e] : ''
+      const ws = consumerWords(seg).map((x) => x.text)
+      if ((sep === '<' || sep === '>' || sep === '') && fdGlued(ws, seg)) ws.pop() // E1: the fd of a redirection glued to its operator (`2>&1`, `{fd}>f`) is no argument of the program
+      const found = ws.length ? consumerWalk(ws) : null
+      if (found && WRAPPER_SHELL.test(found[0])) return ws.slice(found[1]).join(' ')
+      if (e >= head.length) break
+      at = e + 1
+    }
   }
   return null
 }
@@ -4996,20 +5073,21 @@ function heredocPipeWalk(s) {
   let pos = s.indexOf('|')
   while (pos >= 0) {
     const start = s[pos + 1] === '&' ? pos + 2 : pos + 1
-    CONSUMER_SEG_END.lastIndex = start
-    const e = CONSUMER_SEG_END.exec(s)
-    const end = e ? e.index : s.length
-    const ws = consumerWords(s, start, end)
-    const texts = ws.map((x) => x.text)
-    if (end < s.length && (s[end] === '<' || s[end] === '>') && fdGlued(texts, s.slice(start, end))) texts.pop() // BE B2: `| sudo -s 2>/dev/null`
-    const found = consumerWalk(texts)
-    if (found && HEREDOC_PIPE.exec('| ' + found[0])) { // a program the pattern does not name (npx) must not rescan the line
-      const [prog, k] = found
-      const t = '| ' + prog + ' ' + s.slice(k < texts.length ? ws[k].index : end).replace(/["'\\]/g, '')
-      const m = HEREDOC_PIPE.exec(t)
-      if (m) return [m, t]
+    // S2/S3 (B7a3): the quote-aware segment end (`flock "/tmp/a;b" bash`) first, the plain one in addition (it is never later)
+    const plainEnd = consumerSegEnd(s, start, false)
+    for (const end of new Set([consumerSegEnd(s, start, true), plainEnd])) {
+      const ws = consumerWords(s, start, end)
+      const texts = ws.map((x) => x.text)
+      if (end < s.length && (s[end] === '<' || s[end] === '>') && fdGlued(texts, s.slice(start, end))) texts.pop() // BE B2: `| sudo -s 2>/dev/null`
+      const found = consumerWalk(texts)
+      if (found && HEREDOC_PIPE.exec('| ' + found[0])) { // a program the pattern does not name (npx) must not rescan the line
+        const [prog, k] = found
+        const t = '| ' + prog + ' ' + s.slice(k < texts.length ? ws[k].index : end).replace(/["'\\]/g, '')
+        const m = HEREDOC_PIPE.exec(t)
+        if (m) return [m, t]
+      }
     }
-    pos = s.indexOf('|', end > pos ? end : pos + 1)
+    pos = s.indexOf('|', plainEnd > pos ? plainEnd : pos + 1)
   }
   return [null, s]
 }
@@ -5195,8 +5273,7 @@ function heredocProgramSends(cmd, depth = 0, names = null) {
         if (depth >= 3 || bodySends(pbody, depth, names, data)) return true
       } else if (heredocBodySends(pbody, langOf(piped[1]))) return true
     }
-    const lineStart = cmd.lastIndexOf('\n', m.index - 1) + 1
-    const head = cmd.slice(lineStart, m.index)
+    const head = logicalHead(cmd, m.index) // S2/S3 (B7 g5): the continuation lines in front of the opener belong to its head
     const bodyStart = m.index + m[1].length + 1
     const body = cmd.slice(bodyStart, m.index + m[0].length - m[2].length)
     const interp = HEREDOC_INTERP.exec(head)
@@ -6590,7 +6667,7 @@ function longName(t, names) {
 const CHDIR_SPECS = new Map([
   ['env', [ENV_SHORT_VALUE, 'C', ENV_LONG_OPTIONS, ENV_LONG_VALUE]],
   ['genv', [ENV_SHORT_VALUE, 'C', ENV_LONG_OPTIONS, ENV_LONG_VALUE]],
-  ['sudo', ['ughpCUrtDRT', 'D', SUDO_LONG_OPTIONS, SUDO_LONG_VALUES]],
+  ['sudo', [SUDO_SHORT_VALUED, 'D', SUDO_LONG_OPTIONS, SUDO_LONG_VALUES]],
 ])
 
 // ENVOPTHEAD1104 / JSCDSEND1104: the directories `env -C DIR` and `sudo -D DIR` (also `--chdir DIR`, `--chdir=DIR`,

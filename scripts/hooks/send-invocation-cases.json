@@ -16262,6 +16262,81 @@
       "name": "354b8fc7 S1 B8 keep: `| sudo -hlocalhost -l` with a here-document body: the list form runs nothing",
       "cmd": "cat <<'EOF' | sudo -hlocalhost -l\nsendmail x@example.hu < /tmp/m\nEOF",
       "expected": false
+    },
+    {
+      "name": "354b8fc7 S2/S3 B9 (b): `sudo -p \"a\\\" b\" -s <<'EOF'`: the escaped quote stays inside the prompt word, so -s is a shell flag and the heredoc is its program",
+      "cmd": "sudo -p \"a\\\" b\" -s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 S2/S3 B9 (c): `sudo -u \"r\\\" t\" -s <<'EOF'`: the escaped quote stays inside the user word, so -s is a shell flag",
+      "cmd": "sudo -u \"r\\\" t\" -s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 S2/S3 B9: `sudo -p \"a;b\" -s <<'EOF'`: an operator inside quotes does not cut the head",
+      "cmd": "sudo -p \"a;b\" -s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 S2/S3 B7 (g5): `sudo -s \\<nl><<'EOF'`: a backslash-newline joins the heredoc to its command",
+      "cmd": "sudo -s \\\n<<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 S2/S3 B7: `bash \\<nl><<'EOF'`: a backslash-newline joins the heredoc to a plain shell",
+      "cmd": "bash \\\n<<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 S2/S3 B7 (c1): `sudo <<'EOF' -s`: the heredoc between command words is a redirection, the shell flag stays sudo's",
+      "cmd": "sudo <<'EOF' -s\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 S2/S3 B7 (c2): `A=1 <<'EOF' sudo -s`: an assignment and a heredoc in front of the command word",
+      "cmd": "A=1 <<'EOF' sudo -s\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 S2/S3 B7: `env <<'EOF' bash`: a wrapper in front of the heredoc, the shell behind it",
+      "cmd": "env <<'EOF' bash\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 S2/S3 B7 (a3): `cat <<'EOF' | flock \"/tmp/a;b\" bash`: the pipe stands on the opener line, a quoted `;` does not cut the segment",
+      "cmd": "cat <<'EOF' | flock \"/tmp/a;b\" bash\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 S2/S3 B9 keep: `sudo -p \"a\\\" b\" ls <<'EOF'`: the escaped quote in a non-shell sudo command, a harmless body",
+      "cmd": "sudo -p \"a\\\" b\" ls <<'EOF'\necho hi\nEOF",
+      "expected": false
+    },
+    {
+      "name": "354b8fc7 S2/S3 B9 keep: `sudo -p \"a\\\" b\" -l <<'EOF'`: the list form runs nothing, whatever the body says",
+      "cmd": "sudo -p \"a\\\" b\" -l <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": false
+    },
+    {
+      "name": "354b8fc7 S2/S3 B7 keep: `cat <<'EOF' -n`: a plain command in front of the heredoc, the word behind it is its argument",
+      "cmd": "cat <<'EOF' -n\necho hi\nEOF",
+      "expected": false
+    },
+    {
+      "name": "354b8fc7 S2/S3 B7 keep: `cat <<'EOF' -n` with a send-looking body: cat reads it, nothing runs it",
+      "cmd": "cat <<'EOF' -n\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": false
+    },
+    {
+      "name": "354b8fc7 S2/S3 B7 keep: `cat \\<nl><<'EOF'`: a continuation before a heredoc whose command is no shell",
+      "cmd": "cat \\\n<<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": false
+    },
+    {
+      "name": "354b8fc7 S2/S3 B7 keep: `cat <<'EOF' | flock \"/tmp/a;b\" cat`: the quoted `;` read right, the consumer is no shell",
+      "cmd": "cat <<'EOF' | flock \"/tmp/a;b\" cat\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": false
     }
   ]
 }
