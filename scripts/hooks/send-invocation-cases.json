@@ -16337,6 +16337,81 @@
       "name": "354b8fc7 S2/S3 B7 keep: `cat <<'EOF' | flock \"/tmp/a;b\" cat`: the quoted `;` read right, the consumer is no shell",
       "cmd": "cat <<'EOF' | flock \"/tmp/a;b\" cat\nsendmail x@example.hu < /tmp/m\nEOF",
       "expected": false
+    },
+    {
+      "name": "354b8fc7 B12/B13 B12 (g1): `true #<bs><nl>bash <<'EOF'`: a comment ends at its newline, the backslash does not continue it, so bash reads the heredoc",
+      "cmd": "true #\\\nbash <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 B12/B13 B12 (lh6): `true #<bs><nl>sh <<'EOF'`: same, with sh",
+      "cmd": "true #\\\nsh <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 B12/B13 B12 (cm1): `# x <bs><nl><<'EOF' sudo -s`: a comment line ending in a backslash does not join the heredoc line",
+      "cmd": "# x \\\n<<'EOF' sudo -s\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 B12/B13 B12 (cm2): `# x <bs><nl>sudo -s <<'EOF'`: a comment line ending in a backslash does not join the heredoc line",
+      "cmd": "# x \\\nsudo -s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 B12/B13 B12 keep (e14): `# x <bs><bs><nl>sudo -s <<'EOF'`: an even backslash run, the heredoc line is its own command",
+      "cmd": "# x \\\\\nsudo -s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 B12/B13 B12 keep: `sudo -p a#b <bs><nl>-s <<'EOF'`: a `#` inside a word is no comment, the continuation joins the head",
+      "cmd": "sudo -p a#b \\\n-s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 B12/B13 B12 keep: `sudo -p '# x' <bs><nl>-s <<'EOF'`: a quoted `#` is no comment, the continuation joins the head",
+      "cmd": "sudo -p '# x' \\\n-s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 B12/B13 B13 (c1a): `>f <<'EOF' sudo -s`: a redirection in front of the heredoc does not hide the shell behind it",
+      "cmd": ">f <<'EOF' sudo -s\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 B12/B13 B13 (c1b): `2>/dev/null <<'EOF' sudo -s`: a fd redirection in front of the heredoc does not hide the shell behind it",
+      "cmd": "2>/dev/null <<'EOF' sudo -s\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 B12/B13 B13 (c1c): `<f <<'EOF' sudo -s`: an input redirection in front of the heredoc does not hide the shell behind it",
+      "cmd": "<f <<'EOF' sudo -s\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 B12/B13 B13: `> f 2>&1 <<'EOF' sudo -s`: spaced and glued redirections in a row in front of the heredoc",
+      "cmd": "> f 2>&1 <<'EOF' sudo -s\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 B12/B13 B12 keep: `# x <bs><nl>cat <<'EOF'`: a comment line ending in a backslash, then a harmless cat heredoc",
+      "cmd": "# x \\\ncat <<'EOF'\necho hi\nEOF",
+      "expected": false
+    },
+    {
+      "name": "354b8fc7 B12/B13 B12 keep: `echo hi # x <bs><nl>cat <<'EOF'`: a trailing comment ending in a backslash, then a cat heredoc with a send-looking body",
+      "cmd": "echo hi # x \\\ncat <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": false
+    },
+    {
+      "name": "354b8fc7 B12/B13 B13 keep: `>f <<'EOF' cat`: a redirection in front of a heredoc whose command is no shell, a harmless body",
+      "cmd": ">f <<'EOF' cat\necho hi\nEOF",
+      "expected": false
+    },
+    {
+      "name": "354b8fc7 B12/B13 B13 keep: `>sudo <<'EOF' cat`: a redirection target named sudo is no command, cat reads the body",
+      "cmd": ">sudo <<'EOF' cat\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": false
     }
   ]
 }

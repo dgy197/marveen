@@ -5914,8 +5914,10 @@ def _logical_head(cmd, at):
         ls = cmd.rfind("\n", 0, ls - 2) + 1
     s = cmd[ls:at]
     out, q, i = [], "", 0
+    esc = False   # the last char kept was the target of a backslash (`a\\ #b` is one word)
     while i < len(s):
         c = s[i]
+        was_esc, esc = esc, False
         if q == "'":
             out.append(c)
             if c == "'":
@@ -5925,6 +5927,7 @@ def _logical_head(cmd, at):
                 i += 2
                 continue
             out.append(s[i:i + 2])
+            esc = True
             i += 2
             continue
         elif q == '"':
@@ -5932,11 +5935,45 @@ def _logical_head(cmd, at):
             if c == '"':
                 q = ""
         else:
+            # Card 354b8fc7 (B12): a `#` at a word start outside quotes opens a comment that a backslash-newline does NOT
+            # continue: the line it ends is the end of the comment, so the head restarts after that newline (only when one follows).
+            if c == "#" and not was_esc and (not out or out[-1] in " \t"):
+                k = s.find("\n", i)
+                if k >= 0:
+                    out, q, i = [], "", k + 1
+                    continue
             if c in "'\"":
                 q = c
             out.append(c)
         i += 1
     return "".join(out)
+
+
+def _physical_head(cmd, at):
+    """The physical line before index `at` (what the head was before the continuation join). Judged IN ADDITION to
+    _logical_head (card 354b8fc7 B12): the union only turns an A into a D. Mirrors physicalHead."""
+    return cmd[cmd.rfind("\n", 0, at) + 1:at]
+
+
+_REDIR_OP_ONLY = re.compile(r"(?:[0-9]+|\{[A-Za-z_]\w*\}|&)?(?:>>?[&|]?|<<<|<<-?|<[&>]?)")
+
+
+def _command_words(seg):
+    """Card 354b8fc7 (B13): the words of a command segment without its redirections (`>f`, `2>/dev/null`, `<f`, `2>&1`, `&>f`,
+    `> f`, `<<EOF`): a word that starts with an unquoted redirection operator is dropped, and when it is only the operator the
+    next word (its target) too. Mirrors commandWords."""
+    ws = _consumer_words(seg)
+    out, k = [], 0
+    while k < len(ws):
+        idx, text = ws[k]
+        if seg[idx:idx + 1] not in ("'", '"', "\\") and _CONSUMER_REDIR.match(text):
+            if _REDIR_OP_ONLY.fullmatch(text):
+                k += 1
+            k += 1
+            continue
+        out.append(text)
+        k += 1
+    return out
 
 
 def _fd_glued(ws, seg):
@@ -5953,14 +5990,23 @@ def _heredoc_rest_consumer(head, opener, delim):
     rest = opener[opener.index(delim) + len(delim):]
     if rest[:1] in ("'", '"'):
         rest = rest[1:]
-    for aware in (True, False):
+    for aware, redir in ((True, False), (True, True), (False, False), (False, True)):
+        # Card 354b8fc7 (B13): the second reading keeps the redirections in front of the heredoc in the command
+        # (`>f <<'EOF' sudo -s`) and drops their words, so they do not cut the command in two; the `&` of `2>&1` / `&>f` is no separator there.
+        ops = "|;&(" if redir else "|;&<>("
+
+        def hend(frm):
+            e = _consumer_seg_end(head, frm, aware, ops)
+            while redir and e < len(head) and head[e] == "&" and (head[e - 1:e] in (">", "<") or head[e + 1:e + 2] == ">"):
+                e = _consumer_seg_end(head, e + 1, aware, ops)
+            return e
         at = 0
-        e = _consumer_seg_end(head, 0, aware, "|;&<>(")
+        e = hend(0)
         while e < len(head):
             at = e + 1
-            e = _consumer_seg_end(head, at, aware, "|;&<>(")
+            e = hend(at)
         last = head[at:]
-        hw = [w for _, w in _consumer_words(last)]
+        hw = _command_words(last) if redir else [w for _, w in _consumer_words(last)]
         if _fd_glued(hw, last):
             hw.pop()
         cut = _consumer_seg_end(rest, 0, aware)
@@ -6341,27 +6387,31 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
                     return True
             elif _heredoc_body_sends(pbody, _lang_of(piped.group(1))):
                 return True
-        head = _logical_head(cmd, m.start())   # S2/S3 (B7 g5): the continuation lines in front of the opener belong to its head
         body = cmd[m.end(1) + 1:m.end() - len(m.group(2))]
-        interp = _HEREDOC_INTERP.search(head)
-        if interp and _heredoc_body_sends(body, _lang_of(interp.group(1))):
-            return True
-        # CCDA9C57-R1 (A1, A5): a shell, `source` or `.` reads the body as a program (unless it runs a script
-        # file); at the depth bound the body is out of sight: a send (fail-closed). Judged IN ADDITION to the
-        # interpreter reading: an interpreter word anywhere earlier on the line (`echo python3; bash <<EOF`)
-        # used to pick the interpreter branch alone and hide the shell body (present on the base too).
-        sh = _HEREDOC_SHELL.search(head) or _HEREDOC_SOURCE.search(head)
-        args = _after_first_word(sh.group(0)) if sh else _heredoc_head_consumer(head)
-        if args is None and not sh:
-            args = _heredoc_rest_consumer(head, m.group(1), m.group(2))
-        if args is not None:
-            data = _shell_runs_script_file(args)
-            if (not data and _heredoc_body_unsure(m, body, names)) or depth >= 3 or _body_sends(body, depth, names, data):   # s5b
+        # S2/S3 (B7 g5): the continuation lines in front of the opener belong to its head. Card 354b8fc7 (B12): the physical line is
+        # judged IN ADDITION (the union only turns an A into a D), so a line the join cannot read right is still read as on the base.
+        lhead = _logical_head(cmd, m.start())
+        phead = _physical_head(cmd, m.start())
+        for head in ((lhead,) if lhead == phead else (lhead, phead)):
+            interp = _HEREDOC_INTERP.search(head)
+            if interp and _heredoc_body_sends(body, _lang_of(interp.group(1))):
                 return True
-        # card 4637a9ac (M4d N2): `at now <<EOF`, `batch <<EOF`, `su x <<EOF` at command position: the body is shell text
-        rn = _heredoc_runner_words(head)
-        if rn is not None and _runner_body_sends(m, body, rn[0], rn[1], depth, names):
-            return True
+            # CCDA9C57-R1 (A1, A5): a shell, `source` or `.` reads the body as a program (unless it runs a script
+            # file); at the depth bound the body is out of sight: a send (fail-closed). Judged IN ADDITION to the
+            # interpreter reading: an interpreter word anywhere earlier on the line (`echo python3; bash <<EOF`)
+            # used to pick the interpreter branch alone and hide the shell body (present on the base too).
+            sh = _HEREDOC_SHELL.search(head) or _HEREDOC_SOURCE.search(head)
+            args = _after_first_word(sh.group(0)) if sh else _heredoc_head_consumer(head)
+            if args is None and not sh:
+                args = _heredoc_rest_consumer(head, m.group(1), m.group(2))
+            if args is not None:
+                data = _shell_runs_script_file(args)
+                if (not data and _heredoc_body_unsure(m, body, names)) or depth >= 3 or _body_sends(body, depth, names, data):   # s5b
+                    return True
+            # card 4637a9ac (M4d N2): `at now <<EOF`, `batch <<EOF`, `su x <<EOF` at command position: the body is shell text
+            rn = _heredoc_runner_words(head)
+            if rn is not None and _runner_body_sends(m, body, rn[0], rn[1], depth, names):
+                return True
     return _written_then_run(cmd, written, depth, names)
 
 

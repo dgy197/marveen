@@ -4904,18 +4904,49 @@ function logicalHead(cmd, at) {
   const s = cmd.slice(ls, at)
   let out = ''
   let q = ''
+  let esc = false // the last char kept was the target of a backslash (`a\ #b` is one word)
   for (let i = 0; i < s.length; i++) {
     const c = s[i]
+    const wasEsc = esc
+    esc = false
     if (q === "'") { out += c; if (c === "'") q = ''; continue }
     if (c === '\\') {
       if (s[i + 1] === '\n') { i++; continue }
       out += c + (i + 1 < s.length ? s[i + 1] : '')
       i++
+      esc = true
       continue
     }
     if (q === '"') { out += c; if (c === '"') q = ''; continue }
+    // Card 354b8fc7 (B12): a `#` at a word start outside quotes opens a comment that a backslash-newline does NOT continue:
+    // the line it ends is the end of the comment, so the head restarts after that newline (only when one follows).
+    if (c === '#' && !wasEsc && (out === '' || out.endsWith(' ') || out.endsWith('\t'))) {
+      const k = s.indexOf('\n', i)
+      if (k >= 0) { out = ''; q = ''; i = k; continue }
+    }
     if (c === "'" || c === '"') q = c
     out += c
+  }
+  return out
+}
+// The physical line before index `at` (what the head was before the continuation join). Judged IN ADDITION to logicalHead
+// (card 354b8fc7 B12): the union only turns an A into a D.
+function physicalHead(cmd, at) {
+  return cmd.slice(cmd.lastIndexOf('\n', at - 1) + 1, at)
+}
+// Card 354b8fc7 (B13): the words of a command segment without its redirections (`>f`, `2>/dev/null`, `<f`, `2>&1`, `&>f`, `> f`, `<<EOF`):
+// a word that starts with an unquoted redirection operator is dropped, and when it is only the operator the next word (its target) too.
+const REDIR_OP_ONLY = /^(?:[0-9]+|\{[A-Za-z_]\w*\}|&)?(?:>>?[&|]?|<<<|<<-?|<[&>]?)$/
+function commandWords(seg) {
+  const ws = consumerWords(seg)
+  const out = []
+  for (let k = 0; k < ws.length; k++) {
+    const w = ws[k]
+    if (!/['"\\]/.test(seg[w.index]) && CONSUMER_REDIR.test(w.text)) {
+      if (REDIR_OP_ONLY.test(w.text)) k++
+      continue
+    }
+    out.push(w.text)
   }
   return out
 }
@@ -4930,11 +4961,18 @@ const fdGlued = (ws, seg) => ws.length > 0 && !/\s$/.test(seg) && FD_WORD.test(w
 function heredocRestConsumer(head, opener, delim) {
   let rest = opener.slice(opener.indexOf(delim) + delim.length)
   if (/^['"]/.test(rest)) rest = rest.slice(1)
-  for (const aware of [true, false]) {
+  for (const aware of [true, false]) for (const redir of [false, true]) {
     let at = 0
-    for (let e = consumerSegEnd(head, 0, aware, '|;&<>('); e < head.length; e = consumerSegEnd(head, at, aware, '|;&<>(')) at = e + 1
+    // Card 354b8fc7 (B13): the second reading keeps the redirections in front of the heredoc in the command (`>f <<'EOF' sudo -s`)
+    // and drops their words, so they do not cut the command in two; the `&` of `2>&1` / `&>f` is no separator there.
+    const hend = (from) => {
+      let e = consumerSegEnd(head, from, aware, redir ? '|;&(' : '|;&<>(')
+      while (redir && e < head.length && head[e] === '&' && (head[e - 1] === '>' || head[e - 1] === '<' || head[e + 1] === '>')) e = consumerSegEnd(head, e + 1, aware, '|;&(')
+      return e
+    }
+    for (let e = hend(0); e < head.length; e = hend(at)) at = e + 1
     const last = head.slice(at)
-    const hw = consumerWords(last).map((x) => x.text)
+    const hw = redir ? commandWords(last) : consumerWords(last).map((x) => x.text)
     if (fdGlued(hw, last)) hw.pop()
     const cut = consumerSegEnd(rest, 0, aware)
     const seg = rest.slice(0, cut)
@@ -5273,24 +5311,29 @@ function heredocProgramSends(cmd, depth = 0, names = null) {
         if (depth >= 3 || bodySends(pbody, depth, names, data)) return true
       } else if (heredocBodySends(pbody, langOf(piped[1]))) return true
     }
-    const head = logicalHead(cmd, m.index) // S2/S3 (B7 g5): the continuation lines in front of the opener belong to its head
     const bodyStart = m.index + m[1].length + 1
     const body = cmd.slice(bodyStart, m.index + m[0].length - m[2].length)
-    const interp = HEREDOC_INTERP.exec(head)
-    if (interp && heredocBodySends(body, langOf(interp[1]))) return true
-    // CCDA9C57-R1 (A1, A5): a shell, `source` or `.` reads the body as a program (unless it runs a script
-    // file); at the depth bound the body is out of sight: a send (fail-closed). Judged IN ADDITION to the
-    // interpreter reading: an interpreter word anywhere earlier on the line (`echo python3; bash <<EOF`)
-    // used to pick the interpreter branch alone and hide the shell body (present on the base too).
-    const sh = HEREDOC_SHELL.exec(head) ?? HEREDOC_SOURCE.exec(head)
-    const args = sh ? afterFirstWord(sh[0]) : (heredocHeadConsumer(head) ?? heredocRestConsumer(head, m[1], m[2]))
-    if (args !== null) {
-      const data = shellRunsScriptFile(args)
-      if ((!data && heredocBodyUnsure(m, body, names)) || depth >= 3 || bodySends(body, depth, names, data)) return true // s5b
+    // S2/S3 (B7 g5): the continuation lines in front of the opener belong to its head. Card 354b8fc7 (B12): the physical line is
+    // judged IN ADDITION (the union only turns an A into a D), so a line the join cannot read right is still read as on the base.
+    const lhead = logicalHead(cmd, m.index)
+    const phead = physicalHead(cmd, m.index)
+    for (const head of lhead === phead ? [lhead] : [lhead, phead]) {
+      const interp = HEREDOC_INTERP.exec(head)
+      if (interp && heredocBodySends(body, langOf(interp[1]))) return true
+      // CCDA9C57-R1 (A1, A5): a shell, `source` or `.` reads the body as a program (unless it runs a script
+      // file); at the depth bound the body is out of sight: a send (fail-closed). Judged IN ADDITION to the
+      // interpreter reading: an interpreter word anywhere earlier on the line (`echo python3; bash <<EOF`)
+      // used to pick the interpreter branch alone and hide the shell body (present on the base too).
+      const sh = HEREDOC_SHELL.exec(head) ?? HEREDOC_SOURCE.exec(head)
+      const args = sh ? afterFirstWord(sh[0]) : (heredocHeadConsumer(head) ?? heredocRestConsumer(head, m[1], m[2]))
+      if (args !== null) {
+        const data = shellRunsScriptFile(args)
+        if ((!data && heredocBodyUnsure(m, body, names)) || depth >= 3 || bodySends(body, depth, names, data)) return true // s5b
+      }
+      // card 4637a9ac (M4d N2): `at now <<EOF`, `batch <<EOF`, `su x <<EOF` at command position: the body is shell text
+      const rn = heredocRunnerWords(head)
+      if (rn !== null && runnerBodySends(m, body, rn[0], rn[1], depth, names)) return true
     }
-    // card 4637a9ac (M4d N2): `at now <<EOF`, `batch <<EOF`, `su x <<EOF` at command position: the body is shell text
-    const rn = heredocRunnerWords(head)
-    if (rn !== null && runnerBodySends(m, body, rn[0], rn[1], depth, names)) return true
   }
   return writtenThenRun(cmd, written, depth, names)
 }
