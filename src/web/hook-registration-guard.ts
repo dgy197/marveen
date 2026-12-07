@@ -37,6 +37,7 @@ export const KNOWN_HOOK_SCRIPTS: readonly string[] = [
   'test-run-gate.mjs',
   'db-write-gate.mjs',
   'mxd-path-gate.mjs',
+  'tool-path-gate.mjs',
   'telegram_progress.py',
   'telegram_progress_clear.py',
   'telegram_progress_watchdog.py',

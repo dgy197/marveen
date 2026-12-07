@@ -1492,6 +1492,8 @@ export function writeAgentSettingsFromProfile(name: string, profile: ProfileTemp
   if (agentGetsGovernanceGates(name)) injectDbWriteGate(existing)
   // (f) mxd's run dir, the MXD env names, the gromzo-channel entry points (MXDAGENTSOCKID1106): every sub-agent
   if (agentGetsGovernanceGates(name)) injectMxdPathGate(existing)
+  // (g) the native file tools' paths (TOOLPATHGATE1207): every sub-agent, mode per agent in store/tool-path-gate.json
+  if (agentGetsGovernanceGates(name)) injectToolPathGate(existing, name)
   if (agentGetsKanbanWriteGate(name)) {
     injectKanbanWriteGate(existing)
     injectDigestProvenanceGate(existing)
@@ -2692,6 +2694,30 @@ export function injectMxdPathGate(existing: Record<string, unknown>): void {
   ]
 }
 
+// TOOLPATHGATE1207 (card c83bbcd2 B0, OS-boundary plan v2): the native file tools of a sub-agent. Write tools may only
+// write the agent's own folder (minus the files that run code at its next start), its worktree dir, the temp dirs and the
+// owner-listed paths; read tools may not read store/, another agent's folder, key / DB files or a hardlinked file. The mode
+// per agent (off / shadow / enforce, default shadow) is in store/tool-path-gate.json. The agent id is the hook's argument,
+// so the gate knows whose folder is "own". Every sub-agent; the main agent stays out (D4). Anchored, see
+// SELF_PACE_GATE_MATCHER.
+export const TOOL_PATH_GATE_MATCHER = '^(?:Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob)$'
+export function toolPathGateCommand(name: string): string {
+  return hookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'tool-path-gate.mjs'), [name])
+}
+export function injectToolPathGate(existing: Record<string, unknown>, name: string): void {
+  const hooks = (existing.hooks && typeof existing.hooks === 'object'
+    ? existing.hooks
+    : (existing.hooks = {})) as Record<string, unknown>
+  const command = toolPathGateCommand(name)
+  if (isUnsafeHookCommand(command)) return
+  const entry = { matcher: TOOL_PATH_GATE_MATCHER, hooks: [{ type: 'command', command, timeout: 10 }] }
+  const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
+  hooks.PreToolUse = [
+    ...prev.filter((e) => !JSON.stringify(e).includes('tool-path-gate.mjs')),
+    entry,
+  ]
+}
+
 // Which agents are subject to the kanban-write gate: ONLY the hidden heartbeat
 // worker (HBFUTTATOIR824). Its skill has forbidden board writes in prompt text
 // since 2026-08-22 ("A FUTTATO A TABLARA NEM IR. SEMMIT.") with zero
@@ -3798,6 +3824,10 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
   const mxdGateStale = ptu.some((e) => JSON.stringify(e).includes('mxd-path-gate.mjs')
     && (e as { matcher?: unknown })?.matcher !== MXD_PATH_GATE_MATCHER)
   const needMxdGate = agentGetsGovernanceGates(name) && (!hookCommandWired(ptuJson, mxdGateCmd) || mxdGateStale)
+  const toolGateCmd = toolPathGateCommand(name)
+  const toolGateStale = ptu.some((e) => JSON.stringify(e).includes('tool-path-gate.mjs')
+    && (e as { matcher?: unknown })?.matcher !== TOOL_PATH_GATE_MATCHER)
+  const needToolGate = agentGetsGovernanceGates(name) && (!hookCommandWired(ptuJson, toolGateCmd) || toolGateStale)
   // The destructive gate has the same two failure modes, plus a third that is
   // specific to it: it was hand-wired on 2026-09-08, so an install can carry a
   // correct-looking entry this code never wrote. Treat a stale matcher as
@@ -3821,7 +3851,7 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
     && (!hookCommandWired(ptuJson, reviewerCmd) || reviewerStale)
   // Off with an entry still wired: the entry goes (see removeSecondReviewerGate).
   const dropReviewer = !agentGetsSecondReviewer(name, profile) && hasSecondReviewerHook(ptu)
-  if (!needApproval && !needEmail && !needPace && !needTestRun && !needDbGate && !needMxdGate && !needDestructive && !needCredential && !needReviewer && !dropReviewer) return false
+  if (!needApproval && !needEmail && !needPace && !needTestRun && !needDbGate && !needMxdGate && !needToolGate && !needDestructive && !needCredential && !needReviewer && !dropReviewer) return false
   // The injectors dedupe by script basename, so a stale bare-`node` entry is
   // replaced in place rather than accumulated.
   if (needApproval) {
@@ -3833,6 +3863,7 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
   if (needTestRun) injectTestRunGate(settings)
   if (needDbGate) injectDbWriteGate(settings)
   if (needMxdGate) injectMxdPathGate(settings)
+  if (needToolGate) injectToolPathGate(settings, name)
   if (needDestructive) injectDestructiveGate(settings)
   if (needCredential) injectCredentialGate(settings)
   if (needReviewer) injectSecondReviewerGate(settings)

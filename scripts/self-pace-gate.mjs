@@ -449,6 +449,8 @@ export function allowlistBashSegmentAllowed(seg, ctx) {
 //                                     signed with (src/approval-bot.ts, #2160)
 //   seeme-internal-numbers.json    -- numbers an SMS goes to without approval (scripts/sms/seeme-send.py,
 //                                     card bba8ca34)
+//   tool-path-gate.json            -- per-agent mode and write paths of the native file-tool gate
+//                                     (scripts/hooks/tool-path-gate.mjs, card c83bbcd2 B0)
 //   agent-send-exceptions.json     -- the named-script draft/send grants themselves, which a
 //                                     sub-agent must not write for itself (card f2ccb0bb; v1.54.0 merge, U3)
 // Their writers are the owner, the main agent and, for config-overrides.json, the dashboard
@@ -467,6 +469,7 @@ export const PROTECTED_STORE_FILES = new Set([
   '.approval-bot-token',
   '.approval-bot-key',
   'seeme-internal-numbers.json',
+  'tool-path-gate.json',
 ])
 // The file, or a glob that starts on its name. The prefixes are long enough that this gate's
 // and the features' own sources (bash-sandbox.ts, config-registry.ts) stay out of it; the
