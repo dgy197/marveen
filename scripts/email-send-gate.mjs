@@ -2252,13 +2252,63 @@ function commandHeads(toksIn, d = 0) {
 // segment's redirections. Print / validate forms (-h, -l, -v, -K, -V and their long names) stay as they were. An unknown long
 // option without `=` may or may not take a value: both readings are tried (fail-closed). Mirrors _sudo_shell_head in the python twin.
 const SUDO_HELP_LONG = ['help', 'version', 'list', 'validate', 'remove-timestamp'] // BE B3: -k (--reset-timestamp) is no help form: `sudo -k -s` still starts a shell
+// card 354b8fc7 (S1, B8): the ONE table of the sudo / doas options (man sudo), read by the shell head (sudoShellHead) and by the
+// consumer walk (consumerWalk) through sudoShortCluster / sudoLongResolve, so the two walks cannot disagree on where a value or
+// a cluster ends. shortVal: short options with a value (separate or attached); shortHost: `h` in a cluster is help ONLY as its
+// last char, any chars after it are the host value (`-hHOST`, `-shHOST`) and the cluster ends there; flags: the rest (any other
+// char is ignored); help: the chars that print and exit, for the shell head; listForms: the same for the consumer walk (`-K` is
+// no stop there, as before); longVal: long options that take a value (`--opt v` or `--opt=v`); longFlags: long flags;
+// longEqVal: a value only in the `=` form (`--preserve-env=list`). doas has no help forms and no long options.
+const SUDO_OPT_TABLE = {
+  sudo: {
+    shortVal: 'CDgpRrTtUu',
+    shortHost: 'h',
+    flags: 'ABbEeHiKklNnPSsVv',
+    help: 'hVlvK',
+    listForms: 'hVlv',
+    longVal: ['auth-type', 'chdir', 'chroot', 'close-from', 'command-timeout', 'group', 'host', 'other-user', 'prompt', 'role',
+      'type', 'user'],
+    longFlags: ['askpass', 'background', 'bell', 'edit', 'help', 'list', 'login', 'no-update', 'non-interactive',
+      'preserve-groups', 'remove-timestamp', 'reset-timestamp', 'set-home', 'shell', 'stdin', 'validate', 'version'],
+    longEqVal: ['preserve-env'],
+  },
+  doas: { shortVal: 'uC', shortHost: '', flags: 'Lns', help: '', listForms: '', longVal: [], longFlags: [], longEqVal: [] },
+}
+// one short-option word (`-sEhHOST`): the flag chars in order, up to the first value option or the host `h`; valueNext = the
+// value is the next word
+function sudoShortCluster(t, isSudo) {
+  const o = isSudo ? SUDO_OPT_TABLE.sudo : SUDO_OPT_TABLE.doas
+  const flags = []
+  let valueNext = false
+  for (let k = 1; k < t.length; k++) {
+    const ch = t[k]
+    if (o.shortHost && ch === o.shortHost) {
+      if (k === t.length - 1) flags.push(ch) // `-h` at the end of the cluster is the help form
+      break // else the rest is the host
+    }
+    if (o.shortVal.includes(ch)) {
+      valueNext = k === t.length - 1
+      break
+    }
+    flags.push(ch)
+  }
+  return { flags, valueNext }
+}
+// BE B2: a long sudo option as sudo reads it, an unambiguous prefix included (`--sh` = --shell, `--logi` = --login); null when
+// the name is unknown or ambiguous (and always for doas)
+function sudoLongResolve(name, isSudo) {
+  if (!isSudo) return null
+  if (SUDO_LONG_OPTIONS.includes(name)) return name
+  const cands = SUDO_LONG_OPTIONS.filter((o) => o.startsWith(name))
+  return cands.length === 1 ? cands[0] : null
+}
 function sudoShellHead(toks, lead) {
   const wi = wordIndex(toks)
   const wset = new Set(wi)
   const words = []
   for (let n = 1; n < wi.length; n++) words.push(toks[wi[n]])
   const isSudo = basename(toks[0]) === 'sudo'
-  const shortVal = isSudo ? 'ughpCUrtDRT' : 'uC'
+  const opt = isSudo ? SUDO_OPT_TABLE.sudo : SUDO_OPT_TABLE.doas
   let shellReading = false
   for (const unknownTakesValue of [false, true]) {
     let shell = false
@@ -2268,26 +2318,21 @@ function sudoShellHead(toks, lead) {
       const w = words[i]
       if (w === '--') { i++; break }
       if (w.startsWith('--')) {
-        const name = w.slice(2).split('=')[0]
-        let cands = isSudo ? SUDO_LONG_OPTIONS.filter((o) => o.startsWith(name)) : []
-        if (isSudo && SUDO_LONG_OPTIONS.includes(name)) cands = [name]
-        if (cands.length === 1 && (cands[0] === 'shell' || cands[0] === 'login')) shell = true
-        if (cands.length === 1 && SUDO_HELP_LONG.includes(cands[0])) help = true
+        const nm = sudoLongResolve(w.slice(2).split('=')[0], isSudo)
+        if (nm === 'shell' || nm === 'login') shell = true
+        if (nm !== null && SUDO_HELP_LONG.includes(nm)) help = true
         if (w.includes('=')) i += 1
-        else if (cands.length === 1) i += SUDO_LONG_VALUES.includes(cands[0]) ? 2 : 1
+        else if (nm !== null) i += SUDO_OPT_TABLE.sudo.longVal.includes(nm) ? 2 : 1
         else i += unknownTakesValue ? 2 : 1
         continue
       }
       if (w.startsWith('-') && w.length > 1) {
-        for (let n = 1; n < w.length; n++) {
-          const ch = w[n]
+        const c = sudoShortCluster(w, isSudo)
+        for (const ch of c.flags) {
           if (ch === 's' || ch === 'i') shell = true
-          else if ('hVlvK'.includes(ch)) help = true
-          else if (shortVal.includes(ch)) {
-            if (n === w.length - 1) i++ // the value is the next word
-            break
-          }
+          else if (opt.help.includes(ch)) help = true
         }
+        if (c.valueNext) i++ // the value is the next word
         i++
         continue
       }
@@ -4808,12 +4853,6 @@ function consumerWords(s, from = 0, to = s.length) {
 }
 // the last word of a segment is the fd of a redirection glued to its operator (`2>&1`, `0<<EOF`, `{fd}>f`): no argument of the program
 const fdGlued = (ws, seg) => ws.length > 0 && !/\s$/.test(seg) && FD_WORD.test(ws[ws.length - 1])
-// BE B2: a long sudo option as sudo reads it, an unambiguous prefix included (`--sh` = --shell, `--logi` = --login)
-function sudoLongName(name, base) {
-  if (base !== 'sudo' || SUDO_LONG_OPTIONS.includes(name)) return name
-  const cands = SUDO_LONG_OPTIONS.filter((o) => o.startsWith(name))
-  return cands.length === 1 ? cands[0] : name
-}
 // BE B2: a shell the heredoc feeds when the heredoc stands BEFORE the command word (`<<'EOF' su u`, `0<<'EOF' sudo -s 2>f`):
 // the words after the delimiter, up to the first redirection, read by consumerWalk. head is the text before the `<<`, opener
 // the whole opener line from the `<<`, delim the marker. Mirrors _heredoc_rest_consumer.
@@ -4876,20 +4915,17 @@ function consumerWalk(words) {
         if (t === '--') { j++; break }
         if (!(t.startsWith('-') && t.length > 1)) break
         if (t.startsWith('--')) {
-          const nm = sudoLongName(t.slice(2).split('=')[0], base)
+          const nm = sudoLongResolve(t.slice(2).split('=')[0], base === 'sudo')
           if (['list', 'version', 'help', 'validate'].includes(nm)) return null
           shell = shell || nm === 'shell' || nm === 'login'
-          j += !t.includes('=') && spec[1].includes(nm) ? 2 : 1
+          j += !t.includes('=') && nm !== null && SUDO_OPT_TABLE.sudo.longVal.includes(nm) ? 2 : 1
           continue
         }
-        let step = 1
-        for (let k = 1; k < t.length; k++) {
-          const ch = t[k]
-          if ('lVhv'.includes(ch)) return null
-          shell = shell || ch === 's' || ch === 'i'
-          if (spec[0].includes(ch)) { step = k === t.length - 1 ? 2 : 1; break }
-        }
-        j += step
+        const c = sudoShortCluster(t, base === 'sudo') // the same cluster reader as sudoShellHead (card 354b8fc7 S1)
+        const lf = (base === 'sudo' ? SUDO_OPT_TABLE.sudo : SUDO_OPT_TABLE.doas).listForms
+        if (c.flags.some((ch) => lf.includes(ch))) return null
+        shell = shell || c.flags.some((ch) => ch === 's' || ch === 'i')
+        j += c.valueNext ? 2 : 1
       }
       if (shell) return j >= n ? ['bash', n] : null
       i = j
@@ -6541,11 +6577,9 @@ function envSplitValue(t, words, j) {
 }
 
 // JSCDSEND1104: sudo -D/--chdir DIR, the same class as env -C; see the python twin.
-const SUDO_LONG_OPTIONS = ['askpass', 'auth-type', 'background', 'bell', 'chdir', 'chroot', 'close-from', 'command-timeout',
-  'edit', 'group', 'help', 'host', 'list', 'login', 'non-interactive', 'other-user', 'preserve-env', 'preserve-groups',
-  'prompt', 'remove-timestamp', 'reset-timestamp', 'role', 'set-home', 'shell', 'type', 'user', 'validate', 'version']
-const SUDO_LONG_VALUES = ['auth-type', 'chdir', 'chroot', 'close-from', 'command-timeout', 'group', 'host', 'other-user',
-  'prompt', 'role', 'type', 'user']
+// card 354b8fc7 (S1): derived from SUDO_OPT_TABLE (one table for every reader of the long names)
+const SUDO_LONG_OPTIONS = [...SUDO_OPT_TABLE.sudo.longVal, ...SUDO_OPT_TABLE.sudo.longFlags, ...SUDO_OPT_TABLE.sudo.longEqVal].sort()
+const SUDO_LONG_VALUES = SUDO_OPT_TABLE.sudo.longVal
 function longName(t, names) {
   if (!t.startsWith('--') || t === '--') return null
   const word = t.slice(2).split('=')[0]

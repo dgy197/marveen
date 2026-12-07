@@ -2580,6 +2580,60 @@ def _command_heads(toks, _d: int = 0):
 # Mirrored in email-send-gate.mjs (sudoShellHead).
 _SUDO_HELP_LONG = ("help", "version", "list", "validate", "remove-timestamp")   # BE B3: -k (--reset-timestamp) is no help form
 
+# card 354b8fc7 (S1, B8): the ONE table of the sudo / doas options (man sudo), read by the shell head (_sudo_shell_head) and by
+# the consumer walk (_consumer_walk) through _sudo_short_cluster / _sudo_long_resolve, so the two walks cannot disagree on where
+# a value or a cluster ends. short_val: short options with a value (separate or attached); short_host: `h` in a cluster is help
+# ONLY as its last char, any chars after it are the host value (`-hHOST`, `-shHOST`) and the cluster ends there; flags: the rest
+# (any other char is ignored); help: the chars that print and exit, for the shell head; list_forms: the same for the consumer
+# walk (`-K` is no stop there, as before); long_val: long options that take a value (`--opt v` or `--opt=v`); long_flags: long
+# flags; long_eq_val: a value only in the `=` form (`--preserve-env=list`). doas has no help forms and no long options.
+# Mirrored in email-send-gate.mjs (SUDO_OPT_TABLE).
+_SUDO_OPT_TABLE = {
+    "sudo": {
+        "short_val": "CDgpRrTtUu",
+        "short_host": "h",
+        "flags": "ABbEeHiKklNnPSsVv",
+        "help": "hVlvK",
+        "list_forms": "hVlv",
+        "long_val": ("auth-type", "chdir", "chroot", "close-from", "command-timeout", "group", "host", "other-user", "prompt",
+                     "role", "type", "user"),
+        "long_flags": ("askpass", "background", "bell", "edit", "help", "list", "login", "no-update", "non-interactive",
+                       "preserve-groups", "remove-timestamp", "reset-timestamp", "set-home", "shell", "stdin", "validate",
+                       "version"),
+        "long_eq_val": ("preserve-env",),
+    },
+    "doas": {"short_val": "uC", "short_host": "", "flags": "Lns", "help": "", "list_forms": "", "long_val": (),
+             "long_flags": (), "long_eq_val": ()},
+}
+
+
+def _sudo_short_cluster(t, is_sudo):
+    """One short-option word (`-sEhHOST`): (the flag chars in order, up to the first value option or the host `h`; whether the
+    value is the next word)."""
+    o = _SUDO_OPT_TABLE["sudo" if is_sudo else "doas"]
+    flags, value_next = [], False
+    for k, ch in enumerate(t[1:], 1):
+        if o["short_host"] and ch == o["short_host"]:
+            if k == len(t) - 1:
+                flags.append(ch)   # `-h` at the end of the cluster is the help form
+            break                  # else the rest is the host
+        if ch in o["short_val"]:
+            value_next = k == len(t) - 1
+            break
+        flags.append(ch)
+    return flags, value_next
+
+
+def _sudo_long_resolve(name, is_sudo):
+    '''BE B2: a long sudo option as sudo reads it, an unambiguous prefix included (`--sh` = --shell, `--logi` = --login); None
+    when the name is unknown or ambiguous (and always for doas).'''
+    if not is_sudo:
+        return None
+    if name in _SUDO_LONG_OPTIONS:
+        return name
+    cands = [o for o in _SUDO_LONG_OPTIONS if o.startswith(name)]
+    return cands[0] if len(cands) == 1 else None
+
 
 def _sudo_shell_head(toks, lead):
     """toks starts with sudo / doas; lead is the stepped-over prefix (assignments, keywords, redirections). Returns the
@@ -2588,7 +2642,7 @@ def _sudo_shell_head(toks, lead):
     wset = set(wi)
     words = [toks[i] for i in wi[1:]]
     is_sudo = _basename(toks[0]) == "sudo"
-    short_val = "ughpCUrtDRT" if is_sudo else "uC"
+    opt = _SUDO_OPT_TABLE["sudo" if is_sudo else "doas"]
     shell_reading = False
     for unknown_takes_value in (False, True):
         shell, help_, i = False, False, 0   # BE B3: help is decided in the option walk, so an option VALUE (`sudo -p -V -s`) is no help word
@@ -2598,34 +2652,27 @@ def _sudo_shell_head(toks, lead):
                 i += 1
                 break
             if w.startswith("--"):
-                name = w[2:].partition("=")[0]
-                if is_sudo:
-                    cands = [o for o in _SUDO_LONG_OPTIONS if o.startswith(name)]
-                    if name in _SUDO_LONG_OPTIONS:
-                        cands = [name]
-                else:
-                    cands = []
-                if len(cands) == 1 and cands[0] in ("shell", "login"):
+                nm = _sudo_long_resolve(w[2:].partition("=")[0], is_sudo)
+                if nm in ("shell", "login"):
                     shell = True
-                if len(cands) == 1 and cands[0] in _SUDO_HELP_LONG:
+                if nm is not None and nm in _SUDO_HELP_LONG:
                     help_ = True
                 if "=" in w:
                     i += 1
-                elif len(cands) == 1:
-                    i += 2 if cands[0] in _SUDO_LONG_VALUES else 1
+                elif nm is not None:
+                    i += 2 if nm in _SUDO_OPT_TABLE["sudo"]["long_val"] else 1
                 else:
                     i += 2 if unknown_takes_value else 1
                 continue
             if w.startswith("-") and len(w) > 1:
-                for n, ch in enumerate(w[1:], 1):
+                flags, value_next = _sudo_short_cluster(w, is_sudo)
+                for ch in flags:
                     if ch in "si":
                         shell = True
-                    elif ch in "hVlvK":
+                    elif ch in opt["help"]:
                         help_ = True
-                    elif ch in short_val:
-                        if n == len(w) - 1:
-                            i += 1   # the value is the next word
-                        break
+                if value_next:
+                    i += 1   # the value is the next word
                 i += 1
                 continue
             break
@@ -4673,12 +4720,10 @@ def _env_split_value(t, words, j):
 
 # JSCDSEND1104: sudo -D/--chdir DIR runs the command in DIR, like env -C (Bence 69517; sudo needs runcwd in sudoers
 # to allow it, so it is rare, but the class is the same). sudo's long options, read by unique prefix as getopt_long.
-_SUDO_LONG_OPTIONS = ("askpass", "auth-type", "background", "bell", "chdir", "chroot", "close-from", "command-timeout",
-                      "edit", "group", "help", "host", "list", "login", "non-interactive", "other-user",
-                      "preserve-env", "preserve-groups", "prompt", "remove-timestamp", "reset-timestamp", "role",
-                      "set-home", "shell", "type", "user", "validate", "version")
-_SUDO_LONG_VALUES = ("auth-type", "chdir", "chroot", "close-from", "command-timeout", "group", "host", "other-user",
-                     "prompt", "role", "type", "user")
+# card 354b8fc7 (S1): derived from _SUDO_OPT_TABLE (one table for every reader of the long names)
+_SUDO_LONG_OPTIONS = tuple(sorted(_SUDO_OPT_TABLE["sudo"]["long_val"] + _SUDO_OPT_TABLE["sudo"]["long_flags"]
+                                  + _SUDO_OPT_TABLE["sudo"]["long_eq_val"]))
+_SUDO_LONG_VALUES = _SUDO_OPT_TABLE["sudo"]["long_val"]
 
 
 def _long_name(t, names):
@@ -5807,14 +5852,6 @@ def _fd_glued(ws, seg):
     return bool(ws) and not _JS_SPACE.fullmatch(seg[-1:]) and _FD_WORD.match(ws[-1]) is not None
 
 
-def _sudo_long_name(name, base):
-    '''BE B2: a long sudo option as sudo reads it, an unambiguous prefix included (`--sh` = --shell, `--logi` = --login).'''
-    if base != "sudo" or name in _SUDO_LONG_OPTIONS:
-        return name
-    cands = [o for o in _SUDO_LONG_OPTIONS if o.startswith(name)]
-    return cands[0] if len(cands) == 1 else name
-
-
 def _heredoc_rest_consumer(head, opener, delim):
     '''BE B2: a shell the heredoc feeds when the heredoc stands BEFORE the command word (`<<'EOF' su u`, `0<<'EOF' sudo -s 2>f`):
     the words after the delimiter, up to the first redirection, read by _consumer_walk. Mirrors heredocRestConsumer.'''
@@ -5891,21 +5928,18 @@ def _consumer_walk(words):
                 if not (t.startswith("-") and len(t) > 1):
                     break
                 if t.startswith("--"):
-                    nm = _sudo_long_name(t[2:].split("=", 1)[0], base)
+                    nm = _sudo_long_resolve(t[2:].split("=", 1)[0], base == "sudo")
                     if nm in ("list", "version", "help", "validate"):
                         return None
                     shell = shell or nm in ("shell", "login")
-                    j += 2 if "=" not in t and nm in spec[1] else 1
+                    j += 2 if "=" not in t and nm is not None and nm in _SUDO_OPT_TABLE["sudo"]["long_val"] else 1
                     continue
-                step = 1
-                for k, ch in enumerate(t[1:], 1):
-                    if ch in "lVhv":
-                        return None
-                    shell = shell or ch in "si"
-                    if ch in spec[0]:
-                        step = 2 if k == len(t) - 1 else 1
-                        break
-                j += step
+                flags, value_next = _sudo_short_cluster(t, base == "sudo")   # the same cluster reader as _sudo_shell_head
+                lf = _SUDO_OPT_TABLE["sudo" if base == "sudo" else "doas"]["list_forms"]
+                if any(ch in lf for ch in flags):
+                    return None
+                shell = shell or any(ch in "si" for ch in flags)
+                j += 2 if value_next else 1
             if shell:
                 return ("bash", n) if j >= n else None
             i = j

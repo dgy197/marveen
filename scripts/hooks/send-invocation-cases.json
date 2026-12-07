@@ -16217,6 +16217,51 @@
       "name": "71750834 HEAD1 keep: `arch -arm64 uname -m` (no hidden word)",
       "cmd": "arch -arm64 uname -m",
       "expected": false
+    },
+    {
+      "name": "354b8fc7 S1 B8 (h14): `| sudo -hlocalhost -s`: -hHOST is a host value, not the help form, so the shell reads the pipe",
+      "cmd": "cat /tmp/f | sudo -hlocalhost -s",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 S1 B8 (h19): `sudo -khlocalhost -s < f`: h after a cluster flag is still the host",
+      "cmd": "sudo -khlocalhost -s < /tmp/f",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 S1 B8 (h22): `sudo -s -hlocalhost < f`: the host option after -s does not make it a help form",
+      "cmd": "sudo -s -hlocalhost < /tmp/f",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 S1 B8: `sudo -shlocalhost < f`: -s and the host in one cluster, the shell reads the file",
+      "cmd": "sudo -shlocalhost < /tmp/f",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 S1 B8: `sudo --host=H -s < f`: the long host option with `=` takes no next word, the shell reads the file",
+      "cmd": "sudo --host=H -s < /tmp/f",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 S1 B8: `| sudo -hlocalhost -s` with a here-document body: the consumer walk reads the cluster like the shell head",
+      "cmd": "cat <<'EOF' | sudo -hlocalhost -s\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 S1 B8 keep: `sudo -hHOST -l`: the host option with a list form starts no shell",
+      "cmd": "sudo -hHOST -l",
+      "expected": false
+    },
+    {
+      "name": "354b8fc7 S1 B8 keep: `sudo -hHOST -l < f`: the list form with a stdin file starts no shell",
+      "cmd": "sudo -hHOST -l < /tmp/f",
+      "expected": false
+    },
+    {
+      "name": "354b8fc7 S1 B8 keep: `| sudo -hlocalhost -l` with a here-document body: the list form runs nothing",
+      "cmd": "cat <<'EOF' | sudo -hlocalhost -l\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": false
     }
   ]
 }
