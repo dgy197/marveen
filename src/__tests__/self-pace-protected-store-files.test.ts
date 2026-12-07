@@ -24,7 +24,7 @@ import { HEREDOC_PROTECTED_CASES } from './fixtures/self-pace-context/cases.mjs'
 
 const FILES = ['egress-vendor-hosts.json', 'config-overrides.json', 'bash-sandbox-write-paths.json', 'bash-sandbox-hosts.json',
   'email-standing-recipients.json', 'email-standing-templates.json', '.approval-bot-token', '.approval-bot-key', 'seeme-internal-numbers.json',
-  'agent-send-exceptions.json']
+  'agent-send-exceptions.json', 'tool-path-gate.json']
 
 let root: string
 let store: string
@@ -134,6 +134,7 @@ describe('Bash is fail-closed on the protected files', () => {
     '.approval-bot-token': ['.appr*', '.approval-bot-t*', '.approval-b?t-token', '.approval-bot-[t]oken'],
     '.approval-bot-key': ['.approval-bot-k*', '.appr*-key', '.approval-bot-ke?'],
     'seeme-internal-numbers.json': ['seeme-in*', 'see?e-internal-numbers.json', '*internal-numbers.json', 'seeme-{internal,x}-numbers.json'],
+    'tool-path-gate.json': ['tool-path-g*', '*path-gate.json', 'tool-path-gat?.json', 'tool-{path,x}-gate.json'],
   }
   it('every protected name has glob rows in this table', () => {
     expect(Object.keys(GLOBS).sort()).toEqual([...FILES].sort())
