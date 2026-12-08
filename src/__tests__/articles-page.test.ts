@@ -25,7 +25,8 @@ describe('web/articles.js sinks', () => {
   })
 
   it('the only reviewed finding is the block html in setBlockHtml', () => {
-    expect(review.map(fmt).filter((l) => !/\[innerHTML=\] setBlockHtml::innerHTML=::/.test(l))).toEqual([])
+    // fn is the enclosing function chain (the file is one IIFE), so match the end
+    expect(review.filter((r) => !(r.context === 'innerHTML=' && r.fn.endsWith('setBlockHtml'))).map(fmt)).toEqual([])
     expect(review.length).toBe(1)
   })
 
@@ -56,8 +57,8 @@ describe('web/articles.js sinks', () => {
   it('every link and image source is assigned through safeHref', () => {
     const urlWrites = [...js.matchAll(/\.(?:href|src)\s*=\s*([^\n]+)/g)].map((m) => m[1]!.trim())
     expect(urlWrites.length).toBeGreaterThan(0)
-    for (const rhs of urlWrites) expect(rhs, rhs).toMatch(/^(?:safeHref\(|url$|href$)/)
-    // the two bare identifiers are initialised from safeHref
+    for (const rhs of urlWrites) expect(rhs, rhs).toMatch(/^safeHref\(/)
+    // the two variables are initialised from safeHref as well
     expect(js).toMatch(/var url = c\.assetUrl \? safeHref\(c\.assetUrl\) : ''/)
     expect(js).toMatch(/var href = safeHref\(s\.url\)/)
   })

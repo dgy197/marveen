@@ -414,7 +414,7 @@
       img.className = 'cover'
       img.alt = c.alt || ''
       img.setAttribute('data-image', c.id)
-      img.src = url
+      img.src = safeHref(url)
       wireImage(img)
       fig.appendChild(img)
       fig.appendChild(gutterButton('gi', 'Képmegjegyzés a borítóképhez', 'image', c.id, 'borítókép'))
@@ -442,7 +442,7 @@
       var href = safeHref(s.url)
       if (href) {
         var a = el('a', null, s.cim || s.url)
-        a.href = href
+        a.href = safeHref(href)
         a.target = '_blank'
         a.rel = 'noopener noreferrer'
         li.appendChild(a)
