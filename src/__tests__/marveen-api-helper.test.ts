@@ -6,7 +6,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
 import { createServer, type Server, type IncomingMessage } from 'node:http'
 import { execFile } from 'node:child_process'
-import { mkdtempSync, writeFileSync, mkdirSync, copyFileSync, readFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, mkdirSync, copyFileSync, readFileSync, statSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -365,6 +365,76 @@ describe('marveen-api.sh: what each verb sends', () => {
     }
     expect((await run(['taskstate-save', '../x', file('ok.json', '{"summary":"a"}')])).code).toBe(2)
     expect(seen).toHaveLength(0)
+  })
+
+  it('articles-register: the file\'s own bytes go out unchanged, with X-Agent-Id and, when the key file is set, X-Agent-Key', async () => {
+    const keyFile = join(dir, 'articles-agent-key')
+    writeFileSync(keyFile, 'X-Agent-Key: k3y-abc.123\n', { mode: 0o600 })
+    // odd spacing and key order: a re-serialization would change these bytes
+    const raw = '{ "entries":[ {"key":"a-b",  "status":"vazlat"} ],\n  "z":1, "a":"ékezet" }\n'
+    const r = await run(['articles-register', 'lapszabasz', file('reg.json', raw)], { MARVEEN_AGENT_KEY_FILE: keyFile })
+    expect(r.code, r.stderr).toBe(0)
+    expect(seen).toHaveLength(1)
+    expect([seen[0].method, seen[0].url]).toEqual(['POST', '/api/articles/registry'])
+    expect(seen[0].body).toBe(raw)
+    expect(seen[0].headers['x-agent-id']).toBe('lapszabasz')
+    expect(seen[0].headers['x-agent-key']).toBe('k3y-abc.123')
+    expect(seen[0].headers.authorization).toBe(`Bearer ${TOKEN}`)
+  })
+
+  it('articles-register: a non-object, broken, oversized JSON or a bad agent name exits 2 and sends nothing', async () => {
+    for (const bad of ['[1,2]', '"x"', '12', 'null', '{"a": ', '']) {
+      expect((await run(['articles-register', 'lapszabasz', file('reg-bad.json', bad)])).code).toBe(2)
+    }
+    const big = JSON.stringify({ pad: 'x'.repeat(64 * 1024) })
+    expect((await run(['articles-register', 'lapszabasz', file('reg-big.json', big)])).code).toBe(2)
+    for (const agent of ['../x', 'Lapszabasz', '1abc', 'a'.repeat(33), '']) {
+      expect((await run(['articles-register', agent, file('reg-ok.json', '{"a":1}')])).code).toBe(2)
+    }
+    expect((await run(['articles-register', 'lapszabasz', join(dir, 'missing.json')])).code).toBe(2)
+    expect(seen).toHaveLength(0)
+  })
+
+  it('articles-change-get: a malformed batch id exits 2 and sends nothing', async () => {
+    const out = join(dir, 'chg-never.json')
+    for (const id of ['NOPE', 'abcdef012345678', '0123456789ABCDEF', '0123456789abcdef0', '../x', '..%2f0123456789ab']) {
+      expect((await run(['articles-change-get', id, out])).code).toBe(2)
+    }
+    expect(seen).toHaveLength(0)
+    expect(() => readFileSync(out)).toThrow()
+  })
+
+  it('articles-change-get: a 200 writes the exact bytes to a 0600 file and prints no content', async () => {
+    const body = '{"id":"0123456789abcdef", "items":[ {"text":"Ékezet  és\\n sor"} ]}\n'
+    reply = { status: 200, body }
+    const out = join(dir, 'chg-ok.json')
+    writeFileSync(out, 'old content that is longer than the new one'.repeat(20), { mode: 0o644 })
+    const r = await run(['articles-change-get', '0123456789abcdef', out])
+    expect(r.code, r.stderr).toBe(0)
+    expect([seen[0].method, seen[0].url]).toEqual(['GET', '/api/articles/changes/0123456789abcdef'])
+    expect(readFileSync(out, 'utf-8')).toBe(body)
+    expect(statSync(out).mode & 0o777).toBe(0o600)
+    expect(r.stdout).toContain(`OK: ${Buffer.byteLength(body)} bytes`)
+    expect(r.stdout).not.toContain('Ékezet')
+  })
+
+  it('articles-change-get: an out-file that is a symlink fails and the link target stays as it was', async () => {
+    reply = { status: 200, body: '{"new":1}' }
+    const target = file('chg-target.json', 'ORIGINAL')
+    const link = join(dir, 'chg-link.json')
+    symlinkSync(target, link)
+    const r = await run(['articles-change-get', '0123456789abcdef', link])
+    expect(r.code).toBe(1)
+    expect(readFileSync(target, 'utf-8')).toBe('ORIGINAL')
+  })
+
+  it('articles-change-get: a 404 exits 1 and the out-file is not created', async () => {
+    reply = { status: 404, body: '{"error":"nincs"}' }
+    const out = join(dir, 'chg-404.json')
+    const r = await run(['articles-change-get', '0123456789abcdef', out])
+    expect(r.code).toBe(1)
+    expect(r.stderr).toContain('HTTP 404')
+    expect(() => readFileSync(out)).toThrow()
   })
 
   it('kanban-assign: a PUT of the assignee (an agent name or the owner\'s name with accents), the actor optional (VOICETOKENLEAK1101)', async () => {
@@ -777,6 +847,7 @@ describe('marveen-api.sh: schedules are read only', () => {
     '        "agent-restart": ["dani"], "federation-directory": [], "daily-log-read": ["dani"], "memory-backfill": [],',
     '        "kanban-project": ["c-1", "Spirit"], "note-add": ["dani", "dani", f], "note-list": [], "note-done": ["n1", "dani"],',
     '        "password-reset-request": ["alice"],',
+    '        "articles-register": ["lapszabasz", j], "articles-change-get": ["0123456789abcdef", f],',
     '    }',
     '    verbs = re.findall(r"^ {2}([a-z-]+)(?= |$)", m.USAGE, re.M)',
     '    built = [[v] + list(m.build_request(v, s[v])[:2]) for v in verbs if v != "message"]',

@@ -59,6 +59,10 @@ DATE_RE = re.compile(r'^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
 # a card's assignee: an agent name, or the owner's name as the board holds it ("Szabolcs"); letters (any script),
 # digits, space, '.', '-', '_'; a JSON value in the body, never a path or a shell word
 ASSIGNEE_RE = re.compile(r'^[^\W_][\w .-]{0,63}$')
+# articles-register / articles-change-get: the agent name, the 16-hex batch id, the registry body cap (64 KiB)
+ARTICLE_AGENT_RE = re.compile(r'^[a-z][a-z0-9_-]{0,31}$')
+ARTICLE_BATCH_RE = re.compile(r'^[0-9a-f]{16}$')
+ARTICLE_REGISTRY_MAX = 64 * 1024
 
 USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   message <from> <to> <content-file> [--priority high|normal]
@@ -106,6 +110,10 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                 (the note leaves the list; the server keeps it, soft-deleted, with who and why)
   kanban-done-since <epoch> [--assignee-team <leader>]
                 (read only: the cards now done whose last status change came at or after <epoch>; JSON with count and ids)
+  articles-register <agent> <json-file>
+                (sends the registry JSON file as it is, max 64 KiB, one JSON object; the server takes it from lapszabasz|brainy)
+  articles-change-get <batch-id> <out-file>
+                (writes the change batch's bytes to <out-file>, mode 0600, never through a symlink; prints one OK line)
   agents-list
   agent-restart <agent> [--fresh]
                 (sub-agents only: the main agent is refused; no force)
@@ -812,6 +820,29 @@ def build_request(verb, args):
         check(agent, NAME_RE, 'agent name')
         check(entry, NAME_RE, 'web login id')
         return 'POST', f'/api/vault/web-logins/{entry}/login', {}, {'X-Agent-Id': agent}, {}
+    if verb == 'articles-register':
+        # The registry JSON goes out as the file's own bytes (checked, never re-serialized).
+        agent, path = positional(args, 2, verb)
+        check(agent, ARTICLE_AGENT_RE, 'agent name')
+        try:
+            with open(path, 'rb') as f:
+                raw = f.read(ARTICLE_REGISTRY_MAX + 1)
+        except OSError as e:
+            fail_usage(f'cannot read {path}: {e.strerror}')
+        if len(raw) > ARTICLE_REGISTRY_MAX:
+            fail_usage(f'{path} is larger than {ARTICLE_REGISTRY_MAX} bytes')
+        try:
+            parsed = json.loads(raw.decode('utf-8'))
+        except ValueError:
+            fail_usage(f'{path} is not valid UTF-8 JSON')
+        if not isinstance(parsed, dict):
+            fail_usage(f'{path} must hold one JSON object')
+        return 'POST', '/api/articles/registry', raw, {'X-Agent-Id': agent}, {}
+    if verb == 'articles-change-get':
+        # The batch id is checked before it reaches the URL; the answer's bytes go to the out-file, not to stdout.
+        batch, out_file = positional(args, 2, verb)
+        check(batch, ARTICLE_BATCH_RE, 'batch id')
+        return 'GET', f'/api/articles/changes/{batch}', None, headers, {'out_file': out_file}
     if verb == 'vault-logins':
         positional(args, 0, verb)
         return 'GET', '/api/vault/web-logins', None, headers, {}
@@ -913,6 +944,30 @@ def done_since_report(spec, text, token):
     print(json.dumps({'since': spec['since'], 'team': spec['team'],
                       'members': sorted(members) if members is not None else None,
                       'count': len(kept), 'ids': [row['id'] for row in kept]}, ensure_ascii=False))
+    return 0
+
+
+def write_out_file(path, raw, agent_key):
+    """articles-change-get: the answer's bytes, verbatim, to a 0600 file that is never reached through a symlink."""
+    if agent_key and agent_key.encode('utf-8') in raw:
+        print('FAIL: the answer echoes the send key; nothing was written.', file=sys.stderr)
+        return 1
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    except OSError as e:
+        print(f'FAIL: cannot write {path}: {e.strerror}', file=sys.stderr)
+        return 1
+    try:
+        os.fchmod(fd, 0o600)
+        view = memoryview(raw)
+        while view:
+            view = view[os.write(fd, view):]
+    except OSError as e:
+        print(f'FAIL: cannot write {path}: {e.strerror}', file=sys.stderr)
+        return 1
+    finally:
+        os.close(fd)
+    print(f'OK: {len(raw)} bytes written to {path}')
     return 0
 
 
@@ -1033,7 +1088,7 @@ def main(argv):
         elif refused:
             print(f'FAIL: {refused}', file=sys.stderr)
             return 2
-    data = json.dumps(body).encode('utf-8') if body is not None else None
+    data = body if isinstance(body, bytes) else json.dumps(body).encode('utf-8') if body is not None else None
     req = urllib.request.Request(api_base() + path, data=data, method=method)
     req.add_header('Authorization', f'Bearer {token}')
     agent_key = read_agent_key()
@@ -1045,9 +1100,11 @@ def main(argv):
         req.add_header(k, v)
     try:
         with OPENER.open(req, timeout=30) as resp:
-            status, text, resp_headers = resp.status, resp.read().decode('utf-8', 'replace'), resp.headers
+            raw_answer = resp.read()
+            status, text, resp_headers = resp.status, raw_answer.decode('utf-8', 'replace'), resp.headers
     except urllib.error.HTTPError as e:
-        status, text, resp_headers = e.code, e.read().decode('utf-8', 'replace'), e.headers
+        raw_answer = e.read()
+        status, text, resp_headers = e.code, raw_answer.decode('utf-8', 'replace'), e.headers
     except (urllib.error.URLError, OSError) as e:
         if isinstance(e, TimeoutError) or isinstance(getattr(e, 'reason', None), TimeoutError):
             # The request may have been sent and processed; only the answer is missing.
@@ -1055,6 +1112,8 @@ def main(argv):
             return 3
         print(f'FAIL: the dashboard at {api_base()} could not be reached ({getattr(e, "reason", e)}).', file=sys.stderr)
         return 3
+    if flags.get('out_file') and 200 <= status < 300:
+        return write_out_file(flags['out_file'], raw_answer, agent_key)
     if agent_key:
         # The body is the server's text: if it ever echoed the send key, it must not reach our output.
         text = text.replace(agent_key, '[redacted]')
