@@ -35,6 +35,8 @@ export interface ArticleEntry {
   social?: ArticleSocial
   status: ArticleStatus
   live_url?: string
+  /** Kanban card (id or 8-char prefix) that gets a comment when a change batch is submitted. */
+  card?: string
   updated_at: string
   updated_by: string
 }
@@ -49,9 +51,10 @@ const EN_PATH_RE = /^src\/content\/blog\/en\/[A-Za-z0-9._-]+\.md$/
 const SOCIAL_PATH_RE = /^agents\/(kommunikacio|tuzvedelem|lapszabasz)\/[A-Za-z0-9._\/-]+\.md$/
 const LIVE_URL_RE = /^https:\/\/www\.fireeng\.hu\/[^\s\x00-\x1f"'<>\\]*$/
 const AGENT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
-const INPUT_FIELDS = new Set(['key', 'branch', 'hu_path', 'en_path', 'pr', 'social', 'status', 'live_url'])
+const CARD_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$|^[0-9a-f]{8}$/
+const INPUT_FIELDS = new Set(['key', 'branch', 'hu_path', 'en_path', 'pr', 'social', 'status', 'live_url', 'card'])
 const SOCIAL_FIELDS = new Set(['linkedin', 'facebook'])
-const OPTIONAL_FIELDS = ['en_path', 'pr', 'social', 'live_url'] as const
+const OPTIONAL_FIELDS = ['en_path', 'pr', 'social', 'live_url', 'card'] as const
 
 function registryFile(): string {
   return join(STORE_DIR, 'article-registry.json')
@@ -164,6 +167,10 @@ function parsePatch(input: unknown, fsChecks: boolean): { ok: true; fields: Fiel
     if (typeof v['live_url'] !== 'string' || v['live_url'].length > 300 || !LIVE_URL_RE.test(v['live_url'])) return { ok: false, error: 'bad_live_url' }
     fields.live_url = v['live_url']
   }
+  if (v['card'] !== undefined && v['card'] !== null) {
+    if (typeof v['card'] !== 'string' || !CARD_RE.test(v['card'])) return { ok: false, error: 'bad_card' }
+    fields.card = v['card']
+  }
   if (v['social'] !== undefined && v['social'] !== null) {
     const s = v['social']
     if (!isPlainObject(s)) return { ok: false, error: 'bad_social' }
@@ -201,6 +208,7 @@ function buildEntry(f: Fields, updated_at: string, updated_by: string): ArticleE
     ...(f.social && Object.keys(f.social).length > 0 ? { social: f.social } : {}),
     status: f.status!,
     ...(f.live_url ? { live_url: f.live_url } : {}),
+    ...(f.card ? { card: f.card } : {}),
     updated_at,
     updated_by,
   }

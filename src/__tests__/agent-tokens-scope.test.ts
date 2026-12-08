@@ -1055,6 +1055,12 @@ const ALLOWLIST_SAMPLES: Array<[string, string]> = [
   ['GET', '/api/updates/rebase-plan'], ['POST', '/api/updates/rebase-request'], ['GET', '/api/claude-plans/state'], ['GET', '/api/claude-plans/readiness'],
 ]
 
+// Card 7b674eec: the two entries bound to ONE agent by name. They cannot sit in ALLOWLIST_SAMPLES (those must pass
+// for the suite's own agent); the coverage test consults this list too, and its own test below proves the binding.
+const BOUND_SAMPLES: Array<[string, string]> = [
+  ['POST', '/api/articles/registry'], ['GET', '/api/articles/changes/0123456789abcdef'],
+]
+
 // MEASURED on one production fleet: every dashboard call five sub-agents issued
 // in 7 days (replay of their Claude Code transcripts; method inferred per call
 // site). 918 calls, 29 distinct pairs in the raw count. ':id' stands for any
@@ -1105,6 +1111,7 @@ const INDIRECT_SUBAGENT_CALLS: Array<[string, string]> = [
 describe('allowlist coverage and the measured replay', () => {
   const base = join(scratch.root, 'allow', 'agents')
   let agentTok = ''
+  let lapTok = ''
   let resolver: (t: string) => string | null = () => null
   // A rowOwner route with a MISSING row is refused for an agent token, so the
   // samples for those routes point at a row the agent really owns.
@@ -1121,6 +1128,9 @@ describe('allowlist coverage and the measured replay', () => {
     mkdirSync(join(base, AGENT), { recursive: true })
     ensureAgentToken(AGENT, base)
     agentTok = readFileSync(agentTokenPath(AGENT, base), 'utf-8')
+    mkdirSync(join(base, 'lapszabasz'), { recursive: true })
+    ensureAgentToken('lapszabasz', base)
+    lapTok = readFileSync(agentTokenPath('lapszabasz', base), 'utf-8')
     resolver = createAgentTokenResolver({ baseDir: base })
     ownMsg = createAgentMessage(MAIN_AGENT_ID, AGENT, 'sajat uzenet').id
     ownMem = saveAgentMemory(AGENT, 'sajat emlek', 'hot').id
@@ -1129,12 +1139,31 @@ describe('allowlist coverage and the measured replay', () => {
 
   it('every allowlist entry has a sample, and every sample passes the gate for an agent token', async () => {
     for (const e of AGENT_TOKEN_ALLOWLIST) {
-      const covered = ALLOWLIST_SAMPLES.some(([m, p]) => (e.methods.includes(m) || (m === 'HEAD' && e.methods.includes('GET'))) && e.pattern.test(p))
+      const covered = [...ALLOWLIST_SAMPLES, ...BOUND_SAMPLES].some(([m, p]) => (e.methods.includes(m) || (m === 'HEAD' && e.methods.includes('GET'))) && e.pattern.test(p))
       expect(covered, `no sample for ${e.methods.join('|')} ${e.pattern}`).toBe(true)
     }
     for (const [m, p] of ALLOWLIST_SAMPLES) {
       const r = await gateStatus(m, own(m, p), agentTok, resolver, m === 'GET' || m === 'HEAD' ? undefined : selfBody(AGENT), TEST_ACL)
       expect(r.status, `${m} ${p} -> ${JSON.stringify(r.body)}`).toBe(200)
+    }
+  })
+
+  it('the two lapszabasz-bound entries: its own token passes, any other agent token is refused, and nothing else of /api/articles opens', async () => {
+    for (const [m, p] of BOUND_SAMPLES) {
+      const ok = await gateStatus(m, p, lapTok, resolver, m === 'GET' ? undefined : selfBody('lapszabasz'), TEST_ACL)
+      expect(ok.status, `lapszabasz ${m} ${p}`).toBe(200)
+      const other = await gateStatus(m, p, agentTok, resolver, m === 'GET' ? undefined : selfBody(AGENT), TEST_ACL)
+      expect([other.status, other.body.rule], `${AGENT} ${m} ${p}`).toEqual([403, 'agent-token-scope'])
+    }
+    const closed: Array<[string, string]> = [
+      ['GET', '/api/articles'], ['GET', '/api/articles/test-post'], ['GET', '/api/articles/test-post/asset/img-cover'],
+      ['POST', '/api/articles/test-post/changes'], ['POST', '/api/articles/changes/0123456789abcdef/items/01234567/close'],
+      ['GET', '/api/articles/changes/0123456789abcde'], ['GET', '/api/articles/changes/0123456789abcdef/'], ['GET', '/api/articles/changes/0123456789ABCDEF'],
+      ['POST', '/api/articles/registry/x'], ['GET', '/api/articles/registry'], ['POST', '/api/articles/changes/0123456789abcdef'],
+    ]
+    for (const [m, p] of closed) {
+      const r = await gateStatus(m, p, lapTok, resolver, m === 'GET' ? undefined : selfBody('lapszabasz'), TEST_ACL)
+      expect([r.status, r.body.rule], `lapszabasz ${m} ${p}`).toEqual([403, 'agent-token-scope'])
     }
   })
 

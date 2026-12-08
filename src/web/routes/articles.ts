@@ -1,15 +1,18 @@
 import { closeSync, openSync, readSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { PROJECT_ROOT } from '../../config.js'
+import { addKanbanComment, createAgentMessage } from '../../db.js'
 import { logger } from '../../logger.js'
 import { articlesConfig, type ArticlesConfig } from '../articles/config.js'
 import { ArticleReadError, IMAGE_MAX_BYTES, MD_MAX_BYTES, resolveCommit, showFile } from '../articles/git-reader.js'
+import { batchSummary, BODY_MAX_BYTES as CHANGES_BODY_MAX, BATCH_ID_RE, closeItem, findBatch, submitChanges, viewBatches, type ChangeBatch } from '../articles/changes.js'
 import { fmString, parseFrontmatter, type FmData } from '../articles/frontmatter.js'
 import { renderBlock, type RenderContext, type RenderImage } from '../articles/render.js'
 import { getEntry, loadRegistry, resolveSocialFile, upsertEntry, type ArticleEntry } from '../articles/registry.js'
 import { loadArticleVersion, type ArticleVersion, type LangVersion } from '../articles/version.js'
 import { json, methodNotAllowed, readBody, RequestBodyTooLargeError, serveFile } from '../http-helpers.js'
 import { vaultReadSignature } from '../vault-acl.js'
+import { mayActAsOwner, refuseOwner } from './auth.js'
 import type { RouteContext } from './types.js'
 
 // Article review read API (card 7b674eec, node S2). Every /api/articles* call is
@@ -17,12 +20,15 @@ import type { RouteContext } from './types.js'
 // route needs no exemption). The only write is POST /api/articles/registry, and
 // it does not trust the self-claimed X-Agent-Id: the caller must present a valid
 // per-agent X-Agent-Key (the same check the message close path uses) whose agent
-// is one of REGISTRY_SIGNERS. Nothing in a response carries a filesystem path.
+// is one of REGISTRY_SIGNERS (or lapszabasz's OWN per-agent token). Nothing in a response carries a filesystem path.
+// Change requests (node S4): the owner writes them (POST /api/articles/:key/changes, .../close), an agent only
+// reads one batch verbatim (GET /api/articles/changes/:id, bound to lapszabasz alone in auth-gate.ts).
 
 const KEY_RE = /^[a-z0-9][a-z0-9-]{0,79}$/
 const IMAGE_ID_RE = /^img-(?:cover|[0-9a-f]{12})$/
 const REGISTRY_SIGNERS: ReadonlySet<string> = new Set(['lapszabasz', 'brainy'])
 const REGISTRY_MAX_BYTES = 16 * 1024
+const RESERVED_KEYS: ReadonlySet<string> = new Set(['registry', 'changes'])
 const SOCIAL_MAX_BYTES = 64 * 1024
 const CSS_MAX_BYTES = 256 * 1024
 const META_STRING_MAX = 2000
@@ -159,7 +165,7 @@ function langJson(lang: LangVersion, ctx: RenderContext, assetUrl: (id: string) 
   const cover = lang.cover
   return {
     meta: metaOf(lang.data),
-    blocks: lang.blocks.map((b) => ({ id: b.id, kind: b.kind, html: renderBlock(b, ctx) })),
+    blocks: lang.blocks.map((b) => ({ id: b.id, kind: b.kind, md: b.md, html: renderBlock(b, ctx) })),
     ...(cover
       ? {
           cover: {
@@ -223,6 +229,7 @@ async function articleJson(cfg: ArticlesConfig, entry: ArticleEntry): Promise<un
     ...(v.en ? { en: langJson(v.en, rctx, assetUrl, usable) } : {}),
     images: images.map((i) => ({ id: i.id, src: i.src, external: i.external, missing: i.missing, assetUrl: usable(i.id) ? assetUrl(i.id) : null })),
     social,
+    changes: viewBatches(entry.key, v),
     siteCss: css.css,
     errors,
   }
@@ -305,6 +312,9 @@ function isJsonRequest(ctx: RouteContext): boolean {
 
 /** The agent a VALID X-Agent-Key belongs to, when that agent may write the registry. Never the claimed X-Agent-Id. */
 function registrySigner(ctx: RouteContext): { ok: true; agent: string } | { ok: false; sig: string; signedAgent?: string } {
+  // lapszabasz's own per-agent token: the gate authenticated it (tokenAgent is never a claim), and the gate entry for
+  // this route is bound to that one agent. Any other per-agent token is refused here as well.
+  if (ctx.auth?.kind === 'token' && ctx.auth.tokenAgent === 'lapszabasz') return { ok: true, agent: 'lapszabasz' }
   const v = vaultReadSignature(ctx.req, ctx.auth)
   if (v.sig === 'signed' && v.signedAgent && REGISTRY_SIGNERS.has(v.signedAgent)) return { ok: true, agent: v.signedAgent }
   return { ok: false, sig: v.sig, ...(v.signedAgent ? { signedAgent: v.signedAgent } : {}) }
@@ -338,8 +348,8 @@ async function handleRegistryWrite(ctx: RouteContext): Promise<void> {
     json(res, { error: 'body_invalid' }, 400)
     return
   }
-  // 'registry' is the path of this very route, so an article cannot own that key.
-  if (typeof body === 'object' && body !== null && (body as Record<string, unknown>)['key'] === 'registry') {
+  // 'registry' and 'changes' are path segments of routes under /api/articles/, so an article cannot own those keys.
+  if (typeof body === 'object' && body !== null && RESERVED_KEYS.has(String((body as Record<string, unknown>)['key']))) {
     json(res, { error: 'reserved_key' }, 400)
     return
   }
@@ -353,6 +363,71 @@ async function handleRegistryWrite(ctx: RouteContext): Promise<void> {
   }
   logger.info({ agent: signer.agent, key: r.entry.key, created: before === null, fields: changedFields(before, r.entry) }, 'Article registry write')
   json(res, { ok: true, entry: r.entry })
+}
+
+// --- change requests --------------------------------------------------------------
+
+const CHANGES_POST_RE = /^\/api\/articles\/([^/]+)\/changes$/
+const CHANGES_GET_RE = /^\/api\/articles\/changes\/([^/]+)$/
+const CHANGES_CLOSE_RE = /^\/api\/articles\/changes\/([^/]+)\/items\/([^/]+)\/close$/
+const CHANGE_RECIPIENTS = ['lapszabasz', 'brainy'] as const
+
+/** What the stored batch says about who made it: a principal kind, never a credential. */
+function principalKind(ctx: RouteContext): string {
+  const kind = ctx.auth?.kind
+  return kind === 'session' ? 'owner' : kind === 'device' ? 'owner-bridge' : 'owner-token'
+}
+
+/** The batch is already stored when this runs, so a failure here is logged and reported, never a 500 that invites a duplicate. */
+function notifyBatch(entry: ArticleEntry, batch: ChangeBatch): { lapszabasz: boolean; brainy: boolean; kanban: boolean } {
+  const summary = batchSummary(batch)
+  const sent = { lapszabasz: false, brainy: false, kanban: false }
+  for (const agent of CHANGE_RECIPIENTS) {
+    try {
+      createAgentMessage('articles', agent, summary, 'articles (dashboard)')
+      sent[agent] = true
+    } catch (err) {
+      logger.warn({ to: agent, batch: batch.id, err: err instanceof Error ? err.message : 'unknown' }, 'Article change message not queued')
+    }
+  }
+  if (entry.card) {
+    try {
+      addKanbanComment(entry.card, 'dashboard', summary)
+      sent.kanban = true
+    } catch (err) {
+      logger.warn({ card: entry.card, batch: batch.id, err: err instanceof Error ? err.message : 'unknown' }, 'Article change kanban comment failed')
+    }
+  }
+  return sent
+}
+
+async function handleChangesPost(ctx: RouteContext, cfg: ArticlesConfig, key: string): Promise<void> {
+  const { res } = ctx
+  const entry = KEY_RE.test(key) ? getEntry(key) : null
+  if (!entry) { json(res, { error: 'not_found' }, 404); return }
+  if (!isJsonRequest(ctx)) { json(res, { error: 'content_type_must_be_json' }, 415); return }
+  const declared = Number(ctx.req.headers['content-length'])
+  if (Number.isFinite(declared) && declared > CHANGES_BODY_MAX) { json(res, { error: 'body_too_large' }, 413); return }
+  let body: unknown
+  try {
+    body = JSON.parse((await readBody(ctx.req, { maxBytes: CHANGES_BODY_MAX })).toString('utf8'))
+  } catch (err) {
+    if (err instanceof RequestBodyTooLargeError) { json(res, { error: 'body_too_large' }, 413); return }
+    json(res, { error: 'body_invalid' }, 400)
+    return
+  }
+  const version = await loadVersion(cfg, entry)
+  const r = submitChanges(entry.key, body, version, principalKind(ctx))
+  if (!r.ok) { json(res, { error: r.error }, r.status); return }
+  logger.info({ key: entry.key, batch: r.batch.id, items: r.batch.items.length }, 'Article change batch stored')
+  json(res, { ok: true, batch_id: r.batch.id, items: r.batch.items.length, notified: notifyBatch(entry, r.batch) })
+}
+
+function handleChangeClose(ctx: RouteContext, batchId: string, itemId: string): void {
+  const r = closeItem(batchId, itemId, principalKind(ctx))
+  if (!r.ok) { json(ctx.res, { error: r.error }, r.status); return }
+  logger.info({ batch: batchId, item: itemId }, 'Article change item closed')
+  json(ctx.res, { ok: true, item: { id: r.item.id, status: 'lezarva' }, batch_status: r.batch.status })
 }
 
 // --- dispatcher -----------------------------------------------------------------
@@ -387,7 +462,31 @@ export async function tryHandleArticles(ctx: RouteContext, webDir?: string): Pro
       return true
     }
     if (path === '/api/articles/registry') { methodNotAllowed(res, method, ['POST']); return true }
+
+    // Change requests: the owner writes (the gate runs before any body is read), a lapszabasz token reads one batch.
+    const closeMatch = CHANGES_CLOSE_RE.exec(path)
+    if (method === 'POST' && closeMatch) {
+      if (!mayActAsOwner(ctx.auth, ctx.req)) { refuseOwner(res); return true }
+      handleChangeClose(ctx, closeMatch[1]!, closeMatch[2]!)
+      return true
+    }
+    if (closeMatch) { methodNotAllowed(res, method, ['POST']); return true }
+    const postChangesMatch = CHANGES_POST_RE.exec(path)
+    if (method === 'POST' && postChangesMatch) {
+      if (!mayActAsOwner(ctx.auth, ctx.req)) { refuseOwner(res); return true }
+      await handleChangesPost(ctx, cfg, postChangesMatch[1]!)
+      return true
+    }
+    if (postChangesMatch) { methodNotAllowed(res, method, ['POST']); return true }
     if (method !== 'GET') { methodNotAllowed(res, method, ['GET']); return true }
+    const getChangesMatch = CHANGES_GET_RE.exec(path)
+    if (getChangesMatch) {
+      const batch = BATCH_ID_RE.test(getChangesMatch[1]!) ? findBatch(getChangesMatch[1]!) : null
+      // Verbatim: the item texts go out unchanged (no path scrubbing); the batch holds no path.
+      if (!batch) json(res, { error: 'not_found' }, 404)
+      else json(res, batch)
+      return true
+    }
     if (path === '/api/articles') { sendJson(ctx, cfg, await listJson(cfg)); return true }
 
     const m = ARTICLE_PATH_RE.exec(path)

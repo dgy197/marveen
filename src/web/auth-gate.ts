@@ -458,6 +458,10 @@ export const AGENT_TOKEN_ALLOWLIST: readonly AgentAllowEntry[] = [
   // server computes the plan and words the row itself, the identity binding below pins agent_id to the caller.
   { methods: ['POST'], pattern: /^\/api\/updates\/rebase-request$/, why: 'update rebase request: the server files the update_rebase row from its own plan (update-rebase-request.sh --file)' },
   { methods: ['GET'], pattern: /^\/api\/claude-plans\/(?:state|readiness)$/, why: 'plan rotation telemetry and readiness (read); rotation and plan writes stay the main agent\'s' },
+  // Card 7b674eec (article review): the website agent's two calls, both bound to that one agent by name. The registry
+  // route accepts its own token (routes/articles.ts registrySigner); the batch read hands it the owner's texts verbatim.
+  { methods: ['POST'], pattern: /^\/api\/articles\/registry$/, check: (_m, c) => c.agent === 'lapszabasz', why: 'article review registry write, lapszabasz only' },
+  { methods: ['GET'], pattern: /^\/api\/articles\/changes\/[0-9a-f]{16}$/, check: (_m, c) => c.agent === 'lapszabasz', why: 'one article change batch, verbatim, lapszabasz only' },
 ]
 
 export function isAgentAllowed(path: string, method: string, agent = '', vaultAcl: () => VaultAcl = readVaultAcl): boolean {
