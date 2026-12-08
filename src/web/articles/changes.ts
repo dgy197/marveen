@@ -43,8 +43,17 @@ export interface ChangeItem {
   text: string
   /** csere only: the block id the replacement text will have once it is in the article. */
   text_norm_id?: string
-  /** The source of the anchor block (or the image src) when the note was made. */
+  /**
+   * With offsets (block anchor, or an inline image: the block that contains it): the exact raw text of that
+   * block range, untruncated and unnormalized. Without (cover image, or a batch from before the offsets
+   * existed): the image src, or the older, possibly truncated block source.
+   */
   snapshot: string
+  /** Repo path of the file the offsets belong to. Present together with start and end. */
+  path?: string
+  /** UTF-8 byte range of the snapshot over the whole file (frontmatter included), end exclusive. */
+  start?: number
+  end?: number
   index: number
   closed?: { at: string; by: string }
 }
@@ -143,12 +152,31 @@ function anchorsOf(lang: LangVersion): { blocks: Set<string>; images: Set<string
   return { blocks: new Set(lang.blocks.map((b) => b.id)), images }
 }
 
-function snapshotOf(lang: LangVersion, anchor: string): string {
-  if (anchor.startsWith('b-')) return (lang.blocks.find((b) => b.id === anchor)?.md ?? '').slice(0, SNAPSHOT_MAX)
-  const ref = imageRefs(lang.blocks).find((i) => i.id === anchor)
-  if (ref) return (lang.blocks.find((b) => b.id === ref.blockId)?.md ?? ref.src).slice(0, SNAPSHOT_MAX)
-  return (lang.cover?.src ?? '').slice(0, SNAPSHOT_MAX)
+interface Located {
+  snapshot: string
+  /** The byte range of the block range (block anchor, or the block containing an inline image); absent for the cover. */
+  block?: { hasOffsets: boolean }
+  /** Only when the offsets exist and the range fits SNAPSHOT_MAX. */
+  range?: { path: string; start: number; end: number }
 }
+
+function locate(lang: LangVersion, anchor: string): Located {
+  const holder = anchor.startsWith('b-')
+    ? lang.blocks.find((b) => b.id === anchor)
+    : lang.blocks.find((b) => b.id === imageRefs(lang.blocks).find((i) => i.id === anchor)?.blockId)
+  if (!holder) return { snapshot: (lang.cover?.src ?? '').slice(0, SNAPSHOT_MAX) }
+  const off = lang.offsets?.[holder.index]
+  const block = { hasOffsets: off !== undefined }
+  if (!off || off.byteEnd - off.byteStart > SNAPSHOT_MAX) {
+    // No exact range to give: an inline image falls back to its src, never to a cut-off block.
+    const ref = anchor.startsWith('b-') ? undefined : imageRefs(lang.blocks).find((i) => i.id === anchor)
+    return { snapshot: ref?.src ?? '', block }
+  }
+  return { snapshot: holder.md, block, range: { path: lang.path, start: off.byteStart, end: off.byteEnd } }
+}
+
+// A verbatim replace of a block range must not glue the block to its neighbours or split it: no edge line breaks.
+const EDGE_NEWLINE_RE = /^[ \t]*[\r\n]|[\r\n][ \t]*$/
 
 const bad = (error: string, status = 400): SubmitResult => ({ ok: false, status, error })
 
@@ -194,8 +222,15 @@ export function submitChanges(key: string, body: unknown, version: ArticleVersio
 
     let textNormId: string | undefined
     if (kind === 'csere') {
+      if (EDGE_NEWLINE_RE.test(text)) return bad(`edge_newline: ${i}`)
       if (splitBlocks(text).length !== 1) return bad(`egy_bekezdes: ${i}`)
       textNormId = blockId(text)
+    }
+    const where = locate(langVersion, anchor)
+    if (kind !== 'kep_megjegyzes') {
+      // A note or replacement on a block needs its exact range; a truncated snapshot is never stored.
+      if (where.block && !where.block.hasOffsets) return bad(`offsets_unavailable: ${i}`)
+      if (where.block && !where.range) return bad(`block_too_long: ${i}`)
     }
     items.push({
       id: randomBytes(4).toString('hex'),
@@ -204,7 +239,8 @@ export function submitChanges(key: string, body: unknown, version: ArticleVersio
       kind,
       text,
       ...(textNormId ? { text_norm_id: textNormId } : {}),
-      snapshot: snapshotOf(langVersion, anchor),
+      snapshot: where.snapshot,
+      ...(where.range ? { path: where.range.path, start: where.range.start, end: where.range.end } : {}),
       index: i,
     })
   }
@@ -266,7 +302,14 @@ export function closeItem(batchId: string, itemId: string, by: string): CloseRes
 
 // --- status against the current version ---------------------------------------------
 
-export interface ItemView extends ChangeItem { status: ItemStatus }
+export interface ItemView extends ChangeItem {
+  status: ItemStatus
+  /**
+   * csere that is in the article (status 'bekerult') only: true when a matching block's raw range text equals
+   * the item text byte for byte, false when it matches only after normalization. Absent otherwise.
+   */
+  exact?: boolean
+}
 
 export interface ScopeIssue {
   lang: Lang
@@ -341,7 +384,14 @@ export function viewBatches(key: string, current: ArticleVersion): BatchView[] {
       commit: b.commit,
       current: unchanged,
       status: b.status,
-      items: b.items.map((it) => ({ ...it, status: itemStatus(it, current, unchanged) })),
+      items: b.items.map((it) => {
+        const status = itemStatus(it, current, unchanged)
+        const lang = it.lang === 'hu' ? current.hu : current.en
+        const exact = status === 'bekerult' && lang
+          ? lang.blocks.some((blk) => baseOf(blk.id) === it.text_norm_id && blk.md === it.text)
+          : undefined
+        return { ...it, status, ...(exact === undefined ? {} : { exact }) }
+      }),
       nem_kert: scopeIssues(b, current),
     }
   })

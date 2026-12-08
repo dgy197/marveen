@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, writeFileSync, realpathSync, rmSync, readFileSync, statSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
 
 const base = realpathSync(mkdtempSync(join(tmpdir(), 'marveen-articles-changes-')))
 const projectRoot = join(base, 'project')
@@ -315,5 +316,173 @@ describe('registry: card field and the lapszabasz token', () => {
     const reserved = await post('/api/articles/registry', { ...REG, key: 'changes' }, 'agent:lapszabasz')
     expect([reserved.status, (await reserved.json()).error]).toEqual([400, 'reserved_key'])
     expect(readFileSync(join(storeDir, 'article-registry.json'), 'utf8')).not.toContain('"key": "changes"')
+  })
+})
+
+// --- byte-exact ranges (card 7b674eec, node S4b TS). Own branches off main: the commits above stay on content/blog-chg. ---
+
+describe('byte-exact ranges in change items', () => {
+  const vecDir = join(dirname(fileURLToPath(import.meta.url)), 'fixtures')
+  const vecBytes = readFileSync(join(vecDir, 'articles-offset-vector.md'))
+  const expected = JSON.parse(readFileSync(join(vecDir, 'articles-offset-vector.expected.json'), 'utf8')) as {
+    path: string; blocks: Array<{ index: number; start: number; end: number; sha256_of_range: string }>
+  }
+  const IMGSRC = '../../assets/blog/a.png'
+  const LONG = 'é'.repeat(5000) // 10000 bytes, over SNAPSHOT_MAX (8 KiB)
+  const LONGMD = `---\ntitle: "Hosszú"\ntranslationKey: offs-long\n---\n\n${LONG} ![kép](${IMGSRC})\n\nRövid bekezdés.\n`
+  const BADUTF = Buffer.concat([
+    Buffer.from('---\ntitle: "T"\ntranslationKey: offs-bin\n---\n\nBájt: ', 'utf8'), Buffer.from([0xff]), Buffer.from('.\n\nMásik.\n', 'utf8'),
+  ])
+  const EXACT_V1 = '---\ntitle: "E"\ntranslationKey: offs-exact\n---\n\nAlfa bekezdés.\n\nBéta bekezdés.\n'
+  const CSS = { 'src/styles/global.css': 'body { color: #111; }\n' }
+  const VEC_PATH = expected.path
+
+  beforeAll(() => {
+    git('checkout', '-q', '-b', 'content/blog-offs', 'main')
+    commit({ [VEC_PATH]: vecBytes, 'src/content/blog/offs-long.md': LONGMD, 'src/content/blog/offs-bin.md': BADUTF, ...CSS }, 'offs v1')
+    git('checkout', '-q', '-b', 'content/blog-offs-ex', 'main')
+    commit({ 'src/content/blog/offs-exact.md': EXACT_V1, ...CSS }, 'offs-exact v1')
+    git('checkout', '-q', 'content/blog-chg')
+    const reg = (key: string, branch: string, hu_path: string): void => {
+      expect(registry.upsertEntry({ key, branch, hu_path }, 'brainy').ok, key).toBe(true)
+    }
+    reg('offs-post', 'content/blog-offs', VEC_PATH)
+    reg('offs-old', 'content/blog-offs', VEC_PATH)
+    reg('offs-long', 'content/blog-offs', 'src/content/blog/offs-long.md')
+    reg('offs-bin', 'content/blog-offs', 'src/content/blog/offs-bin.md')
+    reg('offs-exact', 'content/blog-offs-ex', 'src/content/blog/offs-exact.md')
+  })
+
+  const submit = (key: string, hash: string, items: unknown[]) => post(`/api/articles/${key}/changes`, { version_hash: hash, items })
+  const batchOf = async (id: string): Promise<any> => (await get(`/api/articles/changes/${id}`, 'agent:lapszabasz')).json()
+
+  it('a csere on the second duplicate stores the second range, the note on the first stores the first; bytes equal the snapshot', async () => {
+    const a = await article('offs-post')
+    const dups = a.hu.blocks.filter((b: any) => b.md.startsWith('Ismétlődő'))
+    expect(dups).toHaveLength(2)
+    expect(dups[1].id).toBe(`${dups[0].id}-2`)
+    const r = await submit('offs-post', a.hash, [
+      { lang: 'hu', anchor: dups[1].id, kind: 'csere', text: 'Új ismétlődő bekezdés.' },
+      { lang: 'hu', anchor: dups[0].id, kind: 'megjegyzes', text: 'az első' },
+    ])
+    expect(r.status).toBe(200)
+    const batch = await batchOf((await r.json()).batch_id)
+    const [second, first] = batch.items
+    expect([second.path, second.start, second.end]).toEqual([VEC_PATH, expected.blocks[4]!.start, expected.blocks[4]!.end])
+    expect([first.path, first.start, first.end]).toEqual([VEC_PATH, expected.blocks[3]!.start, expected.blocks[3]!.end])
+    expect(second.anchor).toBe(dups[1].id)
+    for (const it of batch.items) {
+      expect(vecBytes.subarray(it.start, it.end).toString('utf8')).toBe(it.snapshot)
+      expect(it.snapshot).toBe(dups[0].md)
+    }
+  })
+
+  it('the stored snapshot of every block equals the expected vector bytes (also the CRLF block, untouched)', async () => {
+    const a = await article('offs-post')
+    const crlf = a.hu.blocks[5]
+    expect(crlf.md).toContain('\r\n')
+    const r = await submit('offs-post', a.hash, [{ lang: 'hu', anchor: crlf.id, kind: 'megjegyzes', text: 'crlf' }])
+    expect(r.status).toBe(200)
+    const it = (await batchOf((await r.json()).batch_id)).items[0]
+    expect([it.start, it.end]).toEqual([expected.blocks[5]!.start, expected.blocks[5]!.end])
+    expect(it.snapshot).toBe(vecBytes.subarray(it.start, it.end).toString('utf8'))
+    expect(it.snapshot).toBe(crlf.md)
+  })
+
+  it('csere text with a leading or trailing line break is 400 edge_newline; the one-block check stays', async () => {
+    const a = await article('offs-post')
+    const anchor = a.hu.blocks[1].id
+    for (const text of ['Szöveg.\n', '\nSzöveg.', ' \nSzöveg.', 'Szöveg.\n  ']) {
+      const r = await submit('offs-post', a.hash, [{ lang: 'hu', anchor, kind: 'csere', text }])
+      expect([r.status, String((await r.json()).error).split(':')[0]], JSON.stringify(text)).toEqual([400, 'edge_newline'])
+    }
+    // A carriage return never reaches the edge check: the control-character check refuses it first.
+    for (const text of ['Szöveg.\r\n', '\r\nSzöveg.']) {
+      const r = await submit('offs-post', a.hash, [{ lang: 'hu', anchor, kind: 'csere', text }])
+      expect([r.status, String((await r.json()).error).split(':')[0]], JSON.stringify(text)).toEqual([400, 'bad_text_chars'])
+    }
+    const two = await submit('offs-post', a.hash, [{ lang: 'hu', anchor, kind: 'csere', text: 'Egy.\n\nKettő.' }])
+    expect([two.status, String((await two.json()).error).split(':')[0]]).toEqual([400, 'egy_bekezdes'])
+    const ok = await submit('offs-post', a.hash, [{ lang: 'hu', anchor, kind: 'csere', text: 'Két\nsoros.' }])
+    expect(ok.status).toBe(200)
+  })
+
+  it('an over-long block (> 8 KiB) refuses megjegyzes and csere, never stores a cut-off snapshot; a short block of the same file works', async () => {
+    const { imageId } = await import('../web/articles/blocks.js')
+    const a = await article('offs-long')
+    const [long, short] = a.hu.blocks
+    expect(Buffer.byteLength(long.md, 'utf8')).toBeGreaterThan(8 * 1024)
+    for (const kind of ['megjegyzes', 'csere']) {
+      const r = await submit('offs-long', a.hash, [{ lang: 'hu', anchor: long.id, kind, text: 'x' }])
+      expect([r.status, String((await r.json()).error).split(':')[0]], kind).toEqual([400, 'block_too_long'])
+    }
+    // an image note inside the long block: no range to give, so no offsets, and the snapshot is the image src
+    const img = await submit('offs-long', a.hash, [{ lang: 'hu', anchor: imageId(IMGSRC), kind: 'kep_megjegyzes', text: 'kép' }])
+    expect(img.status).toBe(200)
+    const kep = (await batchOf((await img.json()).batch_id)).items[0]
+    expect(kep.snapshot).toBe(IMGSRC)
+    expect([kep.path, kep.start, kep.end]).toEqual([undefined, undefined, undefined])
+    const ok = await submit('offs-long', a.hash, [{ lang: 'hu', anchor: short.id, kind: 'megjegyzes', text: 'rövid' }])
+    expect(ok.status).toBe(200)
+    const it = (await batchOf((await ok.json()).batch_id)).items[0]
+    expect(it.snapshot).toBe(short.md)
+    expect(it.end - it.start).toBe(Buffer.byteLength(short.md, 'utf8'))
+  })
+
+  it('a file without offsets (invalid UTF-8) refuses megjegyzes with offsets_unavailable', async () => {
+    const a = await article('offs-bin')
+    const r = await submit('offs-bin', a.hash, [{ lang: 'hu', anchor: a.hu.blocks[1].id, kind: 'megjegyzes', text: 'x' }])
+    expect([r.status, String((await r.json()).error).split(':')[0]]).toEqual([400, 'offsets_unavailable'])
+  })
+
+  it('a batch on disk from before the offsets existed still views: no path/start/end, statuses computed, exact only where it applies', async () => {
+    const { blockId } = await import('../web/articles/blocks.js')
+    const a = await article('offs-old')
+    const last = a.hu.blocks[6]
+    const second = a.hu.blocks[1]
+    const item = (id: string, over: Record<string, unknown>) => ({ id, lang: 'hu', anchor: last.id, kind: 'megjegyzes', text: 'régi', snapshot: 'régi pillanatkép', index: 0, ...over })
+    mkdirSync(join(storeDir, 'article-changes'), { recursive: true })
+    writeFileSync(join(storeDir, 'article-changes', 'offs-old.json'), JSON.stringify({
+      key: 'offs-old',
+      batches: [{
+        id: '1111222233334444', key: 'offs-old', version_hash: 'a'.repeat(64), commit: '', created_at: '2026-12-01T10:00:00.000Z', created_by: 'owner', status: 'open',
+        items: [
+          item('aaaaaaaa', {}),
+          item('bbbbbbbb', { kind: 'csere', text: last.md, text_norm_id: blockId(last.md), index: 1 }),
+          item('cccccccc', { kind: 'csere', anchor: second.id, text: `${second.md}   `, text_norm_id: blockId(second.md), index: 2 }),
+        ],
+        block_index: { hu: [] },
+      }],
+    }))
+    const view = (await article('offs-old')).changes.find((c: any) => c.id === '1111222233334444')
+    expect(view).toBeDefined()
+    expect(view.items.map((i: any) => [i.status, i.exact])).toEqual([['nyitott', undefined], ['bekerult', true], ['bekerult', false]])
+    for (const i of view.items) expect([i.path, i.start, i.end]).toEqual([undefined, undefined, undefined])
+  })
+
+  it('exact is false when the article holds a normalized-equal but not byte-equal block, true when byte-equal, absent while open', async () => {
+    const a = await article('offs-exact')
+    const [alfa, beta] = a.hu.blocks
+    const r = await submit('offs-exact', a.hash, [
+      { lang: 'hu', anchor: alfa.id, kind: 'csere', text: 'Alfa ÚJ.' },
+      { lang: 'hu', anchor: beta.id, kind: 'csere', text: 'Béta ÚJ.' },
+    ])
+    expect(r.status).toBe(200)
+    const open = (await article('offs-exact')).changes[0]
+    expect(open.items.map((i: any) => [i.status, i.exact])).toEqual([['nyitott', undefined], ['nyitott', undefined]])
+
+    // v2: Alfa lands with trailing blanks (normalized-equal only), Béta lands byte for byte
+    git('checkout', '-q', 'content/blog-offs-ex')
+    commit({ 'src/content/blog/offs-exact.md': EXACT_V1.replace('Alfa bekezdés.', 'Alfa ÚJ.   ').replace('Béta bekezdés.', 'Béta ÚJ.') }, 'offs-exact v2')
+    git('checkout', '-q', 'content/blog-chg')
+    clearArticleCaches()
+    const view = (await article('offs-exact')).changes[0]
+    expect(view.items.map((i: any) => [i.status, i.exact])).toEqual([['bekerult', false], ['bekerult', true]])
+  })
+
+  it('GET /api/articles/changes/NOPE with the lapszabasz identity is a 4xx', async () => {
+    const r = await get('/api/articles/changes/NOPE', 'agent:lapszabasz')
+    expect(r.status).toBeGreaterThanOrEqual(400)
+    expect(r.status).toBeLessThan(500)
   })
 })

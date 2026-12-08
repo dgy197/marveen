@@ -1,0 +1,47 @@
+{
+  "path": "src/content/blog/offset-vector.md",
+  "blocks": [
+    {
+      "index": 0,
+      "start": 98,
+      "end": 113,
+      "sha256_of_range": "a39bba5a524be355031ce7a0ccb749f784982e1bbb805c77d113ff277071b496"
+    },
+    {
+      "index": 1,
+      "start": 115,
+      "end": 166,
+      "sha256_of_range": "e1d586305267a324b61dcb75817aaebf86309d50532a787f02818734ce24c046"
+    },
+    {
+      "index": 2,
+      "start": 168,
+      "end": 211,
+      "sha256_of_range": "408f992ea3bb2234e40a1fb28ac5f01d65f19e5481d52d6828d9a9fcd5590d9f"
+    },
+    {
+      "index": 3,
+      "start": 213,
+      "end": 255,
+      "sha256_of_range": "1795835bb27f20c93552be04eb511139f971a68396eff0e4f01486bdcad5b2fc"
+    },
+    {
+      "index": 4,
+      "start": 257,
+      "end": 299,
+      "sha256_of_range": "1795835bb27f20c93552be04eb511139f971a68396eff0e4f01486bdcad5b2fc"
+    },
+    {
+      "index": 5,
+      "start": 301,
+      "end": 342,
+      "sha256_of_range": "ffbd1812b214629e688fda4aeccdd492738a8d2157c8951902438ffdd0aaddc2"
+    },
+    {
+      "index": 6,
+      "start": 346,
+      "end": 392,
+      "sha256_of_range": "2e326c0b38cccfaedc8e2ecf29c82a224e460bcd12a337aea4180df4af12c2e8"
+    }
+  ]
+}

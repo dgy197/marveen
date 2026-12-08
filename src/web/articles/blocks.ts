@@ -11,10 +11,21 @@ export interface Block {
   /** 'b-' + 12 hex of the normalized text; a repeated text gets '-2', '-3' in order. */
   id: string
   kind: BlockKind
-  /** The exact source text of the block (original line endings kept). */
+  /**
+   * The exact source text of the block (original line endings kept inside it). It is always
+   * `body.slice(start, end)`, see the range rule below.
+   */
   md: string
   /** Position in the body, from 0. */
   index: number
+  /**
+   * Character offsets into the body string given to splitBlocks (UTF-16 code units, `end` exclusive).
+   * Range rule: the range starts at the block's first character (indentation included) and ends at the
+   * end of its last line, EXCLUDING that line's terminator (\n or \r\n) and any blank lines that follow.
+   * Terminators between the lines of the block stay inside the range.
+   */
+  start: number
+  end: number
 }
 
 export interface ImageRef {
@@ -137,13 +148,18 @@ export function splitBlocks(body: string): Block[] {
   let i = 0
   while (i < lines.length) {
     if (isBlank(lines[i]!)) { i++; continue }
-    const { kind, next } = consume(lines, i)
-    const md = body.slice(lines[i]!.start, lines[next - 1]!.end)
+    const { kind, next: consumed } = consume(lines, i)
+    // An unclosed code fence runs to the end of the body and would swallow the trailing blank lines: the range rule excludes them.
+    let next = consumed
+    while (next - 1 > i && isBlank(lines[next - 1]!)) next--
+    const start = lines[i]!.start
+    const end = lines[next - 1]!.end
+    const md = body.slice(start, end)
     const base = blockId(md)
     const n = (seen.get(base) ?? 0) + 1
     seen.set(base, n)
-    blocks.push({ id: n === 1 ? base : `${base}-${n}`, kind, md, index: blocks.length })
-    i = next
+    blocks.push({ id: n === 1 ? base : `${base}-${n}`, kind, md, index: blocks.length, start, end })
+    i = consumed
   }
   return blocks
 }

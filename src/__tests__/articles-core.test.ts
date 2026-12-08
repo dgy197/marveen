@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto'
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, realpathSync, readFileSync, statSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
 
 const base = realpathSync(mkdtempSync(join(tmpdir(), 'marveen-articles-core-')))
 const projectRoot = join(base, 'project')
@@ -662,5 +663,94 @@ describe('loadArticleVersion', () => {
     await expect(
       version.loadArticleVersion({ repo: realpathSync(bad.repo) }, { ...entry, branch: 'content/blog-bad', en_path: undefined }),
     ).rejects.toMatchObject({ code: 'frontmatter_invalid' })
+  })
+})
+
+// --- block ranges and byte offsets (card 7b674eec, node S4b TS) ---------------
+
+describe('block range rule', () => {
+  // start..end is the block's first character up to the end of its last line, WITHOUT that line's terminator
+  // and without the blank lines after it; terminators between the block's own lines stay inside.
+  const rangeCases: Array<[string, string]> = [
+    ['LF paragraphs', 'one\n\ntwo\nlines\n\n\n## head\n'],
+    ['CRLF paragraphs', 'one\r\n\r\ntwo\r\nlines\r\n\r\n## head\r\n'],
+    ['no final newline', 'one\n\nlast'],
+    ['indented first line and trailing spaces', '  indented\n\npara  \nmore  \n'],
+    ['unclosed fence with blank lines after it', 'text\n\n```\ncode\n\n\n'],
+    ['list and table', '- a\n- b\n\n| x | y |\n| - | - |\n'],
+  ]
+  for (const [name, body] of rangeCases) {
+    it(`${name}: md === body.slice(start, end), no terminator or trailing blank line in the range`, () => {
+      const bs = blocks.splitBlocks(body)
+      expect(bs.length).toBeGreaterThan(0)
+      for (const b of bs) {
+        expect(body.slice(b.start, b.end)).toBe(b.md)
+        expect(b.md.endsWith('\n') || b.md.endsWith('\r')).toBe(false)
+        expect(b.md.split(/\r?\n/).at(-1)!.trim()).not.toBe('')
+        const before = body.slice(0, b.start)
+        expect(before === '' || /\n[ \t]*$/.test(before)).toBe(true)
+      }
+    })
+  }
+  it('pins exact numbers: CRLF keeps the inner terminator, drops the last one', () => {
+    const bs = blocks.splitBlocks('a\r\nb\r\n\r\nc')
+    expect(bs.map((b) => [b.start, b.end, b.md])).toEqual([[0, 4, 'a\r\nb'], [8, 9, 'c']])
+  })
+})
+
+describe('byte offsets over the whole file', () => {
+  const sha = (b: Buffer): string => createHash('sha256').update(b).digest('hex')
+  const entryFor = (path: string, branch: string) => ({
+    key: 'offs', branch, hu_path: path, status: 'vazlat' as const, updated_at: '2026-12-08T10:00:00.000Z', updated_by: 'brainy',
+  })
+
+  it('the shared vector: every block gets the independently computed offsets, bytes equal md, the duplicates differ', async () => {
+    const fixtureDir = join(dirname(fileURLToPath(import.meta.url)), 'fixtures')
+    const file = readFileSync(join(fixtureDir, 'articles-offset-vector.md'))
+    const expected = JSON.parse(readFileSync(join(fixtureDir, 'articles-offset-vector.expected.json'), 'utf8')) as {
+      path: string; blocks: Array<{ index: number; start: number; end: number; sha256_of_range: string }>
+    }
+    const fx = makeRepo('content/blog-offs', { [expected.path]: file })
+    const v = await version.loadArticleVersion({ repo: realpathSync(fx.repo) }, entryFor(expected.path, 'content/blog-offs'))
+    expect(v.hu.path).toBe(expected.path)
+    expect(v.hu.blocks).toHaveLength(expected.blocks.length)
+    expect(v.hu.offsets).toBeDefined()
+    for (const e of expected.blocks) {
+      const b = v.hu.blocks[e.index]!
+      const o = v.hu.offsets![e.index]!
+      expect([o.byteStart, o.byteEnd], `block ${e.index}`).toEqual([e.start, e.end])
+      const bytes = file.subarray(o.byteStart, o.byteEnd)
+      expect(bytes.toString('utf8')).toBe(b.md)
+      expect(sha(bytes)).toBe(e.sha256_of_range)
+    }
+    // the two identical paragraphs: same id base, '-2' on the second, and two different ranges
+    const [first, second] = [v.hu.blocks[3]!, v.hu.blocks[4]!]
+    expect(first.md).toBe(second.md)
+    expect(second.id).toBe(`${first.id}-2`)
+    expect(v.hu.offsets![3]).not.toEqual(v.hu.offsets![4])
+    // multi-byte: the 4-byte character and the CRLF block make bytes differ from characters
+    expect(Buffer.byteLength(v.hu.blocks[2]!.md, 'utf8')).toBeGreaterThan(v.hu.blocks[2]!.md.length)
+    expect(v.hu.blocks[5]!.md).toContain('\r\n')
+  })
+
+  it('a BOM at the start shifts the offsets by three bytes and still proves out', async () => {
+    const text = '---\ntitle: "T"\ntranslationKey: bom\n---\n\nÁrvíz 🔥 egy.\n\nKettő.'
+    const file = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(text, 'utf8')])
+    const fx = makeRepo('content/blog-bom', { 'src/content/blog/bom.md': file })
+    const v = await version.loadArticleVersion({ repo: realpathSync(fx.repo) }, entryFor('src/content/blog/bom.md', 'content/blog-bom'))
+    expect(v.hu.offsets).toHaveLength(2)
+    for (const [i, b] of v.hu.blocks.entries()) {
+      const o = v.hu.offsets![i]!
+      expect(file.subarray(o.byteStart, o.byteEnd).toString('utf8')).toBe(b.md)
+    }
+    expect(v.hu.offsets![1]!.byteEnd).toBe(file.length)
+  })
+
+  it('a file that is not valid UTF-8 has no offsets (the string does not round-trip)', async () => {
+    const file = Buffer.concat([Buffer.from('---\ntitle: "T"\ntranslationKey: bad\n---\n\nBájt: ', 'utf8'), Buffer.from([0xff, 0xfe]), Buffer.from('.\n\nMásik.\n', 'utf8')])
+    const fx = makeRepo('content/blog-badutf', { 'src/content/blog/bad.md': file })
+    const v = await version.loadArticleVersion({ repo: realpathSync(fx.repo) }, entryFor('src/content/blog/bad.md', 'content/blog-badutf'))
+    expect(v.hu.blocks).toHaveLength(2)
+    expect(v.hu.offsets).toBeUndefined()
   })
 })

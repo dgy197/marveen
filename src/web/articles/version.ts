@@ -67,6 +67,12 @@ export interface LangVersion {
   path: string
   data: FmData
   blocks: Block[]
+  /**
+   * Per block (same index as `blocks`): the UTF-8 byte range of the block over the WHOLE file, frontmatter
+   * included, `byteEnd` exclusive. Rule: `file.subarray(byteStart, byteEnd)` equals the block's `md` as UTF-8.
+   * Absent when the file does not round-trip losslessly through a string (invalid UTF-8) or a range check failed.
+   */
+  offsets?: Array<{ byteStart: number; byteEnd: number }>
   /** The frontmatter cover, if any ('img-cover' when it is the same file as the HU cover). */
   cover?: { id: string; src: string }
 }
@@ -89,14 +95,40 @@ export interface ArticleVersion {
   errors: string[]
 }
 
+/** Byte ranges of the blocks over the raw file bytes, or undefined if any of them cannot be proven exact. */
+function blockByteOffsets(
+  bytes: Buffer, text: string, bodyOffset: number, blocks: Block[],
+): Array<{ byteStart: number; byteEnd: number }> | undefined {
+  // Lossless only: invalid UTF-8 becomes U+FFFD in the string and no offset over the string means anything for the bytes.
+  if (!Buffer.from(text, 'utf8').equals(bytes)) return undefined
+  const out: Array<{ byteStart: number; byteEnd: number }> = []
+  let charPos = 0
+  let bytePos = 0
+  for (const b of blocks) {
+    const from = bodyOffset + b.start
+    if (from < charPos) return undefined
+    bytePos += Buffer.byteLength(text.slice(charPos, from), 'utf8')
+    charPos = from
+    const byteStart = bytePos
+    const byteEnd = byteStart + Buffer.byteLength(b.md, 'utf8')
+    if (!bytes.subarray(byteStart, byteEnd).equals(Buffer.from(b.md, 'utf8'))) return undefined
+    out.push({ byteStart, byteEnd })
+  }
+  return out
+}
+
 function parseLang(path: string, bytes: Buffer): LangVersion | { error: string } {
-  const fm = parseFrontmatter(bytes.toString('utf8'))
+  const text = bytes.toString('utf8')
+  const fm = parseFrontmatter(text)
   if (!fm.ok) return { error: `${fm.error} (line ${fm.line})` }
   const cover = fmString(fm.data, 'cover')
+  const blocks = splitBlocks(fm.body)
+  const offsets = blockByteOffsets(bytes, text, fm.bodyOffset, blocks)
   return {
     path,
     data: fm.data,
-    blocks: splitBlocks(fm.body),
+    blocks,
+    ...(offsets ? { offsets } : {}),
     ...(cover ? { cover: { id: imageId(cover), src: cover } } : {}),
   }
 }

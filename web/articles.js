@@ -406,6 +406,8 @@
         var row = el('div', 'ar-bitem')
         row.appendChild(el('span', 'ar-st ar-st-' + it.status, ITEM_STATUS_HU[it.status] || it.status))
         row.appendChild(el('span', 'txt', it.lang.toUpperCase() + ' · ' + (NOTE_KIND_HU[{ megjegyzes: 'note', csere: 'replace', kep_megjegyzes: 'image' }[it.kind]] || it.kind) + ': ' + it.text))
+        // exact is only sent for a csere that is already in the article: false = it matches only after normalization
+        if (it.exact === false) row.appendChild(el('span', 'ar-st ar-st-nyitott', 'nem szó szerinti'))
         if (CLOSABLE[it.status]) {
           var btn = el('button', 'ar-btn', 'Lezárás')
           btn.type = 'button'
