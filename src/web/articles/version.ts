@@ -1,0 +1,196 @@
+import { createHash } from 'node:crypto'
+import { posix } from 'node:path'
+import { type Block, imageId, imageRefs, splitBlocks } from './blocks.js'
+import type { ArticlesConfig } from './config.js'
+import { fmString, parseFrontmatter, type FmData } from './frontmatter.js'
+import { ArticleReadError, IMAGE_MAX_BYTES, isSafeRepoPath, MD_MAX_BYTES, resolveCommit, showFile } from './git-reader.js'
+import type { ArticleEntry } from './registry.js'
+
+// One article "version": the HU file, the optional EN file, the cover and every
+// inline image, all read from ONE commit. The hash over their bytes is what a
+// review is bound to: when any byte of any part changes, the hash changes.
+
+export const COVER_IMAGE_ID = 'img-cover'
+const MAX_IMAGES = 100
+
+export interface VersionInput {
+  hu: Buffer
+  /** Empty or missing when the article has no EN file. */
+  en?: Buffer
+  /** Empty or missing when there is no cover. */
+  cover?: Buffer
+  /** Inline images; the order given does not matter (sorted by src). */
+  images: Array<{ src: string; bytes: Buffer }>
+}
+
+function addPart(h: ReturnType<typeof createHash>, tag: string, bytes: Buffer): void {
+  if (tag.includes('\0')) throw new Error('tag_contains_nul')
+  const len = Buffer.alloc(8)
+  len.writeBigUInt64BE(BigInt(bytes.length))
+  h.update(Buffer.from(tag, 'utf8'))
+  h.update(Buffer.from([0]))
+  h.update(len)
+  h.update(bytes)
+}
+
+/** sha256 over (tag, 0x00, 8-byte big-endian length, bytes) for hu, en, cover, then img:<src> sorted by src. */
+export function versionHash(input: VersionInput): string {
+  const h = createHash('sha256')
+  addPart(h, 'hu', input.hu)
+  addPart(h, 'en', input.en ?? Buffer.alloc(0))
+  addPart(h, 'cover', input.cover ?? Buffer.alloc(0))
+  const sorted = [...input.images].sort((a, b) => (a.src < b.src ? -1 : a.src > b.src ? 1 : 0))
+  for (const img of sorted) addPart(h, 'img:' + img.src, img.bytes)
+  return h.digest('hex')
+}
+
+export type ResolvedSrc =
+  | { kind: 'repo'; repoPath: string }
+  | { kind: 'external' }
+  | { kind: 'invalid'; reason: string }
+
+/** Maps an image src found in the article at `mdPath` to a repo path. Nothing is ever fetched from the network. */
+export function resolveImageSrc(src: string, mdPath: string): ResolvedSrc {
+  if (src.includes('\0') || src.includes('\\')) return { kind: 'invalid', reason: 'bad_chars' }
+  if (/^https?:\/\//i.test(src) || src.startsWith('//')) return { kind: 'external' }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(src)) return { kind: 'invalid', reason: 'unsupported_scheme' }
+  const clean = src.split(/[?#]/, 1)[0]!
+  let joined: string
+  if (clean.startsWith('/')) joined = posix.normalize('public' + clean)
+  else joined = posix.normalize(posix.join(posix.dirname(mdPath), clean))
+  if (joined === '..' || joined.startsWith('../')) return { kind: 'invalid', reason: 'escapes_repo' }
+  if (!isSafeRepoPath(joined)) return { kind: 'invalid', reason: 'bad_path' }
+  return { kind: 'repo', repoPath: joined }
+}
+
+export interface LangVersion {
+  path: string
+  data: FmData
+  blocks: Block[]
+  /** The frontmatter cover, if any ('img-cover' when it is the same file as the HU cover). */
+  cover?: { id: string; src: string }
+}
+
+export interface ArticleImage {
+  id: string
+  src: string
+  /** null for an external (http/https) image: those are never fetched. */
+  repoPath: string | null
+  external: boolean
+}
+
+export interface ArticleVersion {
+  commit: string
+  hash: string
+  hu: LangVersion
+  en?: LangVersion
+  images: ArticleImage[]
+  /** Soft problems (external or missing images, unreadable EN file). Fatal ones throw ArticleReadError. */
+  errors: string[]
+}
+
+function parseLang(path: string, bytes: Buffer): LangVersion | { error: string } {
+  const fm = parseFrontmatter(bytes.toString('utf8'))
+  if (!fm.ok) return { error: `${fm.error} (line ${fm.line})` }
+  const cover = fmString(fm.data, 'cover')
+  return {
+    path,
+    data: fm.data,
+    blocks: splitBlocks(fm.body),
+    ...(cover ? { cover: { id: imageId(cover), src: cover } } : {}),
+  }
+}
+
+export async function loadArticleVersion(cfg: ArticlesConfig, entry: ArticleEntry): Promise<ArticleVersion> {
+  const commit = await resolveCommit(cfg.repo, entry.branch)
+  if (!commit) throw new ArticleReadError('branch_not_found', `branch_not_found: ${entry.branch}`)
+  const errors: string[] = []
+
+  const huBytes = await showFile(cfg.repo, commit, entry.hu_path, MD_MAX_BYTES)
+  const huParsed = parseLang(entry.hu_path, huBytes)
+  if ('error' in huParsed) throw new ArticleReadError('frontmatter_invalid', `frontmatter_invalid: ${entry.hu_path}: ${huParsed.error}`)
+  const hu = huParsed
+
+  let en: LangVersion | undefined
+  let enBytes: Buffer = Buffer.alloc(0)
+  if (entry.en_path) {
+    try {
+      enBytes = await showFile(cfg.repo, commit, entry.en_path, MD_MAX_BYTES)
+      const p = parseLang(entry.en_path, enBytes)
+      if ('error' in p) errors.push(`en_frontmatter_invalid: ${p.error}`)
+      else en = p
+    } catch (e) {
+      if (!(e instanceof ArticleReadError)) throw e
+      errors.push(`en_${e.code}: ${entry.en_path}`)
+    }
+  }
+
+  // Candidate images: HU cover, EN cover, then inline images of each language in document order.
+  const huCoverRepo = hu.cover ? resolveImageSrc(hu.cover.src, hu.path) : null
+  if (hu.cover) hu.cover = { id: COVER_IMAGE_ID, src: hu.cover.src }
+  if (en?.cover) {
+    const enCoverRepo = resolveImageSrc(en.cover.src, en.path)
+    if (huCoverRepo?.kind === 'repo' && enCoverRepo.kind === 'repo' && huCoverRepo.repoPath === enCoverRepo.repoPath) {
+      en.cover = { id: COVER_IMAGE_ID, src: en.cover.src }
+    }
+  }
+  const candidates: Array<{ id: string; src: string; mdPath: string }> = []
+  if (hu.cover) candidates.push({ id: hu.cover.id, src: hu.cover.src, mdPath: hu.path })
+  if (en?.cover) candidates.push({ id: en.cover.id, src: en.cover.src, mdPath: en.path })
+  for (const lang of [hu, en]) {
+    if (!lang) continue
+    for (const ref of imageRefs(lang.blocks)) candidates.push({ id: ref.id, src: ref.src, mdPath: lang.path })
+  }
+
+  const images: ArticleImage[] = []
+  const byId = new Set<string>()
+  const bytesByPath = new Map<string, Buffer | null>()
+  const hashImages = new Map<string, Buffer>() // src -> bytes, inline images only
+  const repoPathBySrc = new Map<string, string>()
+  let coverBytes: Buffer | undefined
+  for (const c of candidates) {
+    if (byId.has(c.id)) continue
+    if (images.length >= MAX_IMAGES) { errors.push('too_many_images'); break }
+    const r = resolveImageSrc(c.src, c.mdPath)
+    if (r.kind === 'external') {
+      byId.add(c.id)
+      images.push({ id: c.id, src: c.src, repoPath: null, external: true })
+      errors.push(`external_image: ${c.src}`)
+      continue
+    }
+    if (r.kind === 'invalid') {
+      errors.push(`bad_image_src: ${c.src} (${r.reason})`)
+      continue
+    }
+    const known = repoPathBySrc.get(c.src)
+    if (known !== undefined && known !== r.repoPath) {
+      errors.push(`image_src_conflict: ${c.src}`)
+      continue
+    }
+    repoPathBySrc.set(c.src, r.repoPath)
+    byId.add(c.id)
+    images.push({ id: c.id, src: c.src, repoPath: r.repoPath, external: false })
+    let bytes = bytesByPath.get(r.repoPath)
+    if (bytes === undefined) {
+      try {
+        bytes = await showFile(cfg.repo, commit, r.repoPath, IMAGE_MAX_BYTES)
+      } catch (e) {
+        if (!(e instanceof ArticleReadError)) throw e
+        errors.push(`image_${e.code}: ${r.repoPath}`)
+        bytes = null
+      }
+      bytesByPath.set(r.repoPath, bytes)
+    }
+    if (!bytes) continue
+    if (c.id === COVER_IMAGE_ID) coverBytes ??= bytes
+    else hashImages.set(c.src, bytes)
+  }
+
+  const hash = versionHash({
+    hu: huBytes,
+    en: enBytes,
+    ...(coverBytes ? { cover: coverBytes } : {}),
+    images: [...hashImages].map(([src, bytes]) => ({ src, bytes })),
+  })
+  return { commit, hash, hu, ...(en ? { en } : {}), images, errors }
+}

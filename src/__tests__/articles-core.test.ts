@@ -1,0 +1,666 @@
+// Article review core (card 7b674eec, node S1): the registry, the git reader, the
+// frontmatter and block parsers and the version hash. Pure logic, no HTTP. Git
+// runs only against temp repos built here; nothing points at a real website tree.
+import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, realpathSync, readFileSync, statSync, rmSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { tmpdir } from 'node:os'
+
+const base = realpathSync(mkdtempSync(join(tmpdir(), 'marveen-articles-core-')))
+const projectRoot = join(base, 'project')
+const storeDir = join(projectRoot, 'store')
+const outside = join(base, 'outside')
+mkdirSync(join(projectRoot, 'agents', 'kommunikacio'), { recursive: true })
+mkdirSync(join(projectRoot, 'agents', 'lapszabasz'), { recursive: true })
+mkdirSync(join(projectRoot, 'agents', 'iroda'), { recursive: true })
+mkdirSync(storeDir, { recursive: true })
+mkdirSync(outside, { recursive: true })
+writeFileSync(join(outside, 'secret.md'), 'SECRET')
+writeFileSync(join(projectRoot, 'agents', 'kommunikacio', 'linkedin.md'), 'li text')
+writeFileSync(join(projectRoot, 'agents', 'lapszabasz', 'fb.md'), 'fb text')
+symlinkSync(join(outside, 'secret.md'), join(projectRoot, 'agents', 'kommunikacio', 'link.md'))
+symlinkSync(outside, join(projectRoot, 'agents', 'kommunikacio', 'linkdir'))
+
+const envValues: Record<string, string> = {}
+vi.mock('../config.js', () => ({ PROJECT_ROOT: projectRoot, STORE_DIR: storeDir }))
+vi.mock('../env.js', () => ({ readEnvFile: () => ({ ...envValues }) }))
+vi.mock('../logger.js', () => {
+  const l: any = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} }
+  l.child = () => l
+  return { logger: l }
+})
+
+const registry = await import('../web/articles/registry.js')
+const reader = await import('../web/articles/git-reader.js')
+const fm = await import('../web/articles/frontmatter.js')
+const blocks = await import('../web/articles/blocks.js')
+const version = await import('../web/articles/version.js')
+const { articlesConfig } = await import('../web/articles/config.js')
+
+afterAll(() => { rmSync(base, { recursive: true, force: true }) })
+
+// --- temp git repos -------------------------------------------------------
+
+const GIT_ENV = {
+  ...process.env,
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_TERMINAL_PROMPT: '0',
+  GIT_AUTHOR_NAME: 'Test',
+  GIT_AUTHOR_EMAIL: 'test@example.invalid',
+  GIT_COMMITTER_NAME: 'Test',
+  GIT_COMMITTER_EMAIL: 'test@example.invalid',
+}
+function git(repo: string, args: string[]): string {
+  return execFileSync('git', ['-C', repo, ...args], { env: GIT_ENV, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+}
+function writeFiles(repo: string, files: Record<string, string | Buffer>): void {
+  for (const [rel, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(repo, rel)), { recursive: true })
+    writeFileSync(join(repo, rel), content)
+  }
+}
+function commitAll(repo: string, msg: string): string {
+  git(repo, ['add', '-A'])
+  git(repo, ['commit', '-q', '--no-gpg-sign', '-m', msg])
+  return git(repo, ['rev-parse', 'HEAD'])
+}
+let repoSeq = 0
+function makeRepo(branch: string, files: Record<string, string | Buffer>): { repo: string; commit: string } {
+  const repo = join(base, `repo-${++repoSeq}`)
+  mkdirSync(repo)
+  git(repo, ['init', '-q'])
+  git(repo, ['symbolic-ref', 'HEAD', `refs/heads/${branch}`])
+  git(repo, ['config', 'user.name', 'Test'])
+  git(repo, ['config', 'user.email', 'test@example.invalid'])
+  git(repo, ['config', 'commit.gpgsign', 'false'])
+  writeFiles(repo, files)
+  return { repo, commit: commitAll(repo, 'init') }
+}
+
+// A copy of a real post's header, inline (never read from a real tree).
+const HEADER = [
+  '---',
+  'title: "Napokig parázslik: mire figyeljen bioalapú hőszigetelésnél?"',
+  'description: "A farost-, cellulóz-, kender- és szalmaszigetelés rejtve, napokig parázsolhat. Mit mér a tűzvédelmi osztály, mit ír elő az OTSZ, mire figyeljen a tervező?"',
+  'publishDate: 2026-12-08',
+  'author: Fireeng Kft.',
+  'tags: [hőszigetelés, bioalapú építőanyag, parázslás, tűzvédelmi osztály, tetőtér-beépítés, homlokzat, tűzveszélyes tevékenység, felújítás, OTSZ, TvMI]',
+  'cover: ../../assets/blog/bioalapu-hoszigeteles-parazslas-cover.webp',
+  'coverAlt: "Félhomályos tetőtér közelről: a fa szarufák között laza, szürkésbarna, szálas hőszigetelés tölti ki a mezőket. Láng nem látszik."',
+  'coverCaption: "Szemléltető, mesterséges intelligenciával generált kép; nem konkrét épület vagy projektreferencia."',
+  'draft: false',
+  'lang: hu',
+  'translationKey: bioalapu-hoszigeteles-parazslas',
+  'miTamogatott: true',
+  'forrasok:',
+  '  - cim: "54/2014. (XII. 5.) BM rendelet az Országos Tűzvédelmi Szabályzatról, 4. § (2) 170. pont"',
+  '    url: https://njt.hu/jogszabaly/2014-54-20-0A',
+  '  - cim: "TvMI 11.3:2022.06.13. Építményszerkezetek tűzvédelmi jellemzői, 3.2., 3.5.5."',
+  '    url: https://www.katasztrofavedelem.hu/213/tuzvedelmi-muszaki-iranyelvek',
+  '  - cim: "DBI - Dansk Brand- og sikringsteknisk Institut: Biobaseret isolering kan ulme i dagevis, 2026.12.03."',
+  '    url: https://brandogsikring.dk/nyheder/2026/biobaseret-isolering-ulmebrande/',
+  '---',
+  '',
+].join('\n')
+const BODY = '\n2025 júliusában egy kisvárosi svéd tűzoltóság négy nap alatt ötször vonult ki.\n'
+
+// --- config ---------------------------------------------------------------
+
+describe('articlesConfig', () => {
+  it('accepts an absolute dir with a .git directory and returns its realpath', () => {
+    const { repo } = makeRepo('content/blog-demo', { 'a.txt': 'x' })
+    envValues['ARTICLES_REPO'] = repo
+    expect(articlesConfig()).toEqual({ repo: realpathSync(repo) })
+  })
+  it('accepts a linked-worktree style .git file', () => {
+    const dir = join(base, 'wt-like')
+    mkdirSync(dir)
+    writeFileSync(join(dir, '.git'), 'gitdir: /nowhere\n')
+    envValues['ARTICLES_REPO'] = dir
+    expect(articlesConfig()).toEqual({ repo: realpathSync(dir) })
+  })
+  it('is off (null) for unset, relative, missing, file and non-repo values', () => {
+    const plain = join(base, 'plain-dir')
+    mkdirSync(plain)
+    const aFile = join(base, 'a-file')
+    writeFileSync(aFile, 'x')
+    delete envValues['ARTICLES_REPO']
+    expect(articlesConfig()).toBeNull()
+    for (const v of ['', '   ', 'relative/path', join(base, 'does-not-exist'), aFile, plain]) {
+      envValues['ARTICLES_REPO'] = v
+      expect(articlesConfig(), JSON.stringify(v)).toBeNull()
+    }
+  })
+})
+
+// --- registry -------------------------------------------------------------
+
+const REG = join(storeDir, 'article-registry.json')
+const valid = { key: 'demo', branch: 'content/blog-demo', hu_path: 'src/content/blog/post.md' }
+beforeEach(() => { writeFileSync(REG, JSON.stringify({ version: 1, entries: [] })) })
+
+describe('article registry', () => {
+  it('creates an entry at mode 0600 with defaults, and reads it back', () => {
+    const r = registry.upsertEntry(valid, 'lapszabasz')
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.entry).toMatchObject({ key: 'demo', status: 'vazlat', updated_by: 'lapszabasz', branch: 'content/blog-demo' })
+    expect(statSync(REG).mode & 0o777).toBe(0o600)
+    expect(registry.getEntry('demo')).toEqual(r.entry)
+    expect(registry.loadRegistry()).toHaveLength(1)
+    expect(registry.getEntry('nope')).toBeNull()
+  })
+
+  it('refuses a bad key, branch, hu_path, en_path, pr, status and live_url', () => {
+    const bad = (patch: Record<string, unknown>, error: string) => {
+      const r = registry.upsertEntry({ ...valid, ...patch }, 'lapszabasz')
+      expect(r, JSON.stringify(patch)).toEqual({ ok: false, error })
+    }
+    for (const key of ['Demo', '-x', '', 'a'.repeat(81), 'a b', 'a/b', 'a_b']) bad({ key }, 'bad_key')
+    for (const branch of ['main', 'content/blog-', 'content/blog-A', 'content/blog-x/../y', 'content/blog-x y', 'x/content/blog-x']) bad({ branch }, 'bad_branch')
+    for (const hu_path of ['../x.md', 'src/content/blog/../x.md', 'src/content/blog/en/x.md', 'src/content/blog/x.txt', '/src/content/blog/x.md', 'src/content/blog/x y.md']) bad({ hu_path }, 'bad_hu_path')
+    for (const en_path of ['src/content/blog/x.md', 'src/content/blog/en/../x.md', 'src/content/blog/en/x.txt', 'src/content/blog/en/a/b.md']) bad({ en_path }, 'bad_en_path')
+    for (const pr of [0, -1, 1.5, '7', Number.NaN, 2 ** 60]) bad({ pr }, 'bad_pr')
+    bad({ status: 'kesz' }, 'bad_status')
+    for (const live_url of ['http://www.fireeng.hu/x', 'https://evil.com/', 'https://www.fireeng.hu.evil.com/x', 'https://www.fireeng.hu/a b', 'https://www.fireeng.hu']) bad({ live_url }, 'bad_live_url')
+  })
+
+  it('accepts good optional fields', () => {
+    const r = registry.upsertEntry({ ...valid, en_path: 'src/content/blog/en/post.md', pr: 12, live_url: 'https://www.fireeng.hu/blog/post/', status: 'jovahagyasra_var' }, 'brainy')
+    expect(r.ok).toBe(true)
+    if (r.ok) expect(r.entry).toMatchObject({ pr: 12, en_path: 'src/content/blog/en/post.md', live_url: 'https://www.fireeng.hu/blog/post/', status: 'jovahagyasra_var' })
+  })
+
+  it('rejects unknown fields, also inside social, and non-object bodies', () => {
+    expect(registry.upsertEntry({ ...valid, extra: 1 }, 'brainy')).toEqual({ ok: false, error: 'unknown_field: extra' })
+    expect(registry.upsertEntry({ ...valid, updated_by: 'x' }, 'brainy')).toEqual({ ok: false, error: 'unknown_field: updated_by' })
+    expect(registry.upsertEntry({ ...valid, social: { twitter: 'agents/kommunikacio/linkedin.md' } }, 'brainy')).toEqual({ ok: false, error: 'unknown_social_field: twitter' })
+    for (const body of [null, 'x', 5, [], undefined]) expect(registry.upsertEntry(body, 'brainy')).toEqual({ ok: false, error: 'body_not_object' })
+    expect(registry.loadRegistry()).toHaveLength(0)
+  })
+
+  it('rejects a bad agent id', () => {
+    for (const a of ['', 'bad agent', '../x', 'a'.repeat(65)]) expect(registry.upsertEntry(valid, a)).toEqual({ ok: false, error: 'bad_agent' })
+  })
+
+  it('accepts social paths under the right agent folder (existing or not yet written)', () => {
+    const r = registry.upsertEntry({ ...valid, social: { linkedin: 'agents/kommunikacio/linkedin.md', facebook: 'agents/lapszabasz/fb.md' } }, 'kommunikacio')
+    expect(r.ok).toBe(true)
+    const later = registry.upsertEntry({ ...valid, key: 'later', social: { linkedin: 'agents/kommunikacio/not-written-yet.md' } }, 'kommunikacio')
+    expect(later.ok).toBe(true)
+    expect(registry.resolveSocialFile('agents/kommunikacio/linkedin.md')).toBe(join(realpathSync(projectRoot), 'agents', 'kommunikacio', 'linkedin.md'))
+    expect(registry.resolveSocialFile('agents/kommunikacio/not-written-yet.md')).toBeNull()
+  })
+
+  it('rejects social paths: other agent, dot segments, bad extension, absolute, NUL', () => {
+    const bad = (p: string) => {
+      const r = registry.upsertEntry({ ...valid, social: { linkedin: p } }, 'kommunikacio')
+      expect(r, p).toEqual({ ok: false, error: 'bad_social_path: linkedin' })
+    }
+    for (const p of [
+      'agents/iroda/x.md',
+      'agents/kommunikacio/../iroda/x.md',
+      'agents/kommunikacio/./x.md',
+      'agents/kommunikacio//x.md',
+      'agents/kommunikacio/x.txt',
+      '/etc/passwd.md',
+      'agents/kommunikacio/x.md\0.txt',
+      'store/x.md',
+    ]) bad(p)
+  })
+
+  it('rejects social paths that escape through a symlink (file link, dir link, new file under a dir link)', () => {
+    const bad = (p: string) => {
+      const r = registry.upsertEntry({ ...valid, social: { facebook: p } }, 'kommunikacio')
+      expect(r, p).toEqual({ ok: false, error: 'bad_social_path: facebook' })
+    }
+    bad('agents/kommunikacio/link.md')
+    bad('agents/kommunikacio/linkdir/secret.md')
+    bad('agents/kommunikacio/linkdir/not-there.md')
+    expect(registry.resolveSocialFile('agents/kommunikacio/link.md')).toBeNull()
+    expect(registry.resolveSocialFile('agents/kommunikacio/linkdir/secret.md')).toBeNull()
+  })
+
+  it('updates keep absent fields, null clears an optional field', () => {
+    expect(registry.upsertEntry({ ...valid, pr: 5, live_url: 'https://www.fireeng.hu/x/' }, 'lapszabasz').ok).toBe(true)
+    const r2 = registry.upsertEntry({ key: 'demo', status: 'modositas_kerve' }, 'brainy')
+    expect(r2.ok).toBe(true)
+    if (r2.ok) expect(r2.entry).toMatchObject({ branch: valid.branch, hu_path: valid.hu_path, pr: 5, status: 'modositas_kerve', updated_by: 'brainy' })
+    const r3 = registry.upsertEntry({ key: 'demo', pr: null, live_url: null }, 'brainy')
+    expect(r3.ok).toBe(true)
+    if (r3.ok) {
+      expect(r3.entry.pr).toBeUndefined()
+      expect(r3.entry.live_url).toBeUndefined()
+    }
+    expect(registry.loadRegistry()).toHaveLength(1)
+  })
+
+  it('a new entry needs a branch and a hu_path', () => {
+    expect(registry.upsertEntry({ key: 'fresh' }, 'brainy')).toEqual({ ok: false, error: 'bad_branch' })
+    expect(registry.upsertEntry({ key: 'fresh', branch: 'content/blog-fresh' }, 'brainy')).toEqual({ ok: false, error: 'bad_hu_path' })
+  })
+
+  it('setStatus validates the status, the agent and the key', () => {
+    registry.upsertEntry(valid, 'lapszabasz')
+    const ok = registry.setStatus('demo', 'jovahagyva', 'brainy')
+    expect(ok.ok).toBe(true)
+    if (ok.ok) expect(ok.entry).toMatchObject({ status: 'jovahagyva', updated_by: 'brainy' })
+    expect(registry.setStatus('demo', 'nope', 'brainy')).toEqual({ ok: false, error: 'bad_status' })
+    expect(registry.setStatus('demo', 'elo', 'bad agent')).toEqual({ ok: false, error: 'bad_agent' })
+    expect(registry.setStatus('missing', 'elo', 'brainy')).toEqual({ ok: false, error: 'not_found' })
+    expect(registry.getEntry('demo')?.status).toBe('jovahagyva')
+  })
+
+  it('skips tampered stored entries when loading', () => {
+    const good = { ...valid, status: 'vazlat', updated_at: '2026-12-08T10:00:00.000Z', updated_by: 'brainy' }
+    writeFileSync(REG, JSON.stringify({
+      version: 1,
+      entries: [
+        good,
+        { ...good, key: 'evil', hu_path: '../../etc/passwd.md' },
+        { ...good, key: 'evil2', social: { linkedin: 'agents/kommunikacio/../iroda/x.md' } },
+        { ...good, key: 'evil3', extra: 1 },
+        good,
+      ],
+    }))
+    expect(registry.loadRegistry().map((e) => e.key)).toEqual(['demo'])
+  })
+
+  it('caps the registry at 500 entries but still updates existing ones', () => {
+    const entries = Array.from({ length: 500 }, (_, i) => ({ ...valid, key: `k${i}`, status: 'vazlat', updated_at: '2026-12-08T10:00:00.000Z', updated_by: 'brainy' }))
+    writeFileSync(REG, JSON.stringify({ version: 1, entries }))
+    expect(registry.upsertEntry({ ...valid, key: 'one-too-many' }, 'brainy')).toEqual({ ok: false, error: 'registry_full' })
+    expect(registry.upsertEntry({ key: 'k7', status: 'elo' }, 'brainy').ok).toBe(true)
+    expect(registry.loadRegistry()).toHaveLength(500)
+  })
+
+  it('an unreadable registry file reads as empty and is never overwritten', () => {
+    writeFileSync(REG, '{ not json')
+    expect(registry.loadRegistry()).toEqual([])
+    expect(registry.upsertEntry(valid, 'brainy')).toEqual({ ok: false, error: 'registry_unreadable' })
+    expect(registry.setStatus('demo', 'elo', 'brainy')).toEqual({ ok: false, error: 'registry_unreadable' })
+    expect(readFileSync(REG, 'utf8')).toBe('{ not json')
+  })
+})
+
+// --- git reader -----------------------------------------------------------
+
+describe('git reader', () => {
+  const big = Buffer.alloc(600 * 1024, 'a')
+  const fx = makeRepo('content/blog-demo', {
+    'src/content/blog/post.md': 'hello v1\n',
+    'src/content/blog/big.md': big,
+    'src/assets/blog/pic.bin': Buffer.from([0, 1, 2, 255]),
+  })
+
+  it('resolves a branch to the 40-hex commit it points at', async () => {
+    const sha = await reader.resolveCommit(fx.repo, 'content/blog-demo')
+    expect(sha).toMatch(/^[0-9a-f]{40}$/)
+    expect(sha).toBe(fx.commit)
+  })
+
+  it('returns null for a branch that does not exist (refs/heads only, so HEAD is not a branch)', async () => {
+    expect(await reader.resolveCommit(fx.repo, 'content/blog-missing')).toBeNull()
+    expect(await reader.resolveCommit(fx.repo, 'HEAD')).toBeNull()
+  })
+
+  it('refuses unsafe branch names before running git', async () => {
+    for (const b of ['../x', '-x', 'a b', 'a..b', '', 'a;b', '$(x)']) {
+      await expect(reader.resolveCommit(fx.repo, b), b).rejects.toMatchObject({ code: 'bad_branch' })
+    }
+  })
+
+  it('reads a file by commit id, bytes intact', async () => {
+    expect((await reader.showFile(fx.repo, fx.commit, 'src/content/blog/post.md', reader.MD_MAX_BYTES)).toString('utf8')).toBe('hello v1\n')
+    expect(await reader.showFile(fx.repo, fx.commit, 'src/assets/blog/pic.bin', reader.IMAGE_MAX_BYTES)).toEqual(Buffer.from([0, 1, 2, 255]))
+  })
+
+  it('a request pinned to a commit sees one consistent version while the branch moves', async () => {
+    writeFiles(fx.repo, { 'src/content/blog/post.md': 'hello v2\n' })
+    const c2 = commitAll(fx.repo, 'v2')
+    expect(c2).not.toBe(fx.commit)
+    expect((await reader.showFile(fx.repo, fx.commit, 'src/content/blog/post.md', 1000)).toString()).toBe('hello v1\n')
+    expect((await reader.showFile(fx.repo, c2, 'src/content/blog/post.md', 1000)).toString()).toBe('hello v2\n')
+    expect(await reader.resolveCommit(fx.repo, 'content/blog-demo')).toBe(c2)
+  })
+
+  it('enforces the size limit before reading', async () => {
+    await expect(reader.showFile(fx.repo, fx.commit, 'src/content/blog/big.md', reader.MD_MAX_BYTES)).rejects.toMatchObject({ code: 'too_large' })
+    expect((await reader.showFile(fx.repo, fx.commit, 'src/content/blog/big.md', reader.IMAGE_MAX_BYTES)).length).toBe(big.length)
+    await expect(reader.showFile(fx.repo, fx.commit, 'src/content/blog/post.md', 3)).rejects.toMatchObject({ code: 'too_large' })
+  })
+
+  it('refuses bad paths, a bad commit, a missing file and a directory', async () => {
+    for (const p of ['../x', '/etc/passwd', 'a/../b', 'a b', 'a;b', '', 'a//b', 'a\0b', '$(x)', 'a\nb']) {
+      await expect(reader.showFile(fx.repo, fx.commit, p, 1000), JSON.stringify(p)).rejects.toMatchObject({ code: 'bad_path' })
+    }
+    for (const c of ['HEAD', 'content/blog-demo', fx.commit.slice(0, 39), fx.commit.toUpperCase(), '--help']) {
+      await expect(reader.showFile(fx.repo, c, 'src/content/blog/post.md', 1000), c).rejects.toMatchObject({ code: 'bad_commit' })
+    }
+    await expect(reader.showFile(fx.repo, fx.commit, 'src/content/blog/nope.md', 1000)).rejects.toMatchObject({ code: 'not_found' })
+    await expect(reader.showFile(fx.repo, fx.commit, 'src/content/blog', 1000)).rejects.toMatchObject({ code: 'not_a_file' })
+  })
+
+  it('isSafeRepoPath is strict', () => {
+    expect(reader.isSafeRepoPath('src/content/blog/a-b_c.1.md')).toBe(true)
+    for (const p of ['', '/a', 'a/..', '../a', 'a/./b', 'a b', 'á.md', 'a\\b', 5, null]) expect(reader.isSafeRepoPath(p), String(p)).toBe(false)
+  })
+})
+
+// --- frontmatter ----------------------------------------------------------
+
+describe('frontmatter', () => {
+  it('parses the real header subset', () => {
+    const md = HEADER + BODY
+    const r = fm.parseFrontmatter(md)
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.data['title']).toBe('Napokig parázslik: mire figyeljen bioalapú hőszigetelésnél?')
+    expect(r.data['publishDate']).toBe('2026-12-08')
+    expect(r.data['author']).toBe('Fireeng Kft.')
+    expect(r.data['cover']).toBe('../../assets/blog/bioalapu-hoszigeteles-parazslas-cover.webp')
+    expect(r.data['draft']).toBe('false')
+    expect(r.data['miTamogatott']).toBe('true')
+    expect(r.data['translationKey']).toBe('bioalapu-hoszigeteles-parazslas')
+    expect(r.data['description']).toContain('mire figyeljen a tervező?')
+    expect(r.data['tags']).toHaveLength(10)
+    expect((r.data['tags'] as string[])[0]).toBe('hőszigetelés')
+    expect((r.data['tags'] as string[])[9]).toBe('TvMI')
+    const src = r.data['forrasok'] as Array<Record<string, string>>
+    expect(src).toHaveLength(3)
+    expect(src[0]!['url']).toBe('https://njt.hu/jogszabaly/2014-54-20-0A')
+    expect(src[1]!['cim']).toContain('TvMI 11.3:2022.06.13.')
+    expect(r.body).toBe(BODY)
+    expect(md.slice(r.bodyOffset)).toBe(BODY)
+    expect(fm.fmString(r.data, 'lang')).toBe('hu')
+    expect(fm.fmString(r.data, 'tags')).toBeUndefined()
+  })
+
+  it('handles CRLF input: bodyOffset indexes the original string', () => {
+    const md = (HEADER + BODY).replace(/\n/g, '\r\n')
+    const r = fm.parseFrontmatter(md)
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.data['title']).toBe('Napokig parázslik: mire figyeljen bioalapú hőszigetelésnél?')
+    expect(r.body).toBe(BODY.replace(/\n/g, '\r\n'))
+    expect(md.slice(r.bodyOffset)).toBe(r.body)
+  })
+
+  it('keeps unknown keys as raw strings, strips a trailing comment, reads quotes and escapes', () => {
+    const r = fm.parseFrontmatter('---\nfoo: bar baz\nn: 42 # note\nq: "a \\"q\\" b"\ns: \'it\'\'s\'\nempty:\ntags: [a, "b, c", d]\n---\nbody')
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.data).toEqual({ foo: 'bar baz', n: '42', q: 'a "q" b', s: "it's", empty: '', tags: ['a', 'b, c', 'd'] })
+    expect(r.body).toBe('body')
+  })
+
+  it('never evaluates anything: anchors, aliases, tags, block scalars, flow maps and merge keys are parse errors', () => {
+    for (const line of ['x: &a 1', 'x: *a', 'x: !!str y', 'x: |', 'x: >', 'x: {a: 1}', '<<: *base', 'x: [a, [b]]', 'x: [a', 'x: "open', 'x: "a" junk', 'x: "bad \\q"', '- item']) {
+      const r = fm.parseFrontmatter(`---\n${line}\n---\nbody`)
+      expect(r.ok, line).toBe(false)
+    }
+  })
+
+  it('fails on a missing, unterminated or duplicate-key frontmatter and on stray indentation', () => {
+    expect(fm.parseFrontmatter('# just a heading\n')).toMatchObject({ ok: false, error: 'no_frontmatter' })
+    expect(fm.parseFrontmatter('---\ntitle: x\nauthor: y')).toMatchObject({ ok: false, error: 'unterminated_frontmatter' })
+    expect(fm.parseFrontmatter('---\na: 1\na: 2\n---\n')).toMatchObject({ ok: false, error: 'duplicate_key' })
+    expect(fm.parseFrontmatter('---\n  indented: 1\n---\n')).toMatchObject({ ok: false, error: 'unexpected_indent' })
+    expect(fm.parseFrontmatter('')).toMatchObject({ ok: false })
+  })
+
+  it('an empty body after the closing line is fine', () => {
+    const r = fm.parseFrontmatter('---\na: b\n---')
+    expect(r).toMatchObject({ ok: true, body: '' })
+  })
+})
+
+// --- blocks ---------------------------------------------------------------
+
+const SAMPLE = [
+  '## Heading',
+  '',
+  'Paragraph one',
+  'continues here.',
+  '',
+  '- item a',
+  '- item b',
+  '  nested continuation',
+  '    - nested item',
+  '',
+  '| a | b |',
+  '|---|---|',
+  '| 1 | 2 |',
+  '',
+  '<figure>',
+  '<img src="../../assets/blog/inline.png" alt="x">',
+  '<figcaption>c</figcaption>',
+  '</figure>',
+  '',
+  'Last paragraph with ![inline](../../assets/blog/inline2.png).',
+  '',
+].join('\n')
+
+describe('blocks', () => {
+  it('groups headings, paragraphs, lists, tables and raw html blocks', () => {
+    const b = blocks.splitBlocks(SAMPLE)
+    expect(b.map((x) => x.kind)).toEqual(['heading', 'paragraph', 'list', 'table', 'html', 'paragraph'])
+    expect(b.map((x) => x.index)).toEqual([0, 1, 2, 3, 4, 5])
+    expect(b[1]!.md).toBe('Paragraph one\ncontinues here.')
+    expect(b[2]!.md).toBe('- item a\n- item b\n  nested continuation\n    - nested item')
+    expect(b[3]!.md.split('\n')).toHaveLength(3)
+    expect(b[4]!.md.startsWith('<figure>')).toBe(true)
+    expect(b[4]!.md.endsWith('</figure>')).toBe(true)
+    for (const x of b) expect(x.id).toMatch(/^b-[0-9a-f]{12}$/)
+  })
+
+  it('a blank line inside a list followed by an indented line stays one list; an ordered list is a list', () => {
+    const b = blocks.splitBlocks('1. one\n\n   more of one\n2. two\n\nAfter.\n')
+    expect(b.map((x) => x.kind)).toEqual(['list', 'paragraph'])
+    expect(b[0]!.md).toBe('1. one\n\n   more of one\n2. two')
+  })
+
+  it('a heading or html line right after a list line ends the list', () => {
+    const b = blocks.splitBlocks('- a\n- b\n## H\n- c\n<div>x</div>\n')
+    expect(b.map((x) => x.kind)).toEqual(['list', 'heading', 'list', 'html'])
+  })
+
+  it('also recognises fenced code (blank lines inside stay in the block), quote and hr', () => {
+    const b = blocks.splitBlocks('```\ncode\n\nmore\n```\n\n> quote\n> more\n\n---\n\nend\n')
+    expect(b.map((x) => x.kind)).toEqual(['code', 'quote', 'hr', 'paragraph'])
+    expect(b[0]!.md).toBe('```\ncode\n\nmore\n```')
+  })
+
+  it('ids are stable across CRLF and trailing-space changes', () => {
+    const plain = blocks.splitBlocks(SAMPLE)
+    const noisy = blocks.splitBlocks(SAMPLE.split('\n').map((l) => (l ? l + '  ' : l)).join('\r\n'))
+    expect(noisy.map((x) => x.kind)).toEqual(plain.map((x) => x.kind))
+    expect(noisy.map((x) => x.id)).toEqual(plain.map((x) => x.id))
+    expect(noisy[1]!.md).toContain('\r\n')
+  })
+
+  it('an edit changes only the id of the edited block', () => {
+    const before = blocks.splitBlocks(SAMPLE)
+    const after = blocks.splitBlocks(SAMPLE.replace('Paragraph one', 'Paragraph ONE'))
+    expect(after.map((x) => x.id === before.find((y) => y.index === x.index)!.id)).toEqual([true, false, true, true, true, true])
+  })
+
+  it('repeated blocks get -2, -3 suffixes in order', () => {
+    const b = blocks.splitBlocks('Same\n\nOther\n\nSame\n\nSame\n')
+    const base = blocks.blockId('Same')
+    expect(b.map((x) => x.id)).toEqual([base, blocks.blockId('Other'), `${base}-2`, `${base}-3`])
+  })
+
+  it('normalizeBlock: CRLF to LF, trailing blanks stripped, outer blank lines trimmed', () => {
+    expect(blocks.normalizeBlock('\n\nfoo  \r\nbar\t\n\n')).toBe('foo\nbar')
+    expect(blocks.blockId('foo  \r\nbar')).toBe(blocks.blockId('foo\nbar'))
+    expect(blocks.blockId('foo')).not.toBe(blocks.blockId('Foo'))
+  })
+
+  it('imageRefs finds markdown and html images in order, skips code, keeps the block id', () => {
+    const b = blocks.splitBlocks(SAMPLE + '\n```\n![no](skipped.png)\n```\n\n![a](x.png "title") and <img data-src="no.png" src=\'y.png\' alt="why">\n')
+    const refs = blocks.imageRefs(b)
+    expect(refs.map((r) => r.src)).toEqual(['../../assets/blog/inline.png', '../../assets/blog/inline2.png', 'x.png', 'y.png'])
+    expect(refs[0]!.id).toBe(blocks.imageId('../../assets/blog/inline.png'))
+    expect(refs[0]!.id).toMatch(/^img-[0-9a-f]{12}$/)
+    expect(refs[0]!.alt).toBe('x')
+    expect(refs[0]!.blockId).toBe(b[4]!.id)
+    expect(refs[3]!.alt).toBe('why')
+  })
+})
+
+// --- version hash ---------------------------------------------------------
+
+const B = (s: string) => Buffer.from(s, 'utf8')
+describe('versionHash', () => {
+  const base1 = { hu: B('hu md'), en: B('en md'), cover: B('cover bytes'), images: [{ src: 'a.png', bytes: B('A') }, { src: 'b.png', bytes: B('B') }] }
+
+  it('is sha256 over tag, 0x00, 8-byte big-endian length, bytes in the documented order', () => {
+    const h = createHash('sha256')
+    const part = (tag: string, bytes: Buffer) => {
+      const len = Buffer.alloc(8)
+      len.writeBigUInt64BE(BigInt(bytes.length))
+      h.update(Buffer.concat([B(tag), Buffer.from([0]), len, bytes]))
+    }
+    part('hu', B('hu md')); part('en', B('en md')); part('cover', B('cover bytes')); part('img:a.png', B('A')); part('img:b.png', B('B'))
+    expect(version.versionHash(base1)).toBe(h.digest('hex'))
+  })
+
+  it('changes when any byte of any part changes', () => {
+    const ref = version.versionHash(base1)
+    const variants = [
+      { ...base1, hu: B('hu mx') },
+      { ...base1, en: B('en mx') },
+      { ...base1, cover: B('cover bytez') },
+      { ...base1, images: [{ src: 'a.png', bytes: B('X') }, base1.images[1]!] },
+      { ...base1, images: [{ src: 'a.pnx', bytes: B('A') }, base1.images[1]!] },
+      { ...base1, images: [base1.images[0]!] },
+      { ...base1, images: [...base1.images, { src: 'c.png', bytes: B('') }] },
+    ]
+    const seen = new Set([ref])
+    for (const v of variants) seen.add(version.versionHash(v))
+    expect(seen.size).toBe(variants.length + 1)
+  })
+
+  it('is order independent for images, and a missing en/cover equals an empty one', () => {
+    expect(version.versionHash({ ...base1, images: [...base1.images].reverse() })).toBe(version.versionHash(base1))
+    expect(version.versionHash({ hu: B('x'), images: [] })).toBe(version.versionHash({ hu: B('x'), en: Buffer.alloc(0), cover: Buffer.alloc(0), images: [] }))
+  })
+
+  it('the length prefix stops bytes sliding between parts', () => {
+    expect(version.versionHash({ hu: B('ab'), en: B('c'), images: [] })).not.toBe(version.versionHash({ hu: B('a'), en: B('bc'), images: [] }))
+  })
+})
+
+describe('resolveImageSrc', () => {
+  it('resolves relative, absolute (public/) and external srcs; refuses odd ones', () => {
+    const hu = 'src/content/blog/post.md'
+    expect(version.resolveImageSrc('../../assets/blog/x.webp', hu)).toEqual({ kind: 'repo', repoPath: 'src/assets/blog/x.webp' })
+    expect(version.resolveImageSrc('../../../assets/blog/x.webp', 'src/content/blog/en/post.md')).toEqual({ kind: 'repo', repoPath: 'src/assets/blog/x.webp' })
+    expect(version.resolveImageSrc('/images/a.png?v=2', hu)).toEqual({ kind: 'repo', repoPath: 'public/images/a.png' })
+    expect(version.resolveImageSrc('https://example.com/a.png', hu)).toEqual({ kind: 'external' })
+    expect(version.resolveImageSrc('//cdn.example.com/a.png', hu)).toEqual({ kind: 'external' })
+    expect(version.resolveImageSrc('data:image/png;base64,AAAA', hu)).toMatchObject({ kind: 'invalid', reason: 'unsupported_scheme' })
+    expect(version.resolveImageSrc('javascript:alert(1)', hu)).toMatchObject({ kind: 'invalid' })
+    expect(version.resolveImageSrc('../../../../x.png', hu)).toMatchObject({ kind: 'invalid', reason: 'escapes_repo' })
+    expect(version.resolveImageSrc('/../../x.png', hu)).toMatchObject({ kind: 'invalid' })
+    expect(version.resolveImageSrc('a\\b.png', hu)).toMatchObject({ kind: 'invalid', reason: 'bad_chars' })
+    expect(version.resolveImageSrc('spaced name.png', hu)).toMatchObject({ kind: 'invalid', reason: 'bad_path' })
+  })
+})
+
+// --- loadArticleVersion ---------------------------------------------------
+
+describe('loadArticleVersion', () => {
+  const POST = HEADER.replace('bioalapu-hoszigeteles-parazslas-cover.webp', 'cover.webp') + [
+    '',
+    'Intro with ![inline](../../assets/blog/inline.png) image.',
+    '',
+    '<figure>',
+    '<img src="/images/pub.png" alt="pub">',
+    '<figcaption>cap</figcaption>',
+    '</figure>',
+    '',
+    '![ext](https://example.com/ext.png)',
+    '',
+  ].join('\n')
+  const EN = '---\ntitle: "English"\nlang: en\ncover: ../../../assets/blog/cover.webp\ntranslationKey: bioalapu-hoszigeteles-parazslas\n---\n\nEnglish paragraph.\n'
+  const entry = {
+    key: 'demo',
+    branch: 'content/blog-demo',
+    hu_path: 'src/content/blog/post.md',
+    en_path: 'src/content/blog/en/post.md',
+    status: 'vazlat' as const,
+    updated_at: '2026-12-08T10:00:00.000Z',
+    updated_by: 'brainy',
+  }
+  const fx = makeRepo('content/blog-demo', {
+    'src/content/blog/post.md': POST,
+    'src/content/blog/en/post.md': EN,
+    'src/assets/blog/cover.webp': Buffer.from('COVER1'),
+    'src/assets/blog/inline.png': Buffer.from('INLINE1'),
+    'public/images/pub.png': Buffer.from('PUB1'),
+  })
+  const cfg = { repo: realpathSync(fx.repo) }
+
+  it('loads both languages, blocks and images from one commit', async () => {
+    const v = await version.loadArticleVersion(cfg, entry)
+    expect(v.commit).toBe(fx.commit)
+    expect(v.hash).toMatch(/^[0-9a-f]{64}$/)
+    expect(v.hu.data['lang']).toBe('hu')
+    expect(v.hu.blocks.map((b) => b.kind)).toEqual(['paragraph', 'html', 'paragraph'])
+    expect(v.en?.data['lang']).toBe('en')
+    expect(v.en?.blocks).toHaveLength(1)
+    expect(v.hu.cover?.id).toBe('img-cover')
+    expect(v.en?.cover?.id).toBe('img-cover')
+    const cover = v.images.find((i) => i.id === 'img-cover')
+    expect(cover).toEqual({ id: 'img-cover', src: '../../assets/blog/cover.webp', repoPath: 'src/assets/blog/cover.webp', external: false })
+    const inline = v.images.find((i) => i.id === blocks.imageId('../../assets/blog/inline.png'))
+    expect(inline?.repoPath).toBe('src/assets/blog/inline.png')
+    expect(v.images.find((i) => i.src === '/images/pub.png')?.repoPath).toBe('public/images/pub.png')
+    const ext = v.images.find((i) => i.src === 'https://example.com/ext.png')
+    expect(ext).toMatchObject({ external: true, repoPath: null })
+    expect(v.errors.some((e) => e.startsWith('external_image: https://example.com/ext.png'))).toBe(true)
+    expect((await version.loadArticleVersion(cfg, entry)).hash).toBe(v.hash)
+  })
+
+  it('the hash moves with the cover, an inline image, either language and the body; not with an unrelated file', async () => {
+    const hashes: string[] = []
+    const step = async (files: Record<string, string | Buffer>, msg: string) => {
+      writeFiles(fx.repo, files)
+      commitAll(fx.repo, msg)
+      hashes.push((await version.loadArticleVersion(cfg, entry)).hash)
+    }
+    hashes.push((await version.loadArticleVersion(cfg, entry)).hash)
+    await step({ 'src/assets/blog/cover.webp': Buffer.from('COVER2') }, 'cover')
+    await step({ 'src/assets/blog/inline.png': Buffer.from('INLINE2') }, 'inline')
+    await step({ 'public/images/pub.png': Buffer.from('PUB2') }, 'pub')
+    await step({ 'src/content/blog/en/post.md': EN + 'More.\n' }, 'en')
+    await step({ 'src/content/blog/post.md': POST + 'More.\n' }, 'hu')
+    expect(new Set(hashes).size).toBe(hashes.length)
+    const last = hashes[hashes.length - 1]!
+    await step({ 'README.md': 'unrelated', 'src/assets/blog/unused.png': Buffer.from('UNUSED') }, 'unrelated')
+    expect(hashes[hashes.length - 1]).toBe(last)
+  })
+
+  it('reports a missing EN file and a missing image as soft errors', async () => {
+    const v = await version.loadArticleVersion(cfg, { ...entry, en_path: 'src/content/blog/en/none.md' })
+    expect(v.en).toBeUndefined()
+    expect(v.errors).toContain('en_not_found: src/content/blog/en/none.md')
+    const noImg = makeRepo('content/blog-noimg', { 'src/content/blog/post.md': POST })
+    const v2 = await version.loadArticleVersion({ repo: realpathSync(noImg.repo) }, { ...entry, branch: 'content/blog-noimg', en_path: undefined })
+    expect(v2.errors).toContain('image_not_found: src/assets/blog/cover.webp')
+    expect(v2.hash).toMatch(/^[0-9a-f]{64}$/)
+  })
+
+  it('a missing branch and a broken HU frontmatter are fatal', async () => {
+    await expect(version.loadArticleVersion(cfg, { ...entry, branch: 'content/blog-missing' })).rejects.toMatchObject({ code: 'branch_not_found' })
+    const bad = makeRepo('content/blog-bad', { 'src/content/blog/post.md': '---\ntitle: &anchor x\n---\nbody\n' })
+    await expect(
+      version.loadArticleVersion({ repo: realpathSync(bad.repo) }, { ...entry, branch: 'content/blog-bad', en_path: undefined }),
+    ).rejects.toMatchObject({ code: 'frontmatter_invalid' })
+  })
+})
