@@ -1,5 +1,5 @@
 import { closeSync, openSync, readSync } from 'node:fs'
-import { extname } from 'node:path'
+import { extname, join } from 'node:path'
 import { PROJECT_ROOT } from '../../config.js'
 import { logger } from '../../logger.js'
 import { articlesConfig, type ArticlesConfig } from '../articles/config.js'
@@ -8,7 +8,7 @@ import { fmString, parseFrontmatter, type FmData } from '../articles/frontmatter
 import { renderBlock, type RenderContext, type RenderImage } from '../articles/render.js'
 import { getEntry, loadRegistry, resolveSocialFile, upsertEntry, type ArticleEntry } from '../articles/registry.js'
 import { loadArticleVersion, type ArticleVersion, type LangVersion } from '../articles/version.js'
-import { json, methodNotAllowed, readBody, RequestBodyTooLargeError } from '../http-helpers.js'
+import { json, methodNotAllowed, readBody, RequestBodyTooLargeError, serveFile } from '../http-helpers.js'
 import { vaultReadSignature } from '../vault-acl.js'
 import type { RouteContext } from './types.js'
 
@@ -359,8 +359,23 @@ async function handleRegistryWrite(ctx: RouteContext): Promise<void> {
 
 const ARTICLE_PATH_RE = /^\/api\/articles\/([^/]+)(?:\/asset\/([^/]+))?$/
 
-export async function tryHandleArticles(ctx: RouteContext): Promise<boolean> {
+// The page shell (/articles, /articles.js) is public HTML like /video-review: it
+// holds no article data, and every /api/articles* call it makes is behind the auth
+// gate. It is served before the config check, so an unconfigured install still shows
+// the page with the 503 message instead of a bare 404. webDir is optional so API-only
+// callers (and the S2 route tests) keep the one-argument call.
+export async function tryHandleArticles(ctx: RouteContext, webDir?: string): Promise<boolean> {
   const { path, method, res } = ctx
+  if (webDir !== undefined) {
+    if (path === '/articles' && (method === 'GET' || method === 'HEAD')) {
+      serveFile(ctx.req, res, join(webDir, 'articles.html'))
+      return true
+    }
+    if (path === '/articles.js' && (method === 'GET' || method === 'HEAD')) {
+      serveFile(ctx.req, res, join(webDir, 'articles.js'))
+      return true
+    }
+  }
   if (path !== '/api/articles' && !path.startsWith('/api/articles/')) return false
 
   const cfg = articlesConfig()

@@ -513,7 +513,7 @@ export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
   // no tool call), the dashboard's avatar upload routes, and the main agent; a sub-agent develops in its own worktree,
   // another root, which stays free. store/custom-theme.css is listed before it exists (#3283): creating it is a write.
   ...['index.html', 'app.js', 'style.css', 'sw.js', 'manifest.json', 'colleague.html', 'colleague.js', 'operator.html',
-    'operator.js', 'video-review.html', 'video-review.js'].map((f) => ({ rel: `web/${f}` })),
+    'operator.js', 'video-review.html', 'video-review.js', 'articles.html', 'articles.js'].map((f) => ({ rel: `web/${f}` })),
   ...['lang', 'avatars', 'icons'].map((d) => ({ rel: `web/${d}`, dir: true })),
   { rel: 'store/custom-theme.css' },
   ...['marveen-avatar', 'owner-avatar'].flatMap((n) => ['.png', '.jpg', '.jpeg', '.webp'].map((e) => ({ rel: `store/${n}${e}` }))),

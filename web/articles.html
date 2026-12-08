@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Cikkek</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  /* ARTICLEREVIEW (card 7b674eec): page-local layout on top of the dashboard tokens. */
+  /* The dashboard body is a grid (sidebar layout); this page is a single column. */
+  body { display: block; background: var(--bg); color: var(--text); margin: 0; }
+  [hidden] { display: none !important; }
+  .ar { max-width: 1500px; margin: 0 auto; padding: 16px; box-sizing: border-box; }
+  .ar-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+  .ar-head h1 { font-size: 1.25rem; margin: 0; }
+  .ar-head .spacer { flex: 1; }
+  .ar-btn { background: var(--bg-card); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; font: inherit; cursor: pointer; text-decoration: none; display: inline-block; }
+  .ar-btn:hover { background: var(--bg-card-hover); }
+  .ar-btn.primary { border-color: var(--border-focus); }
+  .ar-btn.on { border-color: var(--border-focus); background: var(--accent-soft); }
+  .ar-btn:disabled { opacity: 0.5; cursor: default; }
+  .ar-msg { font-size: 0.9rem; color: var(--text-dim); min-height: 1.2em; margin: 0 0 8px; }
+  .ar-msg.err { color: var(--danger); }
+  .ar-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .ar-row { width: 100%; text-align: left; background: var(--bg-card); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; font: inherit; cursor: pointer; display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 12px; align-items: center; }
+  .ar-row:hover { background: var(--bg-card-hover); }
+  .ar-row .ttl { overflow-wrap: anywhere; font-weight: 600; }
+  .ar-row .meta { color: var(--text-muted); font-size: 0.85rem; white-space: nowrap; }
+  .ar-row .err { color: var(--danger); font-size: 0.85rem; }
+  .ar-badge { display: inline-block; border: 1px solid var(--border); border-radius: 999px; padding: 1px 10px; font-size: 0.8rem; background: var(--bg-input); white-space: nowrap; }
+  .ar-badge.s-jovahagyva, .ar-badge.s-elo { background: var(--success-soft); border-color: var(--success); }
+  .ar-badge.s-modositas_kerve { background: var(--danger-soft); border-color: var(--danger); }
+  .ar-badge.s-jovahagyasra_var, .ar-badge.s-langesz_atnezte { background: var(--info-soft); border-color: var(--info); }
+  .ar-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .ar-bar .meta { color: var(--text-muted); font-size: 0.85rem; overflow-wrap: anywhere; }
+  .ar-banner { background: var(--info-soft); border: 1px solid var(--info); border-radius: 8px; padding: 8px 12px; margin-bottom: 10px; font-size: 0.9rem; }
+  .ar-main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 14px; align-items: start; }
+  .ar-col { min-width: 0; }
+  .ar-host { display: block; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: #fff; }
+  .ar-social { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; margin-top: 12px; }
+  .ar-panel { background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; min-width: 0; }
+  .ar-panel h2 { font-size: 0.95rem; margin: 0 0 6px; }
+  .ar-panel pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 0.9rem; max-height: 50vh; overflow: auto; }
+  .ar-panel .none { color: var(--text-muted); }
+  .ar-side { position: sticky; top: 12px; display: flex; flex-direction: column; gap: 10px; min-width: 0; max-height: calc(100vh - 24px); overflow: auto; }
+  .ar-editor { background: var(--bg-card); border: 1px solid var(--border-focus); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .ar-editor h2 { font-size: 0.95rem; margin: 0; }
+  .ar-editor .tgt { color: var(--text-dim); font-size: 0.85rem; overflow-wrap: anywhere; }
+  .ar-editor .modes { display: flex; gap: 12px; flex-wrap: wrap; font-size: 0.9rem; }
+  .ar-editor textarea { width: 100%; box-sizing: border-box; background: var(--bg-input); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; font: inherit; resize: vertical; min-height: 6em; }
+  .ar-editor .row { display: flex; gap: 8px; }
+  .ar-notes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .ar-note { border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; display: flex; flex-direction: column; gap: 4px; }
+  .ar-note .hd { font-size: 0.8rem; color: var(--text-muted); overflow-wrap: anywhere; }
+  .ar-note .txt { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .ar-note .acts { display: flex; gap: 6px; }
+  .ar-note .ar-btn { padding: 2px 8px; font-size: 0.85rem; }
+  .ar-hint { color: var(--text-muted); font-size: 0.8rem; margin: 0; }
+  .ar-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  @media (max-width: 900px) { .ar-main { grid-template-columns: minmax(0, 1fr); } .ar-side { position: static; max-height: none; } }
+  @media (max-width: 700px) {
+    .ar { padding: 10px; }
+    .ar-social { grid-template-columns: minmax(0, 1fr); }
+    .ar-row { grid-template-columns: minmax(0, 1fr) auto; }
+    /* The note editor is a bottom sheet on a phone. */
+    .ar-editor { position: fixed; left: 0; right: 0; bottom: 0; z-index: 50; border-radius: 14px 14px 0 0; max-height: 75vh; overflow: auto; box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.25); }
+  }
+</style>
+</head>
+<body>
+<div class="ar">
+  <div class="ar-head">
+    <a class="ar-btn" href="/" data-testid="ar-back">Vissza a dashboardra</a>
+    <h1>Cikkek</h1>
+    <span class="spacer"></span>
+    <button class="ar-btn" id="ar-reload" type="button">Újratöltés</button>
+  </div>
+  <p class="ar-msg" id="ar-msg" role="status"></p>
+
+  <div id="ar-listview">
+    <ul class="ar-list" id="ar-list" data-testid="ar-list"></ul>
+  </div>
+
+  <div id="ar-view" hidden>
+    <div class="ar-bar">
+      <button class="ar-btn" id="ar-tolist" type="button">Vissza a listához</button>
+      <span class="ar-badge" id="ar-status"></span>
+      <span class="meta" id="ar-info"></span>
+      <span class="spacer"></span>
+      <button class="ar-btn on" id="ar-lang-hu" type="button">HU</button>
+      <button class="ar-btn" id="ar-lang-en" type="button" hidden>EN</button>
+    </div>
+    <div class="ar-banner" id="ar-banner">Közelítő nézet: a szöveg a cikk-ág pontos tartalma, a kinézet a honlap stílusának közelítése.</div>
+    <div class="ar-main">
+      <div class="ar-col">
+        <div class="ar-host" id="ar-host" data-testid="ar-host"></div>
+        <div class="ar-social">
+          <div class="ar-panel"><h2>LinkedIn</h2><pre id="ar-linkedin"></pre></div>
+          <div class="ar-panel"><h2>Facebook</h2><pre id="ar-facebook"></pre></div>
+        </div>
+      </div>
+      <div class="ar-col ar-side">
+        <div class="ar-editor" id="ar-editor" data-testid="ar-editor" hidden>
+          <h2 id="ar-ed-title">Megjegyzés</h2>
+          <div class="tgt" id="ar-ed-target"></div>
+          <div class="modes" id="ar-ed-modes">
+            <label><input type="radio" name="ar-mode" id="ar-mode-note" value="note" checked> Megjegyzés</label>
+            <label><input type="radio" name="ar-mode" id="ar-mode-replace" value="replace"> Teljes bekezdés csere</label>
+          </div>
+          <textarea id="ar-ed-text" rows="5" maxlength="8000"></textarea>
+          <div class="row">
+            <button class="ar-btn primary" id="ar-ed-save" type="button">Mentés a listába</button>
+            <button class="ar-btn" id="ar-ed-cancel" type="button">Mégse</button>
+          </div>
+        </div>
+        <div class="ar-panel">
+          <h2>Megjegyzések (<span id="ar-count">0</span>)</h2>
+          <ul class="ar-notes" id="ar-notes" data-testid="ar-notes"></ul>
+          <p class="ar-hint" id="ar-notes-empty">Még nincs megjegyzés. A szöveg mellett a ✎ gombbal adhatsz hozzá.</p>
+        </div>
+        <div class="ar-panel">
+          <div class="ar-actions">
+            <button class="ar-btn primary" id="ar-send" type="button" disabled title="a beküldés a következő körben (B) készül">Küldés</button>
+            <button class="ar-btn" id="ar-approve" type="button" disabled title="a beküldés a következő körben (B) készül">Élesítés</button>
+            <button class="ar-btn" id="ar-reject" type="button" disabled title="a beküldés a következő körben (B) készül">Elvetés</button>
+          </div>
+          <p class="ar-hint">a beküldés a következő körben (B) készül. Addig a megjegyzések csak ebben a böngészőlapban maradnak meg.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="/articles.js"></script>
+</body>
+</html>

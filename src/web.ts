@@ -382,7 +382,7 @@ export function startWebServer(port = 3420): http.Server {
       if (await tryHandleNotes(routeCtx)) return
       if (await tryHandlePdfRender(routeCtx)) return
       if (await tryHandleVideoReview(routeCtx, WEB_DIR)) return
-      if (await tryHandleArticles(routeCtx)) return
+      if (await tryHandleArticles(routeCtx, WEB_DIR)) return
       if (await tryHandleSpans(routeCtx)) return
       if (await tryHandleToolLog(routeCtx)) return
       if (await tryHandleSkillUsage(routeCtx)) return
