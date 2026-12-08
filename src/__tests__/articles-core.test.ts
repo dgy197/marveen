@@ -4,7 +4,7 @@
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, realpathSync, readFileSync, statSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, linkSync, renameSync, closeSync, readFileSync, realpathSync, statSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -23,6 +23,18 @@ writeFileSync(join(projectRoot, 'agents', 'kommunikacio', 'linkedin.md'), 'li te
 writeFileSync(join(projectRoot, 'agents', 'lapszabasz', 'fb.md'), 'fb text')
 symlinkSync(join(outside, 'secret.md'), join(projectRoot, 'agents', 'kommunikacio', 'link.md'))
 symlinkSync(outside, join(projectRoot, 'agents', 'kommunikacio', 'linkdir'))
+// S6-fix2: links that stay inside the agent folder but reach its hidden folder, and a legit inner link
+const kommDir = join(projectRoot, 'agents', 'kommunikacio')
+mkdirSync(join(kommDir, '.claude-config', 'memory'), { recursive: true })
+writeFileSync(join(kommDir, '.claude-config', 'memory', 'm.md'), 'KOMM-PRIVATE')
+writeFileSync(join(kommDir, '.claude-config', 'secret.json'), 'KOMM-SECRET-JSON')
+symlinkSync(join(kommDir, '.claude-config', 'memory', 'm.md'), join(kommDir, 'hidfile.md'))
+symlinkSync(join(kommDir, '.claude-config'), join(kommDir, 'hiddir'))
+writeFileSync(join(kommDir, 'plain.json'), 'NOT-MD')
+symlinkSync(join(kommDir, 'plain.json'), join(kommDir, 'notmd.md')) // visible target, but not .md
+mkdirSync(join(kommDir, 'real'), { recursive: true })
+writeFileSync(join(kommDir, 'real', 'post.md'), 'REAL POST')
+symlinkSync(join(kommDir, 'real'), join(kommDir, 'alias'))
 
 const envValues: Record<string, string> = {}
 vi.mock('../config.js', () => ({ PROJECT_ROOT: projectRoot, STORE_DIR: storeDir }))
@@ -226,6 +238,83 @@ describe('article registry', () => {
     bad('agents/kommunikacio/linkdir/not-there.md')
     expect(registry.resolveSocialFile('agents/kommunikacio/link.md')).toBeNull()
     expect(registry.resolveSocialFile('agents/kommunikacio/linkdir/secret.md')).toBeNull()
+  })
+
+  it('rejects a symlink INSIDE the agent folder that reaches its hidden folder or a non-.md target (R1)', () => {
+    const bad = (p: string) => {
+      expect(registry.upsertEntry({ ...valid, social: { facebook: p } }, 'kommunikacio'), p).toEqual({ ok: false, error: 'bad_social_path: facebook' })
+      expect(registry.resolveSocialFile(p), p).toBeNull()
+      expect(registry.openSocialFile(p), p).toBeNull()
+    }
+    bad('agents/kommunikacio/hidfile.md') // file link -> .claude-config/memory/m.md
+    bad('agents/kommunikacio/hiddir/memory/m.md') // intermediate dir link -> .claude-config
+    bad('agents/kommunikacio/hiddir/memory/not-there.md') // not yet written, under a hidden dir link
+    bad('agents/kommunikacio/notmd.md') // visible target plain.json: only the .md rule stops it
+  })
+
+  it('still accepts a symlink to a non-hidden place inside the agent folder, and opens it', () => {
+    const p = 'agents/kommunikacio/alias/post.md'
+    expect(registry.upsertEntry({ ...valid, social: { linkedin: p } }, 'kommunikacio').ok).toBe(true)
+    const fd = registry.openSocialFile(p)
+    expect(fd).not.toBeNull()
+    expect(readFileSync(fd!, 'utf8')).toBe('REAL POST')
+    closeSync(fd!)
+  })
+
+  it('refuses a file whose dev+ino changed between resolve and open (R2, file swap)', () => {
+    const p = 'agents/kommunikacio/swapfile.md'
+    writeFileSync(join(kommDir, 'swapfile.md'), 'ORIGINAL')
+    writeFileSync(join(base, 'replacement.md'), 'REPLACEMENT')
+    let hooked = false
+    const fd = registry.openSocialFile(p, () => {
+      hooked = true
+      renameSync(join(base, 'replacement.md'), join(kommDir, 'swapfile.md'))
+    })
+    expect(hooked).toBe(true)
+    expect(fd).toBeNull()
+  })
+
+  it('refuses an intermediate directory swapped for a symlink into a hidden folder (R2)', () => {
+    mkdirSync(join(kommDir, 'drafts', 'v1'), { recursive: true })
+    writeFileSync(join(kommDir, 'drafts', 'v1', 'post.md'), 'GOOD')
+    writeFileSync(join(kommDir, '.claude-config', 'memory', 'post.md'), 'KOMM-PRIVATE-2')
+    const p = 'agents/kommunikacio/drafts/v1/post.md'
+    expect(registry.resolveSocialFile(p)).not.toBeNull()
+    const fd = registry.openSocialFile(p, () => {
+      renameSync(join(kommDir, 'drafts', 'v1'), join(kommDir, 'drafts', 'v1.old'))
+      symlinkSync(join(kommDir, '.claude-config', 'memory'), join(kommDir, 'drafts', 'v1'))
+    })
+    expect(fd).toBeNull()
+  })
+
+  it('does not block on a FIFO: present from the start, or swapped in after the check (R3)', () => {
+    execFileSync('mkfifo', [join(kommDir, 'fifo.md')])
+    expect(registry.resolveSocialFile('agents/kommunikacio/fifo.md')).toBeNull()
+    expect(registry.openSocialFile('agents/kommunikacio/fifo.md')).toBeNull()
+    expect(registry.upsertEntry({ ...valid, social: { facebook: 'agents/kommunikacio/fifo.md' } }, 'kommunikacio')).toEqual({ ok: false, error: 'bad_social_path: facebook' })
+
+    writeFileSync(join(kommDir, 'fifoswap.md'), 'ORIGINAL')
+    execFileSync('mkfifo', [join(base, 'fifo-swap')])
+    const fd = registry.openSocialFile('agents/kommunikacio/fifoswap.md', () => {
+      renameSync(join(base, 'fifo-swap'), join(kommDir, 'fifoswap.md'))
+    })
+    expect(fd).toBeNull()
+  })
+
+  it('refuses a hard-linked file, at registration and at open (R4)', () => {
+    writeFileSync(join(projectRoot, 'agents', 'iroda', 'orig.md'), 'IRODA-PRIVATE')
+    linkSync(join(projectRoot, 'agents', 'iroda', 'orig.md'), join(kommDir, 'hard.md'))
+    const p = 'agents/kommunikacio/hard.md'
+    expect(registry.upsertEntry({ ...valid, social: { facebook: p } }, 'kommunikacio')).toEqual({ ok: false, error: 'bad_social_path: facebook' })
+    expect(registry.resolveSocialFile(p)).toBeNull()
+    expect(registry.openSocialFile(p)).toBeNull()
+
+    // link appears after the resolve: the fstat nlink check catches it
+    writeFileSync(join(kommDir, 'late.md'), 'LATE')
+    const fd = registry.openSocialFile('agents/kommunikacio/late.md', () => {
+      linkSync(join(kommDir, 'late.md'), join(base, 'late-extra.md'))
+    })
+    expect(fd).toBeNull()
   })
 
   it('updates keep absent fields, null clears an optional field', () => {

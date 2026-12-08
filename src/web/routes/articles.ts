@@ -1,4 +1,4 @@
-import { closeSync, constants as fsConstants, fstatSync, openSync, readSync } from 'node:fs'
+import { closeSync, readSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { PROJECT_ROOT } from '../../config.js'
 import { addKanbanComment, createAgentMessage } from '../../db.js'
@@ -8,7 +8,7 @@ import { ArticleReadError, IMAGE_MAX_BYTES, MD_MAX_BYTES, resolveCommit, showFil
 import { batchSummary, BODY_MAX_BYTES as CHANGES_BODY_MAX, BATCH_ID_RE, closeItem, findBatch, submitChanges, viewBatches, type ChangeBatch } from '../articles/changes.js'
 import { fmString, parseFrontmatter, type FmData } from '../articles/frontmatter.js'
 import { renderBlock, type RenderContext, type RenderImage } from '../articles/render.js'
-import { getEntry, loadRegistry, resolveSocialFile, upsertEntry, type ArticleEntry } from '../articles/registry.js'
+import { getEntry, loadRegistry, openSocialFile, upsertEntry, type ArticleEntry } from '../articles/registry.js'
 import { loadArticleVersion, type ArticleVersion, type LangVersion } from '../articles/version.js'
 import { json, methodNotAllowed, readBody, RequestBodyTooLargeError, serveFile } from '../http-helpers.js'
 import { vaultReadSignature } from '../vault-acl.js'
@@ -181,13 +181,10 @@ function langJson(lang: LangVersion, ctx: RenderContext, assetUrl: (id: string) 
 }
 
 function readSocialText(rel: string): { text: string; truncated: boolean } | { error: string } {
-  const abs = resolveSocialFile(rel)
-  if (!abs) return { error: 'unreadable' }
-  let fd: number | null = null
+  // openSocialFile re-validates the path and returns an fd that is the validated regular file (dev+ino).
+  const fd = openSocialFile(rel)
+  if (fd === null) return { error: 'unreadable' }
   try {
-    // abs is the realpath; O_NOFOLLOW + fstat refuse a symlink or non-file swapped in after the check.
-    fd = openSync(abs, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW)
-    if (!fstatSync(fd).isFile()) return { error: 'unreadable' }
     const buf = Buffer.alloc(SOCIAL_MAX_BYTES + 1)
     const n = readSync(fd, buf, 0, buf.length, 0)
     const truncated = n > SOCIAL_MAX_BYTES
@@ -195,7 +192,7 @@ function readSocialText(rel: string): { text: string; truncated: boolean } | { e
   } catch {
     return { error: 'unreadable' }
   } finally {
-    if (fd !== null) closeSync(fd)
+    closeSync(fd)
   }
 }
 

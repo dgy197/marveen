@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
-import { join, sep } from 'node:path'
+import { closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { join, relative, sep } from 'node:path'
 import { PROJECT_ROOT, STORE_DIR } from '../../config.js'
 import { logger } from '../../logger.js'
 import { atomicWriteFileSync } from '../atomic-write.js'
@@ -100,6 +100,17 @@ function socialPatternOk(p: unknown): p is string {
   return SOCIAL_PATH_RE.test(p) && !hasDotSegment(p)
 }
 
+/**
+ * The REAL path of a social text: under the agent folder, no segment starting with '.' relative to it
+ * (an agent's hidden folders hold its private memory and config, also when reached through a symlink),
+ * and, when it is the file itself, a .md file (card 7b674eec S6-fix2 R1).
+ */
+function realTargetOk(agentReal: string, real: string, isFileTarget: boolean): boolean {
+  if (!isUnder(agentReal, real)) return false
+  if (relative(agentReal, real).split(sep).some((seg) => seg.startsWith('.'))) return false
+  return !isFileTarget || real.endsWith('.md')
+}
+
 /** Pattern + realpath check: the path must stay under PROJECT_ROOT/agents/<that agent>, symlinks resolved. */
 function socialPathOk(p: unknown): p is string {
   if (!socialPatternOk(p)) return false
@@ -110,25 +121,87 @@ function socialPathOk(p: unknown): p is string {
   } catch {
     return false
   }
-  const real = realpathOrAncestor(join(PROJECT_ROOT, p))
-  return real !== null && isUnder(agentReal, real)
+  const full = join(PROJECT_ROOT, p)
+  let real: string | null
+  let exists = true
+  try {
+    real = realpathSync(full)
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return false
+    exists = false
+    real = realpathOrAncestor(full)
+  }
+  if (real === null || !realTargetOk(agentReal, real, exists)) return false
+  if (exists) {
+    try {
+      const st = statSync(real)
+      if (!st.isFile() || st.nlink > 1) return false
+    } catch {
+      return false
+    }
+  }
+  return true
+}
+
+export interface SocialFileId {
+  path: string
+  dev: bigint
+  ino: bigint
 }
 
 /**
- * For readers of the social texts: the real absolute path of an EXISTING regular
- * file, or null when the pattern or the realpath containment fails. Re-checked
+ * For readers of the social texts: the real absolute path (and dev+ino) of an EXISTING single-link
+ * regular file, or null when the pattern, the realpath containment or the file kind fails. Re-checked
  * at read time, because a symlink can appear after the path was registered.
  */
-export function resolveSocialFile(rel: string): string | null {
+export function resolveSocialFileId(rel: string): SocialFileId | null {
   if (!socialPatternOk(rel)) return null
   try {
     const agentReal = realpathSync(join(PROJECT_ROOT, 'agents', rel.split('/')[1]!))
     const real = realpathSync(join(PROJECT_ROOT, rel))
-    if (!isUnder(agentReal, real) || !statSync(real).isFile()) return null
-    return real
+    if (!realTargetOk(agentReal, real, true)) return null
+    const st = statSync(real, { bigint: true })
+    if (!st.isFile() || st.nlink > 1n) return null
+    return { path: real, dev: st.dev, ino: st.ino }
   } catch {
     return null
   }
+}
+
+export function resolveSocialFile(rel: string): string | null {
+  return resolveSocialFileId(rel)?.path ?? null
+}
+
+/**
+ * Opens a validated social text read-only and returns the fd (the caller closes it), or null.
+ * O_NOFOLLOW covers only the last component, so the opened fd must be the very file that was
+ * validated (dev+ino) - an intermediate directory swapped for a symlink after the check is refused
+ * (R2). O_NONBLOCK keeps a FIFO swapped in from blocking the open, and fstat refuses non-regular
+ * files and extra hard links (R3, R4).
+ * `testHookAfterResolve` is a test-only seam between the resolve and the open; the HTTP route never passes it.
+ */
+export function openSocialFile(rel: string, testHookAfterResolve?: () => void): number | null {
+  const id = resolveSocialFileId(rel)
+  if (!id) return null
+  testHookAfterResolve?.()
+  let fd: number | null = null
+  let good = false
+  try {
+    fd = openSync(id.path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK)
+    const st = fstatSync(fd, { bigint: true })
+    good = st.isFile() && st.nlink <= 1n && st.dev === id.dev && st.ino === id.ino
+  } catch {
+    good = false
+  }
+  if (good) return fd
+  if (fd !== null) {
+    try {
+      closeSync(fd)
+    } catch {
+      /* already unusable */
+    }
+  }
+  return null
 }
 
 type Fields = Partial<Omit<ArticleEntry, 'updated_at' | 'updated_by'>> & { clear: Set<string> }
