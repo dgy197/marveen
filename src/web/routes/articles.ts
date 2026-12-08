@@ -1,4 +1,4 @@
-import { closeSync, openSync, readSync } from 'node:fs'
+import { closeSync, constants as fsConstants, fstatSync, openSync, readSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { PROJECT_ROOT } from '../../config.js'
 import { addKanbanComment, createAgentMessage } from '../../db.js'
@@ -185,7 +185,9 @@ function readSocialText(rel: string): { text: string; truncated: boolean } | { e
   if (!abs) return { error: 'unreadable' }
   let fd: number | null = null
   try {
-    fd = openSync(abs, 'r')
+    // abs is the realpath; O_NOFOLLOW + fstat refuse a symlink or non-file swapped in after the check.
+    fd = openSync(abs, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW)
+    if (!fstatSync(fd).isFile()) return { error: 'unreadable' }
     const buf = Buffer.alloc(SOCIAL_MAX_BYTES + 1)
     const n = readSync(fd, buf, 0, buf.length, 0)
     const truncated = n > SOCIAL_MAX_BYTES

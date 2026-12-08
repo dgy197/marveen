@@ -397,7 +397,8 @@ describe('byte-exact ranges in change items', () => {
       expect([r.status, String((await r.json()).error).split(':')[0]], JSON.stringify(text)).toEqual([400, 'edge_newline'])
     }
     // A carriage return never reaches the edge check: the control-character check refuses it first.
-    for (const text of ['Szöveg.\r\n', '\r\nSzöveg.']) {
+    // So does an unpaired surrogate, which has no UTF-8 form (S6 B3).
+    for (const text of ['Szöveg.\r\n', '\r\nSzöveg.', 'Szöveg \ud800.', '\udc00Szöveg.']) {
       const r = await submit('offs-post', a.hash, [{ lang: 'hu', anchor, kind: 'csere', text }])
       expect([r.status, String((await r.json()).error).split(':')[0]], JSON.stringify(text)).toEqual([400, 'bad_text_chars'])
     }

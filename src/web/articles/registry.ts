@@ -65,7 +65,9 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 }
 
 function hasDotSegment(p: string): boolean {
-  return p.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')
+  // A segment that starts with '.' (.claude, .claude-config, .git, ..) is refused: an agent's hidden
+  // folders hold its private memory and config, never a social text (card 7b674eec S6 B1).
+  return p.split('/').some((seg) => seg === '' || seg.startsWith('.'))
 }
 
 function isStatus(v: unknown): v is ArticleStatus {

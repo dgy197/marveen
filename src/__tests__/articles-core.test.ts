@@ -204,6 +204,9 @@ describe('article registry', () => {
     for (const p of [
       'agents/iroda/x.md',
       'agents/kommunikacio/../iroda/x.md',
+      'agents/tuzvedelem/.claude-config/projects/p/memory/m.md',
+      'agents/kommunikacio/.claude/x.md',
+      'agents/lapszabasz/.git/x.md',
       'agents/kommunikacio/./x.md',
       'agents/kommunikacio//x.md',
       'agents/kommunikacio/x.txt',

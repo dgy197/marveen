@@ -34,6 +34,8 @@ const COMMIT_RE = /^[0-9a-f]{40}$/
 const BASE_ID_RE = /^(b-[0-9a-f]{12})(?:-\d+)?$/
 // NUL and the other control characters, except \n and \t.
 const CONTROL_RE = /[\x00-\x08\x0b-\x1f\x7f]/
+/** An unpaired UTF-16 surrogate cannot be written as UTF-8 (S6 B3). */
+const LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/
 
 export interface ChangeItem {
   id: string
@@ -217,7 +219,7 @@ export function submitChanges(key: string, body: unknown, version: ArticleVersio
     if (!(onBlock ? langAnchors.blocks : langAnchors.images).has(anchor)) return bad(`anchor_not_found: ${i}`)
     const text = it['text']
     if (typeof text !== 'string' || text.length === 0 || Buffer.byteLength(text, 'utf8') > TEXT_MAX_BYTES) return bad(`bad_text: ${i}`)
-    if (CONTROL_RE.test(text)) return bad(`bad_text_chars: ${i}`)
+    if (CONTROL_RE.test(text) || LONE_SURROGATE_RE.test(text)) return bad(`bad_text_chars: ${i}`)
     if (text.trim().length === 0) return bad(`bad_text: ${i}`)
 
     let textNormId: string | undefined
