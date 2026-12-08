@@ -1,0 +1,451 @@
+// Article review routes (card 7b674eec, node S2) through a real HTTP server over a
+// temp git repo built here. The auth gate is not part of the harness (as in
+// video-review.test.ts): requiresAuth is asserted for every path, and ctx.auth is
+// injected the way the gate would set it (a claimed X-Agent-Id on the shared
+// token). vault-acl is the REAL one; only the key store behind it is stubbed.
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest'
+import http from 'node:http'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, writeFileSync, realpathSync, rmSync, readFileSync, statSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { tmpdir } from 'node:os'
+
+const base = realpathSync(mkdtempSync(join(tmpdir(), 'marveen-articles-routes-')))
+const projectRoot = join(base, 'project')
+const storeDir = join(projectRoot, 'store')
+const repo = join(base, 'site')
+mkdirSync(join(projectRoot, 'agents', 'kommunikacio'), { recursive: true })
+mkdirSync(join(projectRoot, 'agents', 'lapszabasz'), { recursive: true })
+mkdirSync(storeDir, { recursive: true })
+writeFileSync(join(projectRoot, 'agents', 'kommunikacio', 'linkedin.md'), 'LinkedIn szöveg\nmásodik sor')
+writeFileSync(join(projectRoot, 'agents', 'lapszabasz', 'fb.md'), 'FB szöveg')
+
+const h = vi.hoisted(() => ({
+  env: {} as Record<string, string>,
+  keys: { 'key-brainy': 'brainy', 'key-lapszabasz': 'lapszabasz', 'key-iroda': 'iroda' } as Record<string, string>,
+  log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+}))
+vi.mock('../config.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../config.js')>()), PROJECT_ROOT: projectRoot, STORE_DIR: storeDir }))
+vi.mock('../env.js', () => ({ readEnvFile: () => ({ ...h.env }) }))
+vi.mock('../settings-store.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../settings-store.js')>()), getEffectiveSettingValue: () => '' }))
+vi.mock('../web/agent-send-keys.js', () => ({
+  AGENT_SEND_KEY_MAX_LEN: 128,
+  resolveAgentSendKey: (raw: unknown) => (typeof raw === 'string' && h.keys[raw] ? { agentId: h.keys[raw], which: 'current' } : null),
+}))
+vi.mock('../logger.js', () => {
+  const l: any = { ...h.log }
+  l.child = () => l
+  return { logger: l }
+})
+
+const { tryHandleArticles, clearArticleCaches } = await import('../web/routes/articles.js')
+const registry = await import('../web/articles/registry.js')
+const { requiresAuth } = await import('../web/auth-gate.js')
+
+// --- the temp website repo --------------------------------------------------------
+
+const GIT_ENV = {
+  ...process.env,
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_TERMINAL_PROMPT: '0',
+  GIT_AUTHOR_NAME: 'Test',
+  GIT_AUTHOR_EMAIL: 'test@example.invalid',
+  GIT_COMMITTER_NAME: 'Test',
+  GIT_COMMITTER_EMAIL: 'test@example.invalid',
+}
+function git(...args: string[]): string {
+  return execFileSync('git', ['-C', repo, ...args], { env: GIT_ENV, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+}
+function commit(files: Record<string, string | Buffer>, msg: string): string {
+  for (const [rel, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(repo, rel)), { recursive: true })
+    writeFileSync(join(repo, rel), content)
+  }
+  git('add', '-A')
+  git('commit', '-q', '--no-gpg-sign', '-m', msg)
+  return git('rev-parse', 'HEAD')
+}
+
+const COVER = Buffer.from('RIFF....WEBPcover-bytes')
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3])
+const POST = [
+  '---',
+  'title: "Teszt cikk"',
+  'description: "Leírás"',
+  'publishDate: 2026-12-08',
+  'author: Fireeng Kft.',
+  'tags: [tuzvedelem, teszt]',
+  'cover: ../../assets/blog/cover.webp',
+  'coverAlt: "Borító"',
+  'coverCaption: "Felirat"',
+  'draft: true',
+  'lang: hu',
+  'translationKey: test-post',
+  'forrasok:',
+  '  - cim: "Forrás egy"',
+  '    url: https://example.test/a',
+  '  - cim: "Rossz url"',
+  '    url: javascript:alert(1)',
+  '---',
+  '',
+  '## Első fejezet',
+  '',
+  'Ez egy **félkövér** bekezdés [linkkel](https://example.test/x) és ![kép](../../assets/blog/a.png) képpel.',
+  '',
+  '<figure>',
+  '<img src="../../assets/blog/a.png" alt="Ábra">',
+  '<figcaption>Felirat</figcaption>',
+  '</figure>',
+  '',
+  '<script>alert(1)</script>',
+  '',
+  '- egy',
+  '- kettő',
+  '',
+  '| A | B |',
+  '|---|---|',
+  '| 1 | 2 |',
+  '',
+  '![hiányzó](../../assets/blog/gone.png)',
+  '',
+  '![svg](../../assets/blog/evil.svg)',
+  '',
+  '![külső](https://img.example.test/e.png)',
+  '',
+].join('\n')
+// The EN file sits one folder deeper, so its relative image paths gain one `../`.
+const POST_EN = POST.replace('title: "Teszt cikk"', 'title: "Test article"').replace('lang: hu', 'lang: en').replaceAll('../../assets/', '../../../assets/')
+const BROKEN = '---\ntitle: &anchor "x"\n---\n\nbody\n'
+
+let firstCommit = ''
+beforeAll(() => {
+  mkdirSync(repo)
+  git('init', '-q')
+  git('symbolic-ref', 'HEAD', 'refs/heads/main')
+  git('config', 'user.name', 'Test')
+  git('config', 'user.email', 'test@example.invalid')
+  git('config', 'commit.gpgsign', 'false')
+  firstCommit = commit({ 'README.md': 'site\n' }, 'init')
+  git('checkout', '-q', '-b', 'content/blog-test')
+  commit({
+    'src/content/blog/post.md': POST,
+    'src/content/blog/en/post.md': POST_EN,
+    'src/content/blog/broken.md': BROKEN,
+    'src/assets/blog/cover.webp': COVER,
+    'src/assets/blog/a.png': PNG,
+    'src/assets/blog/evil.svg': '<svg onload="alert(1)"/>',
+    'src/styles/global.css': '@import "./fonts.css";\n@import url("https://fonts.example.test/x.css");\nbody { color: #111; }\n',
+    'src/styles/fonts.css': '.fonts-only { font-family: X }\n',
+    'src/components/BlogDetail.astro': '---\nconst x = 1\n---\n<div class="blog-detail-x"></div>\n<style>\n.blog-detail-x { margin: 0 }\n</style>\n',
+  }, 'post')
+  h.env['ARTICLES_REPO'] = repo
+  const ok = registry.upsertEntry({
+    key: 'test-post',
+    branch: 'content/blog-test',
+    hu_path: 'src/content/blog/post.md',
+    en_path: 'src/content/blog/en/post.md',
+    social: { linkedin: 'agents/kommunikacio/linkedin.md', facebook: 'agents/lapszabasz/fb.md' },
+    pr: 12,
+  }, 'brainy')
+  expect(ok.ok).toBe(true)
+  expect(registry.upsertEntry({ key: 'no-branch', branch: 'content/blog-missing', hu_path: 'src/content/blog/post.md' }, 'brainy').ok).toBe(true)
+  expect(registry.upsertEntry({ key: 'broken-post', branch: 'content/blog-test', hu_path: 'src/content/blog/broken.md' }, 'brainy').ok).toBe(true)
+})
+
+let server: http.Server
+let origin = ''
+beforeAll(async () => {
+  server = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    // What the gate does for the shared token: the claimed X-Agent-Id rides along, never authenticated.
+    const claim = req.headers['x-agent-id']
+    const kind = req.headers['x-test-auth-kind'] === 'session' ? 'session' : 'token'
+    const auth = kind === 'session' ? { kind: 'session' as const, user: 'owner' } : { kind: 'token' as const, ...(typeof claim === 'string' ? { agent: claim } : {}) }
+    const ctx: any = { req, res, path: url.pathname, method: req.method ?? 'GET', url, auth }
+    if (!(await tryHandleArticles(ctx))) { res.writeHead(404); res.end() }
+  })
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()))
+  origin = `http://127.0.0.1:${(server.address() as any).port}`
+})
+afterAll(() => { server.close(); rmSync(base, { recursive: true, force: true }) })
+
+const get = (p: string, headers: Record<string, string> = {}) => fetch(origin + p, { headers })
+const post = (p: string, body: unknown, headers: Record<string, string> = {}, ct = 'application/json') =>
+  fetch(origin + p, { method: 'POST', headers: { 'Content-Type': ct, ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) })
+
+const REG_BODY = { key: 'new-post', branch: 'content/blog-new', hu_path: 'src/content/blog/new.md', status: 'vazlat' }
+
+describe('auth surface', () => {
+  it('every articles path is behind the dashboard auth gate (no exemption, assets ride the session cookie)', () => {
+    for (const [p, m] of [
+      ['/api/articles', 'GET'], ['/api/articles/test-post', 'GET'], ['/api/articles/test-post/asset/img-cover', 'GET'],
+      ['/api/articles/registry', 'POST'], ['/api/articles/registry', 'GET'],
+    ] as const) {
+      expect(requiresAuth(p, m), `${m} ${p}`).toBe(true)
+    }
+  })
+  it('does not answer paths outside /api/articles', async () => {
+    expect((await get('/api/articlesx')).status).toBe(404)
+    expect((await get('/api/other')).status).toBe(404)
+  })
+})
+
+describe('503 when the feature is not configured', () => {
+  it('list, article, asset and registry write all answer 503', async () => {
+    const saved = h.env['ARTICLES_REPO']
+    h.env['ARTICLES_REPO'] = join(base, 'not-a-repo')
+    try {
+      for (const r of [
+        await get('/api/articles'), await get('/api/articles/test-post'), await get('/api/articles/test-post/asset/img-cover?v=x'),
+        await post('/api/articles/registry', REG_BODY, { 'X-Agent-Key': 'key-brainy' }),
+      ]) {
+        expect(r.status).toBe(503)
+        expect(await r.json()).toEqual({ error: 'articles_not_configured' })
+      }
+    } finally {
+      h.env['ARTICLES_REPO'] = saved!
+    }
+  })
+})
+
+describe('read API', () => {
+  it('list: key, HU title, status, 12-char commit, pr; a missing branch is reported per row', async () => {
+    const r = await get('/api/articles')
+    expect(r.status).toBe(200)
+    const rows = (await r.json()).articles as any[]
+    const row = rows.find((x) => x.key === 'test-post')
+    expect(row).toMatchObject({ key: 'test-post', title: 'Teszt cikk', status: 'vazlat', pr: 12 })
+    expect(row.commit).toBe(git('rev-parse', 'content/blog-test').slice(0, 12))
+    expect(typeof row.updated_at).toBe('string')
+    expect(rows.find((x) => x.key === 'no-branch')).toMatchObject({ title: null, commit: null, error: 'branch_not_found' })
+  })
+
+  it('article: commit, hash, HU and EN blocks with sanitised html, images, social text, site css', async () => {
+    const r = await get('/api/articles/test-post')
+    expect(r.status).toBe(200)
+    expect(r.headers.get('cache-control')).toContain('no-store')
+    const text = await r.text()
+    const a = JSON.parse(text)
+    expect(a.commit).toBe(git('rev-parse', 'content/blog-test'))
+    expect(a.shortCommit).toBe(a.commit.slice(0, 12))
+    expect(a.hash).toMatch(/^[0-9a-f]{64}$/)
+    expect(a.status).toBe('vazlat')
+    expect(a.pr).toBe(12)
+    expect(a.hu.meta).toMatchObject({ title: 'Teszt cikk', lang: 'hu', tags: ['tuzvedelem', 'teszt'] })
+    expect(a.hu.meta.forrasok).toEqual([{ cim: 'Forrás egy', url: 'https://example.test/a' }, { cim: 'Rossz url', url: '' }])
+    expect(a.en.meta).toMatchObject({ title: 'Test article', lang: 'en' })
+    expect(a.hu.blocks.length).toBeGreaterThanOrEqual(9)
+    const kinds = a.hu.blocks.map((b: any) => b.kind)
+    expect(kinds).toEqual(expect.arrayContaining(['heading', 'paragraph', 'html', 'list', 'table']))
+    for (const b of a.hu.blocks) {
+      expect(b.id).toMatch(/^b-[0-9a-f]{12}(?:-\d+)?$/)
+      expect(b.html.startsWith(`<section class="ab" data-block="${b.id}">`)).toBe(true)
+    }
+    const all = a.hu.blocks.map((b: any) => b.html).join('')
+    expect(all).not.toContain('<script')
+    expect(all).toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
+    expect(all).toContain('<strong>félkövér</strong>')
+    expect(all).toContain(`/api/articles/test-post/asset/`)
+    expect(all).toContain(`?v=${a.hash}`)
+    // the cover, an inline image, and the hostile or unreadable ones
+    expect(a.hu.cover).toMatchObject({ id: 'img-cover', alt: 'Borító', caption: 'Felirat', assetUrl: `/api/articles/test-post/asset/img-cover?v=${a.hash}` })
+    const bySrc = (s: string) => a.images.find((i: any) => i.src === s)
+    expect(bySrc('../../assets/blog/a.png')).toMatchObject({ external: false, missing: false })
+    expect(bySrc('../../assets/blog/a.png').assetUrl).toContain('/asset/img-')
+    expect(bySrc('../../assets/blog/gone.png')).toMatchObject({ missing: true, assetUrl: null })
+    expect(bySrc('https://img.example.test/e.png')).toMatchObject({ external: true, assetUrl: null })
+    expect(a.errors.some((e: string) => e.startsWith('external_image'))).toBe(true)
+    expect(a.social.linkedin).toEqual({ text: 'LinkedIn szöveg\nmásodik sor', truncated: false })
+    expect(a.social.facebook).toEqual({ text: 'FB szöveg', truncated: false })
+    // site css: global.css without @import, plus the BlogDetail style block; fonts.css is NOT included
+    expect(a.siteCss).toContain('body { color: #111; }')
+    expect(a.siteCss).toContain('.blog-detail-x { margin: 0 }')
+    expect(a.siteCss).not.toContain('@import')
+    expect(a.siteCss).not.toContain('fonts-only')
+    expect(a.siteCss).not.toContain('const x = 1')
+  })
+
+  it('no absolute filesystem path or repo path appears in any article JSON', async () => {
+    for (const p of ['/api/articles', '/api/articles/test-post']) {
+      const text = await (await get(p)).text()
+      expect(text).not.toContain(repo)
+      expect(text).not.toContain(projectRoot)
+      expect(text).not.toContain(base)
+      expect(text).not.toMatch(/"\/(?:Users|private|var|tmp|home|Volumes)\//)
+    }
+  })
+
+  it('404 for an unknown key and for a key that cannot exist; 405 for a write method', async () => {
+    expect((await get('/api/articles/nope')).status).toBe(404)
+    expect((await get('/api/articles/Bad_Key')).status).toBe(404)
+    expect((await get('/api/articles/test-post/other')).status).toBe(404)
+    expect((await get('/api/articles/..%2Fetc')).status).toBe(404)
+    const r = await fetch(origin + '/api/articles/test-post', { method: 'DELETE' })
+    expect(r.status).toBe(405)
+    expect(r.headers.get('allow')).toBe('GET')
+  })
+
+  it('a registered branch that does not exist is 404, a broken frontmatter is 422', async () => {
+    const a = await get('/api/articles/no-branch')
+    expect(a.status).toBe(404)
+    expect(await a.json()).toEqual({ error: 'branch_not_found' })
+    const b = await get('/api/articles/broken-post')
+    expect(b.status).toBe(422)
+    expect(await b.json()).toEqual({ error: 'frontmatter_invalid' })
+  })
+})
+
+describe('asset route', () => {
+  async function version(): Promise<{ hash: string; images: any[] }> {
+    return (await (await get('/api/articles/test-post')).json()) as { hash: string; images: any[] }
+  }
+
+  it('serves the cover bytes from git with the image type, nosniff and a private cache', async () => {
+    const { hash } = await version()
+    const r = await get(`/api/articles/test-post/asset/img-cover?v=${hash}`)
+    expect(r.status).toBe(200)
+    expect(r.headers.get('content-type')).toBe('image/webp')
+    expect(r.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(r.headers.get('cache-control')).toContain('private')
+    expect(r.headers.get('content-security-policy')).toContain("default-src 'none'")
+    expect(Buffer.from(await r.arrayBuffer()).equals(COVER)).toBe(true)
+  })
+
+  it('serves an inline image by its id (png)', async () => {
+    const { hash, images } = await version()
+    const png = images.find((i) => i.src === '../../assets/blog/a.png')
+    const r = await get(`/api/articles/test-post/asset/${png.id}?v=${hash}`)
+    expect(r.status).toBe(200)
+    expect(r.headers.get('content-type')).toBe('image/png')
+    expect(Buffer.from(await r.arrayBuffer()).equals(PNG)).toBe(true)
+  })
+
+  it('refuses an extension outside the allowlist (svg), an external image, a missing file, an odd id', async () => {
+    const { hash, images } = await version()
+    const id = (src: string): string => images.find((i) => i.src === src).id
+    const svg = await get(`/api/articles/test-post/asset/${id('../../assets/blog/evil.svg')}?v=${hash}`)
+    expect(svg.status).toBe(415)
+    expect(svg.headers.get('content-type')).not.toContain('svg')
+    expect((await get(`/api/articles/test-post/asset/${id('https://img.example.test/e.png')}?v=${hash}`)).status).toBe(404)
+    expect((await get(`/api/articles/test-post/asset/${id('../../assets/blog/gone.png')}?v=${hash}`)).status).toBe(404)
+    expect((await get(`/api/articles/test-post/asset/img-000000000000?v=${hash}`)).status).toBe(404)
+    for (const bad of ['..', 'img-cover.png', 'IMG-COVER', 'img-zzzzzzzzzzzz', '%2e%2e']) {
+      expect((await get(`/api/articles/test-post/asset/${bad}?v=${hash}`)).status, bad).toBe(404)
+    }
+  })
+
+  it('a missing ?v is 400 and a wrong ?v is 409', async () => {
+    expect((await get('/api/articles/test-post/asset/img-cover')).status).toBe(400)
+    const wrong = await get('/api/articles/test-post/asset/img-cover?v=' + '0'.repeat(64))
+    expect(wrong.status).toBe(409)
+    expect(await wrong.json()).toEqual({ error: 'version_changed' })
+    expect((await get('/api/articles/test-post/asset/img-cover?v=short')).status).toBe(409)
+  })
+
+  it('after the branch moves, the old ?v is 409 and the new hash serves the new bytes (one version per request)', async () => {
+    const before = await version()
+    const NEW_PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 9, 9, 9])
+    commit({ 'src/assets/blog/a.png': NEW_PNG }, 'change image')
+    clearArticleCaches()
+    const after = await version()
+    expect(after.hash).not.toBe(before.hash)
+    expect((await get(`/api/articles/test-post/asset/img-cover?v=${before.hash}`)).status).toBe(409)
+    const png = after.images.find((i) => i.src === '../../assets/blog/a.png')
+    const r = await get(`/api/articles/test-post/asset/${png.id}?v=${after.hash}`)
+    expect(Buffer.from(await r.arrayBuffer()).equals(NEW_PNG)).toBe(true)
+  })
+})
+
+describe('POST /api/articles/registry', () => {
+  const storeFile = (): string => join(storeDir, 'article-registry.json')
+
+  it('refuses a caller without a valid key: shared token alone, a claimed id, a wrong or unknown key, the owner session', async () => {
+    h.log.warn.mockClear()
+    const cases: Array<[string, Record<string, string>]> = [
+      ['no key, no claim', {}],
+      ['claim brainy, no key', { 'X-Agent-Id': 'brainy' }],
+      ['claim lapszabasz, no key', { 'X-Agent-Id': 'lapszabasz' }],
+      ['key of an agent not allowed', { 'X-Agent-Key': 'key-iroda', 'X-Agent-Id': 'iroda' }],
+      ['key of brainy, claim says lapszabasz (mismatch)', { 'X-Agent-Key': 'key-brainy', 'X-Agent-Id': 'lapszabasz' }],
+      ['unknown key', { 'X-Agent-Key': 'key-bogus', 'X-Agent-Id': 'brainy' }],
+      ['empty key', { 'X-Agent-Key': '', 'X-Agent-Id': 'brainy' }],
+      ['owner session', { 'x-test-auth-kind': 'session' }],
+    ]
+    for (const [name, headers] of cases) {
+      const r = await post('/api/articles/registry', REG_BODY, headers)
+      expect(r.status, name).toBe(403)
+      expect(await r.json(), name).toEqual({ error: 'signer_not_allowed' })
+    }
+    expect(registry.getEntry('new-post')).toBeNull()
+    expect(h.log.warn).toHaveBeenCalled()
+    expect(JSON.stringify(h.log.warn.mock.calls)).not.toContain('key-')
+  })
+
+  it('accepts a valid key of brainy or lapszabasz; the stored author is the SIGNED agent, not the body or the claim', async () => {
+    h.log.info.mockClear()
+    const r = await post('/api/articles/registry', { ...REG_BODY, updated_by: 'someone-else' }, { 'X-Agent-Key': 'key-brainy' })
+    expect(r.status).toBe(400) // unknown field: the author cannot be set from the body
+    expect(await r.json()).toEqual({ error: 'unknown_field: updated_by' })
+
+    const ok = await post('/api/articles/registry', REG_BODY, { 'X-Agent-Key': 'key-brainy', 'X-Agent-Id': 'brainy' })
+    expect(ok.status).toBe(200)
+    const j = await ok.json()
+    expect(j.ok).toBe(true)
+    expect(j.entry).toMatchObject({ key: 'new-post', branch: 'content/blog-new', status: 'vazlat', updated_by: 'brainy' })
+    expect(registry.getEntry('new-post')).toMatchObject({ updated_by: 'brainy' })
+
+    const second = await post('/api/articles/registry', { key: 'new-post', status: 'langesz_atnezte', pr: 7 }, { 'X-Agent-Key': 'key-lapszabasz' })
+    expect(second.status).toBe(200)
+    expect((await second.json()).entry).toMatchObject({ status: 'langesz_atnezte', pr: 7, updated_by: 'lapszabasz', branch: 'content/blog-new' })
+
+    // audit: who (the signed agent), which key, which fields; never the credential
+    const lines = h.log.info.mock.calls.filter((c) => c[1] === 'Article registry write')
+    expect(lines).toHaveLength(2)
+    expect(lines[0]![0]).toMatchObject({ agent: 'brainy', key: 'new-post', created: true })
+    expect(lines[0]![0].fields).toEqual(expect.arrayContaining(['branch', 'hu_path', 'key', 'status']))
+    expect(lines[1]![0]).toMatchObject({ agent: 'lapszabasz', key: 'new-post', created: false, fields: ['pr', 'status'] })
+    expect(JSON.stringify(h.log.info.mock.calls)).not.toContain('key-brainy')
+    expect(JSON.stringify(h.log.info.mock.calls)).not.toContain('key-lapszabasz')
+  })
+
+  it('the registry file stays private (0600) and holds no credential', () => {
+    expect(statSync(storeFile()).mode & 0o777).toBe(0o600)
+    const text = readFileSync(storeFile(), 'utf8')
+    expect(text).not.toContain('key-')
+    expect(JSON.parse(text).entries.some((e: any) => e.key === 'new-post')).toBe(true)
+  })
+
+  it('415 for a non-JSON body (from a valid signer), 400 for bad JSON, 413 over 16 KiB', async () => {
+    const hdr = { 'X-Agent-Key': 'key-brainy' }
+    const r415 = await post('/api/articles/registry', JSON.stringify(REG_BODY), hdr, 'text/plain')
+    expect(r415.status).toBe(415)
+    expect(await r415.json()).toEqual({ error: 'content_type_must_be_json' })
+    expect((await post('/api/articles/registry', '{not json', hdr)).status).toBe(400)
+    const big = await post('/api/articles/registry', JSON.stringify({ key: 'big-post', pad: 'x'.repeat(17 * 1024) }), hdr)
+    expect(big.status).toBe(413)
+    expect(registry.getEntry('big-post')).toBeNull()
+  })
+
+  it('S1 validation errors come back as 400; the key "registry" is reserved; GET is 405', async () => {
+    const hdr = { 'X-Agent-Key': 'key-brainy' }
+    for (const [body, error] of [
+      [{ ...REG_BODY, key: 'x', branch: 'main' }, 'bad_branch'],
+      [{ ...REG_BODY, key: 'x', hu_path: '../etc/passwd' }, 'bad_hu_path'],
+      [{ ...REG_BODY, key: 'x', status: 'bogus' }, 'bad_status'],
+      [{ ...REG_BODY, key: 'x', social: { linkedin: 'agents/kommunikacio/../../etc/x.md' } }, 'bad_social_path: linkedin'],
+      [{ ...REG_BODY, key: 'x', live_url: 'https://evil.test/' }, 'bad_live_url'],
+      [['not', 'an', 'object'], 'body_not_object'],
+    ] as Array<[unknown, string]>) {
+      const r = await post('/api/articles/registry', body, hdr)
+      expect(r.status, error).toBe(400)
+      expect(await r.json()).toEqual({ error })
+    }
+    const reserved = await post('/api/articles/registry', { ...REG_BODY, key: 'registry' }, hdr)
+    expect(reserved.status).toBe(400)
+    expect(await reserved.json()).toEqual({ error: 'reserved_key' })
+    const g = await get('/api/articles/registry', hdr)
+    expect(g.status).toBe(405)
+    expect(g.headers.get('allow')).toBe('POST')
+  })
+})
