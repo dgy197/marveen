@@ -287,6 +287,23 @@ describe('article registry', () => {
     expect(fd).toBeNull()
   })
 
+  it('refuses a directory swapped between the realpath and the stat of the resolve (R2 remainder)', () => {
+    mkdirSync(join(kommDir, 'drafts', 'v2'), { recursive: true })
+    writeFileSync(join(kommDir, 'drafts', 'v2', 'post.md'), 'GOOD')
+    writeFileSync(join(kommDir, '.claude-config', 'memory', 'post.md'), 'KOMM-PRIVATE-3')
+    const p = 'agents/kommunikacio/drafts/v2/post.md'
+    registry.socialTestHooks.afterRealpath = () => {
+      registry.socialTestHooks.afterRealpath = undefined
+      renameSync(join(kommDir, 'drafts', 'v2'), join(kommDir, 'drafts', 'v2.old'))
+      symlinkSync(join(kommDir, '.claude-config', 'memory'), join(kommDir, 'drafts', 'v2'))
+    }
+    try {
+      expect(registry.openSocialFile(p)).toBeNull()
+    } finally {
+      registry.socialTestHooks.afterRealpath = undefined
+    }
+  })
+
   it('does not block on a FIFO: present from the start, or swapped in after the check (R3)', () => {
     execFileSync('mkfifo', [join(kommDir, 'fifo.md')])
     expect(registry.resolveSocialFile('agents/kommunikacio/fifo.md')).toBeNull()

@@ -154,12 +154,16 @@ export interface SocialFileId {
  * regular file, or null when the pattern, the realpath containment or the file kind fails. Re-checked
  * at read time, because a symlink can appear after the path was registered.
  */
+/** Test-only seam between the realpath and the stat in resolveSocialFileId; production never sets it. */
+export const socialTestHooks: { afterRealpath?: () => void } = {}
+
 export function resolveSocialFileId(rel: string): SocialFileId | null {
   if (!socialPatternOk(rel)) return null
   try {
     const agentReal = realpathSync(join(PROJECT_ROOT, 'agents', rel.split('/')[1]!))
     const real = realpathSync(join(PROJECT_ROOT, rel))
     if (!realTargetOk(agentReal, real, true)) return null
+    socialTestHooks.afterRealpath?.()
     const st = statSync(real, { bigint: true })
     if (!st.isFile() || st.nlink > 1n) return null
     return { path: real, dev: st.dev, ino: st.ino }
@@ -189,7 +193,11 @@ export function openSocialFile(rel: string, testHookAfterResolve?: () => void): 
   try {
     fd = openSync(id.path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK)
     const st = fstatSync(fd, { bigint: true })
-    good = st.isFile() && st.nlink <= 1n && st.dev === id.dev && st.ino === id.ino
+    // The stat in the first resolve can already see a swapped intermediate directory, so validate
+    // AGAIN after the open: the fd must be the file a fresh, clean resolve names (R2 remainder).
+    const again = resolveSocialFileId(rel)
+    good = again !== null && st.isFile() && st.nlink <= 1n && st.dev === id.dev && st.ino === id.ino &&
+      again.dev === st.dev && again.ino === st.ino
   } catch {
     good = false
   }
