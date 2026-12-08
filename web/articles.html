@@ -56,6 +56,12 @@
   .ar-note .txt { white-space: pre-wrap; overflow-wrap: anywhere; }
   .ar-note .acts { display: flex; gap: 6px; }
   .ar-note .ar-btn { padding: 2px 8px; font-size: 0.85rem; }
+  .ar-batch { border: 1px solid var(--border, #ccc); border-radius: 6px; padding: 8px; margin-bottom: 8px; }
+  .ar-bitem { display: flex; gap: 6px; align-items: baseline; margin: 4px 0; flex-wrap: wrap; }
+  .ar-st { font-size: 0.75rem; font-weight: 600; padding: 1px 6px; border-radius: 8px; background: rgba(128, 128, 128, 0.2); }
+  .ar-st-hianyzik { background: #b00020; color: #fff; }
+  .ar-st-bekerult { background: #1b7f3b; color: #fff; }
+  .ar-scope { margin-top: 6px; padding: 6px; border-left: 3px solid #b00020; font-size: 0.85rem; }
   .ar-hint { color: var(--text-muted); font-size: 0.8rem; margin: 0; }
   .ar-actions { display: flex; gap: 8px; flex-wrap: wrap; }
   @media (max-width: 900px) { .ar-main { grid-template-columns: minmax(0, 1fr); } .ar-side { position: static; max-height: none; } }
@@ -120,12 +126,17 @@
           <p class="ar-hint" id="ar-notes-empty">Még nincs megjegyzés. A szöveg mellett a ✎ gombbal adhatsz hozzá.</p>
         </div>
         <div class="ar-panel">
+          <h2>Beküldött módosítások</h2>
+          <div id="ar-batches" data-testid="ar-batches"></div>
+          <p class="ar-hint" id="ar-batches-empty">Még nincs beküldött módosítás.</p>
+        </div>
+        <div class="ar-panel">
           <div class="ar-actions">
-            <button class="ar-btn primary" id="ar-send" type="button" disabled title="a beküldés a következő körben (B) készül">Küldés</button>
+            <button class="ar-btn primary" id="ar-send" type="button" disabled title="a megjegyzés-lista beküldése lapszabasznak">Küldés</button>
             <button class="ar-btn" id="ar-approve" type="button" disabled title="a beküldés a következő körben (B) készül">Élesítés</button>
             <button class="ar-btn" id="ar-reject" type="button" disabled title="a beküldés a következő körben (B) készül">Elvetés</button>
           </div>
-          <p class="ar-hint">a beküldés a következő körben (B) készül. Addig a megjegyzések csak ebben a böngészőlapban maradnak meg.</p>
+          <p class="ar-hint">Az Élesítés és az Elvetés a következő körben (B) készül. A megjegyzések beküldésig csak ebben a böngészőlapban maradnak meg.</p>
         </div>
       </div>
     </div>

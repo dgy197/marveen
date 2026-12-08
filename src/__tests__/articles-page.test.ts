@@ -85,7 +85,7 @@ describe('web/articles.html and the page contract', () => {
 
   it('shows the banner, the hint and the Hungarian actions', () => {
     expect(html).toContain('Közelítő nézet: a szöveg a cikk-ág pontos tartalma, a kinézet a honlap stílusának közelítése.')
-    expect(html).toContain('a beküldés a következő körben (B) készül')
+    expect(html).toContain('Az Élesítés és az Elvetés a következő körben (B) készül.')
     for (const id of ['ar-send', 'ar-approve', 'ar-reject']) {
       expect(html, id).toMatch(new RegExp(`id="${id}"[^>]*\\bdisabled\\b`))
     }
@@ -110,6 +110,9 @@ describe('web/articles.html and the page contract', () => {
   it('sends the dashboard bearer like video-review.js and nothing else', () => {
     expect(js).toContain("var TOKEN_KEY = 'marveen-dashboard-token'")
     expect(js).toContain("headers.set('Authorization', 'Bearer ' + t)")
-    expect(js).not.toMatch(/method:\s*'(?:POST|PUT|PATCH|DELETE)'/)
+    // S4: the one write the page makes is the JSON POST of apiPost (change requests and item close); never PUT/PATCH/DELETE
+    expect(js).not.toMatch(/method:\s*'(?:PUT|PATCH|DELETE)'/)
+    expect(js.match(/method:\s*'POST'/g) ?? []).toHaveLength(1)
+    expect(js).toMatch(/async function apiPost\(path, body\) \{[\s\S]*?method: 'POST'/)
   })
 })

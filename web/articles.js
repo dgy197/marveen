@@ -79,6 +79,20 @@
     return data
   }
 
+  async function apiPost(path, body) {
+    var headers = authHeaders()
+    headers.set('Content-Type', 'application/json')
+    var res = await fetch(path, { method: 'POST', headers: headers, credentials: 'same-origin', body: JSON.stringify(body || {}) })
+    var data = null
+    try { data = await res.json() } catch (e) { data = null }
+    if (!res.ok) {
+      var err = new Error((data && data.error) || ('http_' + res.status))
+      err.status = res.status
+      throw err
+    }
+    return data
+  }
+
   // The single URL gate of the page: http(s) links, the article asset path and blob: URLs.
   function safeHref(u) {
     var s = typeof u === 'string' ? u : ''
@@ -228,6 +242,7 @@
     clear(ul)
     $('ar-count').textContent = String(state.notes.length)
     $('ar-notes-empty').hidden = state.notes.length > 0
+    $('ar-send').disabled = state.notes.length === 0 || sending
     state.notes.forEach(function (n) {
       var li = el('li', 'ar-note')
       li.appendChild(el('div', 'hd', n.lang.toUpperCase() + ' · ' + n.label + ' · ' + (NOTE_KIND_HU[n.kind] || n.kind)))
@@ -276,12 +291,19 @@
 
   // ---- note editor -------------------------------------------------------------
 
+  function blockSource(id) {
+    var blocks = ((state.art && state.art[state.lang]) || {}).blocks || []
+    for (var i = 0; i < blocks.length; i++) if (blocks[i].id === id) return String(blocks[i].md || '')
+    return ''
+  }
+
   function currentMode() { return $('ar-mode-replace').checked ? 'replace' : 'note' }
 
   function syncPlaceholder() {
     var ta = $('ar-ed-text')
+    if (state.editing && state.editing.type === 'block' && currentMode() === 'replace' && !ta.value.trim()) ta.value = blockSource(state.editing.id)
     if (state.editing && state.editing.type === 'image') ta.placeholder = 'Mi a gond a képpel? (cserekép, képaláírás, vágás...)'
-    else if (currentMode() === 'replace') ta.placeholder = 'Írd ide a bekezdés teljes új szövegét. (A jelenlegi szöveget a nézet nem tölti be: a bal oldalon látod.)'
+    else if (currentMode() === 'replace') ta.placeholder = 'Írd ide a bekezdés teljes új szövegét (a jelenlegi forrás elő van töltve, egy bekezdés lehet).'
     else ta.placeholder = 'Mi a gond ennél a résznél?'
   }
 
@@ -333,6 +355,75 @@
     saveNotes()
     closeEditor()
     renderNotes()
+  }
+
+  // ---- send and the batch list ----------------------------------------------------
+
+  var sending = false
+  var KIND_API = { note: 'megjegyzes', replace: 'csere', image: 'kep_megjegyzes' }
+  var ITEM_STATUS_HU = { nyitott: 'nyitott', bekerult: 'bekerült', hianyzik: 'hiányzik', modositva: 'módosítva', arva: 'árva', lezarva: 'lezárva' }
+  var CLOSABLE = { nyitott: true, hianyzik: true, modositva: true, arva: true }
+
+  async function sendNotes() {
+    if (sending || !state.art || state.notes.length === 0) return
+    sending = true
+    $('ar-send').disabled = true
+    msg('Küldés…')
+    try {
+      var items = state.notes.map(function (n) { return { lang: n.lang, anchor: n.targetId, kind: KIND_API[n.kind], text: n.text } })
+      var out = await apiPost('/api/articles/' + encodeURIComponent(state.art.key) + '/changes', { version_hash: state.art.hash, items: items })
+      state.notes = []
+      saveNotes()
+      sending = false
+      msg('Elküldve (' + out.items + ' tétel, köteg: ' + out.batch_id + ').')
+      await openArticle(state.art.key)
+    } catch (e) {
+      sending = false
+      if (e && e.status === 409 && e.message === 'version_changed') msg('A cikk közben megváltozott, töltsd újra.', true)
+      else msg(errorText(e), true)
+      renderNotes()
+    }
+  }
+
+  async function closeItem(batchId, itemId) {
+    try {
+      await apiPost('/api/articles/changes/' + encodeURIComponent(batchId) + '/items/' + encodeURIComponent(itemId) + '/close', {})
+      await openArticle(state.art.key)
+    } catch (e) {
+      msg(errorText(e), true)
+    }
+  }
+
+  function renderBatches() {
+    var box = $('ar-batches')
+    clear(box)
+    var list = (state.art && Array.isArray(state.art.changes)) ? state.art.changes : []
+    $('ar-batches-empty').hidden = list.length > 0
+    list.slice().reverse().forEach(function (b) {
+      var wrap = el('div', 'ar-batch')
+      wrap.appendChild(el('div', 'hd', fmtDate(b.created_at) + ' · köteg ' + b.id + (b.current ? '' : ' · régebbi verzió')))
+      b.items.forEach(function (it) {
+        var row = el('div', 'ar-bitem')
+        row.appendChild(el('span', 'ar-st ar-st-' + it.status, ITEM_STATUS_HU[it.status] || it.status))
+        row.appendChild(el('span', 'txt', it.lang.toUpperCase() + ' · ' + (NOTE_KIND_HU[{ megjegyzes: 'note', csere: 'replace', kep_megjegyzes: 'image' }[it.kind]] || it.kind) + ': ' + it.text))
+        if (CLOSABLE[it.status]) {
+          var btn = el('button', 'ar-btn', 'Lezárás')
+          btn.type = 'button'
+          btn.addEventListener('click', function () { closeItem(b.id, it.id) })
+          row.appendChild(btn)
+        }
+        wrap.appendChild(row)
+      })
+      if (Array.isArray(b.nem_kert) && b.nem_kert.length) {
+        var warn = el('div', 'ar-scope')
+        warn.appendChild(el('div', 'hd', 'Nem kért változás ebben a verzióban (' + b.nem_kert.length + '):'))
+        b.nem_kert.slice(0, 20).forEach(function (n) {
+          warn.appendChild(el('div', 'txt', n.lang.toUpperCase() + ' · ' + (n.side === 'removed' ? 'régi' : 'új') + ': ' + n.snippet))
+        })
+        wrap.appendChild(warn)
+      }
+      box.appendChild(wrap)
+    })
   }
 
   // ---- article view -------------------------------------------------------------
@@ -567,6 +658,7 @@
       renderHeader()
       renderArticle()
       renderNotes()
+      renderBatches()
       $('ar-view').hidden = false
       var errs = Array.isArray(art.errors) ? art.errors : []
       msg(errs.length ? 'Figyelem, a betöltés közben hibák voltak: ' + errs.slice(0, 5).join(', ') : '', errs.length > 0)
@@ -586,6 +678,7 @@
   })
   $('ar-lang-hu').addEventListener('click', function () { setLang('hu') })
   $('ar-lang-en').addEventListener('click', function () { setLang('en') })
+  $('ar-send').addEventListener('click', sendNotes)
   $('ar-ed-save').addEventListener('click', saveEditor)
   $('ar-ed-cancel').addEventListener('click', closeEditor)
   $('ar-mode-note').addEventListener('change', syncPlaceholder)
