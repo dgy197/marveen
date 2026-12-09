@@ -37,8 +37,8 @@ const COMMIT_RE = /^[0-9a-f]{40}$/
 const BASE_ID_RE = /^(b-[0-9a-f]{12})(?:-\d+)?$/
 // NUL and the other control characters, except \n and \t.
 const CONTROL_RE = /[\x00-\x08\x0b-\x1f\x7f]/
-/** A replacement frontmatter value is one plain line: no C0 (tab and line breaks included), DEL, C1 or Unicode line separator. */
-const FM_BAD_CHARS_RE = new RegExp(`[\\x00-\\x1f\\x7f-\\x9f${String.fromCharCode(0x2028, 0x2029)}]`)
+/** A replacement frontmatter value is one plain line: no C0 (tab and line breaks included), DEL, C1, Unicode line separator or the non-printable U+FFFE/U+FFFF (YAML c-printable). */
+const FM_BAD_CHARS_RE = new RegExp(`[\\x00-\\x1f\\x7f-\\x9f${String.fromCharCode(0x2028, 0x2029, 0xfffe, 0xffff)}]`)
 export const FM_TEXT_MAX = 300
 /** An unpaired UTF-16 surrogate cannot be written as UTF-8 (S6 B3). */
 const LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/

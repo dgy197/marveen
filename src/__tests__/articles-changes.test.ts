@@ -570,7 +570,7 @@ describe('frontmatter anchors fm-title and fm-description', () => {
   it('csere text rules: line break, tab, control char, lone surrogate, line separator are bad_text_chars; blank is bad_text; 301 characters is fm_too_long, 300 passes', async () => {
     const a = await article('fm-post')
     const send = async (text: string) => errOf(await submit('fm-post', a.hash, [item({ text })]))
-    for (const text of ['a\nb', 'a\r\nb', 'a\tb', `a${CP(0)}b`, `a${CP(1)}b`, `a${CP(0x7f)}b`, `a${CP(0x85)}b`, `a${CP(0xd800)}b`, `a${CP(0xdc00)}b`, `a${CP(0x2028)}b`, `a${CP(0x2029)}b`]) {
+    for (const text of ['a\nb', 'a\r\nb', 'a\tb', `a${CP(0)}b`, `a${CP(1)}b`, `a${CP(0x7f)}b`, `a${CP(0x85)}b`, `a${CP(0xd800)}b`, `a${CP(0xdc00)}b`, `a${CP(0x2028)}b`, `a${CP(0x2029)}b`, `a${CP(0xfffe)}b`, `a${CP(0xffff)}b`]) {
       expect(await send(text), JSON.stringify(text)).toEqual([400, 'bad_text_chars'])
     }
     expect(await send('   ')).toEqual([400, 'bad_text'])
