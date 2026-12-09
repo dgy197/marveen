@@ -102,6 +102,16 @@ describe('web/articles.html and the page contract', () => {
     }
   })
 
+  it('the publish approval goes through apiPost with the shown hash, and its texts are set through textContent only', () => {
+    expect(js).toContain("'/approve', { version_hash: state.art.hash }")
+    const fn = /function publishText\(p\) \{[\s\S]*?\n  \}\n/.exec(js)
+    expect(fn).not.toBeNull()
+    const render = /function renderPublish\(\) \{[\s\S]*?\n  \}\n/.exec(js)![0]
+    expect(render).toMatch(/span\.textContent = publishText\(p\)/)
+    expect(render).toMatch(/btn\.textContent = 'Élesítés kérése'/)
+    expect(fn![0] + render).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML/)
+  })
+
   it('keeps the drafts per article key and version hash, in sessionStorage', () => {
     expect(js).toMatch(/NOTES_KEY \+ state\.art\.key \+ ':' \+ state\.art\.hash/)
     expect(js).toContain('sessionStorage.setItem(storeKey()')

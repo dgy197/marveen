@@ -496,7 +496,9 @@ async function handleApprove(ctx: RouteContext, cfg: ArticlesConfig, key: string
   if (!COMMIT_RE.test(v.commit)) { json(res, { error: 'commit_unreadable' }, 502); return }
   if (asked !== v.hash) { json(res, { error: 'stale_version' }, 409); return }
   if (hasOpenChanges(entry)) { json(res, { error: 'open_changes' }, 409); return }
-  const state = publishStateFor(entry.key, { versionHash: v.hash })
+  // The same version the page shows (hash AND tip): a request filed for an older tip with the same bytes cannot be spent
+  // any more, so it must not block a new one (the page offers can_request for it).
+  const state = publishStateFor(entry.key, { versionHash: v.hash, commit: v.commit })
   if (state.state === 'pending') { json(res, { error: 'already_pending', approval_id: state.approval_id }, 409); return }
   if (state.state !== 'none') { json(res, { error: 'already_approved', approval_id: state.approval_id }, 409); return }
   const payload = { key: entry.key, branch: entry.branch, commit: v.commit, versionHash: v.hash }

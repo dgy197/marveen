@@ -555,9 +555,13 @@ describe('frontmatter anchors fm-title and fm-description', () => {
   it('texts with a quote, backslash, colon, hash, leading dash and non-ASCII characters survive the splice and parse back exactly', async () => {
     const texts = ['a "b" c', 'back\\slash', '\\"', '"', 'x: y', 'z # w', '- lista', "it's", 'árvíztűrő 🔥', 'ends with \\', 'title: "x"']
     const a = await article('fm-post')
-    const r = await submit('fm-post', a.hash, texts.map((text) => item({ text })))
-    expect(r.status).toBe(200)
-    const items = (await batchOf(r)).items
+    // One csere per anchor and batch (duplicate_csere), so one batch per text.
+    const items = []
+    for (const text of texts) {
+      const r = await submit('fm-post', a.hash, [item({ text })])
+      expect(r.status, text).toBe(200)
+      items.push(...(await batchOf(r)).items)
+    }
     expect(items).toHaveLength(texts.length)
     for (const [i, it] of items.entries()) {
       expect(it.text).toBe(texts[i])
@@ -565,6 +569,18 @@ describe('frontmatter anchors fm-title and fm-description', () => {
       expect(spliced(FILES.hu, it)['title'], texts[i]).toBe(texts[i])
       expect(spliced(FILES.hu, it)['description']).toBe('Régi "alcím" é')
     }
+  })
+
+  it('two csere items on one anchor and language in one batch are 400 duplicate_csere (fm-title and a block); the same anchor in hu and en is allowed', async () => {
+    const a = await article('fm-post')
+    const block = a.hu.blocks[0].id
+    expect(await errOf(await submit('fm-post', a.hash, [item({}), item({ text: 'Másik cím' })]))).toEqual([400, 'duplicate_csere'])
+    expect(await errOf(await submit('fm-post', a.hash, [
+      item({ anchor: block, text: 'Egy.' }), item({ anchor: block, text: 'Kettő.' }),
+    ]))).toEqual([400, 'duplicate_csere'])
+    // a csere and a note on one anchor, and the same anchor in the other language, are not duplicates
+    const ok = await submit('fm-post', a.hash, [item({}), item({ lang: 'en' }), item({ anchor: block, kind: 'megjegyzes', text: 'Megjegyzés.' })])
+    expect(ok.status).toBe(200)
   })
 
   it('csere text rules: line break, tab, control char, lone surrogate, line separator are bad_text_chars; blank is bad_text; 301 characters is fm_too_long, 300 passes', async () => {

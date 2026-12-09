@@ -1,0 +1,467 @@
+// Article publish approval (card fe3ed181, B2): the article_publish payload, the owner text, the owner-only approve
+// route and the lapszabasz-only publish-consume route, over a real HTTP server, a temp git repo and an in-memory DB.
+// The auth gate is not part of the harness: ctx.auth is injected the way the gate would set it (x-test-auth). The
+// owner's Telegram decision is simulated with resolveApprovalFromTelegram (the only path that leaves the button trace).
+//
+// Network: none. A process-level guard refuses every non-loopback connect() and the live CDP ports (18800, 18899)
+// BEFORE the connect, self-tested against this file's own blocked port 18996 (never 18800). The bot token is empty,
+// so the owner notification of a filed request goes nowhere.
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest'
+import http from 'node:http'
+import net from 'node:net'
+import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, writeFileSync, realpathSync, rmSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { tmpdir } from 'node:os'
+
+const base = realpathSync(mkdtempSync(join(tmpdir(), 'marveen-articles-publish-')))
+const projectRoot = join(base, 'project')
+const storeDir = join(projectRoot, 'store')
+const repo = join(base, 'site')
+mkdirSync(storeDir, { recursive: true })
+
+const OWNER = '1000000001'
+const STRANGER = '2000000002'
+const h = vi.hoisted(() => ({
+  env: {} as Record<string, string>,
+  owner: { id: '1000000001' },
+  log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+}))
+vi.mock('../config.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../config.js')>()),
+  PROJECT_ROOT: projectRoot,
+  STORE_DIR: storeDir,
+  MAIN_AGENT_ID: 'marveen',
+  get TELEGRAM_BOT_TOKEN() { return '' },
+  get ALLOWED_CHAT_ID() { return h.owner.id },
+}))
+vi.mock('../env.js', () => ({ readEnvFile: () => ({ ...h.env }) }))
+vi.mock('../settings-store.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../settings-store.js')>()), getEffectiveSettingValue: () => '' }))
+vi.mock('../web/agent-send-keys.js', () => ({ AGENT_SEND_KEY_MAX_LEN: 128, resolveAgentSendKey: () => null }))
+vi.mock('../owner-chat.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../owner-chat.js')>()
+  const read = () => { throw new Error('ENOENT') } // the live access.json never decides a test
+  return {
+    ...real,
+    resolveOwnerChatId: vi.fn((_r?: unknown, configured?: string | null) => real.resolveOwnerChatId(read, configured)),
+    resolveAlertOwnerChat: vi.fn((_r?: unknown, configured?: string | null) => real.resolveAlertOwnerChat(read, configured)),
+  }
+})
+vi.mock('../channel-provider.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../channel-provider.js')>()),
+  channelStateDir: vi.fn(() => base),
+  readChannelToken: vi.fn(() => null),
+}))
+vi.mock('../logger.js', () => {
+  const l: any = { ...h.log }
+  l.child = () => l
+  return { logger: l }
+})
+
+const db = await import('../db.js')
+const { tryHandleArticles } = await import('../web/routes/articles.js')
+const { tryHandleApprovals, ownerNotificationsSettled } = await import('../web/routes/approvals.js')
+const registry = await import('../web/articles/registry.js')
+const pp = await import('../web/articles/publish-payload.js')
+const ps = await import('../web/articles/publish-store.js')
+const { newCallbackNonce, nonceHash } = await import('../web/approval-callback-data.js')
+const { isStrictOwnerCategory, strictOwnerBinding } = await import('../web/owner-merge/strict-owner.js')
+
+vi.setConfig({ testTimeout: 60_000 })
+
+// --- network guard (self-tested) ----------------------------------------------------
+const BLOCKED_PORTS = new Set([18800, 18899, 18996])
+const LOOPBACK = new Set(['127.0.0.1', '::1', 'localhost'])
+const origConnect = net.Socket.prototype.connect
+function guardTarget(args: unknown[]): { host: string; port: number } | null {
+  const first = Array.isArray(args[0]) ? (args[0] as unknown[])[0] : args[0]
+  if (typeof first === 'object' && first !== null) {
+    const o = first as { host?: unknown; port?: unknown; path?: unknown }
+    if (typeof o.path === 'string') return { host: 'unix', port: 0 }
+    const port = Number(o.port)
+    if (o.host !== undefined && typeof o.host !== 'string') return null
+    return Number.isInteger(port) ? { host: (o.host as string | undefined) ?? 'localhost', port } : null
+  }
+  const port = Number(first)
+  if (!Number.isInteger(port)) return null
+  return { host: typeof args[1] === 'string' ? args[1] : 'localhost', port }
+}
+beforeAll(() => {
+  net.Socket.prototype.connect = function guarded(this: net.Socket, ...args: unknown[]) {
+    const t = guardTarget(args)
+    if (t === null || (t.host !== 'unix' && (!LOOPBACK.has(t.host) || BLOCKED_PORTS.has(t.port)))) {
+      throw new Error(`articles-publish test guard: connect to ${t ? `${t.host}:${t.port}` : 'an unreadable target'} refused`)
+    }
+    return (origConnect as (...a: unknown[]) => net.Socket).apply(this, args)
+  } as typeof net.Socket.prototype.connect
+})
+afterAll(() => { net.Socket.prototype.connect = origConnect })
+describe('network guard', () => {
+  it('refuses a non-loopback address and the blocked test port before any connect', () => {
+    expect(() => net.connect({ host: '127.0.0.1', port: 18996 })).toThrow(/refused/)
+    expect(() => net.connect({ host: '192.0.2.1', port: 443 })).toThrow(/refused/)
+  })
+})
+
+// --- fixtures: a temp site repo, one branch per article ------------------------------
+const GIT_ENV = {
+  ...process.env,
+  GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0',
+  GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid',
+}
+function git(...args: string[]): string {
+  return execFileSync('git', ['-C', repo, ...args], { env: GIT_ENV, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+}
+function commit(files: Record<string, string>, msg: string): string {
+  for (const [rel, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(repo, rel)), { recursive: true })
+    writeFileSync(join(repo, rel), content)
+  }
+  if (Object.keys(files).length === 0) git('commit', '-q', '--no-gpg-sign', '--allow-empty', '-m', msg)
+  else { git('add', '-A'); git('commit', '-q', '--no-gpg-sign', '-m', msg) }
+  return git('rev-parse', 'HEAD')
+}
+const P1 = 'Első bekezdés szöveg.'
+const md = (key: string, title: string, extra = '') =>
+  ['---', `title: "${title}"`, 'publishDate: 2026-12-08', 'author: Fireeng Kft.', 'draft: true', 'lang: hu', `translationKey: ${key}`, '---', '', P1, extra, ''].join('\n')
+const CARD = 'abcd1234-abcd-4abc-8abc-abcdef123456'
+
+/** A new article on its own branch off main; returns the branch and the tip. */
+function mkArticle(key: string, title = 'Publish teszt', card?: string): { branch: string; tip: string } {
+  const branch = `content/blog-${key}`
+  git('checkout', '-q', 'main')
+  git('checkout', '-q', '-b', branch)
+  const tip = commit({ [`src/content/blog/${key}.md`]: md(key, title) }, `${key} v1`)
+  expect(registry.upsertEntry({ key, branch, hu_path: `src/content/blog/${key}.md`, ...(card ? { card } : {}) }, 'brainy').ok).toBe(true)
+  git('checkout', '-q', 'main')
+  return { branch, tip }
+}
+/** A commit on `branch` (an empty one moves the tip but not the version hash); the repo is back on main afterwards. */
+function advance(branch: string, key: string, edit = false): string {
+  git('checkout', '-q', branch)
+  const sha = commit(edit ? { [`src/content/blog/${key}.md`]: md(key, 'Publish teszt', 'Új sor.') } : {}, 'advance')
+  git('checkout', '-q', 'main')
+  return sha
+}
+const tipOf = (branch: string) => git('rev-parse', branch)
+
+beforeAll(() => {
+  db.initDatabase(':memory:')
+  db.createKanbanCard({ id: CARD, title: 'cikk kártya' })
+  mkdirSync(repo)
+  git('init', '-q')
+  git('symbolic-ref', 'HEAD', 'refs/heads/main')
+  git('config', 'user.name', 'Test')
+  git('config', 'user.email', 'test@example.invalid')
+  git('config', 'commit.gpgsign', 'false')
+  commit({ 'README.md': 'site\n', 'src/styles/global.css': 'body { color: #111; }\n' }, 'init')
+  h.env['ARTICLES_REPO'] = repo
+})
+
+let server: http.Server
+let origin = ''
+beforeAll(async () => {
+  server = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    const mode = String(req.headers['x-test-auth'] ?? 'token')
+    const auth: any = mode === 'session' ? { kind: 'session', user: 'owner' }
+      : mode === 'approver' ? { kind: 'approver', user: 'jovahagyo' }
+        : mode.startsWith('agent:') ? { kind: 'token', agent: mode.slice(6), tokenAgent: mode.slice(6) }
+          : { kind: 'token' }
+    const ctx: any = { req, res, path: url.pathname, method: req.method ?? 'GET', url, auth }
+    if (await tryHandleArticles(ctx)) return
+    if (await tryHandleApprovals(ctx)) return
+    res.writeHead(404); res.end()
+  })
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()))
+  origin = `http://127.0.0.1:${(server.address() as any).port}`
+})
+afterAll(() => { server.close(); rmSync(base, { recursive: true, force: true }) })
+
+const post = (p: string, body: unknown, mode = 'session') =>
+  fetch(origin + p, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-test-auth': mode }, body: JSON.stringify(body) })
+async function hashOf(key: string): Promise<string> {
+  const r = await fetch(`${origin}/api/articles/${key}`, { headers: { 'x-test-auth': 'session' } })
+  expect(r.status).toBe(200)
+  return ((await r.json()) as any).hash
+}
+/** The owner asks for the publish approval; returns the answer. */
+async function approve(key: string, mode = 'session', hash?: string): Promise<{ status: number; body: any }> {
+  const r = await post(`/api/articles/${key}/approve`, { version_hash: hash ?? await hashOf(key) }, mode)
+  await ownerNotificationsSettled()
+  return { status: r.status, body: await r.json() }
+}
+async function consume(key: string, id: string, mode = 'agent:lapszabasz'): Promise<{ status: number; body: any }> {
+  const r = await post(`/api/articles/${key}/publish-consume`, { approval_id: id }, mode)
+  return { status: r.status, body: await r.json() }
+}
+let msgSeq = 500
+/** The owner's (or `by`'s) Telegram press on the row. */
+function press(id: string, status: 'approved' | 'rejected' = 'approved', by = OWNER, nowS?: number) {
+  const a = newCallbackNonce()
+  const r = newCallbackNonce()
+  expect(db.setApprovalCallbackNonceHashes(id, { approved: nonceHash(a), rejected: nonceHash(r) })).toBe(true)
+  const messageId = ++msgSeq
+  expect(db.setApprovalTelegramMessageId(id, messageId)).toBe(true)
+  return db.resolveApprovalFromTelegram({ id, status, ownerId: by, messageId, nonceHash: nonceHash(status === 'approved' ? a : r), ...(nowS !== undefined ? { nowS } : {}) })
+}
+/** An article filed and approved by the owner's button. */
+async function approvedArticle(key: string): Promise<{ id: string; branch: string; tip: string }> {
+  const a = mkArticle(key)
+  const f = await approve(key)
+  expect(f.status).toBe(200)
+  expect(press(f.body.approval_id).ok).toBe(true)
+  return { id: f.body.approval_id, ...a }
+}
+const rowsOf = (key: string) => db.getDb().prepare(`SELECT id FROM approvals WHERE category = 'article_publish' AND action_payload LIKE ?`).all(`%"key":"${key}"%`)
+const consumedAt = (id: string) => db.getApproval(id)?.consumed_at ?? null
+
+// --- the payload -----------------------------------------------------------------------
+const GOOD = { key: 'my-post', branch: 'content/blog-my-post', commit: 'a'.repeat(40), versionHash: 'b'.repeat(64) }
+
+describe('article_publish payload', () => {
+  it('builds the canonical text (sorted keys, compact) and its sha256, and parses it back', () => {
+    const { canonical, contentHash } = pp.buildArticlePublishPayload(GOOD)
+    expect(canonical).toBe(`{"branch":"${GOOD.branch}","commit":"${GOOD.commit}","key":"my-post","kind":"article_publish","v":1,"version_hash":"${GOOD.versionHash}"}`)
+    expect(contentHash).toBe(createHash('sha256').update(canonical, 'utf8').digest('hex'))
+    const parsed = pp.parseArticlePublishPayload(canonical)
+    expect(parsed.ok && parsed.contentHash).toBe(contentHash)
+    expect(parsed.ok && parsed.payload.commit).toBe(GOOD.commit)
+  })
+
+  it('refuses a bad key, branch, commit, version hash, v, kind, extra or missing keys, a non-canonical form and an oversized text', () => {
+    const o = JSON.parse(pp.buildArticlePublishPayload(GOOD).canonical) as Record<string, unknown>
+    const field = (over: Record<string, unknown>) => { const r = pp.parseArticlePublishPayload(JSON.stringify({ ...o, ...over })); return r.ok ? 'ok' : r.field }
+    expect(field({ key: 'Bad Key' })).toBe('key')
+    expect(field({ key: '-x' })).toBe('key')
+    expect(field({ branch: 'main' })).toBe('branch')
+    expect(field({ branch: 'content/blog-UP' })).toBe('branch')
+    expect(field({ commit: 'a'.repeat(39) })).toBe('commit')
+    expect(field({ commit: 'A'.repeat(40) })).toBe('commit')
+    expect(field({ version_hash: 'b'.repeat(63) })).toBe('version_hash')
+    expect(field({ v: 2 })).toBe('v')
+    expect(field({ kind: 'prod_merge' })).toBe('kind')
+    expect(field({ extra: 1 })).toBe('keys')
+    const { version_hash: _drop, ...missing } = o
+    expect(pp.parseArticlePublishPayload(JSON.stringify(missing))).toEqual({ ok: false, field: 'keys' })
+    // valid fields, but not the canonical text (reordered keys / whitespace)
+    expect(pp.parseArticlePublishPayload(JSON.stringify(o, null, 1))).toEqual({ ok: false, field: 'canonical_form' })
+    expect(pp.parseArticlePublishPayload(pp.buildArticlePublishPayload(GOOD).canonical + ' '.repeat(1100))).toEqual({ ok: false, field: 'size' })
+    expect(pp.parseArticlePublishPayload('[]')).toEqual({ ok: false, field: 'json' })
+    expect(pp.parseArticlePublishPayload('{')).toEqual({ ok: false, field: 'json' })
+    expect(pp.parseArticlePublishPayload(null)).toEqual({ ok: false, field: 'action_payload' })
+  })
+
+  it('binds only the payload its content_hash approves; a rewritten payload or hash is unbound, strict-owner too', () => {
+    const { canonical, contentHash } = pp.buildArticlePublishPayload(GOOD)
+    const row = { category: 'article_publish', content_hash: contentHash, action_payload: canonical }
+    expect(pp.articlePublishBinding(row)).toMatchObject({ bound: true })
+    expect(strictOwnerBinding(row)).toEqual({ bound: true })
+    const other = pp.buildArticlePublishPayload({ ...GOOD, commit: 'c'.repeat(40) }).canonical
+    expect(pp.articlePublishBinding({ ...row, action_payload: other })).toEqual({ bound: false, reason: 'hash_mismatch' })
+    expect(pp.articlePublishBinding({ ...row, content_hash: 'd'.repeat(64) })).toEqual({ bound: false, reason: 'hash_mismatch' })
+    expect(pp.articlePublishBinding({ ...row, content_hash: null })).toEqual({ bound: false, reason: 'no_content_hash' })
+    expect(pp.articlePublishBinding({ ...row, action_payload: null })).toEqual({ bound: false, reason: 'no_payload' })
+    expect(pp.articlePublishBinding({ ...row, action_payload: '{"a":1}' })).toEqual({ bound: false, reason: 'bad_payload' })
+    expect(pp.articlePublishBinding({ ...row, category: 'prod_merge' })).toEqual({ bound: false, reason: 'not_article_publish' })
+    expect(strictOwnerBinding({ ...row, action_payload: other })).toMatchObject({ bound: false })
+    expect(isStrictOwnerCategory('article_publish')).toBe(true)
+    expect(db.TELEGRAM_BUTTON_CATEGORIES).toContain('article_publish')
+  })
+})
+
+describe('owner text', () => {
+  const p = { key: 'my-post', branch: 'content/blog-my-post', commit: 'abcdef0123456789'.repeat(2) + 'abcdef01' }
+  const tail = '(my-post), ág content/blog-my-post @ abcdef0'
+
+  it('turns control characters, line and paragraph separators into spaces and ends with the key, branch and 7-hex commit', () => {
+    const ch = (...c: number[]) => String.fromCharCode(...c)
+    const text = pp.articlePublishDescription(`Első${ch(10)}${ch(13, 10)}sor${ch(0x2028)}Második${ch(0x2029)}${ch(7)}Harmadik${ch(0x85)}vége`, p)
+    expect(text).toBe(`Cikk élesítése: Első sor Második Harmadik vége ${tail}`)
+    const odd = Array.from(text).filter((c) => { const n = c.codePointAt(0)!; return n < 0x20 || (n >= 0x7f && n <= 0x9f) || n === 0x2028 || n === 0x2029 })
+    expect(odd).toEqual([])
+    expect(pp.articlePublishDescriptionTail(p)).toBe(tail)
+  })
+
+  it('caps the title at 120 characters and falls back to the key when nothing printable is left', () => {
+    expect(pp.articlePublishDescription('x'.repeat(300), p)).toBe(`Cikk élesítése: ${'x'.repeat(120)} ${tail}`)
+    expect(pp.articlePublishDescription(`${String.fromCharCode(10, 0x2028)}`, p)).toBe(`Cikk élesítése: my-post ${tail}`)
+  })
+})
+
+// --- the approve route -------------------------------------------------------------------
+describe('POST /api/articles/:key/approve', () => {
+  it('refuses the shared token, an approver and every agent token (lapszabasz included) before anything is filed', async () => {
+    mkArticle('ap-guard')
+    const hash = await hashOf('ap-guard')
+    for (const mode of ['token', 'approver', 'agent:lapszabasz', 'agent:iroda']) {
+      const r = await post('/api/articles/ap-guard/approve', { version_hash: hash }, mode)
+      expect([r.status, ((await r.json()) as any).code], mode).toEqual([403, 'owner_session_required'])
+    }
+    expect(rowsOf('ap-guard')).toEqual([])
+  })
+
+  it('refuses a stale client hash, a malformed one, unknown fields and an unknown key', async () => {
+    mkArticle('ap-stale')
+    expect(await approve('ap-stale', 'session', 'f'.repeat(64))).toEqual({ status: 409, body: { error: 'stale_version' } })
+    expect((await approve('ap-stale', 'session', 'nothex')).status).toBe(400)
+    const extra = await post('/api/articles/ap-stale/approve', { version_hash: await hashOf('ap-stale'), commit: 'a'.repeat(40) })
+    expect([extra.status, ((await extra.json()) as any).error]).toEqual([400, 'unknown_field'])
+    expect((await approve('no-such-article', 'session', 'f'.repeat(64))).status).toBe(404)
+    expect(rowsOf('ap-stale')).toEqual([])
+  })
+
+  it('refuses while a change batch is open', async () => {
+    mkArticle('ap-open', 'Publish teszt', CARD)
+    const a: any = await (await fetch(`${origin}/api/articles/ap-open`, { headers: { 'x-test-auth': 'session' } })).json()
+    const anchor = a.hu.blocks.find((b: any) => b.md.includes(P1)).id
+    const r = await post('/api/articles/ap-open/changes', { version_hash: a.hash, items: [{ lang: 'hu', anchor, kind: 'megjegyzes', text: 'x' }] })
+    expect(r.ok).toBe(true)
+    expect(await approve('ap-open')).toEqual({ status: 409, body: { error: 'open_changes' } })
+    expect(rowsOf('ap-open')).toEqual([])
+  })
+
+  it('files ONE bound, server-filed row for lapszabasz; a second request for the same version is already_pending with the id', async () => {
+    const { branch, tip } = mkArticle('ap-ok', 'Egy cím')
+    const first = await approve('ap-ok')
+    expect(first.status).toBe(200)
+    const id: string = first.body.approval_id
+    const row = db.getApproval(id)!
+    const hash = await hashOf('ap-ok')
+    const built = pp.buildArticlePublishPayload({ key: 'ap-ok', branch, commit: tip, versionHash: hash })
+    expect([row.agent_id, row.category, row.status]).toEqual(['lapszabasz', 'article_publish', 'pending'])
+    expect([row.action_payload, row.content_hash]).toEqual([built.canonical, built.contentHash])
+    expect(row.action_description).toBe(pp.articlePublishDescription('Egy cím', { key: 'ap-ok', branch, commit: tip }))
+    expect(db.isServerFiledApproval(id)).toBe(true)
+    expect(Math.abs((row.timeout_at as number) - (Math.floor(Date.now() / 1000) + pp.ARTICLE_PUBLISH_TIMEOUT_S))).toBeLessThan(10)
+    expect(await approve('ap-ok')).toEqual({ status: 409, body: { error: 'already_pending', approval_id: id } })
+    expect(rowsOf('ap-ok')).toHaveLength(1)
+    // once the owner pressed, the same version is already approved, not fileable again
+    expect(press(id).ok).toBe(true)
+    expect(await approve('ap-ok')).toEqual({ status: 409, body: { error: 'already_approved', approval_id: id } })
+    expect(rowsOf('ap-ok')).toHaveLength(1)
+  })
+
+  it('a request filed for an older tip with the same bytes does not block a new one for the new tip', async () => {
+    const { branch } = mkArticle('ap-newtip')
+    const first = await approve('ap-newtip')
+    expect(first.status).toBe(200)
+    const tip2 = advance(branch, 'ap-newtip') // empty commit: new tip, same version hash
+    const second = await approve('ap-newtip')
+    expect(second.status).toBe(200)
+    expect(second.body.approval_id).not.toBe(first.body.approval_id)
+    expect(pp.parseArticlePublishPayload(db.getApproval(second.body.approval_id)!.action_payload)).toMatchObject({ ok: true, payload: { commit: tip2 } })
+    expect(rowsOf('ap-newtip')).toHaveLength(2)
+  })
+
+  it('a pending row whose payload was rewritten is rejected by the owner press (payload_mismatch), never approved', async () => {
+    mkArticle('ap-tamper')
+    const f = await approve('ap-tamper')
+    const evil = pp.buildArticlePublishPayload({ ...GOOD, key: 'ap-tamper' }).canonical
+    db.getDb().prepare('UPDATE approvals SET action_payload = ? WHERE id = ?').run(evil, f.body.approval_id)
+    const r = press(f.body.approval_id)
+    expect([r.ok, r.reason]).toEqual([false, 'payload_mismatch'])
+    expect(db.getApproval(f.body.approval_id)?.status).toBe('rejected')
+  })
+})
+
+// --- the publish-consume route ---------------------------------------------------------------
+describe('POST /api/articles/:key/publish-consume', () => {
+  it('spends an approved row once and answers the branch, the commit and the version hash; the second call is already_consumed', async () => {
+    const { id, branch, tip } = await approvedArticle('pc-ok')
+    const r = await consume('pc-ok', id)
+    expect(r).toEqual({ status: 200, body: { ok: true, branch, commit: tip, version_hash: await hashOf('pc-ok') } })
+    const row = db.getApproval(id)!
+    expect([row.consumed_by, row.consumed_ref]).toEqual(['lapszabasz', tip])
+    expect(row.consumed_at).not.toBeNull()
+    expect(await consume('pc-ok', id)).toEqual({ status: 409, body: { error: 'already_consumed' } })
+    expect(ps.publishStateFor('pc-ok', { commit: tip })).toEqual({ state: 'consumed', approval_id: id })
+    // a consumed version cannot be filed again
+    expect(await approve('pc-ok')).toMatchObject({ status: 409, body: { error: 'already_approved' } })
+  })
+
+  it('refuses every caller but lapszabasz (shared token, owner session, another agent) and leaves the row unconsumed', async () => {
+    const { id } = await approvedArticle('pc-caller')
+    for (const mode of ['token', 'session', 'approver', 'agent:iroda', 'agent:fejleszto']) {
+      expect(await consume('pc-caller', id, mode), mode).toEqual({ status: 403, body: { error: 'signer_not_allowed' } })
+    }
+    expect(consumedAt(id)).toBeNull()
+  })
+
+  it('refuses a pending row, a button press by someone else, an expired press and an unresolved owner, without consuming', async () => {
+    mkArticle('pc-pend')
+    const pend = await approve('pc-pend')
+    expect(await consume('pc-pend', pend.body.approval_id)).toEqual({ status: 409, body: { error: 'not_approved' } })
+
+    mkArticle('pc-str')
+    const str = await approve('pc-str')
+    expect(press(str.body.approval_id, 'approved', STRANGER).ok).toBe(true)
+    expect(await consume('pc-str', str.body.approval_id)).toEqual({ status: 409, body: { error: 'not_owner_verified' } })
+
+    mkArticle('pc-exp')
+    const exp = await approve('pc-exp')
+    expect(press(exp.body.approval_id, 'approved', OWNER, Math.floor(Date.now() / 1000) - pp.ARTICLE_PUBLISH_CONSUME_WINDOW_S - 60).ok).toBe(true)
+    expect(await consume('pc-exp', exp.body.approval_id)).toEqual({ status: 409, body: { error: 'expired' } })
+
+    const { id } = await approvedArticle('pc-own')
+    h.owner.id = ''
+    try { expect(await consume('pc-own', id)).toEqual({ status: 503, body: { error: 'owner_unresolved' } }) } finally { h.owner.id = OWNER }
+    for (const x of [pend.body.approval_id, str.body.approval_id, exp.body.approval_id, id]) expect(consumedAt(x)).toBeNull()
+    expect((await post('/api/articles/pc-own/publish-consume', { approval_id: 'nope' }, 'agent:lapszabasz')).status).toBe(400)
+  })
+
+  it('refuses an approval of another article (key_mismatch) and a rewritten payload (unbound), without consuming', async () => {
+    const a = await approvedArticle('pc-keya')
+    mkArticle('pc-keyb')
+    expect(await consume('pc-keyb', a.id)).toEqual({ status: 409, body: { error: 'key_mismatch' } })
+    const t = await approvedArticle('pc-unb')
+    db.getDb().prepare('UPDATE approvals SET action_payload = ? WHERE id = ?').run(pp.buildArticlePublishPayload({ ...GOOD, key: 'pc-unb' }).canonical, t.id)
+    expect(await consume('pc-unb', t.id)).toEqual({ status: 409, body: { error: 'unbound' } })
+    expect([consumedAt(a.id), consumedAt(t.id)]).toEqual([null, null])
+  })
+
+  it('refuses when the branch tip moved after the approval and does NOT consume; once the tip is back a later call succeeds', async () => {
+    const { id, branch, tip } = await approvedArticle('pc-moved')
+    advance(branch, 'pc-moved')
+    expect(tipOf(branch)).not.toBe(tip)
+    expect(await consume('pc-moved', id)).toEqual({ status: 409, body: { error: 'moved' } })
+    expect(consumedAt(id)).toBeNull()
+    expect(db.getDb().prepare(`SELECT reason FROM approval_events WHERE approval_id = ? AND event = 'consume_refused'`).all(id)).toEqual([{ reason: 'moved' }])
+    git('update-ref', `refs/heads/${branch}`, tip)
+    expect(tipOf(branch)).toBe(tip)
+    expect((await consume('pc-moved', id)).status).toBe(200)
+    expect(consumedAt(id)).not.toBeNull()
+  })
+
+  it('refuses a content edit as well (new tip and new version hash), and the old approval stays unconsumed', async () => {
+    const { id, branch } = await approvedArticle('pc-edit')
+    advance(branch, 'pc-edit', true)
+    expect(await consume('pc-edit', id)).toEqual({ status: 409, body: { error: 'moved' } })
+    expect(consumedAt(id)).toBeNull()
+  })
+
+  it('store: a version hash that differs from the approved one on the same tip is hash_mismatch, not consumed; the right one then passes', async () => {
+    const { id, branch, tip } = await approvedArticle('pc-hash')
+    const current = { branch, commit: tip, versionHash: await hashOf('pc-hash') }
+    const wrong = ps.consumeArticlePublishApproval({ id, key: 'pc-hash', ownerId: OWNER, consumer: 'lapszabasz', current: { ...current, versionHash: 'e'.repeat(64) } })
+    expect(wrong).toMatchObject({ ok: false, reason: 'hash_mismatch' })
+    expect(consumedAt(id)).toBeNull()
+    expect(ps.consumeArticlePublishApproval({ id, key: 'pc-hash', ownerId: OWNER, consumer: 'lapszabasz', current })).toMatchObject({ ok: true })
+    expect(consumedAt(id)).not.toBeNull()
+  })
+})
+
+// --- the generic consume must not spend it ------------------------------------------------------
+describe('POST /api/approvals/:id/consume', () => {
+  it('refuses the article_publish category (wrong_category) and leaves the owner-approved row unconsumed', async () => {
+    const { id } = await approvedArticle('gen-consume')
+    for (const content_hash of [undefined, db.getApproval(id)!.content_hash]) {
+      const r = await post(`/api/approvals/${id}/consume`, { category: 'article_publish', consumer: 'lapszabasz', ...(content_hash ? { content_hash } : {}) }, 'token')
+      expect(r.status).toBe(409)
+      expect(JSON.stringify(await r.json())).toContain('wrong_category')
+    }
+    expect(consumedAt(id)).toBeNull()
+    expect((await consume('gen-consume', id)).status).toBe(200)
+  })
+})

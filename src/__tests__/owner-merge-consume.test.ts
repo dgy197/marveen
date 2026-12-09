@@ -211,7 +211,8 @@ async function post(path: string, body: unknown, auth?: RouteContext['auth']) {
 
 describe('the strict owner category (D12)', () => {
   it('holds the credit-gate requests and prod_merge, nothing else; prod_merge is a Telegram button category', () => {
-    expect([...STRICT_OWNER_CATEGORIES].sort()).toEqual([...CREDIT_GATE_APPROVAL_CATEGORIES, PROD_MERGE_CATEGORY].sort())
+    // Card fe3ed181 B2: article_publish is strict-owner too (server-filed, owner button, consumed only by its own route).
+    expect([...STRICT_OWNER_CATEGORIES].sort()).toEqual([...CREDIT_GATE_APPROVAL_CATEGORIES, PROD_MERGE_CATEGORY, 'article_publish'].sort())
     expect(isStrictOwnerCategory(PROD_MERGE_CATEGORY)).toBe(true)
     for (const c of ['email_send', 'data_delete', 'prod_merge ', 'PROD_MERGE', '', null, 7]) expect(isStrictOwnerCategory(c), String(c)).toBe(false)
     expect(TELEGRAM_BUTTON_CATEGORIES).toContain(PROD_MERGE_CATEGORY)
@@ -422,7 +423,7 @@ describe('pins: the D12 places use the common predicate and list', () => {
     expect(db).toContain('if (isStrictOwnerCategory(t.category) && !strictOwnerBinding(t).bound) return false')
     expect(db).not.toContain('isCreditGateCategory(pre.category)')
     expect(db).not.toContain('isCreditGateCategory(t.category)')
-    expect(db).toMatch(/const NOT_GENERICALLY_CONSUMED: readonly string\[\] = \[[^\]]*\.\.\.CREDIT_GATE_APPROVAL_CATEGORIES, PROD_MERGE_CATEGORY\]/)
+    expect(db).toMatch(/const NOT_GENERICALLY_CONSUMED: readonly string\[\] = \[[^\]]*\.\.\.CREDIT_GATE_APPROVAL_CATEGORIES, PROD_MERGE_CATEGORY, ARTICLE_PUBLISH_CATEGORY\]/)
   })
 
   it('approvals.ts: the credit_gate_ prefix check and the credit-gate create branch are unchanged', () => {

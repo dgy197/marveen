@@ -402,6 +402,57 @@
     }
   }
 
+  // ---- publish approval (card fe3ed181, B2) ---------------------------------------
+
+  var PUBLISH_ERR_HU = {
+    stale_version: 'Közben új verzió jött, frissítsd az oldalt',
+    open_changes: 'Előbb a nyitott módosítások',
+    already_pending: 'Már vár jóváhagyásra',
+    already_approved: 'Már jóvá van hagyva'
+  }
+  var asking = false
+
+  function publishText(p) {
+    if (!p || p.state === 'none') return ''
+    if (p.state === 'pending') return 'Élesítés: Gyuri jóváhagyására vár (lejár: ' + fmtDate(p.expires_at * 1000) + ')'
+    if (p.state === 'approved') return 'Élesítés: jóváhagyva, Lapszabász élesíti'
+    if (p.state === 'consumed') return 'Élesítés: élesítve'
+    return ''
+  }
+
+  function renderPublish() {
+    var btn = $('ar-approve')
+    var span = $('ar-publish-state')
+    if (!span) {
+      span = el('span', 'meta')
+      span.id = 'ar-publish-state'
+      btn.parentNode.insertBefore(span, btn.nextSibling)
+    }
+    var p = (state.art && state.art.publish) || { state: 'none' }
+    btn.textContent = 'Élesítés kérése'
+    btn.title = 'Gyuri jóváhagyását kéri a most látott verzió élesítéséhez'
+    btn.disabled = asking || p.can_request !== true
+    span.textContent = publishText(p)
+  }
+
+  async function requestPublish() {
+    if (asking || !state.art) return
+    asking = true
+    renderPublish()
+    msg('Kérés küldése…')
+    try {
+      await apiPost('/api/articles/' + encodeURIComponent(state.art.key) + '/approve', { version_hash: state.art.hash })
+      asking = false
+      msg('Jóváhagyás kérve.')
+      await openArticle(state.art.key)
+    } catch (e) {
+      asking = false
+      var hu = e && e.status === 409 && PUBLISH_ERR_HU[e.message]
+      msg(hu || errorText(e), true)
+      renderPublish()
+    }
+  }
+
   function renderBatches() {
     var box = $('ar-batches')
     clear(box)
@@ -676,6 +727,7 @@
       renderArticle()
       renderNotes()
       renderBatches()
+      renderPublish()
       $('ar-view').hidden = false
       var errs = Array.isArray(art.errors) ? art.errors : []
       msg(errs.length ? 'Figyelem, a betöltés közben hibák voltak: ' + errs.slice(0, 5).join(', ') : '', errs.length > 0)
@@ -696,6 +748,7 @@
   $('ar-lang-hu').addEventListener('click', function () { setLang('hu') })
   $('ar-lang-en').addEventListener('click', function () { setLang('en') })
   $('ar-send').addEventListener('click', sendNotes)
+  $('ar-approve').addEventListener('click', requestPublish)
   $('ar-ed-save').addEventListener('click', saveEditor)
   $('ar-ed-cancel').addEventListener('click', closeEditor)
   $('ar-mode-note').addEventListener('change', syncPlaceholder)
