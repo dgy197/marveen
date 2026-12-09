@@ -807,6 +807,33 @@ describe('block range rule', () => {
   })
 })
 
+describe('fmScalarRanges (the frontmatter scalars that can take a change)', () => {
+  const ranges = (head: string, keys = ['title', 'description']): Array<[string, string]> =>
+    Object.entries(fm.fmScalarRanges(head + 'Body.\n', keys)).map(([k, r]) => [k, r.raw])
+  const doc = (...lines: string[]): string => `---\n${lines.join('\n')}\n---\n\n`
+
+  it('plain, double and single quoted single-line scalars; the range indexes the raw value, CRLF and BOM included', () => {
+    expect(ranges(doc('title: Plain: a#b', 'description: "dq \\" é"'))).toEqual([['title', 'Plain: a#b'], ['description', '"dq \\" é"']])
+    expect(ranges(doc("title: 'it''s'", 'x: 1'))).toEqual([['title', "'it''s'"]])
+    for (const md of ['﻿---\r\ntitle:   "A"  \r\ndescription: B\r\n---\r\n\r\nBody.\r\n', '---\ntitle: "A"  \ndescription: B\n---\nBody']) {
+      const out = fm.fmScalarRanges(md, ['title', 'description'])
+      expect(out['title']!.raw).toBe('"A"')
+      expect(md.slice(out['title']!.start, out['title']!.end)).toBe('"A"')
+      expect(md.slice(out['description']!.start, out['description']!.end)).toBe('B')
+    }
+  })
+
+  it('a key with a trailing comment, an empty or missing value, an array, a block scalar or a trailing quote is absent; a duplicated key and keys outside the frontmatter are never ranged', () => {
+    expect(ranges(doc('title: "A" # c', 'description:'))).toEqual([])
+    expect(ranges(doc('title: A # c', 'description: [a, b]'))).toEqual([])
+    expect(ranges(doc('title: |', 'description: "A" b'))).toEqual([])
+    expect(ranges(doc('title: "A"', 'title: "B"', 'description: C'))).toEqual([['description', 'C']])
+    expect(ranges('---\nauthor: x\n---\ntitle: "Body line"\n')).toEqual([])
+    expect(ranges('title: "no frontmatter"\n')).toEqual([])
+    expect(ranges(doc('forrasok:', '  - cim: "x"', '    url: https://a.b', 'title: T'))).toEqual([['title', 'T']])
+  })
+})
+
 describe('byte offsets over the whole file', () => {
   const sha = (b: Buffer): string => createHash('sha256').update(b).digest('hex')
   const entryFor = (path: string, branch: string) => ({
@@ -818,6 +845,7 @@ describe('byte offsets over the whole file', () => {
     const file = readFileSync(join(fixtureDir, 'articles-offset-vector.md'))
     const expected = JSON.parse(readFileSync(join(fixtureDir, 'articles-offset-vector.expected.json'), 'utf8')) as {
       path: string; blocks: Array<{ index: number; start: number; end: number; sha256_of_range: string }>
+      fm: Record<'title' | 'description', { start: number; end: number; raw: string }>
     }
     const fx = makeRepo('content/blog-offs', { [expected.path]: file })
     const v = await version.loadArticleVersion({ repo: realpathSync(fx.repo) }, entryFor(expected.path, 'content/blog-offs'))
@@ -832,6 +860,14 @@ describe('byte offsets over the whole file', () => {
       expect(bytes.toString('utf8')).toBe(b.md)
       expect(sha(bytes)).toBe(e.sha256_of_range)
     }
+    // the frontmatter scalars: raw text with quotes at the independently computed byte range (a non-ASCII title, an escaped inner quote)
+    for (const f of ['title', 'description'] as const) {
+      const r = v.hu.fm![f]!
+      expect([r.start, r.end, r.raw], f).toEqual([expected.fm[f].start, expected.fm[f].end, expected.fm[f].raw])
+      expect(file.subarray(r.start, r.end).toString('utf8')).toBe(r.raw)
+    }
+    expect(v.hu.fm!.description!.raw).toContain('\\"')
+    expect(Buffer.byteLength(v.hu.fm!.title!.raw, 'utf8')).toBeGreaterThan(v.hu.fm!.title!.raw.length)
     // the two identical paragraphs: same id base, '-2' on the second, and two different ranges
     const [first, second] = [v.hu.blocks[3]!, v.hu.blocks[4]!]
     expect(first.md).toBe(second.md)

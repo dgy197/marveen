@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { posix } from 'node:path'
 import { type Block, imageId, imageRefs, splitBlocks } from './blocks.js'
 import type { ArticlesConfig } from './config.js'
-import { fmString, parseFrontmatter, type FmData } from './frontmatter.js'
+import { fmScalarRanges, fmString, parseFrontmatter, type FmData, type FmScalarRange } from './frontmatter.js'
 import { ArticleReadError, IMAGE_MAX_BYTES, isSafeRepoPath, MD_MAX_BYTES, resolveCommit, showFile } from './git-reader.js'
 import type { ArticleEntry } from './registry.js'
 
@@ -11,6 +11,10 @@ import type { ArticleEntry } from './registry.js'
 // review is bound to: when any byte of any part changes, the hash changes.
 
 export const COVER_IMAGE_ID = 'img-cover'
+export const FM_FIELDS = ['title', 'description'] as const
+export type FmField = (typeof FM_FIELDS)[number]
+/** UTF-8 byte range of a raw frontmatter scalar over the whole file, end exclusive. */
+export type FmRange = Pick<FmScalarRange, 'raw'> & { start: number; end: number }
 const MAX_IMAGES = 100
 
 export interface VersionInput {
@@ -73,6 +77,12 @@ export interface LangVersion {
    * Absent when the file does not round-trip losslessly through a string (invalid UTF-8) or a range check failed.
    */
   offsets?: Array<{ byteStart: number; byteEnd: number }>
+  /**
+   * The raw frontmatter scalars of `title` and `description` that can take a change (see fmScalarRanges), as UTF-8
+   * byte ranges over the whole file like the blocks; `head` is the file up to the end of the frontmatter.
+   * Absent together with `offsets` (file not lossless) and when neither key qualifies.
+   */
+  fm?: { head: Buffer; title?: FmRange; description?: FmRange }
   /** The frontmatter cover, if any ('img-cover' when it is the same file as the HU cover). */
   cover?: { id: string; src: string }
 }
@@ -117,6 +127,20 @@ function blockByteOffsets(
   return out
 }
 
+/** Byte ranges of the title and description scalars; a range is kept only when the file bytes at it equal the raw text. */
+function fmByteRanges(bytes: Buffer, text: string, bodyOffset: number): LangVersion['fm'] {
+  const found = fmScalarRanges(text, FM_FIELDS)
+  const out: NonNullable<LangVersion['fm']> = { head: bytes.subarray(0, Buffer.byteLength(text.slice(0, bodyOffset), 'utf8')) }
+  for (const f of FM_FIELDS) {
+    const r = found[f]
+    if (!r || r.end > bodyOffset) continue
+    const start = Buffer.byteLength(text.slice(0, r.start), 'utf8')
+    const end = start + Buffer.byteLength(r.raw, 'utf8')
+    if (bytes.subarray(start, end).toString('utf8') === r.raw) out[f] = { start, end, raw: r.raw }
+  }
+  return out.title || out.description ? out : undefined
+}
+
 function parseLang(path: string, bytes: Buffer): LangVersion | { error: string } {
   const text = bytes.toString('utf8')
   const fm = parseFrontmatter(text)
@@ -124,11 +148,13 @@ function parseLang(path: string, bytes: Buffer): LangVersion | { error: string }
   const cover = fmString(fm.data, 'cover')
   const blocks = splitBlocks(fm.body)
   const offsets = blockByteOffsets(bytes, text, fm.bodyOffset, blocks)
+  const fmRanges = offsets ? fmByteRanges(bytes, text, fm.bodyOffset) : undefined
   return {
     path,
     data: fm.data,
     blocks,
     ...(offsets ? { offsets } : {}),
+    ...(fmRanges ? { fm: fmRanges } : {}),
     ...(cover ? { cover: { id: imageId(cover), src: cover } } : {}),
   }
 }

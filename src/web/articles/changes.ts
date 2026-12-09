@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { STORE_DIR } from '../../config.js'
 import { atomicWriteFileSync } from '../atomic-write.js'
 import { imageRefs, splitBlocks, blockId } from './blocks.js'
-import type { ArticleVersion, LangVersion } from './version.js'
+import { fmString, parseFrontmatter } from './frontmatter.js'
+import type { ArticleVersion, FmField, FmRange, LangVersion } from './version.js'
 
 // Change requests of the article review (card 7b674eec, node S4): the owner's notes
 // ("megjegyzes"), whole-paragraph replacements ("csere") and image notes
@@ -29,11 +30,16 @@ export const BATCH_ID_RE = /^[0-9a-f]{16}$/
 export const ITEM_ID_RE = /^[0-9a-f]{8}$/
 const BLOCK_ANCHOR_RE = /^b-[0-9a-f]{12}(?:-\d+)?$/
 const IMAGE_ANCHOR_RE = /^img-(?:cover|[0-9a-f]{12})$/
+// Frontmatter title and subtitle (description): a note or a replacement of one single-line scalar.
+const FM_ANCHOR_RE = /^fm-(title|description)$/
 const HASH_RE = /^[0-9a-f]{64}$/
 const COMMIT_RE = /^[0-9a-f]{40}$/
 const BASE_ID_RE = /^(b-[0-9a-f]{12})(?:-\d+)?$/
 // NUL and the other control characters, except \n and \t.
 const CONTROL_RE = /[\x00-\x08\x0b-\x1f\x7f]/
+/** A replacement frontmatter value is one plain line: no C0 (tab and line breaks included), DEL, C1 or Unicode line separator. */
+const FM_BAD_CHARS_RE = new RegExp(`[\\x00-\\x1f\\x7f-\\x9f${String.fromCharCode(0x2028, 0x2029)}]`)
+export const FM_TEXT_MAX = 300
 /** An unpaired UTF-16 surrogate cannot be written as UTF-8 (S6 B3). */
 const LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/
 
@@ -43,11 +49,15 @@ export interface ChangeItem {
   anchor: string
   kind: ItemKind
   text: string
+  /** Frontmatter anchors only (fm-title, fm-description): the key the server derived from the anchor. */
+  field?: FmField
+  /** csere on a frontmatter anchor only: `text` as a YAML double-quoted scalar, the exact bytes to splice at start..end. */
+  yaml_value?: string
   /** csere only: the block id the replacement text will have once it is in the article. */
   text_norm_id?: string
   /**
-   * With offsets (block anchor, or an inline image: the block that contains it): the exact raw text of that
-   * block range, untruncated and unnormalized. Without (cover image, or a batch from before the offsets
+   * With offsets (block anchor, or an inline image: the block that contains it; a frontmatter anchor: the raw
+   * scalar text, quotes included): the exact raw text of that range, untruncated and unnormalized. Without (cover image, or a batch from before the offsets
    * existed): the image src, or the older, possibly truncated block source.
    */
   snapshot: string
@@ -180,6 +190,29 @@ function locate(lang: LangVersion, anchor: string): Located {
 // A verbatim replace of a block range must not glue the block to its neighbours or split it: no edge line breaks.
 const EDGE_NEWLINE_RE = /^[ \t]*[\r\n]|[\r\n][ \t]*$/
 
+function fmRangeOf(lang: LangVersion | undefined, field: FmField): FmRange | undefined {
+  const r = lang?.fm?.[field]
+  return r && r.end - r.start <= SNAPSHOT_MAX ? r : undefined
+}
+
+/** A YAML double-quoted scalar for a plain one-line text: backslash and double quote escaped, everything else as is. */
+export function yamlDoubleQuoted(text: string): string {
+  return `"${text.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+}
+
+/**
+ * Splices `yamlValue` into the frontmatter head at start..end and parses it back: it must parse, the field must
+ * read as exactly `text`, and every other key must be unchanged.
+ */
+export function fmRoundtrips(head: Buffer, range: { start: number; end: number }, field: FmField, text: string, yamlValue: string): boolean {
+  const before = parseFrontmatter(head.toString('utf8'))
+  const spliced = Buffer.concat([head.subarray(0, range.start), Buffer.from(yamlValue, 'utf8'), head.subarray(range.end)])
+  const after = parseFrontmatter(spliced.toString('utf8'))
+  if (!before.ok || !after.ok || fmString(after.data, field) !== text) return false
+  const rest = (d: Record<string, unknown>): string => JSON.stringify(Object.entries(d).filter(([k]) => k !== field))
+  return rest(before.data) === rest(after.data)
+}
+
 const bad = (error: string, status = 400): SubmitResult => ({ ok: false, status, error })
 
 /**
@@ -214,14 +247,40 @@ export function submitChanges(key: string, body: unknown, version: ArticleVersio
     if (typeof anchor !== 'string') return bad(`bad_anchor: ${i}`)
     const onBlock = BLOCK_ANCHOR_RE.test(anchor)
     const onImage = IMAGE_ANCHOR_RE.test(anchor)
-    if (!onBlock && !onImage) return bad(`bad_anchor: ${i}`)
-    if (kind === 'kep_megjegyzes' ? !onImage : !onBlock) return bad(`kind_anchor_mismatch: ${i}`)
-    if (!(onBlock ? langAnchors.blocks : langAnchors.images).has(anchor)) return bad(`anchor_not_found: ${i}`)
+    const fmField = FM_ANCHOR_RE.exec(anchor)?.[1] as FmField | undefined
+    if (!onBlock && !onImage && !fmField) return bad(`bad_anchor: ${i}`)
+    if (kind === 'kep_megjegyzes' ? !onImage : !(onBlock || fmField)) return bad(`kind_anchor_mismatch: ${i}`)
+    const fmRange = fmField ? fmRangeOf(langVersion, fmField) : undefined
+    if (fmField ? !fmRange : !(onBlock ? langAnchors.blocks : langAnchors.images).has(anchor)) return bad(`anchor_not_found: ${i}`)
     const text = it['text']
     if (typeof text !== 'string' || text.length === 0 || Buffer.byteLength(text, 'utf8') > TEXT_MAX_BYTES) return bad(`bad_text: ${i}`)
     if (CONTROL_RE.test(text) || LONE_SURROGATE_RE.test(text)) return bad(`bad_text_chars: ${i}`)
     if (text.trim().length === 0) return bad(`bad_text: ${i}`)
 
+    if (fmField && fmRange && langVersion.fm) {
+      let yamlValue: string | undefined
+      if (kind === 'csere') {
+        if (FM_BAD_CHARS_RE.test(text)) return bad(`bad_text_chars: ${i}`)
+        if (Array.from(text).length > FM_TEXT_MAX) return bad(`fm_too_long: ${i}`)
+        yamlValue = yamlDoubleQuoted(text)
+        if (!fmRoundtrips(langVersion.fm.head, fmRange, fmField, text, yamlValue)) return bad(`fm_roundtrip: ${i}`)
+      }
+      items.push({
+        id: randomBytes(4).toString('hex'),
+        lang,
+        anchor,
+        kind,
+        text,
+        field: fmField,
+        ...(yamlValue === undefined ? {} : { yaml_value: yamlValue }),
+        snapshot: fmRange.raw,
+        path: langVersion.path,
+        start: fmRange.start,
+        end: fmRange.end,
+        index: i,
+      })
+      continue
+    }
     let textNormId: string | undefined
     if (kind === 'csere') {
       if (EDGE_NEWLINE_RE.test(text)) return bad(`edge_newline: ${i}`)
@@ -337,6 +396,14 @@ function itemStatus(item: ChangeItem, current: ArticleVersion, unchanged: boolea
   if (item.closed) return 'lezarva'
   const lang = item.lang === 'hu' ? current.hu : current.en
   if (!lang) return 'arva'
+  if (item.field) {
+    // A frontmatter anchor never disappears: its value changing is what makes a note stale or a replacement land.
+    if (item.kind === 'csere') {
+      if (fmString(lang.data, item.field) === item.text) return 'bekerult'
+      return unchanged ? 'nyitott' : 'hianyzik'
+    }
+    return unchanged || lang.fm?.[item.field]?.raw === item.snapshot ? 'nyitott' : 'modositva'
+  }
   const { blocks, images } = anchorsOf(lang)
   if (item.kind === 'csere') {
     const want = item.text_norm_id ?? ''
@@ -390,7 +457,9 @@ export function viewBatches(key: string, current: ArticleVersion): BatchView[] {
         const status = itemStatus(it, current, unchanged)
         const lang = it.lang === 'hu' ? current.hu : current.en
         const exact = status === 'bekerult' && lang
-          ? lang.blocks.some((blk) => baseOf(blk.id) === it.text_norm_id && blk.md === it.text)
+          ? it.field
+            ? lang.fm?.[it.field]?.raw === it.yaml_value
+            : lang.blocks.some((blk) => baseOf(blk.id) === it.text_norm_id && blk.md === it.text)
           : undefined
         return { ...it, status, ...(exact === undefined ? {} : { exact }) }
       }),

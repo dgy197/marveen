@@ -487,3 +487,146 @@ describe('byte-exact ranges in change items', () => {
     expect(r.status).toBeLessThan(500)
   })
 })
+
+// --- frontmatter title and description as anchors (card 7b674eec, node fe3ed181) ---
+
+const fmMod = await import('../web/articles/frontmatter.js')
+const chg = await import('../web/articles/changes.js')
+
+describe('frontmatter anchors fm-title and fm-description', () => {
+  const HU_FILE = '---\ntitle: Régi cím\ndescription: "Régi \\"alcím\\" é"\ntranslationKey: fm-post\n---\n\nEgy bekezdés.\n'
+  const EN_FILE = "---\ntitle: 'Old title'\ndescription: Old subtitle\ntranslationKey: fm-post\n---\n\nOne paragraph.\n"
+  // a trailing comment on the title, no description at all
+  const ODD_FILE = '---\ntitle: "Cím" # megjegyzés\ntranslationKey: fm-odd\n---\n\nEgy bekezdés.\n'
+  const EX_V1 = '---\ntitle: "Első cím"\ndescription: Első alcím\ntranslationKey: fm-ex\n---\n\nEgy bekezdés.\n'
+  const FILES = { hu: Buffer.from(HU_FILE), en: Buffer.from(EN_FILE) }
+  const CP = (...codes: number[]): string => String.fromCharCode(...codes)
+
+  beforeAll(() => {
+    git('checkout', '-q', '-b', 'content/blog-fm', 'main')
+    commit({ 'src/content/blog/fm-hu.md': HU_FILE, 'src/content/blog/en/fm-en.md': EN_FILE, 'src/content/blog/fm-odd.md': ODD_FILE }, 'fm v1')
+    git('checkout', '-q', '-b', 'content/blog-fm-ex', 'main')
+    commit({ 'src/content/blog/fm-ex.md': EX_V1 }, 'fm-ex v1')
+    git('checkout', '-q', 'content/blog-chg')
+    expect(registry.upsertEntry({ key: 'fm-post', branch: 'content/blog-fm', hu_path: 'src/content/blog/fm-hu.md', en_path: 'src/content/blog/en/fm-en.md' }, 'brainy').ok).toBe(true)
+    expect(registry.upsertEntry({ key: 'fm-odd', branch: 'content/blog-fm', hu_path: 'src/content/blog/fm-odd.md' }, 'brainy').ok).toBe(true)
+    expect(registry.upsertEntry({ key: 'fm-ex', branch: 'content/blog-fm-ex', hu_path: 'src/content/blog/fm-ex.md' }, 'brainy').ok).toBe(true)
+  })
+
+  const submit = (key: string, hash: string, items: unknown[]) => post(`/api/articles/${key}/changes`, { version_hash: hash, items })
+  const batchOf = async (r: Response): Promise<any> => (await get(`/api/articles/changes/${(await r.json()).batch_id}`, 'agent:lapszabasz')).json()
+  const errOf = async (r: Response): Promise<[number, string]> => [r.status, String((await r.json()).error).split(':')[0]!]
+  const item = (over: Record<string, unknown>) => ({ lang: 'hu', anchor: 'fm-title', kind: 'csere', text: 'Új cím', ...over })
+  /** The file with the stored yaml_value spliced at the stored byte range, parsed back. */
+  const spliced = (file: Buffer, it: any): any => {
+    const out = fmMod.parseFrontmatter(Buffer.concat([file.subarray(0, it.start), Buffer.from(it.yaml_value), file.subarray(it.end)]).toString('utf8'))
+    expect(out.ok).toBe(true)
+    return (out as any).data
+  }
+
+  it('the article answer lists the fm anchors that exist, per language; none when the key cannot take a change', async () => {
+    const a = await article('fm-post')
+    expect([a.hu.fmAnchors, a.en.fmAnchors]).toEqual([['fm-title', 'fm-description'], ['fm-title', 'fm-description']])
+    expect((await article('fm-odd')).hu.fmAnchors).toEqual([])
+  })
+
+  it('csere HU and EN: the server derives field, stores the raw scalar and byte range, and yaml_value splices back to the typed text', async () => {
+    const a = await article('fm-post')
+    const r = await submit('fm-post', a.hash, [
+      item({}),
+      item({ anchor: 'fm-description', text: 'Új alcím' }),
+      item({ lang: 'en' }),
+      item({ lang: 'en', anchor: 'fm-description', text: 'New subtitle' }),
+    ])
+    expect(r.status).toBe(200)
+    const [huT, huD, enT, enD] = (await batchOf(r)).items
+    expect([huT.field, huD.field, enT.field, enD.field]).toEqual(['title', 'description', 'title', 'description'])
+    expect([huT.snapshot, huD.snapshot, enT.snapshot, enD.snapshot]).toEqual(['Régi cím', '"Régi \\"alcím\\" é"', "'Old title'", 'Old subtitle'])
+    expect([huT.yaml_value, huD.yaml_value, enT.yaml_value, enD.yaml_value]).toEqual(['"Új cím"', '"Új alcím"', '"Új cím"', '"New subtitle"'])
+    expect([huT.text_norm_id, huT.path, enT.path]).toEqual([undefined, 'src/content/blog/fm-hu.md', 'src/content/blog/en/fm-en.md'])
+    for (const [it, file] of [[huT, FILES.hu], [huD, FILES.hu], [enT, FILES.en], [enD, FILES.en]] as const) {
+      expect(file.subarray(it.start, it.end).toString('utf8'), it.anchor).toBe(it.snapshot)
+      const data = spliced(file, it)
+      expect(data[it.field]).toBe(it.text)
+      expect(data['translationKey']).toBe('fm-post')
+    }
+  })
+
+  it('texts with a quote, backslash, colon, hash, leading dash and non-ASCII characters survive the splice and parse back exactly', async () => {
+    const texts = ['a "b" c', 'back\\slash', '\\"', '"', 'x: y', 'z # w', '- lista', "it's", 'árvíztűrő 🔥', 'ends with \\', 'title: "x"']
+    const a = await article('fm-post')
+    const r = await submit('fm-post', a.hash, texts.map((text) => item({ text })))
+    expect(r.status).toBe(200)
+    const items = (await batchOf(r)).items
+    expect(items).toHaveLength(texts.length)
+    for (const [i, it] of items.entries()) {
+      expect(it.text).toBe(texts[i])
+      expect(it.yaml_value).toBe(chg.yamlDoubleQuoted(texts[i]!))
+      expect(spliced(FILES.hu, it)['title'], texts[i]).toBe(texts[i])
+      expect(spliced(FILES.hu, it)['description']).toBe('Régi "alcím" é')
+    }
+  })
+
+  it('csere text rules: line break, tab, control char, lone surrogate, line separator are bad_text_chars; blank is bad_text; 301 characters is fm_too_long, 300 passes', async () => {
+    const a = await article('fm-post')
+    const send = async (text: string) => errOf(await submit('fm-post', a.hash, [item({ text })]))
+    for (const text of ['a\nb', 'a\r\nb', 'a\tb', `a${CP(0)}b`, `a${CP(1)}b`, `a${CP(0x7f)}b`, `a${CP(0x85)}b`, `a${CP(0xd800)}b`, `a${CP(0xdc00)}b`, `a${CP(0x2028)}b`, `a${CP(0x2029)}b`]) {
+      expect(await send(text), JSON.stringify(text)).toEqual([400, 'bad_text_chars'])
+    }
+    expect(await send('   ')).toEqual([400, 'bad_text'])
+    expect(await send('é'.repeat(301))).toEqual([400, 'fm_too_long'])
+    expect(await send('🔥'.repeat(301))).toEqual([400, 'fm_too_long'])
+    expect((await submit('fm-post', a.hash, [item({ text: 'é'.repeat(300) })])).status).toBe(200)
+    // a note is free text like on a paragraph: several lines and a tab are fine
+    const note = await submit('fm-post', a.hash, [item({ kind: 'megjegyzes', text: 'több\nsoros\tmegjegyzés' })])
+    expect(note.status).toBe(200)
+    const it = (await batchOf(note)).items[0]
+    expect([it.field, it.yaml_value, it.snapshot, it.text]).toEqual(['title', undefined, 'Régi cím', 'több\nsoros\tmegjegyzés'])
+  })
+
+  it('an anchor is absent (anchor_not_found) when the key has a trailing comment or is missing; a missing language, a kind mismatch, a client field and a made-up anchor are refused', async () => {
+    const odd = await article('fm-odd')
+    for (const anchor of ['fm-title', 'fm-description']) {
+      expect(await errOf(await submit('fm-odd', odd.hash, [item({ anchor })])), anchor).toEqual([400, 'anchor_not_found'])
+      expect(await errOf(await submit('fm-odd', odd.hash, [item({ anchor, kind: 'megjegyzes' })])), anchor).toEqual([400, 'anchor_not_found'])
+    }
+    const a = await article('fm-post')
+    expect(await errOf(await submit('fm-post', a.hash, [item({ kind: 'kep_megjegyzes' })]))).toEqual([400, 'kind_anchor_mismatch'])
+    expect(await errOf(await submit('fm-post', a.hash, [{ ...item({}), field: 'title' }]))).toEqual([400, 'unknown_item_field'])
+    expect(await errOf(await submit('fm-post', a.hash, [item({ anchor: 'fm-author' })]))).toEqual([400, 'bad_anchor'])
+    expect(await errOf(await submit('fm-odd', odd.hash, [item({ lang: 'en' })]))).toEqual([400, 'bad_lang'])
+  })
+
+  it('status and exact against newer commits: bekerult with exact false for another quoting, exact true for the stored bytes, hianyzik for another text, notes go modositva', async () => {
+    const a = await article('fm-ex')
+    const r = await submit('fm-ex', a.hash, [item({ text: 'Új cím' }), item({ anchor: 'fm-description', kind: 'megjegyzes', text: 'rövidebb legyen' })])
+    expect(r.status).toBe(200)
+    const view = async () => (await article('fm-ex')).changes[0].items.map((i: any) => [i.status, i.exact])
+    expect(await view()).toEqual([['nyitott', undefined], ['nyitott', undefined]])
+    const land = (title: string, desc: string, msg: string): void => {
+      git('checkout', '-q', 'content/blog-fm-ex')
+      commit({ 'src/content/blog/fm-ex.md': `---\ntitle: ${title}\ndescription: ${desc}\ntranslationKey: fm-ex\n---\n\nEgy bekezdés.\n` }, msg)
+      git('checkout', '-q', 'content/blog-chg')
+      clearArticleCaches()
+    }
+    land('Új cím', 'Első alcím', 'fm-ex plain')
+    expect(await view()).toEqual([['bekerult', false], ['nyitott', undefined]])
+    land('Egészen más', 'Első alcím', 'fm-ex other')
+    expect(await view()).toEqual([['hianyzik', undefined], ['nyitott', undefined]])
+    land('"Új cím"', 'Új alcím', 'fm-ex exact')
+    expect(await view()).toEqual([['bekerult', true], ['modositva', undefined]])
+  })
+
+  it('a naive yaml_value (no escaping) fails the roundtrip check; the real quoting and a different key set are judged correctly', () => {
+    const head = Buffer.from('---\ntitle: Régi\ndescription: alcím\n---\n')
+    const start = head.indexOf('Régi')
+    const range = { start, end: start + Buffer.byteLength('Régi') }
+    const ok = (text: string, yamlValue: string): boolean => chg.fmRoundtrips(head, range, 'title', text, yamlValue)
+    for (const text of ['say "hi"', 'back\\slash', 'a\nb: c', 'tail\\']) {
+      expect(ok(text, `"${text}"`), `naive ${JSON.stringify(text)}`).toBe(false)
+      expect(ok(text, chg.yamlDoubleQuoted(text)), `quoted ${JSON.stringify(text)}`).toBe(text.includes('\n') ? false : true)
+    }
+    // a value that parses but reads back differently from the typed text is refused too
+    expect(ok('Más', '"Régi"')).toBe(false)
+  })
+})

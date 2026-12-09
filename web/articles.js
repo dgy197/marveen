@@ -292,7 +292,10 @@
   // ---- note editor -------------------------------------------------------------
 
   function blockSource(id) {
-    var blocks = ((state.art && state.art[state.lang]) || {}).blocks || []
+    var ver = (state.art && state.art[state.lang]) || {}
+    // The frontmatter anchors carry the plain title / subtitle (a replacement is a one-line value, not markdown).
+    if (id === 'fm-title' || id === 'fm-description') return String((ver.meta || {})[id.slice(3)] || '')
+    var blocks = ver.blocks || []
     for (var i = 0; i < blocks.length; i++) if (blocks[i].id === id) return String(blocks[i].md || '')
     return ''
   }
@@ -303,6 +306,7 @@
     var ta = $('ar-ed-text')
     if (state.editing && state.editing.type === 'block' && currentMode() === 'replace' && !ta.value.trim()) ta.value = blockSource(state.editing.id)
     if (state.editing && state.editing.type === 'image') ta.placeholder = 'Mi a gond a képpel? (cserekép, képaláírás, vágás...)'
+    else if (currentMode() === 'replace' && /^fm-/.test(state.editing ? state.editing.id : '')) ta.placeholder = 'Írd ide az új értéket (egy sor, legfeljebb 300 karakter).'
     else if (currentMode() === 'replace') ta.placeholder = 'Írd ide a bekezdés teljes új szövegét (a jelenlegi forrás elő van töltve, egy bekezdés lehet).'
     else ta.placeholder = 'Mi a gond ennél a résznél?'
   }
@@ -340,8 +344,12 @@
     if (!ed) return
     var text = $('ar-ed-text').value.trim()
     if (!text) { msg('Üres megjegyzést nem lehet menteni.', true); return }
-    msg('')
     var kind = ed.type === 'image' ? 'image' : currentMode()
+    if (kind === 'replace' && /^fm-/.test(ed.id) && (/[\r\n]/.test(text) || text.length > 300)) {
+      msg('A cím és az alcím egy sor lehet, legfeljebb 300 karakter.', true)
+      return
+    }
+    msg('')
     var existing = null
     if (ed.noteId) {
       existing = state.notes.filter(function (n) { return n.id === ed.noteId })[0] || null
@@ -490,8 +498,15 @@
       line.appendChild(el('span', 'mi-mark', en ? 'AI-assisted' : 'MI-támogatott'))
     }
     wrap.appendChild(line)
-    wrap.appendChild(el('h1', 'display h2', meta.title || ''))
-    if (meta.description) wrap.appendChild(el('p', 'lead', meta.description))
+    var fmAnchors = Array.isArray(ver.fmAnchors) ? ver.fmAnchors : []
+    var h1 = el('h1', 'display h2', meta.title || '')
+    if (fmAnchors.indexOf('fm-title') !== -1) h1.appendChild(gutterButton('gi', 'Megjegyzés a címhez', 'block', 'fm-title', 'Cím'))
+    wrap.appendChild(h1)
+    if (meta.description) {
+      var lead = el('p', 'lead', meta.description)
+      if (fmAnchors.indexOf('fm-description') !== -1) lead.appendChild(gutterButton('gi', 'Megjegyzés az alcímhez', 'block', 'fm-description', 'Alcím'))
+      wrap.appendChild(lead)
+    }
     if (Array.isArray(meta.tags) && meta.tags.length) wrap.appendChild(el('p', 'meta-line', meta.tags.join(' · ')))
     hero.appendChild(wrap)
     return hero

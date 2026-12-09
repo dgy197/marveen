@@ -203,6 +203,66 @@ function setItemField(item: FmItem, key: string, raw: string, line: number): voi
   item[key] = v
 }
 
+export interface FmScalarRange {
+  /** Character offsets of the RAW value text in the markdown string (quotes included), end exclusive. */
+  start: number
+  end: number
+  raw: string
+}
+
+/** True when `raw` (trimmed) is one complete single-line scalar with nothing, not even a comment, after it. */
+function isBareScalar(raw: string): boolean {
+  const first = raw[0]
+  if (first === '"' || first === "'") {
+    for (let i = 1; i < raw.length; i++) {
+      const c = raw[i]!
+      if (first === '"' && c === '\\') { i++; continue }
+      if (c !== first) continue
+      if (first === "'" && raw[i + 1] === "'") { i++; continue }
+      return i === raw.length - 1
+    }
+    return false
+  }
+  if (first === undefined || '&*!|>{%@`['.includes(first)) return false
+  return !/[ \t]#/.test(raw) && !/^(?:-(?:[ \t]|$)|\?[ \t])/.test(raw)
+}
+
+/**
+ * Where the value of each wanted top-level key sits, for the keys that occur exactly once and hold one
+ * non-empty single-line scalar (plain, "double" or 'single' quoted) with no trailing comment. Any other key
+ * is simply absent from the result: the caller must never guess a range for it.
+ */
+export function fmScalarRanges(md: string, keys: readonly string[]): Record<string, FmScalarRange> {
+  const out: Record<string, FmScalarRange> = {}
+  const seen = new Map<string, number>()
+  let pos = md.charCodeAt(0) === 0xfeff ? 1 : 0
+  let first = true
+  while (pos <= md.length) {
+    const nl = md.indexOf('\n', pos)
+    const lineEnd = nl === -1 ? md.length : nl
+    const text = md.slice(pos, lineEnd).replace(/\r$/, '')
+    if (first) {
+      if (text.trimEnd() !== '---') return {}
+      first = false
+    } else {
+      if (text.trimEnd() === '---') break
+      const m = /^([A-Za-z][A-Za-z0-9_]*):(?:([ \t]+)(.*))?$/.exec(text)
+      if (m && keys.includes(m[1]!)) {
+        seen.set(m[1]!, (seen.get(m[1]!) ?? 0) + 1)
+        const raw = (m[3] ?? '').trimEnd()
+        if (raw !== '' && isBareScalar(raw)) {
+          const start = pos + m[1]!.length + 1 + m[2]!.length
+          out[m[1]!] = { start, end: start + raw.length, raw }
+        }
+      }
+    }
+    if (nl === -1) break
+    pos = nl + 1
+  }
+  for (const [k, n] of seen) if (n > 1) delete out[k]
+  return out
+}
+
 /** A frontmatter value as a string, or undefined when it is missing or not a scalar. */
 export function fmString(data: FmData, key: string): string | undefined {
   const v = data[key]

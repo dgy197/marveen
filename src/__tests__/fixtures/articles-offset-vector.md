@@ -1,5 +1,6 @@
 ---
 title: "Próbacikk: tűzvédelmi ellenőrzés"
+description: "Az \"őszi\" szemle összefoglalója"
 translationKey: offset-vector
 draft: true
 ---

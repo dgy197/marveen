@@ -9,7 +9,7 @@ import { batchSummary, BODY_MAX_BYTES as CHANGES_BODY_MAX, BATCH_ID_RE, closeIte
 import { fmString, parseFrontmatter, type FmData } from '../articles/frontmatter.js'
 import { renderBlock, type RenderContext, type RenderImage } from '../articles/render.js'
 import { getEntry, loadRegistry, openSocialFile, upsertEntry, type ArticleEntry } from '../articles/registry.js'
-import { loadArticleVersion, type ArticleVersion, type LangVersion } from '../articles/version.js'
+import { FM_FIELDS, loadArticleVersion, type ArticleVersion, type LangVersion } from '../articles/version.js'
 import { json, methodNotAllowed, readBody, RequestBodyTooLargeError, serveFile } from '../http-helpers.js'
 import { vaultReadSignature } from '../vault-acl.js'
 import { mayActAsOwner, refuseOwner } from './auth.js'
@@ -166,6 +166,8 @@ function langJson(lang: LangVersion, ctx: RenderContext, assetUrl: (id: string) 
   return {
     meta: metaOf(lang.data),
     blocks: lang.blocks.map((b) => ({ id: b.id, kind: b.kind, md: b.md, html: renderBlock(b, ctx) })),
+    // The frontmatter anchors that can take a note or a replacement (title, description); the UI shows a pencil for these only.
+    fmAnchors: FM_FIELDS.filter((f) => lang.fm?.[f] !== undefined).map((f) => `fm-${f}`),
     ...(cover
       ? {
           cover: {
