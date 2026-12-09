@@ -1055,10 +1055,11 @@ const ALLOWLIST_SAMPLES: Array<[string, string]> = [
   ['GET', '/api/updates/rebase-plan'], ['POST', '/api/updates/rebase-request'], ['GET', '/api/claude-plans/state'], ['GET', '/api/claude-plans/readiness'],
 ]
 
-// Card 7b674eec: the two entries bound to ONE agent by name. They cannot sit in ALLOWLIST_SAMPLES (those must pass
+// Card 7b674eec (+ fe3ed181: publish-consume): the three entries bound to ONE agent by name. They cannot sit in ALLOWLIST_SAMPLES (those must pass
 // for the suite's own agent); the coverage test consults this list too, and its own test below proves the binding.
 const BOUND_SAMPLES: Array<[string, string]> = [
   ['POST', '/api/articles/registry'], ['GET', '/api/articles/changes/0123456789abcdef'],
+  ['POST', '/api/articles/test-post/publish-consume'],
 ]
 
 // MEASURED on one production fleet: every dashboard call five sub-agents issued
@@ -1148,7 +1149,7 @@ describe('allowlist coverage and the measured replay', () => {
     }
   })
 
-  it('the two lapszabasz-bound entries: its own token passes, any other agent token is refused, and nothing else of /api/articles opens', async () => {
+  it('the three lapszabasz-bound entries: its own token passes, any other agent token is refused, and nothing else of /api/articles opens', async () => {
     for (const [m, p] of BOUND_SAMPLES) {
       const ok = await gateStatus(m, p, lapTok, resolver, m === 'GET' ? undefined : selfBody('lapszabasz'), TEST_ACL)
       expect(ok.status, `lapszabasz ${m} ${p}`).toBe(200)
