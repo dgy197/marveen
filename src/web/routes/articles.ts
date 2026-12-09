@@ -3,8 +3,8 @@ import { extname, join } from 'node:path'
 import { PROJECT_ROOT } from '../../config.js'
 import { addKanbanComment, createAgentMessage } from '../../db.js'
 import { logger } from '../../logger.js'
-import { articlesConfig, type ArticlesConfig } from '../articles/config.js'
-import { ArticleReadError, IMAGE_MAX_BYTES, MD_MAX_BYTES, resolveCommit, showFile } from '../articles/git-reader.js'
+import { articlesConfig, articlesLiveBranch, type ArticlesConfig } from '../articles/config.js'
+import { ArticleReadError, changedFilesSince, IMAGE_MAX_BYTES, MD_MAX_BYTES, resolveCommit, showFile } from '../articles/git-reader.js'
 import { batchSummary, BODY_MAX_BYTES as CHANGES_BODY_MAX, BATCH_ID_RE, closeItem, findBatch, loadBatches, submitChanges, viewBatches, type ChangeBatch } from '../articles/changes.js'
 import { fmString, parseFrontmatter, type FmData } from '../articles/frontmatter.js'
 import { renderBlock, type RenderContext, type RenderImage } from '../articles/render.js'
@@ -482,6 +482,34 @@ async function readSmallJson(ctx: RouteContext, allowed: readonly string[]): Pro
   return body as Record<string, unknown>
 }
 
+const FOREIGN_FILES_MAX = 20
+
+type PublishScope = { ok: true } | { ok: false; status: number; body: Record<string, unknown> }
+
+/**
+ * The approval binds a whole commit but the version hash covers only the article files, so the files
+ * the commit changes against the live branch must all belong to the article: its HU/EN markdown and the
+ * repo paths of the images this very version references. Anything else is refused (foreign_files).
+ */
+async function checkPublishScope(cfg: ArticlesConfig, entry: ArticleEntry, v: ArticleVersion): Promise<PublishScope> {
+  const liveBranch = articlesLiveBranch()
+  const live = liveBranch ? await resolveCommit(cfg.repo, liveBranch) : null
+  if (!live) return { ok: false, status: 409, body: { error: 'live_branch_missing' } }
+  let changed: string[]
+  try {
+    changed = await changedFilesSince(cfg.repo, live, v.commit)
+  } catch (err) {
+    if (!(err instanceof ArticleReadError)) throw err
+    return { ok: false, status: 502, body: { error: 'diff_unreadable' } }
+  }
+  const allowed = new Set<string>([entry.hu_path])
+  if (entry.en_path) allowed.add(entry.en_path)
+  for (const img of v.images) if (img.repoPath) allowed.add(img.repoPath)
+  const foreign = changed.filter((p) => !allowed.has(p))
+  if (foreign.length > 0) return { ok: false, status: 409, body: { error: 'foreign_files', files: foreign.slice(0, FOREIGN_FILES_MAX) } }
+  return { ok: true }
+}
+
 /** The owner asks for the article's publish approval; the server reads the tip and the hash itself and files it. */
 async function handleApprove(ctx: RouteContext, cfg: ArticlesConfig, key: string): Promise<void> {
   const { res } = ctx
@@ -492,10 +520,13 @@ async function handleApprove(ctx: RouteContext, cfg: ArticlesConfig, key: string
   const asked = body['version_hash']
   if (typeof asked !== 'string' || !HASH_RE.test(asked)) { json(res, { error: 'bad_version_hash' }, 400); return }
   const v = await loadVersion(cfg, entry)
+  // The one extra await comes BEFORE the synchronous section below, which stays await-free.
+  const scope = COMMIT_RE.test(v.commit) ? await checkPublishScope(cfg, entry, v) : null
   // Nothing below awaits: the checks and the filing see one state, so two requests cannot both file.
   if (!COMMIT_RE.test(v.commit)) { json(res, { error: 'commit_unreadable' }, 502); return }
   if (asked !== v.hash) { json(res, { error: 'stale_version' }, 409); return }
   if (hasOpenChanges(entry)) { json(res, { error: 'open_changes' }, 409); return }
+  if (scope && !scope.ok) { json(res, scope.body, scope.status); return }
   // The same version the page shows (hash AND tip): a request filed for an older tip with the same bytes cannot be spent
   // any more, so it must not block a new one (the page offers can_request for it).
   const state = publishStateFor(entry.key, { versionHash: v.hash, commit: v.commit })
@@ -537,6 +568,15 @@ async function handlePublishConsume(ctx: RouteContext, cfg: ArticlesConfig, key:
   if (ownerId === null) { json(res, { error: 'owner_unresolved' }, 503); return }
   // The branch tip NOW, then one synchronous transaction that re-checks everything and spends the row.
   const v = await loadVersion(cfg, entry)
+  // Files outside the article: refused BEFORE the row is touched, so nothing is consumed.
+  if (COMMIT_RE.test(v.commit)) {
+    const scope = await checkPublishScope(cfg, entry, v)
+    if (!scope.ok) {
+      logger.warn({ key: entry.key, reason: scope.body['error'] }, 'Article publish approval not consumed')
+      json(res, scope.body, scope.status)
+      return
+    }
+  }
   const r = consumeArticlePublishApproval({
     id, key: entry.key, ownerId, consumer: ARTICLE_PUBLISH_REQUESTER,
     current: { branch: entry.branch, commit: v.commit, versionHash: v.hash },

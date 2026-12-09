@@ -452,6 +452,106 @@ describe('POST /api/articles/:key/publish-consume', () => {
   })
 })
 
+// --- the approval binds a commit: only the article's own files may differ from the live branch -------
+/** An article branch off main holding exactly `files` (the md is added by the caller); registered, repo back on main. */
+function mkScoped(key: string, files: Record<string, string>): { branch: string; tip: string } {
+  const branch = `content/blog-${key}`
+  git('checkout', '-q', 'main')
+  git('checkout', '-q', '-b', branch)
+  const tip = commit(files, `${key} v1`)
+  expect(registry.upsertEntry({ key, branch, hu_path: `src/content/blog/${key}.md` }, 'brainy').ok).toBe(true)
+  git('checkout', '-q', 'main')
+  return { branch, tip }
+}
+const mdPath = (key: string) => `src/content/blog/${key}.md`
+
+describe('publish scope: files outside the article', () => {
+  it('(a) a branch that changes only the md and its image is approved and consumed', async () => {
+    const key = 'sc-ok'
+    mkScoped(key, { [mdPath(key)]: md(key, 'Publish teszt', '![ábra](/img/sc-ok.png)'), 'public/img/sc-ok.png': 'PNGDATA' })
+    const f = await approve(key)
+    expect(f.status).toBe(200)
+    expect(press(f.body.approval_id).ok).toBe(true)
+    expect((await consume(key, f.body.approval_id)).status).toBe(200)
+    expect(consumedAt(f.body.approval_id)).not.toBeNull()
+  })
+
+  it('(b) a branch that also changes a layout file is refused at approve with foreign_files and the path listed; nothing is filed', async () => {
+    const key = 'sc-foreign'
+    mkScoped(key, { [mdPath(key)]: md(key, 'Publish teszt'), 'src/layouts/Layout.astro': '<slot />\n' })
+    const f = await approve(key)
+    expect(f.status).toBe(409)
+    expect(f.body).toEqual({ error: 'foreign_files', files: ['src/layouts/Layout.astro'] })
+    expect(rowsOf(key)).toHaveLength(0)
+  })
+
+  it('the foreign_files list is capped at 20 paths', async () => {
+    const key = 'sc-many'
+    const files: Record<string, string> = { [mdPath(key)]: md(key, 'Publish teszt') }
+    for (let i = 0; i < 25; i++) files[`config/extra-${String(i).padStart(2, '0')}.json`] = '{}\n'
+    mkScoped(key, files)
+    const f = await approve(key)
+    expect(f.status).toBe(409)
+    expect(f.body.error).toBe('foreign_files')
+    expect(f.body.files).toHaveLength(20)
+    expect(f.body.files.every((p: string) => p.startsWith('config/extra-'))).toBe(true)
+  })
+
+  it('(c) a foreign file added AFTER the approval is refused at consume with foreign_files and the row stays unconsumed', async () => {
+    const { id, branch, tip } = await approvedArticle('sc-late')
+    git('checkout', '-q', branch)
+    commit({ 'astro.config.mjs': 'export default {}\n' }, 'sneak')
+    git('checkout', '-q', 'main')
+    expect(await consume('sc-late', id)).toEqual({ status: 409, body: { error: 'foreign_files', files: ['astro.config.mjs'] } })
+    expect(consumedAt(id)).toBeNull()
+    // The row is still good for the approved tip once the foreign commit is gone.
+    git('update-ref', `refs/heads/${branch}`, tip)
+    expect((await consume('sc-late', id)).status).toBe(200)
+  })
+
+  it('(d) a missing or unsafe live branch is live_branch_missing at approve and at consume (not consumed)', async () => {
+    const { id } = await approvedArticle('sc-live')
+    const key = 'sc-live2'
+    mkArticle(key)
+    try {
+      for (const bad of ['no-such-live-branch', '-live']) {
+        h.env['ARTICLES_LIVE_BRANCH'] = bad
+        expect(await approve(key)).toMatchObject({ status: 409, body: { error: 'live_branch_missing' } })
+        expect(await consume('sc-live', id)).toEqual({ status: 409, body: { error: 'live_branch_missing' } })
+        expect(consumedAt(id)).toBeNull()
+      }
+      // The live branch is configurable: a real, safe name works.
+      git('branch', 'live-alt', 'main')
+      h.env['ARTICLES_LIVE_BRANCH'] = 'live-alt'
+      expect((await consume('sc-live', id)).status).toBe(200)
+    } finally {
+      delete h.env['ARTICLES_LIVE_BRANCH']
+    }
+    expect(rowsOf(key)).toHaveLength(0)
+  })
+
+  it('(e) the diff function refuses a non-40-hex argument before any git is spawned', async () => {
+    const reader = await import('../web/articles/git-reader.js')
+    const ok = 'a'.repeat(40)
+    // A repo path that does not exist: a spawned git would fail with git_failed, never bad_commit.
+    const nowhere = join(base, 'no-such-repo')
+    for (const bad of ['', 'main', 'A'.repeat(40), 'a'.repeat(39), 'a'.repeat(41), '--output=/x', `${ok}\n`, ok + ' ' + ok]) {
+      await expect(reader.changedFilesSince(nowhere, bad, ok)).rejects.toMatchObject({ code: 'bad_commit' })
+      await expect(reader.changedFilesSince(nowhere, ok, bad)).rejects.toMatchObject({ code: 'bad_commit' })
+    }
+    await expect(reader.changedFilesSince(nowhere, ok, ok)).rejects.toMatchObject({ code: 'git_failed' })
+  })
+
+  it('the diff function lists the changed paths (NUL separated, spaces and non-ASCII intact) and nothing for an identical tip', async () => {
+    const reader = await import('../web/articles/git-reader.js')
+    const key = 'sc-diff'
+    const { tip } = mkScoped(key, { [mdPath(key)]: md(key, 'Publish teszt'), 'a b/ü.txt': 'x\n' })
+    const main = git('rev-parse', 'main')
+    expect((await reader.changedFilesSince(repo, main, tip)).sort()).toEqual(['a b/ü.txt', mdPath(key)].sort())
+    expect(await reader.changedFilesSince(repo, main, main)).toEqual([])
+  })
+})
+
 // --- the generic consume must not spend it ------------------------------------------------------
 describe('POST /api/approvals/:id/consume', () => {
   it('refuses the article_publish category (wrong_category) and leaves the owner-approved row unconsumed', async () => {

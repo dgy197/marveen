@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process'
 export const MD_MAX_BYTES = 512 * 1024
 export const IMAGE_MAX_BYTES = 8 * 1024 * 1024
 const GIT_TIMEOUT_MS = 10_000
+const DIFF_MAX_BYTES = 256 * 1024
 
 export type ArticleReadErrorCode =
   | 'bad_branch'
@@ -37,7 +38,7 @@ export function isSafeRepoPath(path: unknown): path is string {
   return !path.split('/').some((seg) => seg === '..' || seg === '.' || seg === '')
 }
 
-function isSafeBranch(branch: unknown): branch is string {
+export function isSafeBranch(branch: unknown): branch is string {
   if (typeof branch !== 'string' || !BRANCH_RE.test(branch)) return false
   if (branch.startsWith('-') || branch.endsWith('/') || branch.endsWith('.lock')) return false
   return !branch.includes('..') && !branch.includes('//')
@@ -69,6 +70,20 @@ export async function resolveCommit(repo: string, branch: string): Promise<strin
   if (!out.ok) return null
   const sha = out.stdout.toString('utf8').trim()
   return COMMIT_RE.test(sha) ? sha : null
+}
+
+/**
+ * The repo paths that differ between the merge base of `liveCommit`/`tipCommit` and `tipCommit`
+ * (`git diff --name-only -z live...tip`): what merging the tip would change. Both arguments must be
+ * 40-hex commit ids, checked BEFORE git is spawned. Renames are listed as delete + add (--no-renames),
+ * so a moved file shows both of its paths. Throws git_failed when git fails or the list exceeds the cap.
+ */
+export async function changedFilesSince(repo: string, liveCommit: string, tipCommit: string): Promise<string[]> {
+  if (typeof liveCommit !== 'string' || !COMMIT_RE.test(liveCommit)) throw new ArticleReadError('bad_commit')
+  if (typeof tipCommit !== 'string' || !COMMIT_RE.test(tipCommit)) throw new ArticleReadError('bad_commit')
+  const out = await git(repo, ['diff', '--name-only', '-z', '--no-renames', '--no-ext-diff', `${liveCommit}...${tipCommit}`, '--'], DIFF_MAX_BYTES)
+  if (!out.ok) throw new ArticleReadError('git_failed')
+  return out.stdout.toString('utf8').split('\0').filter((p) => p.length > 0)
 }
 
 /** The bytes of `path` at `commit`. Size is checked BEFORE the content is read. */
