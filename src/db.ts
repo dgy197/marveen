@@ -14,6 +14,7 @@ import type { LiveKanban } from './web/heartbeat-kanban-verify.js'
 import { compareDeliveryOrder, deliveryRankSql } from './delivery-order.js'
 import { CREDIT_GATE_APPROVAL_CATEGORIES, creditGateBinding, isCreditGateCategory } from './web/credit-gate/approval-payload.js'
 import { PROD_MERGE_CATEGORY } from './web/owner-merge/approval-payload.js'
+import { ARTICLE_PUBLISH_CATEGORY } from './web/articles/publish-payload.js'
 import { STRICT_OWNER_CATEGORIES, isStrictOwnerCategory, strictOwnerBinding } from './web/owner-merge/strict-owner.js'
 import { ensureOwnerMergeSchema } from './web/owner-merge/schema.js'
 import { GENERIC_BUTTON_CATEGORIES, genericBinding, isGenericButtonCategory } from './web/approval-generic-buttons.js'
@@ -10464,7 +10465,8 @@ export const STANDING_DECISION_CATEGORIES: readonly string[] = ['email_standing_
 // owner's Telegram button trace and the payload binding: a generic consume that
 // named such a category would spend the approval without either check.
 // Card 4e0013c8: prod_merge likewise, consumed only by consumeProdMergeApproval (web/owner-merge/store.ts).
-const NOT_GENERICALLY_CONSUMED: readonly string[] = [...SERVER_CONSUMED_CATEGORIES, ...STANDING_DECISION_CATEGORIES, ...CREDIT_GATE_APPROVAL_CATEGORIES, PROD_MERGE_CATEGORY]
+// Card fe3ed181: article_publish likewise, consumed only by consumeArticlePublishApproval (web/articles/publish-store.ts).
+const NOT_GENERICALLY_CONSUMED: readonly string[] = [...SERVER_CONSUMED_CATEGORIES, ...STANDING_DECISION_CATEGORIES, ...CREDIT_GATE_APPROVAL_CATEGORIES, PROD_MERGE_CATEGORY, ARTICLE_PUBLISH_CATEGORY]
 
 // One-shot consumption for every category other than SERVER_CONSUMED_CATEGORIES
 // and STANDING_DECISION_CATEGORIES.

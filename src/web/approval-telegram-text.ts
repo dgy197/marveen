@@ -754,6 +754,60 @@ export function formatProdMergeAlreadyResolvedText(a: {
     : `✅ Jóváhagyva: ${when} (Budapest). A jóváhagyás még nincs felhasználva; ha a merge nem indult el, új kérés kell.`
 }
 
+// --- article_publish (card fe3ed181, B2) ----------------------------------------------------
+//
+// The owner's button message of an article publish request: the server-worded headline ("Cikk élesítése: <title>
+// (<key>), ág <branch> @ <7 hex>", checked against the payload by the route before this is built), shown through
+// cgVisible so no odd character forges a line. Nothing else comes from the requester.
+
+/** The one button message of a bound article_publish approval. */
+export function buildArticlePublishApprovalText(headline: string, meta: ProdMergeTextMeta): string {
+  const expires = meta.timeoutAt != null ? formatBudapest(meta.timeoutAt) : 'nincs'
+  return [
+    '[JÓVÁHAGYÁS KELL] lapszabasz | article_publish',
+    cgVisible(headline),
+    `Kérés: ${cgVisible(meta.shortId)}, tartalom-hash: ${cgVisible(meta.hash16)}`,
+    `Lejárat: ${expires}`,
+    'Jóváhagyás után Lapszabász pontosan ezt a commitot merge-elheti; ha az ág közben mozdul, az engedély nem használható.',
+  ].join('\n')
+}
+
+/** The plain notification of an article_publish approval that goes out WITHOUT buttons: no payload, no free text. */
+export function buildArticlePublishPlainText(meta: { agentId: string; id: string; timeoutAt: number | null }): string {
+  const expires = meta.timeoutAt != null ? formatBudapest(meta.timeoutAt) : 'nincs'
+  return [
+    `[JÓVÁHAGYÁS KELL] ${cgVisible(meta.agentId)} | article_publish`,
+    `Cikk-élesítési kérés (id: ${cgVisible(meta.id)}).`,
+    'Gomb nélkül ment ki, ezért így nem dönthető el: az élesítést csak a gazda Telegram-gombja engedélyezi.',
+    `Lejárat: ${expires}`,
+  ].join('\n')
+}
+
+/** The outcome line under an article_publish button message the owner just decided. */
+export function formatArticlePublishOutcomeText(status: 'approved' | 'rejected', resolvedAt: number): string {
+  const when = formatBudapest(resolvedAt)
+  if (status === 'approved') return `✅ Jóváhagyva: ${when} (Budapest). Lapszabász egyszer, ezzel a committal élesítheti a cikket.`
+  return `❌ Elutasítva: ${when} (Budapest).`
+}
+
+/** The outcome line for a press on an article_publish request that was ALREADY decided (same inputs as the prod_merge one). */
+export function formatArticlePublishAlreadyResolvedText(a: {
+  status: 'approved' | 'rejected'
+  resolvedAt: number
+  byButton: boolean
+  consumed: boolean
+  changed: boolean
+}): string {
+  if (a.changed) return CREDIT_GATE_CHANGED_OUTCOME
+  const when = formatBudapest(a.resolvedAt)
+  const lead = a.byButton ? '' : 'Már eldöntve, nem gombbal: '
+  if (a.status === 'rejected') return `${lead}❌ Elutasítva: ${when} (Budapest).`
+  if (!a.byButton) return `${lead}✅ Jóváhagyva: ${when} (Budapest). Élesítést csak a gazda gombja engedélyez, ez a jóváhagyás nem használható.`
+  return a.consumed
+    ? `✅ Jóváhagyva: ${when} (Budapest). Az engedélyt már felhasználták, újra nem használható.`
+    : `✅ Jóváhagyva: ${when} (Budapest). Az engedély még nincs felhasználva, rövid ideig érvényes.`
+}
+
 // Outcome line the server returns and the plugin appends under the buttons'
 // message. Same locale and zone as the request text.
 export function formatOutcomeText(

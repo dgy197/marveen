@@ -41,6 +41,7 @@ import {
   buildCreditGateApprovalText, buildCreditGatePlainText, formatCreditGateOutcomeText,
   CREDIT_GATE_CHANGED_OUTCOME,
   buildProdMergeApprovalText, buildProdMergePlainText, formatProdMergeOutcomeText, formatProdMergeAlreadyResolvedText,
+  buildArticlePublishApprovalText, buildArticlePublishPlainText, formatArticlePublishOutcomeText, formatArticlePublishAlreadyResolvedText,
   type CreditGateIncidentView, type EnforceConfigView, type EnvelopeView, type ReservationVoidView,
   type SourceRevalidateView,
 } from '../approval-telegram-text.js'
@@ -59,6 +60,9 @@ import { consumeProdMergeApproval, listOwnerMergeEvents, type ProdMergeConsumeRe
 import { runProdMerge, type ProdMergeOutcome } from '../owner-merge/executor.js'
 import { currentBranch, diffSummary, head, revCount } from '../owner-merge/repo-state.js'
 import { isStrictOwnerCategory } from '../owner-merge/strict-owner.js'
+import {
+  ARTICLE_PUBLISH_CATEGORY, articlePublishBinding, articlePublishDescriptionTail, type ArticlePublishUnboundReason,
+} from '../articles/publish-payload.js'
 import { approverScopeFor, mayApprove } from '../approver-access.js'
 import type { RouteContext } from './types.js'
 import { fileAgentSpecRequest, AGENT_CREATE_CATEGORY } from '../agent-create-approval.js'
@@ -211,6 +215,9 @@ export function buildOwnerApprovalText(approval: Approval, lang: ApprovalLang = 
   if (isStrictOwnerCategory(approval.category)) {
     if (approval.category === PROD_MERGE_CATEGORY) {
       return buildProdMergePlainText({ agentId: approval.agent_id, id: approval.id, timeoutAt: approval.timeout_at })
+    }
+    if (approval.category === ARTICLE_PUBLISH_CATEGORY) {
+      return buildArticlePublishPlainText({ agentId: approval.agent_id, id: approval.id, timeoutAt: approval.timeout_at })
     }
     return buildCreditGatePlainText({
       agentId: approval.agent_id, category: approval.category, id: approval.id, timeoutAt: approval.timeout_at,
@@ -607,6 +614,8 @@ export type ApprovalButtonsWithheld =
   | 'bot_mismatch' | 'too_long' | 'nonce_not_bound' | 'envelope_fields_unshown'
   // card 4e0013c8 (N5): a prod_merge request whose payload no longer describes the live repo, or a repo not readable
   | ProdMergeUnboundReason | 'repo_unreadable' | 'branch_moved' | 'head_moved'
+  // card fe3ed181 (B2): an article_publish request whose payload does not bind, or whose server-worded headline does not name it
+  | ArticlePublishUnboundReason | 'headline_unbound'
 
 // The everyday reasons (not an email, or a requester that sent no envelope)
 // ride on the "sent" line; everything else is a misconfiguration, a payload
@@ -872,8 +881,30 @@ async function planProdMergeButtons(approval: Approval, sendToken: string, owner
   return { ok: true, message }
 }
 
+// Card fe3ed181 (B2): an article_publish request gets its buttons under the same rules (the canonical payload its
+// content_hash approves, a bare requester id, the owner/bot/state-dir preconditions). The text is the headline the
+// SERVER filed it with (the title is read from the article, never from the requester); it is shown only for a
+// server-filed row whose headline ends with the payload's own key, branch and short commit.
+function planArticlePublishButtons(approval: Approval, sendToken: string, ownerChat: string): ButtonPlan {
+  const binding = articlePublishBinding(approval)
+  if (!binding.bound) return { ok: false, reason: binding.reason }
+  if (!APPROVAL_ID_RE.test(approval.id)) return { ok: false, reason: 'bad_id' }
+  if (!CREDIT_GATE_REQUESTER_RE.test(approval.agent_id)) return { ok: false, reason: 'bad_agent_id' }
+  if (!isServerFiledApproval(approval.id) || !approval.action_description.endsWith(articlePublishDescriptionTail(binding.payload))) {
+    return { ok: false, reason: 'headline_unbound' }
+  }
+  const refusal = buttonPreconditionRefusal(sendToken, ownerChat)
+  if (refusal) return { ok: false, reason: refusal }
+  const message = buildArticlePublishApprovalText(approval.action_description, {
+    shortId: approval.id.slice(0, 8), hash16: (approval.content_hash ?? '').slice(0, 16), timeoutAt: approval.timeout_at,
+  })
+  if (message.length + APPROVAL_OUTCOME_RESERVE > TELEGRAM_TEXT_LIMIT - TEST_RUN_PREFIX.length) return { ok: false, reason: 'too_long' }
+  return { ok: true, message }
+}
+
 async function planButtonNotification(approval: Approval, sendToken: string, ownerChat: string): Promise<ButtonPlan> {
   if (approval.category === PROD_MERGE_CATEGORY) return planProdMergeButtons(approval, sendToken, ownerChat)
+  if (approval.category === ARTICLE_PUBLISH_CATEGORY) return planArticlePublishButtons(approval, sendToken, ownerChat)
   if (isCreditGateCategory(approval.category)) return planCreditGateButtons(approval, sendToken, ownerChat)
   const binding = envelopeBinding(approval)
   if (!binding.bound) return { ok: false, reason: binding.reason }
@@ -1049,6 +1080,8 @@ export function fileServerApproval(params: {
   action_description: string | ((lang: ApprovalLang) => string)
   action_payload?: string | null
   content_hash: string
+  /** Card fe3ed181: a request that must not live 24 hours (article_publish); absent keeps the category's own timeout. */
+  timeout_seconds?: number
 }): Approval {
   const lang = (reactionDeps.lang ?? approvalTextLang)()
   const description = typeof params.action_description === 'function' ? params.action_description(lang) : params.action_description
@@ -1059,7 +1092,7 @@ export function fileServerApproval(params: {
     category: params.category,
     action_description: description,
     action_payload: params.action_payload ?? null,
-    timeout_at: computeTimeoutAt(params.category, undefined),
+    timeout_at: computeTimeoutAt(params.category, params.timeout_seconds),
     content_hash: params.content_hash,
   })
   // serverFiled: the description is the server's own words, so the reaction path may show it (APPROVALSLACK1030 (2)).
@@ -1221,7 +1254,7 @@ export function claimsTelegramOwner(resolvedBy: unknown): boolean {
 // The owner's Telegram user id, by the strict alert rule (the .env value, or
 // the one and only DM entry of access.json), or null. A group or channel id
 // (negative) or anything else that is not a user id is no owner. Fail-closed.
-function telegramOwnerUserId(): string | null {
+export function telegramOwnerUserId(): string | null {
   try {
     const owner = resolveAlertOwnerChat()
     return owner.chatId != null && TELEGRAM_USER_ID_RE.test(owner.chatId) ? owner.chatId : null
@@ -1302,6 +1335,16 @@ function alreadyResolvedOutcomeText(a: Approval, ownerId: string, nowS: number):
       changed: a.status === 'rejected' && a.resolved_by === PAYLOAD_MISMATCH_RESOLVER,
     })
   }
+  // Card fe3ed181 (B2): article_publish, the same shape as the prod_merge line.
+  if (a.category === ARTICLE_PUBLISH_CATEGORY) {
+    return formatArticlePublishAlreadyResolvedText({
+      status: a.status,
+      resolvedAt: a.resolved_at,
+      byButton: a.status === 'approved' ? isOwnerVerified(a.id, ownerId) : byButton,
+      consumed: a.consumed_at != null,
+      changed: a.status === 'rejected' && a.resolved_by === PAYLOAD_MISMATCH_RESOLVER,
+    })
+  }
   if (isCreditGateCategory(a.category)) return creditGateAlreadyResolvedText(a, ownerId)
   if (a.status === 'rejected') return `${lead}${formatOutcomeText('rejected', a.resolved_at)}`
   const until = a.resolved_at + approvalWindowSeconds()
@@ -1370,6 +1413,8 @@ function handleTelegramDecision(res: RouteContext['res'], rawId: string, body: u
       approval,
       outcome_text: approval?.category === PROD_MERGE_CATEGORY
         ? formatProdMergeOutcomeText(status, resolvedAt)
+        : approval?.category === ARTICLE_PUBLISH_CATEGORY
+          ? formatArticlePublishOutcomeText(status, resolvedAt)
         : approval && isCreditGateCategory(approval.category)
           ? formatCreditGateOutcomeText(status, resolvedAt)
           : formatOutcomeText(status, resolvedAt, Math.floor(approvalWindowSeconds() / 60)),
@@ -1696,6 +1741,12 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     // Refused before any born-approved or owner_approved_message_id branch; no row.
     if (category.trim() === 'update_rebase') {
       json(res, { error: 'category update_rebase is filed by the server only (POST /api/updates/rebase-request, or approve in the dashboard update dialog)' }, 403)
+      return true
+    }
+    // Card fe3ed181 (B2): article_publish rows are filed by the server only (POST /api/articles/:key/approve), from the
+    // article's own branch tip and version hash, with the title read from the article and the durable server-filed mark.
+    if (category.trim() === ARTICLE_PUBLISH_CATEGORY) {
+      json(res, { error: 'category article_publish is filed by the server only (POST /api/articles/:key/approve)' }, 403)
       return true
     }
     if (typeof action_description !== 'string' || !action_description.trim()) {
@@ -2140,6 +2191,11 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
 
     // F1 (S2a): a prod_merge request is decided only by the owner's Telegram button (any approver, session or
     // token included); the PATCH may still time it out, which only closes it.
+    if (status !== 'timeout' && getApproval(idMatch[1])?.category === ARTICLE_PUBLISH_CATEGORY) {
+      logger.warn({ id: APPROVAL_ID_RE.test(idMatch[1]) ? idMatch[1] : null, status, reason: 'article_publish_owner_button_only' }, 'Approval PATCH refused: an article_publish is decided only by the owner button')
+      json(res, { error: 'article_publish_owner_button_only' }, 403)
+      return true
+    }
     if (status !== 'timeout' && getApproval(idMatch[1])?.category === PROD_MERGE_CATEGORY) {
       logger.warn({ id: APPROVAL_ID_RE.test(idMatch[1]) ? idMatch[1] : null, status, reason: 'prod_merge_owner_button_only' }, 'Approval PATCH refused: a prod_merge is decided only by the owner button')
       json(res, { error: 'prod_merge_owner_button_only' }, 403)

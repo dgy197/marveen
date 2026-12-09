@@ -38,6 +38,7 @@ vi.mock('../logger.js', () => {
   return { logger: l }
 })
 
+const db = await import('../db.js')
 const { tryHandleArticles, clearArticleCaches } = await import('../web/routes/articles.js')
 const registry = await import('../web/articles/registry.js')
 const { requiresAuth } = await import('../web/auth-gate.js')
@@ -120,6 +121,8 @@ const BROKEN = '---\ntitle: &anchor "x"\n---\n\nbody\n'
 
 let firstCommit = ''
 beforeAll(() => {
+  // card fe3ed181 (B2): the article answers carry the publish state, read from the approvals table.
+  db.initDatabase(':memory:')
   mkdirSync(repo)
   git('init', '-q')
   git('symbolic-ref', 'HEAD', 'refs/heads/main')

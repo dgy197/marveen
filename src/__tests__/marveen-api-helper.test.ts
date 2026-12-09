@@ -395,6 +395,31 @@ describe('marveen-api.sh: what each verb sends', () => {
     expect(seen).toHaveLength(0)
   })
 
+  it('articles-publish-consume: POSTs the approval id to the article\'s publish-consume path, signed like articles-register (card fe3ed181)', async () => {
+    const keyFile = join(dir, 'articles-publish-key')
+    writeFileSync(keyFile, 'X-Agent-Key: k3y-abc.123\n', { mode: 0o600 })
+    const id = '0f8fad5b-d9cb-469f-a165-70867728950e'
+    reply = { status: 200, body: '{"ok":true}' }
+    const r = await run(['articles-publish-consume', 'lapszabasz', 'bio-1', id], { MARVEEN_AGENT_KEY_FILE: keyFile })
+    expect(r.code, r.stderr).toBe(0)
+    expect(seen).toHaveLength(1)
+    expect([seen[0].method, seen[0].url]).toEqual(['POST', '/api/articles/bio-1/publish-consume'])
+    expect(JSON.parse(seen[0].body)).toEqual({ approval_id: id })
+    expect(seen[0].headers['x-agent-id']).toBe('lapszabasz')
+    expect(seen[0].headers['x-agent-key']).toBe('k3y-abc.123')
+    expect(seen[0].headers.authorization).toBe(`Bearer ${TOKEN}`)
+  })
+
+  it('articles-publish-consume: a bad agent name, article key or approval id (or a missing argument) exits 2 and sends nothing', async () => {
+    const id = '0f8fad5b-d9cb-469f-a165-70867728950e'
+    for (const agent of ['../x', 'Lapszabasz', '']) expect((await run(['articles-publish-consume', agent, 'bio-1', id])).code, agent).toBe(2)
+    for (const key of ['../x', 'Bio', 'a/b', '-x', 'bio-1?x=1', 'a'.repeat(81), '']) expect((await run(['articles-publish-consume', 'lapszabasz', key, id])).code, key).toBe(2)
+    for (const bad of ['abc', id.toUpperCase(), `${id}/x`, `${id}0`, id.slice(1), '../..', '']) expect((await run(['articles-publish-consume', 'lapszabasz', 'bio-1', bad])).code, bad).toBe(2)
+    expect((await run(['articles-publish-consume', 'lapszabasz', 'bio-1'])).code).toBe(2)
+    expect((await run(['articles-publish-consume', 'lapszabasz', 'bio-1', id, 'extra'])).code).toBe(2)
+    expect(seen).toHaveLength(0)
+  })
+
   it('articles-change-get: a malformed batch id exits 2 and sends nothing', async () => {
     const out = join(dir, 'chg-never.json')
     for (const id of ['NOPE', 'abcdef012345678', '0123456789ABCDEF', '0123456789abcdef0', '../x', '..%2f0123456789ab']) {
@@ -848,6 +873,7 @@ describe('marveen-api.sh: schedules are read only', () => {
     '        "kanban-project": ["c-1", "Spirit"], "note-add": ["dani", "dani", f], "note-list": [], "note-done": ["n1", "dani"],',
     '        "password-reset-request": ["alice"],',
     '        "articles-register": ["lapszabasz", j], "articles-change-get": ["0123456789abcdef", f],',
+    '        "articles-publish-consume": ["lapszabasz", "bio-1", "0f8fad5b-d9cb-469f-a165-70867728950e"],',
     '    }',
     '    verbs = re.findall(r"^ {2}([a-z-]+)(?= |$)", m.USAGE, re.M)',
     '    built = [[v] + list(m.build_request(v, s[v])[:2]) for v in verbs if v != "message"]',

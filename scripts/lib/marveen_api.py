@@ -63,6 +63,9 @@ ASSIGNEE_RE = re.compile(r'^[^\W_][\w .-]{0,63}$')
 ARTICLE_AGENT_RE = re.compile(r'^[a-z][a-z0-9_-]{0,31}$')
 ARTICLE_BATCH_RE = re.compile(r'^[0-9a-f]{16}$')
 ARTICLE_REGISTRY_MAX = 64 * 1024
+# articles-publish-consume: the article key (src/web/routes/articles.ts KEY_RE) and the approval's UUID
+ARTICLE_KEY_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,79}$')
+APPROVAL_UUID_RE = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
 
 USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   message <from> <to> <content-file> [--priority high|normal]
@@ -114,6 +117,8 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                 (sends the registry JSON file as it is, max 64 KiB, one JSON object; the server takes it from lapszabasz|brainy)
   articles-change-get <batch-id> <out-file>
                 (writes the change batch's bytes to <out-file>, mode 0600, never through a symlink; prints one OK line)
+  articles-publish-consume <agent> <article-key> <approval-id>
+                (lapszabasz only: spends the owner's article publish approval once; the answer names the one commit to merge)
   agents-list
   agent-restart <agent> [--fresh]
                 (sub-agents only: the main agent is refused; no force)
@@ -843,6 +848,13 @@ def build_request(verb, args):
         batch, out_file = positional(args, 2, verb)
         check(batch, ARTICLE_BATCH_RE, 'batch id')
         return 'GET', f'/api/articles/changes/{batch}', None, headers, {'out_file': out_file}
+    if verb == 'articles-publish-consume':
+        # Key and approval id are checked before they reach the URL or the body; the agent signs like articles-register.
+        agent, key, approval = positional(args, 3, verb)
+        check(agent, ARTICLE_AGENT_RE, 'agent name')
+        check(key, ARTICLE_KEY_RE, 'article key')
+        check(approval, APPROVAL_UUID_RE, 'approval id')
+        return 'POST', f'/api/articles/{key}/publish-consume', {'approval_id': approval}, {'X-Agent-Id': agent}, {}
     if verb == 'vault-logins':
         positional(args, 0, verb)
         return 'GET', '/api/vault/web-logins', None, headers, {}

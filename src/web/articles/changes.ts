@@ -232,6 +232,8 @@ export function submitChanges(key: string, body: unknown, version: ArticleVersio
 
   const anchors = { hu: anchorsOf(version.hu), en: version.en ? anchorsOf(version.en) : null }
   const items: ChangeItem[] = []
+  // Two replacements of one anchor in one language cannot both be applied: refused up front (card fe3ed181, nit B4).
+  const csereTargets = new Set<string>()
   for (let i = 0; i < rawItems.length; i++) {
     const it = rawItems[i]
     if (!isPlainObject(it)) return bad(`bad_item: ${i}`)
@@ -252,6 +254,11 @@ export function submitChanges(key: string, body: unknown, version: ArticleVersio
     if (kind === 'kep_megjegyzes' ? !onImage : !(onBlock || fmField)) return bad(`kind_anchor_mismatch: ${i}`)
     const fmRange = fmField ? fmRangeOf(langVersion, fmField) : undefined
     if (fmField ? !fmRange : !(onBlock ? langAnchors.blocks : langAnchors.images).has(anchor)) return bad(`anchor_not_found: ${i}`)
+    if (kind === 'csere') {
+      const target = `${lang}|${anchor}`
+      if (csereTargets.has(target)) return bad(`duplicate_csere: ${i}`)
+      csereTargets.add(target)
+    }
     const text = it['text']
     if (typeof text !== 'string' || text.length === 0 || Buffer.byteLength(text, 'utf8') > TEXT_MAX_BYTES) return bad(`bad_text: ${i}`)
     if (CONTROL_RE.test(text) || LONE_SURROGATE_RE.test(text)) return bad(`bad_text_chars: ${i}`)

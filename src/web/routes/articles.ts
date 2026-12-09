@@ -5,13 +5,18 @@ import { addKanbanComment, createAgentMessage } from '../../db.js'
 import { logger } from '../../logger.js'
 import { articlesConfig, type ArticlesConfig } from '../articles/config.js'
 import { ArticleReadError, IMAGE_MAX_BYTES, MD_MAX_BYTES, resolveCommit, showFile } from '../articles/git-reader.js'
-import { batchSummary, BODY_MAX_BYTES as CHANGES_BODY_MAX, BATCH_ID_RE, closeItem, findBatch, submitChanges, viewBatches, type ChangeBatch } from '../articles/changes.js'
+import { batchSummary, BODY_MAX_BYTES as CHANGES_BODY_MAX, BATCH_ID_RE, closeItem, findBatch, loadBatches, submitChanges, viewBatches, type ChangeBatch } from '../articles/changes.js'
 import { fmString, parseFrontmatter, type FmData } from '../articles/frontmatter.js'
 import { renderBlock, type RenderContext, type RenderImage } from '../articles/render.js'
 import { getEntry, loadRegistry, openSocialFile, upsertEntry, type ArticleEntry } from '../articles/registry.js'
 import { FM_FIELDS, loadArticleVersion, type ArticleVersion, type LangVersion } from '../articles/version.js'
+import {
+  ARTICLE_PUBLISH_CATEGORY, ARTICLE_PUBLISH_REQUESTER, ARTICLE_PUBLISH_TIMEOUT_S, articlePublishDescription, buildArticlePublishPayload,
+} from '../articles/publish-payload.js'
+import { consumeArticlePublishApproval, publishStateFor, type PublishState } from '../articles/publish-store.js'
 import { json, methodNotAllowed, readBody, RequestBodyTooLargeError, serveFile } from '../http-helpers.js'
 import { vaultReadSignature } from '../vault-acl.js'
+import { fileServerApproval, telegramOwnerUserId } from './approvals.js'
 import { mayActAsOwner, refuseOwner } from './auth.js'
 import type { RouteContext } from './types.js'
 
@@ -23,6 +28,9 @@ import type { RouteContext } from './types.js'
 // is one of REGISTRY_SIGNERS (or lapszabasz's OWN per-agent token). Nothing in a response carries a filesystem path.
 // Change requests (node S4): the owner writes them (POST /api/articles/:key/changes, .../close), an agent only
 // reads one batch verbatim (GET /api/articles/changes/:id, bound to lapszabasz alone in auth-gate.ts).
+// Publish approval (card fe3ed181, B2): the owner asks for it (POST /api/articles/:key/approve: the server files an
+// article_publish approval from the branch tip it reads itself), the owner's Telegram button decides it, and only
+// lapszabasz spends it (POST /api/articles/:key/publish-consume), once, while the tip is still the approved commit.
 
 const KEY_RE = /^[a-z0-9][a-z0-9-]{0,79}$/
 const IMAGE_ID_RE = /^img-(?:cover|[0-9a-f]{12})$/
@@ -198,6 +206,17 @@ function readSocialText(rel: string): { text: string; truncated: boolean } | { e
   }
 }
 
+/** An open change batch (or the registry status that says so) holds the article back from a publish request. */
+function hasOpenChanges(entry: ArticleEntry): boolean {
+  return entry.status === 'modositas_kerve' || loadBatches(entry.key).some((b) => b.status === 'open')
+}
+
+/** What the page shows about publishing: none | pending | approved | consumed, and whether a request may be made now. */
+function publishView(entry: ArticleEntry, version: { versionHash?: string; commit?: string }): PublishState & { can_request: boolean } {
+  const s = publishStateFor(entry.key, version)
+  return { ...s, can_request: s.state === 'none' && !hasOpenChanges(entry) }
+}
+
 async function articleJson(cfg: ArticlesConfig, entry: ArticleEntry): Promise<unknown> {
   const v = await loadVersion(cfg, entry)
   const css = await siteCss(cfg, v.commit)
@@ -231,6 +250,7 @@ async function articleJson(cfg: ArticlesConfig, entry: ArticleEntry): Promise<un
     images: images.map((i) => ({ id: i.id, src: i.src, external: i.external, missing: i.missing, assetUrl: usable(i.id) ? assetUrl(i.id) : null })),
     social,
     changes: viewBatches(entry.key, v),
+    publish: publishView(entry, { versionHash: v.hash, commit: v.commit }),
     siteCss: css.css,
     errors,
   }
@@ -273,6 +293,7 @@ async function listJson(cfg: ArticlesConfig): Promise<unknown> {
         commit: commit ? commit.slice(0, 12) : null,
         updated_at: e.updated_at,
         ...(e.pr !== undefined ? { pr: e.pr } : {}),
+        ...(commit ? { publish: publishView(e, { commit }) } : {}),
         ...(error ? { error } : {}),
       }
     }))
@@ -431,6 +452,102 @@ function handleChangeClose(ctx: RouteContext, batchId: string, itemId: string): 
   json(ctx.res, { ok: true, item: { id: r.item.id, status: 'lezarva' }, batch_status: r.batch.status })
 }
 
+// --- publish approval (card fe3ed181, B2) ---------------------------------------------
+
+const APPROVE_POST_RE = /^\/api\/articles\/([^/]+)\/approve$/
+const PUBLISH_CONSUME_RE = /^\/api\/articles\/([^/]+)\/publish-consume$/
+const PUBLISH_BODY_MAX = 4 * 1024
+const HASH_RE = /^[0-9a-f]{64}$/
+const COMMIT_RE = /^[0-9a-f]{40}$/
+const APPROVAL_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const CONSUME_STATUS: Record<string, number> = { bad_request: 400, not_found: 404 }
+
+/** A small JSON object body with exactly the `allowed` fields; the error answer is written here, null is returned. */
+async function readSmallJson(ctx: RouteContext, allowed: readonly string[]): Promise<Record<string, unknown> | null> {
+  const { res } = ctx
+  if (!isJsonRequest(ctx)) { json(res, { error: 'content_type_must_be_json' }, 415); return null }
+  const declared = Number(ctx.req.headers['content-length'])
+  if (Number.isFinite(declared) && declared > PUBLISH_BODY_MAX) { json(res, { error: 'body_too_large' }, 413); return null }
+  let body: unknown
+  try {
+    body = JSON.parse((await readBody(ctx.req, { maxBytes: PUBLISH_BODY_MAX })).toString('utf8'))
+  } catch (err) {
+    if (err instanceof RequestBodyTooLargeError) { json(res, { error: 'body_too_large' }, 413); return null }
+    json(res, { error: 'body_invalid' }, 400)
+    return null
+  }
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) { json(res, { error: 'body_not_object' }, 400); return null }
+  const extra = Object.keys(body).find((k) => !allowed.includes(k))
+  if (extra !== undefined) { json(res, { error: 'unknown_field' }, 400); return null }
+  return body as Record<string, unknown>
+}
+
+/** The owner asks for the article's publish approval; the server reads the tip and the hash itself and files it. */
+async function handleApprove(ctx: RouteContext, cfg: ArticlesConfig, key: string): Promise<void> {
+  const { res } = ctx
+  const entry = KEY_RE.test(key) ? getEntry(key) : null
+  if (!entry) { json(res, { error: 'not_found' }, 404); return }
+  const body = await readSmallJson(ctx, ['version_hash'])
+  if (!body) return
+  const asked = body['version_hash']
+  if (typeof asked !== 'string' || !HASH_RE.test(asked)) { json(res, { error: 'bad_version_hash' }, 400); return }
+  const v = await loadVersion(cfg, entry)
+  // Nothing below awaits: the checks and the filing see one state, so two requests cannot both file.
+  if (!COMMIT_RE.test(v.commit)) { json(res, { error: 'commit_unreadable' }, 502); return }
+  if (asked !== v.hash) { json(res, { error: 'stale_version' }, 409); return }
+  if (hasOpenChanges(entry)) { json(res, { error: 'open_changes' }, 409); return }
+  const state = publishStateFor(entry.key, { versionHash: v.hash })
+  if (state.state === 'pending') { json(res, { error: 'already_pending', approval_id: state.approval_id }, 409); return }
+  if (state.state !== 'none') { json(res, { error: 'already_approved', approval_id: state.approval_id }, 409); return }
+  const payload = { key: entry.key, branch: entry.branch, commit: v.commit, versionHash: v.hash }
+  const built = buildArticlePublishPayload(payload)
+  const approval = fileServerApproval({
+    agent_id: ARTICLE_PUBLISH_REQUESTER,
+    category: ARTICLE_PUBLISH_CATEGORY,
+    action_description: articlePublishDescription(fmString(v.hu.data, 'title') ?? '', { key: entry.key, branch: entry.branch, commit: v.commit }),
+    action_payload: built.canonical,
+    content_hash: built.contentHash,
+    timeout_seconds: ARTICLE_PUBLISH_TIMEOUT_S,
+  })
+  logger.info({ key: entry.key, approval: approval.id, commit: v.commit.slice(0, 12) }, 'Article publish approval filed')
+  json(res, { approval_id: approval.id })
+}
+
+/** Only lapszabasz: its own per-agent token (the gate authenticated it), or a valid X-Agent-Key signed as lapszabasz. Never a claim. */
+function isLapszabasz(ctx: RouteContext): boolean {
+  if (ctx.auth?.kind === 'token' && ctx.auth.tokenAgent === ARTICLE_PUBLISH_REQUESTER) return true
+  const v = vaultReadSignature(ctx.req, ctx.auth)
+  return v.sig === 'signed' && v.signedAgent === ARTICLE_PUBLISH_REQUESTER
+}
+
+/** Lapszabasz spends the owner's approval: the answer names the one commit it may merge. */
+async function handlePublishConsume(ctx: RouteContext, cfg: ArticlesConfig, key: string): Promise<void> {
+  const { res } = ctx
+  if (!isLapszabasz(ctx)) { json(res, { error: 'signer_not_allowed' }, 403); return }
+  const entry = KEY_RE.test(key) ? getEntry(key) : null
+  if (!entry) { json(res, { error: 'not_found' }, 404); return }
+  const body = await readSmallJson(ctx, ['approval_id'])
+  if (!body) return
+  const id = body['approval_id']
+  if (typeof id !== 'string' || !APPROVAL_ID_RE.test(id)) { json(res, { error: 'bad_approval_id' }, 400); return }
+  // The owner the button trace must name. Unresolved = nothing can be verified: refuse (never consume).
+  const ownerId = telegramOwnerUserId()
+  if (ownerId === null) { json(res, { error: 'owner_unresolved' }, 503); return }
+  // The branch tip NOW, then one synchronous transaction that re-checks everything and spends the row.
+  const v = await loadVersion(cfg, entry)
+  const r = consumeArticlePublishApproval({
+    id, key: entry.key, ownerId, consumer: ARTICLE_PUBLISH_REQUESTER,
+    current: { branch: entry.branch, commit: v.commit, versionHash: v.hash },
+  })
+  if (!r.ok) {
+    logger.warn({ key: entry.key, reason: r.reason }, 'Article publish approval not consumed')
+    json(res, { error: r.reason }, CONSUME_STATUS[r.reason] ?? 409)
+    return
+  }
+  logger.info({ key: entry.key, approval: id, commit: r.payload.commit.slice(0, 12) }, 'Article publish approval consumed')
+  json(res, { ok: true, branch: r.payload.branch, commit: r.payload.commit, version_hash: r.payload.version_hash })
+}
+
 // --- dispatcher -----------------------------------------------------------------
 
 const ARTICLE_PATH_RE = /^\/api\/articles\/([^/]+)(?:\/asset\/([^/]+))?$/
@@ -479,6 +596,20 @@ export async function tryHandleArticles(ctx: RouteContext, webDir?: string): Pro
       return true
     }
     if (postChangesMatch) { methodNotAllowed(res, method, ['POST']); return true }
+    // Publish approval: the owner asks (gate first), lapszabasz spends (its own check inside, the gate row binds its token).
+    const approveMatch = APPROVE_POST_RE.exec(path)
+    if (method === 'POST' && approveMatch) {
+      if (!mayActAsOwner(ctx.auth, ctx.req)) { refuseOwner(res); return true }
+      await handleApprove(ctx, cfg, approveMatch[1]!)
+      return true
+    }
+    if (approveMatch) { methodNotAllowed(res, method, ['POST']); return true }
+    const publishConsumeMatch = PUBLISH_CONSUME_RE.exec(path)
+    if (method === 'POST' && publishConsumeMatch) {
+      await handlePublishConsume(ctx, cfg, publishConsumeMatch[1]!)
+      return true
+    }
+    if (publishConsumeMatch) { methodNotAllowed(res, method, ['POST']); return true }
     if (method !== 'GET') { methodNotAllowed(res, method, ['GET']); return true }
     const getChangesMatch = CHANGES_GET_RE.exec(path)
     if (getChangesMatch) {
