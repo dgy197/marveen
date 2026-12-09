@@ -668,8 +668,9 @@ describe('versionHash', () => {
 describe('resolveImageSrc', () => {
   it('resolves relative, absolute (public/) and external srcs; refuses odd ones', () => {
     const hu = 'src/content/blog/post.md'
-    // Only public/ and src/content/ are image roots now: src/assets/ is refused.
-    expect(version.resolveImageSrc('../../assets/blog/x.webp', hu)).toMatchObject({ kind: 'invalid', reason: 'outside_image_roots' })
+    // Image roots: public/, src/content/ and src/assets/ (where the site keeps blog images), image extensions only.
+    expect(version.resolveImageSrc('../../assets/blog/x.webp', hu)).toEqual({ kind: 'repo', repoPath: 'src/assets/blog/x.webp' })
+    expect(version.resolveImageSrc('../../middleware.ts', hu)).toMatchObject({ kind: 'invalid' })
     expect(version.resolveImageSrc('./x.webp', hu)).toEqual({ kind: 'repo', repoPath: 'src/content/blog/x.webp' })
     expect(version.resolveImageSrc('../x.webp', 'src/content/blog/en/post.md')).toEqual({ kind: 'repo', repoPath: 'src/content/blog/x.webp' })
     expect(version.resolveImageSrc('/images/a.png?v=2', hu)).toEqual({ kind: 'repo', repoPath: 'public/images/a.png' })

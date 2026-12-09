@@ -327,9 +327,8 @@ describe('asset route', () => {
   it('refuses an extension outside the allowlist (svg), an external image, a missing file, an odd id', async () => {
     const { hash, images } = await version()
     const id = (src: string): string => images.find((i) => i.src === src).id
-    const svg = await get(`/api/articles/test-post/asset/${id('../../assets/blog/evil.svg')}?v=${hash}`)
-    expect(svg.status).toBe(415)
-    expect(svg.headers.get('content-type')).not.toContain('svg')
+    // An svg is not an image type any more (card fe3ed181 BE3): it never resolves, so it gets no asset id at all.
+    expect(images.find((i) => i.src === '../../assets/blog/evil.svg')).toBeUndefined()
     expect((await get(`/api/articles/test-post/asset/${id('https://img.example.test/e.png')}?v=${hash}`)).status).toBe(404)
     expect((await get(`/api/articles/test-post/asset/${id('../../assets/blog/gone.png')}?v=${hash}`)).status).toBe(404)
     expect((await get(`/api/articles/test-post/asset/img-000000000000?v=${hash}`)).status).toBe(404)
