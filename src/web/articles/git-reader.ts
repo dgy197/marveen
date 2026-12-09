@@ -81,7 +81,7 @@ export async function resolveCommit(repo: string, branch: string): Promise<strin
 export async function changedFilesSince(repo: string, liveCommit: string, tipCommit: string): Promise<string[]> {
   if (typeof liveCommit !== 'string' || !COMMIT_RE.test(liveCommit)) throw new ArticleReadError('bad_commit')
   if (typeof tipCommit !== 'string' || !COMMIT_RE.test(tipCommit)) throw new ArticleReadError('bad_commit')
-  const out = await git(repo, ['diff', '--name-only', '-z', '--no-renames', '--no-ext-diff', `${liveCommit}...${tipCommit}`, '--'], DIFF_MAX_BYTES)
+  const out = await git(repo, ['diff', '--name-only', '-z', '--no-renames', '--no-ext-diff', '--ignore-submodules=none', `${liveCommit}...${tipCommit}`, '--'], DIFF_MAX_BYTES)
   if (!out.ok) throw new ArticleReadError('git_failed')
   return out.stdout.toString('utf8').split('\0').filter((p) => p.length > 0)
 }

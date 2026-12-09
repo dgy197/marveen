@@ -9,7 +9,7 @@ import { batchSummary, BODY_MAX_BYTES as CHANGES_BODY_MAX, BATCH_ID_RE, closeIte
 import { fmString, parseFrontmatter, type FmData } from '../articles/frontmatter.js'
 import { renderBlock, type RenderContext, type RenderImage } from '../articles/render.js'
 import { getEntry, loadRegistry, openSocialFile, upsertEntry, type ArticleEntry } from '../articles/registry.js'
-import { FM_FIELDS, loadArticleVersion, type ArticleVersion, type LangVersion } from '../articles/version.js'
+import { FM_FIELDS, IMAGE_TYPES, loadArticleVersion, type ArticleVersion, type LangVersion } from '../articles/version.js'
 import {
   ARTICLE_PUBLISH_CATEGORY, ARTICLE_PUBLISH_REQUESTER, ARTICLE_PUBLISH_TIMEOUT_S, articlePublishDescription, buildArticlePublishPayload,
 } from '../articles/publish-payload.js'
@@ -43,15 +43,6 @@ const META_STRING_MAX = 2000
 const CACHE_MAX = 8
 const TITLE_CACHE_MAX = 300
 const LIST_CONCURRENCY = 4
-
-const IMAGE_TYPES: Record<string, string> = {
-  '.webp': 'image/webp',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.avif': 'image/avif',
-  '.gif': 'image/gif',
-}
 
 // --- small caches (content-addressed by commit, so they never go stale) ---------
 
@@ -489,9 +480,13 @@ type PublishScope = { ok: true } | { ok: false; status: number; body: Record<str
 /**
  * The approval binds a whole commit but the version hash covers only the article files, so the files
  * the commit changes against the live branch must all belong to the article: its HU/EN markdown and the
- * repo paths of the images this very version references. Anything else is refused (foreign_files).
+ * repo paths of the images this very version references, all of which are read and under the hash (else image_unbound).
+ * Anything else is refused (foreign_files).
  */
 async function checkPublishScope(cfg: ArticlesConfig, entry: ArticleEntry, v: ArticleVersion): Promise<PublishScope> {
+  // An image whose bytes are outside the version hash (unresolved, deleted, unreadable, over the cap) would let its
+  // path change unreviewed, so its path is never allowed: while one is left the version cannot be published.
+  if (v.unbound.length > 0) return { ok: false, status: 409, body: { error: 'image_unbound', src: v.unbound[0], srcs: v.unbound.slice(0, FOREIGN_FILES_MAX) } }
   const liveBranch = articlesLiveBranch()
   const live = liveBranch ? await resolveCommit(cfg.repo, liveBranch) : null
   if (!live) return { ok: false, status: 409, body: { error: 'live_branch_missing' } }

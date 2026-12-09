@@ -552,6 +552,67 @@ describe('publish scope: files outside the article', () => {
   })
 })
 
+// --- BE3/BE4: an image reference may not smuggle a non-image path or an unread image under the approval -----
+describe('publish scope: unbound image references', () => {
+  const MW_REF = '![x](/../src/middleware.ts)'
+
+  it('BE3: an md referencing /../src/middleware.ts with that file changed on the branch is refused at approve; no row is filed', async () => {
+    const key = 'ub-mw'
+    mkScoped(key, { [mdPath(key)]: md(key, 'Publish teszt', MW_REF), 'src/middleware.ts': 'export {}\n' })
+    const f = await approve(key)
+    expect(f.status).toBe(409)
+    expect(['image_unbound', 'foreign_files']).toContain(f.body.error)
+    if (f.body.error === 'image_unbound') expect(f.body.src).toBe('/../src/middleware.ts')
+    expect(rowsOf(key)).toHaveLength(0)
+  })
+
+  it('BE3 at consume: the ref plus the middleware change added AFTER a clean approval is refused (409) and the row stays unconsumed', async () => {
+    const { id, branch } = await approvedArticle('ub-late')
+    git('checkout', '-q', branch)
+    commit({ [mdPath('ub-late')]: md('ub-late', 'Publish teszt', MW_REF), 'src/middleware.ts': 'export {}\n' }, 'sneak')
+    git('checkout', '-q', 'main')
+    const c = await consume('ub-late', id)
+    expect(c.status).toBe(409)
+    expect(c.body.error).not.toBe(undefined)
+    expect(consumedAt(id)).toBeNull()
+  })
+
+  it('BE4: a referenced public/ image deleted on the branch is refused at approve with image_unbound and that src; nothing is filed', async () => {
+    const key = 'ub-del'
+    git('checkout', '-q', 'main')
+    commit({ 'public/img/ub-del.png': 'PNGDATA' }, 'add image on main')
+    const branch = `content/blog-${key}`
+    git('checkout', '-q', '-b', branch)
+    git('rm', '-q', 'public/img/ub-del.png')
+    commit({ [mdPath(key)]: md(key, 'Publish teszt', '![x](/img/ub-del.png)') }, `${key} v1`)
+    expect(registry.upsertEntry({ key, branch, hu_path: mdPath(key) }, 'brainy').ok).toBe(true)
+    git('checkout', '-q', 'main')
+    const f = await approve(key)
+    expect(f.status).toBe(409)
+    expect(f.body.error).toBe('image_unbound')
+    expect(f.body.src).toBe('/img/ub-del.png')
+    expect(f.body.srcs).toContain('/img/ub-del.png')
+    expect(rowsOf(key)).toHaveLength(0)
+  })
+
+  it('a valid public/ image that is read and hashed still passes approve', async () => {
+    const key = 'ub-ok'
+    mkScoped(key, { [mdPath(key)]: md(key, 'Publish teszt', '![ok](/img/ub-ok.webp)'), 'public/img/ub-ok.webp': 'WEBPDATA' })
+    const f = await approve(key)
+    expect(f.status).toBe(200)
+    expect(rowsOf(key)).toHaveLength(1)
+  })
+
+  it('resolveImageSrc refuses /../src/x.png, ../../etc/passwd.png and public/x.ts and accepts /img/a.webp', async () => {
+    const { resolveImageSrc } = await import('../web/articles/version.js')
+    const hu = 'src/content/blog/post.md'
+    expect(resolveImageSrc('/../src/x.png', hu).kind).toBe('invalid')
+    expect(resolveImageSrc('../../etc/passwd.png', hu).kind).toBe('invalid')
+    expect(resolveImageSrc('public/x.ts', hu).kind).toBe('invalid')
+    expect(resolveImageSrc('/img/a.webp', hu)).toEqual({ kind: 'repo', repoPath: 'public/img/a.webp' })
+  })
+})
+
 // --- the generic consume must not spend it ------------------------------------------------------
 describe('POST /api/approvals/:id/consume', () => {
   it('refuses the article_publish category (wrong_category) and leaves the owner-approved row unconsumed', async () => {

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { posix } from 'node:path'
+import { extname, posix } from 'node:path'
 import { type Block, imageId, imageRefs, splitBlocks } from './blocks.js'
 import type { ArticlesConfig } from './config.js'
 import { fmScalarRanges, fmString, parseFrontmatter, type FmData, type FmScalarRange } from './frontmatter.js'
@@ -48,6 +48,18 @@ export function versionHash(input: VersionInput): string {
   return h.digest('hex')
 }
 
+/** The image types the article editor serves and a version may reference (lowercase extension -> content type). */
+export const IMAGE_TYPES: Record<string, string> = {
+  '.webp': 'image/webp',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.avif': 'image/avif',
+  '.gif': 'image/gif',
+}
+/** A resolved image must live under one of these repo roots; anything else (src/middleware.ts, config/...) is not an image. */
+const IMAGE_ROOTS = ['public/', 'src/content/', 'src/assets/'] as const
+
 export type ResolvedSrc =
   | { kind: 'repo'; repoPath: string }
   | { kind: 'external' }
@@ -64,6 +76,10 @@ export function resolveImageSrc(src: string, mdPath: string): ResolvedSrc {
   else joined = posix.normalize(posix.join(posix.dirname(mdPath), clean))
   if (joined === '..' || joined.startsWith('../')) return { kind: 'invalid', reason: 'escapes_repo' }
   if (!isSafeRepoPath(joined)) return { kind: 'invalid', reason: 'bad_path' }
+  // An absolute src is a URL under public/: a `/../` hop must not climb out of it.
+  if (clean.startsWith('/') && !joined.startsWith('public/')) return { kind: 'invalid', reason: 'outside_image_roots' }
+  if (joined.split('/').includes('..') || !IMAGE_ROOTS.some((r) => joined.startsWith(r))) return { kind: 'invalid', reason: 'outside_image_roots' }
+  if (!Object.prototype.hasOwnProperty.call(IMAGE_TYPES, extname(joined).toLowerCase())) return { kind: 'invalid', reason: 'not_an_image' }
   return { kind: 'repo', repoPath: joined }
 }
 
@@ -103,6 +119,11 @@ export interface ArticleVersion {
   images: ArticleImage[]
   /** Soft problems (external or missing images, unreadable EN file). Fatal ones throw ArticleReadError. */
   errors: string[]
+  /**
+   * The src of every image reference whose bytes are NOT part of `hash`: unresolved (bad src), unreadable,
+   * deleted, over the size cap, or past the image limit. Publishing is refused while any is left (image_unbound).
+   */
+  unbound: string[]
 }
 
 /** Byte ranges of the blocks over the raw file bytes, or undefined if any of them cannot be proven exact. */
@@ -205,10 +226,11 @@ export async function loadArticleVersion(cfg: ArticlesConfig, entry: ArticleEntr
   const bytesByPath = new Map<string, Buffer | null>()
   const hashImages = new Map<string, Buffer>() // src -> bytes, inline images only
   const repoPathBySrc = new Map<string, string>()
+  const unbound = new Set<string>()
   let coverBytes: Buffer | undefined
   for (const c of candidates) {
     if (byId.has(c.id)) continue
-    if (images.length >= MAX_IMAGES) { errors.push('too_many_images'); break }
+    if (images.length >= MAX_IMAGES) { errors.push('too_many_images'); unbound.add(c.src); break }
     const r = resolveImageSrc(c.src, c.mdPath)
     if (r.kind === 'external') {
       byId.add(c.id)
@@ -218,11 +240,13 @@ export async function loadArticleVersion(cfg: ArticlesConfig, entry: ArticleEntr
     }
     if (r.kind === 'invalid') {
       errors.push(`bad_image_src: ${c.src} (${r.reason})`)
+      unbound.add(c.src)
       continue
     }
     const known = repoPathBySrc.get(c.src)
     if (known !== undefined && known !== r.repoPath) {
       errors.push(`image_src_conflict: ${c.src}`)
+      unbound.add(c.src)
       continue
     }
     repoPathBySrc.set(c.src, r.repoPath)
@@ -239,7 +263,7 @@ export async function loadArticleVersion(cfg: ArticlesConfig, entry: ArticleEntr
       }
       bytesByPath.set(r.repoPath, bytes)
     }
-    if (!bytes) continue
+    if (!bytes) { unbound.add(c.src); continue }
     if (c.id === COVER_IMAGE_ID) coverBytes ??= bytes
     else hashImages.set(c.src, bytes)
   }
@@ -250,5 +274,5 @@ export async function loadArticleVersion(cfg: ArticlesConfig, entry: ArticleEntr
     ...(coverBytes ? { cover: coverBytes } : {}),
     images: [...hashImages].map(([src, bytes]) => ({ src, bytes })),
   })
-  return { commit, hash, hu, ...(en ? { en } : {}), images, errors }
+  return { commit, hash, hu, ...(en ? { en } : {}), images, errors, unbound: [...unbound] }
 }
