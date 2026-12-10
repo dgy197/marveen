@@ -58,7 +58,7 @@ export const IMAGE_TYPES: Record<string, string> = {
   '.gif': 'image/gif',
 }
 /** A resolved image must live under one of these repo roots; anything else (src/middleware.ts, config/...) is not an image. */
-const IMAGE_ROOTS = ['public/', 'src/content/', 'src/assets/'] as const
+export const IMAGE_ROOTS = ['public/', 'src/content/', 'src/assets/'] as const
 
 export type ResolvedSrc =
   | { kind: 'repo'; repoPath: string }
@@ -122,6 +122,7 @@ export interface ArticleVersion {
   /**
    * The src of every image reference whose bytes are NOT part of `hash`: unresolved (bad src), unreadable,
    * deleted, over the size cap, or past the image limit. Publishing is refused while any is left (image_unbound).
+   * Also holds the EN markdown path when that file exists but could not be read (publishing is then refused as en_unbound).
    */
   unbound: string[]
 }
@@ -190,6 +191,7 @@ export async function loadArticleVersion(cfg: ArticlesConfig, entry: ArticleEntr
   if ('error' in huParsed) throw new ArticleReadError('frontmatter_invalid', `frontmatter_invalid: ${entry.hu_path}: ${huParsed.error}`)
   const hu = huParsed
 
+  const unbound = new Set<string>()
   let en: LangVersion | undefined
   let enBytes: Buffer = Buffer.alloc(0)
   if (entry.en_path) {
@@ -201,6 +203,9 @@ export async function loadArticleVersion(cfg: ArticlesConfig, entry: ArticleEntr
     } catch (e) {
       if (!(e instanceof ArticleReadError)) throw e
       errors.push(`en_${e.code}: ${entry.en_path}`)
+      // An EN file that exists but cannot be read (too large, not a blob, git failed) is NOT under the hash, yet its path
+      // is allowed to change: it must block publishing (en_unbound). A missing one is simply absent.
+      if (e.code !== 'not_found') unbound.add(entry.en_path)
     }
   }
 
@@ -226,7 +231,6 @@ export async function loadArticleVersion(cfg: ArticlesConfig, entry: ArticleEntr
   const bytesByPath = new Map<string, Buffer | null>()
   const hashImages = new Map<string, Buffer>() // src -> bytes, inline images only
   const repoPathBySrc = new Map<string, string>()
-  const unbound = new Set<string>()
   let coverBytes: Buffer | undefined
   for (const c of candidates) {
     if (byId.has(c.id)) continue

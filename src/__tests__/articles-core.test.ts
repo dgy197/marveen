@@ -683,6 +683,14 @@ describe('resolveImageSrc', () => {
     expect(version.resolveImageSrc('a\\b.png', hu)).toMatchObject({ kind: 'invalid', reason: 'bad_chars' })
     expect(version.resolveImageSrc('spaced name.png', hu)).toMatchObject({ kind: 'invalid', reason: 'bad_path' })
   })
+
+  it('refuses a non-image extension under an image root, a percent-encoded dot hop and a double extension; the extension case does not matter', () => {
+    const hu = 'src/content/blog/post.md'
+    expect(version.resolveImageSrc('../../assets/x.ts', hu)).toEqual({ kind: 'invalid', reason: 'not_an_image' })
+    expect(version.resolveImageSrc('/%2e%2e/src/x.png', hu)).toEqual({ kind: 'invalid', reason: 'bad_path' })
+    expect(version.resolveImageSrc('/img/x.png.ts', hu)).toEqual({ kind: 'invalid', reason: 'not_an_image' })
+    expect(version.resolveImageSrc('/img/a.PNG', hu)).toEqual({ kind: 'repo', repoPath: 'public/img/a.PNG' })
+  })
 })
 
 // --- loadArticleVersion ---------------------------------------------------

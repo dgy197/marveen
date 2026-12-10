@@ -11,7 +11,7 @@ import http from 'node:http'
 import net from 'node:net'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -542,13 +542,42 @@ describe('publish scope: files outside the article', () => {
     await expect(reader.changedFilesSince(nowhere, ok, ok)).rejects.toMatchObject({ code: 'git_failed' })
   })
 
-  it('the diff function lists the changed paths (NUL separated, spaces and non-ASCII intact) and nothing for an identical tip', async () => {
+  it('the diff function lists the changed paths with status and mode (NUL separated, spaces and non-ASCII intact) and nothing for an identical tip', async () => {
     const reader = await import('../web/articles/git-reader.js')
     const key = 'sc-diff'
     const { tip } = mkScoped(key, { [mdPath(key)]: md(key, 'Publish teszt'), 'a b/ü.txt': 'x\n' })
     const main = git('rev-parse', 'main')
-    expect((await reader.changedFilesSince(repo, main, tip)).sort()).toEqual(['a b/ü.txt', mdPath(key)].sort())
+    const byPath = (a: { path: string }, b: { path: string }) => (a.path < b.path ? -1 : 1)
+    expect([...(await reader.changedFilesSince(repo, main, tip))].sort(byPath)).toEqual([
+      { path: 'a b/ü.txt', status: 'A', newMode: '100644' },
+      { path: mdPath(key), status: 'A', newMode: '100644' },
+    ].sort(byPath))
     expect(await reader.changedFilesSince(repo, main, main)).toEqual([])
+  })
+
+  it('the diff function reports a modification (M), a deletion (D, mode 000000), a symlink (120000) and a submodule entry (160000)', async () => {
+    const reader = await import('../web/articles/git-reader.js')
+    const branch = 'content/blog-sc-modes'
+    git('checkout', '-q', 'main')
+    git('checkout', '-q', '-b', branch)
+    try {
+      commit({ 'README.md': 'site changed\n' }, 'modify')
+      git('rm', '-q', 'src/styles/global.css')
+      mkdirSync(join(repo, 'public/img'), { recursive: true })
+      symlinkSync('../../README.md', join(repo, 'public/img/link.png'))
+      git('add', '-A')
+      git('update-index', '--add', '--cacheinfo', `160000,${'a'.repeat(40)},vendor/sub`)
+      git('commit', '-q', '--no-gpg-sign', '-m', 'modes')
+    } finally {
+      git('checkout', '-q', 'main')
+    }
+    const got = await reader.changedFilesSince(repo, git('rev-parse', 'main'), git('rev-parse', branch))
+    const byPath = new Map(got.map((f) => [f.path, f]))
+    expect(got).toHaveLength(4)
+    expect(byPath.get('README.md')).toEqual({ path: 'README.md', status: 'M', newMode: '100644' })
+    expect(byPath.get('src/styles/global.css')).toEqual({ path: 'src/styles/global.css', status: 'D', newMode: '000000' })
+    expect(byPath.get('public/img/link.png')).toEqual({ path: 'public/img/link.png', status: 'A', newMode: '120000' })
+    expect(byPath.get('vendor/sub')).toEqual({ path: 'vendor/sub', status: 'A', newMode: '160000' })
   })
 })
 
@@ -561,8 +590,8 @@ describe('publish scope: unbound image references', () => {
     mkScoped(key, { [mdPath(key)]: md(key, 'Publish teszt', MW_REF), 'src/middleware.ts': 'export {}\n' })
     const f = await approve(key)
     expect(f.status).toBe(409)
-    expect(['image_unbound', 'foreign_files']).toContain(f.body.error)
-    if (f.body.error === 'image_unbound') expect(f.body.src).toBe('/../src/middleware.ts')
+    // image_unbound is checked before the diff, so the unresolvable ref wins over the foreign middleware change.
+    expect(f.body).toEqual({ error: 'image_unbound', src: '/../src/middleware.ts', srcs: ['/../src/middleware.ts'] })
     expect(rowsOf(key)).toHaveLength(0)
   })
 
@@ -572,8 +601,7 @@ describe('publish scope: unbound image references', () => {
     commit({ [mdPath('ub-late')]: md('ub-late', 'Publish teszt', MW_REF), 'src/middleware.ts': 'export {}\n' }, 'sneak')
     git('checkout', '-q', 'main')
     const c = await consume('ub-late', id)
-    expect(c.status).toBe(409)
-    expect(c.body.error).not.toBe(undefined)
+    expect(c).toEqual({ status: 409, body: { error: 'image_unbound', src: '/../src/middleware.ts', srcs: ['/../src/middleware.ts'] } })
     expect(consumedAt(id)).toBeNull()
   })
 
@@ -610,6 +638,170 @@ describe('publish scope: unbound image references', () => {
     expect(resolveImageSrc('../../etc/passwd.png', hu).kind).toBe('invalid')
     expect(resolveImageSrc('public/x.ts', hu).kind).toBe('invalid')
     expect(resolveImageSrc('/img/a.webp', hu)).toEqual({ kind: 'repo', repoPath: 'public/img/a.webp' })
+  })
+})
+
+// --- file modes, an unreadable EN markdown, oversized files and shared images --------------------------
+/** An article branch built by `build` (the repo is on the new branch while it runs, back on main afterwards); registered. */
+function mkBranch(key: string, build: () => void, entry: { en_path?: string } = {}): string {
+  const branch = `content/blog-${key}`
+  git('checkout', '-q', 'main')
+  git('checkout', '-q', '-b', branch)
+  try { build() } finally { git('checkout', '-q', 'main') }
+  expect(registry.upsertEntry({ key, branch, hu_path: mdPath(key), ...entry }, 'brainy').ok).toBe(true)
+  return branch
+}
+const commitAll = (msg: string) => { git('add', '-A'); git('commit', '-q', '--no-gpg-sign', '-m', msg) }
+const enPathOf = (key: string) => `src/content/blog/en/${key}.md`
+
+describe('publish scope: file modes', () => {
+  it('a referenced image committed as a symlink is refused at approve with bad_file_mode and its path; nothing is filed', async () => {
+    const key = 'fm-link'
+    mkBranch(key, () => {
+      commit({ [mdPath(key)]: md(key, 'Publish teszt', '![x](/img/fm-link.png)') }, 'md')
+      mkdirSync(join(repo, 'public/img'), { recursive: true })
+      symlinkSync('../../README.md', join(repo, 'public/img/fm-link.png'))
+      commitAll('link')
+    })
+    const f = await approve(key)
+    expect(f).toEqual({ status: 409, body: { error: 'bad_file_mode', files: ['public/img/fm-link.png'] } })
+    expect(rowsOf(key)).toHaveLength(0)
+  })
+
+  it('an EN markdown committed as a symlink is refused at approve with bad_file_mode (the link text is read and hashed, so it is not en_unbound)', async () => {
+    const key = 'fm-enlink'
+    mkBranch(key, () => {
+      commit({ [mdPath(key)]: md(key, 'Publish teszt') }, 'md')
+      mkdirSync(join(repo, 'src/content/blog/en'), { recursive: true })
+      symlinkSync('../fm-elsewhere.md', join(repo, enPathOf(key)))
+      commitAll('en link')
+    }, { en_path: enPathOf(key) })
+    const f = await approve(key)
+    expect(f).toEqual({ status: 409, body: { error: 'bad_file_mode', files: [enPathOf(key)] } })
+    expect(rowsOf(key)).toHaveLength(0)
+  })
+
+  it('a symlink added AFTER a clean approval is refused at consume with bad_file_mode; the row stays unconsumed', async () => {
+    const key = 'fm-late'
+    const { id, branch } = await approvedArticle(key)
+    git('checkout', '-q', branch)
+    try {
+      commit({ [mdPath(key)]: md(key, 'Publish teszt', '![x](/img/fm-late.png)') }, 'ref')
+      mkdirSync(join(repo, 'public/img'), { recursive: true })
+      symlinkSync('../../README.md', join(repo, 'public/img/fm-late.png'))
+      commitAll('link')
+    } finally {
+      git('checkout', '-q', 'main')
+    }
+    expect(await consume(key, id)).toEqual({ status: 409, body: { error: 'bad_file_mode', files: ['public/img/fm-late.png'] } })
+    expect(consumedAt(id)).toBeNull()
+  })
+
+  it('a submodule entry (160000) as the EN markdown path is refused with bad_file_mode; as a referenced image it is unreadable, so image_unbound comes first', async () => {
+    const enKey = 'fm-engit'
+    mkBranch(enKey, () => {
+      commit({ [mdPath(enKey)]: md(enKey, 'Publish teszt') }, 'md')
+      git('update-index', '--add', '--cacheinfo', `160000,${'b'.repeat(40)},${enPathOf(enKey)}`)
+      git('commit', '-q', '--no-gpg-sign', '-m', 'en gitlink')
+    }, { en_path: enPathOf(enKey) })
+    expect(await approve(enKey)).toEqual({ status: 409, body: { error: 'bad_file_mode', files: [enPathOf(enKey)] } })
+    expect(rowsOf(enKey)).toHaveLength(0)
+
+    const imgKey = 'fm-imggit'
+    mkBranch(imgKey, () => {
+      commit({ [mdPath(imgKey)]: md(imgKey, 'Publish teszt', '![x](/img/fm-imggit.png)') }, 'md')
+      git('update-index', '--add', '--cacheinfo', `160000,${'c'.repeat(40)},public/img/fm-imggit.png`)
+      git('commit', '-q', '--no-gpg-sign', '-m', 'image gitlink')
+    })
+    expect(await approve(imgKey)).toEqual({ status: 409, body: { error: 'image_unbound', src: '/img/fm-imggit.png', srcs: ['/img/fm-imggit.png'] } })
+    expect(rowsOf(imgKey)).toHaveLength(0)
+  })
+})
+
+describe('publish scope: unreadable EN markdown and oversized files', () => {
+  it('an EN markdown over 512 KB is refused with en_unbound at approve and at consume; the row is not spent', async () => {
+    const { MD_MAX_BYTES } = await import('../web/articles/git-reader.js')
+    const big = 'a'.repeat(MD_MAX_BYTES + 1)
+    const key = 'en-big'
+    mkBranch(key, () => { commit({ [mdPath(key)]: md(key, 'Publish teszt'), [enPathOf(key)]: big }, 'big en') }, { en_path: enPathOf(key) })
+    expect(await approve(key)).toEqual({ status: 409, body: { error: 'en_unbound', path: enPathOf(key) } })
+    expect(rowsOf(key)).toHaveLength(0)
+
+    // Approved while the EN file does not exist yet (a missing EN file is not an error), then the big one lands.
+    const lateKey = 'en-late'
+    const branch = mkBranch(lateKey, () => { commit({ [mdPath(lateKey)]: md(lateKey, 'Publish teszt') }, 'md') }, { en_path: enPathOf(lateKey) })
+    const f = await approve(lateKey)
+    expect(f.status).toBe(200)
+    expect(press(f.body.approval_id).ok).toBe(true)
+    git('checkout', '-q', branch)
+    try { commit({ [enPathOf(lateKey)]: big }, 'big en') } finally { git('checkout', '-q', 'main') }
+    expect(await consume(lateKey, f.body.approval_id)).toEqual({ status: 409, body: { error: 'en_unbound', path: enPathOf(lateKey) } })
+    expect(consumedAt(f.body.approval_id)).toBeNull()
+  })
+
+  it('an image over 8 MB is refused with image_unbound and its src at approve and at consume; the row is not spent', async () => {
+    const { IMAGE_MAX_BYTES } = await import('../web/articles/git-reader.js')
+    const big = 'P'.repeat(IMAGE_MAX_BYTES + 1)
+    const key = 'img-big'
+    mkBranch(key, () => { commit({ [mdPath(key)]: md(key, 'Publish teszt', '![x](/img/img-big.png)'), 'public/img/img-big.png': big }, 'big image') })
+    expect(await approve(key)).toEqual({ status: 409, body: { error: 'image_unbound', src: '/img/img-big.png', srcs: ['/img/img-big.png'] } })
+    expect(rowsOf(key)).toHaveLength(0)
+
+    const lateKey = 'img-late'
+    const branch = mkBranch(lateKey, () => {
+      commit({ [mdPath(lateKey)]: md(lateKey, 'Publish teszt', '![x](/img/img-late.png)'), 'public/img/img-late.png': 'SMALL' }, 'small image')
+    })
+    const f = await approve(lateKey)
+    expect(f.status).toBe(200)
+    expect(press(f.body.approval_id).ok).toBe(true)
+    git('checkout', '-q', branch)
+    try { commit({ 'public/img/img-late.png': big }, 'big image') } finally { git('checkout', '-q', 'main') }
+    expect(await consume(lateKey, f.body.approval_id)).toEqual({ status: 409, body: { error: 'image_unbound', src: '/img/img-late.png', srcs: ['/img/img-late.png'] } })
+    expect(consumedAt(f.body.approval_id)).toBeNull()
+  })
+})
+
+describe('publish scope: shared images', () => {
+  // Images that already exist on the live branch: two shared ones and one inside an article's own folder.
+  beforeAll(() => {
+    git('checkout', '-q', 'main')
+    commit({ 'public/favicon.png': 'OLD-FAVICON', 'src/assets/blog/x.webp': 'OLD-ASSET', 'public/blog/sh-own/x.png': 'OLD-OWN' }, 'shared images on main')
+  })
+
+  it('modifying a shared public/ image (public/favicon.png) that the article references is refused with overwrites_shared_image', async () => {
+    const key = 'sh-fav'
+    mkBranch(key, () => { commit({ [mdPath(key)]: md(key, 'Publish teszt', '![x](/favicon.png)'), 'public/favicon.png': 'NEW-FAVICON' }, 'edit favicon') })
+    expect(await approve(key)).toEqual({ status: 409, body: { error: 'overwrites_shared_image', files: ['public/favicon.png'] } })
+    expect(rowsOf(key)).toHaveLength(0)
+  })
+
+  it('the same for a flat src/assets/blog/ image, and at consume the row stays unspent', async () => {
+    const key = 'sh-asset'
+    mkBranch(key, () => { commit({ [mdPath(key)]: md(key, 'Publish teszt', '![x](../../assets/blog/x.webp)'), 'src/assets/blog/x.webp': 'NEW-ASSET' }, 'edit asset') })
+    expect(await approve(key)).toEqual({ status: 409, body: { error: 'overwrites_shared_image', files: ['src/assets/blog/x.webp'] } })
+    expect(rowsOf(key)).toHaveLength(0)
+
+    const { id, branch } = await approvedArticle('sh-late')
+    git('checkout', '-q', branch)
+    try { commit({ [mdPath('sh-late')]: md('sh-late', 'Publish teszt', '![x](/favicon.png)'), 'public/favicon.png': 'SNEAK' }, 'edit favicon') } finally { git('checkout', '-q', 'main') }
+    expect(await consume('sh-late', id)).toEqual({ status: 409, body: { error: 'overwrites_shared_image', files: ['public/favicon.png'] } })
+    expect(consumedAt(id)).toBeNull()
+  })
+
+  it('modifying an image inside the article own public/blog/<key>/ folder is allowed', async () => {
+    const key = 'sh-own'
+    mkBranch(key, () => { commit({ [mdPath(key)]: md(key, 'Publish teszt', '![x](/blog/sh-own/x.png)'), 'public/blog/sh-own/x.png': 'NEW-OWN' }, 'edit own image') })
+    const f = await approve(key)
+    expect(f.status).toBe(200)
+    expect(rowsOf(key)).toHaveLength(1)
+  })
+
+  it('adding a NEW image in a flat folder is allowed', async () => {
+    const key = 'sh-new'
+    mkBranch(key, () => { commit({ [mdPath(key)]: md(key, 'Publish teszt', '![x](/img/sh-new.png)'), 'public/img/sh-new.png': 'NEW-IMAGE' }, 'new image') })
+    const f = await approve(key)
+    expect(f.status).toBe(200)
+    expect(rowsOf(key)).toHaveLength(1)
   })
 })
 

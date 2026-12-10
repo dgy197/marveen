@@ -4,12 +4,12 @@ import { PROJECT_ROOT } from '../../config.js'
 import { addKanbanComment, createAgentMessage } from '../../db.js'
 import { logger } from '../../logger.js'
 import { articlesConfig, articlesLiveBranch, type ArticlesConfig } from '../articles/config.js'
-import { ArticleReadError, changedFilesSince, IMAGE_MAX_BYTES, MD_MAX_BYTES, resolveCommit, showFile } from '../articles/git-reader.js'
+import { ArticleReadError, changedFilesSince, IMAGE_MAX_BYTES, type ChangedFile, MD_MAX_BYTES, resolveCommit, showFile } from '../articles/git-reader.js'
 import { batchSummary, BODY_MAX_BYTES as CHANGES_BODY_MAX, BATCH_ID_RE, closeItem, findBatch, loadBatches, submitChanges, viewBatches, type ChangeBatch } from '../articles/changes.js'
 import { fmString, parseFrontmatter, type FmData } from '../articles/frontmatter.js'
 import { renderBlock, type RenderContext, type RenderImage } from '../articles/render.js'
 import { getEntry, loadRegistry, openSocialFile, upsertEntry, type ArticleEntry } from '../articles/registry.js'
-import { FM_FIELDS, IMAGE_TYPES, loadArticleVersion, type ArticleVersion, type LangVersion } from '../articles/version.js'
+import { FM_FIELDS, IMAGE_ROOTS, IMAGE_TYPES, loadArticleVersion, type ArticleVersion, type LangVersion } from '../articles/version.js'
 import {
   ARTICLE_PUBLISH_CATEGORY, ARTICLE_PUBLISH_REQUESTER, ARTICLE_PUBLISH_TIMEOUT_S, articlePublishDescription, buildArticlePublishPayload,
 } from '../articles/publish-payload.js'
@@ -481,16 +481,20 @@ type PublishScope = { ok: true } | { ok: false; status: number; body: Record<str
  * The approval binds a whole commit but the version hash covers only the article files, so the files
  * the commit changes against the live branch must all belong to the article: its HU/EN markdown and the
  * repo paths of the images this very version references, all of which are read and under the hash (else image_unbound).
- * Anything else is refused (foreign_files).
+ * Anything else is refused (foreign_files). Every allowed path must also be a plain file (100644/100755, so no symlink or
+ * submodule: bad_file_mode), and an image that already exists may only be changed under the article's own
+ * `<root>blog/<key>/` folder, never a shared one (overwrites_shared_image).
  */
 async function checkPublishScope(cfg: ArticlesConfig, entry: ArticleEntry, v: ArticleVersion): Promise<PublishScope> {
+  // An EN markdown that exists but could not be read is outside the version hash while its path is allowed to change.
+  if (entry.en_path && v.unbound.includes(entry.en_path)) return { ok: false, status: 409, body: { error: 'en_unbound', path: entry.en_path } }
   // An image whose bytes are outside the version hash (unresolved, deleted, unreadable, over the cap) would let its
   // path change unreviewed, so its path is never allowed: while one is left the version cannot be published.
   if (v.unbound.length > 0) return { ok: false, status: 409, body: { error: 'image_unbound', src: v.unbound[0], srcs: v.unbound.slice(0, FOREIGN_FILES_MAX) } }
   const liveBranch = articlesLiveBranch()
   const live = liveBranch ? await resolveCommit(cfg.repo, liveBranch) : null
   if (!live) return { ok: false, status: 409, body: { error: 'live_branch_missing' } }
-  let changed: string[]
+  let changed: ChangedFile[]
   try {
     changed = await changedFilesSince(cfg.repo, live, v.commit)
   } catch (err) {
@@ -499,9 +503,20 @@ async function checkPublishScope(cfg: ArticlesConfig, entry: ArticleEntry, v: Ar
   }
   const allowed = new Set<string>([entry.hu_path])
   if (entry.en_path) allowed.add(entry.en_path)
-  for (const img of v.images) if (img.repoPath) allowed.add(img.repoPath)
-  const foreign = changed.filter((p) => !allowed.has(p))
-  if (foreign.length > 0) return { ok: false, status: 409, body: { error: 'foreign_files', files: foreign.slice(0, FOREIGN_FILES_MAX) } }
+  const imagePaths = new Set<string>()
+  for (const img of v.images) if (img.repoPath) { allowed.add(img.repoPath); imagePaths.add(img.repoPath) }
+  const foreign = changed.filter((f) => !allowed.has(f.path))
+  if (foreign.length > 0) return { ok: false, status: 409, body: { error: 'foreign_files', files: foreign.slice(0, FOREIGN_FILES_MAX).map((f) => f.path) } }
+  // Only regular files: a symlink (120000) or a submodule (160000) at an allowed path would make the merge pull in
+  // something other than the bytes the hash covers. A deletion has no mode left.
+  const badMode = changed.filter((f) => f.status !== 'D' && f.newMode !== '100644' && f.newMode !== '100755')
+  if (badMode.length > 0) return { ok: false, status: 409, body: { error: 'bad_file_mode', files: badMode.slice(0, FOREIGN_FILES_MAX).map((f) => f.path) } }
+  // An image that is already on the live branch may only be replaced inside this article's own image folder: a
+  // shared one (public/favicon.png, src/assets/blog/x.webp) would change every page that uses it.
+  const ownDirs = IMAGE_ROOTS.map((r) => `${r}blog/${entry.key}/`)
+  const shared = changed.filter((f) => imagePaths.has(f.path) && f.path !== entry.hu_path && f.path !== entry.en_path
+    && (f.status === 'M' || f.status === 'T') && !ownDirs.some((d) => f.path.startsWith(d)))
+  if (shared.length > 0) return { ok: false, status: 409, body: { error: 'overwrites_shared_image', files: shared.slice(0, FOREIGN_FILES_MAX).map((f) => f.path) } }
   return { ok: true }
 }
 
