@@ -125,6 +125,8 @@ export interface ArticleVersion {
    * Also holds the EN markdown path when that file exists but could not be read (publishing is then refused as en_unbound).
    */
   unbound: string[]
+  /** Set when the entry names an EN markdown that git reported as not found at this commit (its bytes are not hashed). */
+  enMissing?: true
 }
 
 /** Byte ranges of the blocks over the raw file bytes, or undefined if any of them cannot be proven exact. */
@@ -194,6 +196,7 @@ export async function loadArticleVersion(cfg: ArticlesConfig, entry: ArticleEntr
   const unbound = new Set<string>()
   let en: LangVersion | undefined
   let enBytes: Buffer = Buffer.alloc(0)
+  let enMissing = false
   if (entry.en_path) {
     try {
       enBytes = await showFile(cfg.repo, commit, entry.en_path, MD_MAX_BYTES)
@@ -206,6 +209,7 @@ export async function loadArticleVersion(cfg: ArticlesConfig, entry: ArticleEntr
       // An EN file that exists but cannot be read (too large, not a blob, git failed) is NOT under the hash, yet its path
       // is allowed to change: it must block publishing (en_unbound). A missing one is simply absent.
       if (e.code !== 'not_found') unbound.add(entry.en_path)
+      else enMissing = true
     }
   }
 
@@ -278,5 +282,5 @@ export async function loadArticleVersion(cfg: ArticlesConfig, entry: ArticleEntr
     ...(coverBytes ? { cover: coverBytes } : {}),
     images: [...hashImages].map(([src, bytes]) => ({ src, bytes })),
   })
-  return { commit, hash, hu, ...(en ? { en } : {}), images, errors, unbound: [...unbound] }
+  return { commit, hash, hu, ...(en ? { en } : {}), images, errors, unbound: [...unbound], ...(enMissing ? { enMissing: true as const } : {}) }
 }

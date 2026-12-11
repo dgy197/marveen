@@ -9,7 +9,7 @@ import { batchSummary, BODY_MAX_BYTES as CHANGES_BODY_MAX, BATCH_ID_RE, closeIte
 import { fmString, parseFrontmatter, type FmData } from '../articles/frontmatter.js'
 import { renderBlock, type RenderContext, type RenderImage } from '../articles/render.js'
 import { getEntry, loadRegistry, openSocialFile, upsertEntry, type ArticleEntry } from '../articles/registry.js'
-import { FM_FIELDS, IMAGE_ROOTS, IMAGE_TYPES, loadArticleVersion, type ArticleVersion, type LangVersion } from '../articles/version.js'
+import { FM_FIELDS, IMAGE_TYPES, loadArticleVersion, type ArticleVersion, type LangVersion } from '../articles/version.js'
 import {
   ARTICLE_PUBLISH_CATEGORY, ARTICLE_PUBLISH_REQUESTER, ARTICLE_PUBLISH_TIMEOUT_S, articlePublishDescription, buildArticlePublishPayload,
 } from '../articles/publish-payload.js'
@@ -501,6 +501,13 @@ async function checkPublishScope(cfg: ArticlesConfig, entry: ArticleEntry, v: Ar
     if (!(err instanceof ArticleReadError)) throw err
     return { ok: false, status: 502, body: { error: 'diff_unreadable' } }
   }
+  if (entry.en_path) {
+    const enChange = changed.find((f) => f.path === entry.en_path)
+    // Deleting the EN translation that is on the live branch is not covered by the hash: the owner never sees it.
+    if (enChange?.status === 'D') return { ok: false, status: 409, body: { error: 'en_deleted', path: entry.en_path } }
+    // The EN file changes yet its bytes were not read (showFile answered not_found, e.g. a timed-out cat-file): fail closed.
+    if (enChange && v.enMissing) return { ok: false, status: 409, body: { error: 'en_unbound', path: entry.en_path } }
+  }
   const allowed = new Set<string>([entry.hu_path])
   if (entry.en_path) allowed.add(entry.en_path)
   const imagePaths = new Set<string>()
@@ -511,11 +518,10 @@ async function checkPublishScope(cfg: ArticlesConfig, entry: ArticleEntry, v: Ar
   // something other than the bytes the hash covers. A deletion has no mode left.
   const badMode = changed.filter((f) => f.status !== 'D' && f.newMode !== '100644' && f.newMode !== '100755')
   if (badMode.length > 0) return { ok: false, status: 409, body: { error: 'bad_file_mode', files: badMode.slice(0, FOREIGN_FILES_MAX).map((f) => f.path) } }
-  // An image that is already on the live branch may only be replaced inside this article's own image folder: a
-  // shared one (public/favicon.png, src/assets/blog/x.webp) would change every page that uses it.
-  const ownDirs = IMAGE_ROOTS.map((r) => `${r}blog/${entry.key}/`)
+  // An image that is already on the live branch is never replaced: other pages may use it, and no folder can be
+  // proven to belong to this article (a key may equal a shared folder name such as `authors` or `en`). New images only.
   const shared = changed.filter((f) => imagePaths.has(f.path) && f.path !== entry.hu_path && f.path !== entry.en_path
-    && (f.status === 'M' || f.status === 'T') && !ownDirs.some((d) => f.path.startsWith(d)))
+    && (f.status === 'M' || f.status === 'T'))
   if (shared.length > 0) return { ok: false, status: 409, body: { error: 'overwrites_shared_image', files: shared.slice(0, FOREIGN_FILES_MAX).map((f) => f.path) } }
   return { ok: true }
 }

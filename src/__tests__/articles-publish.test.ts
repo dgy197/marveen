@@ -697,14 +697,14 @@ describe('publish scope: file modes', () => {
     expect(consumedAt(id)).toBeNull()
   })
 
-  it('a submodule entry (160000) as the EN markdown path is refused with bad_file_mode; as a referenced image it is unreadable, so image_unbound comes first', async () => {
+  it('a submodule entry (160000) as the EN markdown path is unreadable (not_found) yet changed, so en_unbound comes first; as a referenced image image_unbound comes first', async () => {
     const enKey = 'fm-engit'
     mkBranch(enKey, () => {
       commit({ [mdPath(enKey)]: md(enKey, 'Publish teszt') }, 'md')
       git('update-index', '--add', '--cacheinfo', `160000,${'b'.repeat(40)},${enPathOf(enKey)}`)
       git('commit', '-q', '--no-gpg-sign', '-m', 'en gitlink')
     }, { en_path: enPathOf(enKey) })
-    expect(await approve(enKey)).toEqual({ status: 409, body: { error: 'bad_file_mode', files: [enPathOf(enKey)] } })
+    expect(await approve(enKey)).toEqual({ status: 409, body: { error: 'en_unbound', path: enPathOf(enKey) } })
     expect(rowsOf(enKey)).toHaveLength(0)
 
     const imgKey = 'fm-imggit'
@@ -739,6 +739,38 @@ describe('publish scope: unreadable EN markdown and oversized files', () => {
     expect(consumedAt(f.body.approval_id)).toBeNull()
   })
 
+  it('deleting the EN markdown that is on the live branch is refused with en_deleted at approve and at consume (B2)', async () => {
+    const key = 'en-del'
+    git('checkout', '-q', 'main')
+    commit({ [enPathOf(key)]: md(key, 'Publish teszt') }, 'en on main')
+    mkBranch(key, () => {
+      commit({ [mdPath(key)]: md(key, 'Publish teszt') }, 'md')
+      git('rm', '-q', enPathOf(key))
+      git('commit', '-q', '--no-gpg-sign', '-m', 'drop en')
+    }, { en_path: enPathOf(key) })
+    expect(await approve(key)).toEqual({ status: 409, body: { error: 'en_deleted', path: enPathOf(key) } })
+    expect(rowsOf(key)).toHaveLength(0)
+
+    const lateKey = 'en-del-late'
+    git('checkout', '-q', 'main')
+    commit({ [enPathOf(lateKey)]: md(lateKey, 'Publish teszt') }, 'en on main')
+    const branch = mkBranch(lateKey, () => { commit({ [mdPath(lateKey)]: md(lateKey, 'Publish teszt') }, 'md') }, { en_path: enPathOf(lateKey) })
+    const f = await approve(lateKey)
+    expect(f.status).toBe(200)
+    expect(press(f.body.approval_id).ok).toBe(true)
+    git('checkout', '-q', branch)
+    try { git('rm', '-q', enPathOf(lateKey)); git('commit', '-q', '--no-gpg-sign', '-m', 'drop en') } finally { git('checkout', '-q', 'main') }
+    expect(await consume(lateKey, f.body.approval_id)).toEqual({ status: 409, body: { error: 'en_deleted', path: enPathOf(lateKey) } })
+    expect(consumedAt(f.body.approval_id)).toBeNull()
+  })
+
+  it('an EN markdown that is absent on both sides is not an error: the HU-only article is approved', async () => {
+    const key = 'en-absent'
+    mkBranch(key, () => { commit({ [mdPath(key)]: md(key, 'Publish teszt') }, 'md') }, { en_path: enPathOf(key) })
+    expect((await approve(key)).status).toBe(200)
+    expect(rowsOf(key)).toHaveLength(1)
+  })
+
   it('an image over 8 MB is refused with image_unbound and its src at approve and at consume; the row is not spent', async () => {
     const { IMAGE_MAX_BYTES } = await import('../web/articles/git-reader.js')
     const big = 'P'.repeat(IMAGE_MAX_BYTES + 1)
@@ -765,7 +797,10 @@ describe('publish scope: shared images', () => {
   // Images that already exist on the live branch: two shared ones and one inside an article's own folder.
   beforeAll(() => {
     git('checkout', '-q', 'main')
-    commit({ 'public/favicon.png': 'OLD-FAVICON', 'src/assets/blog/x.webp': 'OLD-ASSET', 'public/blog/sh-own/x.png': 'OLD-OWN' }, 'shared images on main')
+    commit({
+      'public/favicon.png': 'OLD-FAVICON', 'src/assets/blog/x.webp': 'OLD-ASSET', 'public/blog/sh-own/x.png': 'OLD-OWN',
+      'src/assets/blog/authors/gyuri.jpg': 'OLD-AUTHOR', 'src/content/blog/en/shared.png': 'OLD-EN-SHARED',
+    }, 'shared images on main')
   })
 
   it('modifying a shared public/ image (public/favicon.png) that the article references is refused with overwrites_shared_image', async () => {
@@ -788,12 +823,25 @@ describe('publish scope: shared images', () => {
     expect(consumedAt(id)).toBeNull()
   })
 
-  it('modifying an image inside the article own public/blog/<key>/ folder is allowed', async () => {
+  it('modifying an image even inside a public/blog/<key>/ folder named after the article is refused: no folder is article-owned (B1)', async () => {
     const key = 'sh-own'
     mkBranch(key, () => { commit({ [mdPath(key)]: md(key, 'Publish teszt', '![x](/blog/sh-own/x.png)'), 'public/blog/sh-own/x.png': 'NEW-OWN' }, 'edit own image') })
-    const f = await approve(key)
-    expect(f.status).toBe(200)
-    expect(rowsOf(key)).toHaveLength(1)
+    expect(await approve(key)).toEqual({ status: 409, body: { error: 'overwrites_shared_image', files: ['public/blog/sh-own/x.png'] } })
+    expect(rowsOf(key)).toHaveLength(0)
+  })
+
+  it('an article keyed `authors` cannot overwrite src/assets/blog/authors/gyuri.jpg (B1)', async () => {
+    const key = 'authors'
+    mkBranch(key, () => { commit({ [mdPath(key)]: md(key, 'Publish teszt', '![x](../../assets/blog/authors/gyuri.jpg)'), 'src/assets/blog/authors/gyuri.jpg': 'NEW-AUTHOR' }, 'edit author image') })
+    expect(await approve(key)).toEqual({ status: 409, body: { error: 'overwrites_shared_image', files: ['src/assets/blog/authors/gyuri.jpg'] } })
+    expect(rowsOf(key)).toHaveLength(0)
+  })
+
+  it('an article keyed `en` cannot overwrite an image under src/content/blog/en/ (B1)', async () => {
+    const key = 'en'
+    mkBranch(key, () => { commit({ [mdPath(key)]: md(key, 'Publish teszt', '![x](./en/shared.png)'), 'src/content/blog/en/shared.png': 'NEW-EN-SHARED' }, 'edit en image') })
+    expect(await approve(key)).toEqual({ status: 409, body: { error: 'overwrites_shared_image', files: ['src/content/blog/en/shared.png'] } })
+    expect(rowsOf(key)).toHaveLength(0)
   })
 
   it('adding a NEW image in a flat folder is allowed', async () => {
