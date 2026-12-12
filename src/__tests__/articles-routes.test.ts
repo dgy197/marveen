@@ -42,6 +42,7 @@ const db = await import('../db.js')
 const { tryHandleArticles, clearArticleCaches } = await import('../web/routes/articles.js')
 const registry = await import('../web/articles/registry.js')
 const { requiresAuth } = await import('../web/auth-gate.js')
+const liveReader = await import('../web/articles/git-reader.js')
 
 // --- the temp website repo --------------------------------------------------------
 
@@ -120,6 +121,7 @@ const POST_EN = POST.replace('title: "Teszt cikk"', 'title: "Test article"').rep
 const BROKEN = '---\ntitle: &anchor "x"\n---\n\nbody\n'
 
 let firstCommit = ''
+const BARE = join(base, 'origin.git')
 beforeAll(() => {
   // card fe3ed181 (B2): the article answers carry the publish state, read from the approvals table.
   db.initDatabase(':memory:')
@@ -130,6 +132,11 @@ beforeAll(() => {
   git('config', 'user.email', 'test@example.invalid')
   git('config', 'commit.gpgsign', 'false')
   firstCommit = commit({ 'README.md': 'site\n' }, 'init')
+  // The live branch is read from `origin` (card 3bbe3588): a local bare file remote, no network.
+  mkdirSync(BARE)
+  execFileSync('git', ['-C', BARE, 'init', '--bare', '-q'], { env: GIT_ENV, stdio: 'ignore' })
+  git('remote', 'add', 'origin', BARE)
+  git('push', '-q', 'origin', 'main:main')
   git('checkout', '-q', '-b', 'content/blog-test')
   commit({
     'src/content/blog/post.md': POST,
@@ -183,7 +190,7 @@ describe('auth surface', () => {
   it('every articles path is behind the dashboard auth gate (no exemption, assets ride the session cookie)', () => {
     for (const [p, m] of [
       ['/api/articles', 'GET'], ['/api/articles/test-post', 'GET'], ['/api/articles/test-post/asset/img-cover', 'GET'],
-      ['/api/articles/registry', 'POST'], ['/api/articles/registry', 'GET'],
+      ['/api/articles/registry', 'POST'], ['/api/articles/registry', 'GET'], ['/api/articles/live-status', 'GET'],
     ] as const) {
       expect(requiresAuth(p, m), `${m} ${p}`).toBe(true)
     }
@@ -191,6 +198,46 @@ describe('auth surface', () => {
   it('does not answer paths outside /api/articles', async () => {
     expect((await get('/api/articlesx')).status).toBe(404)
     expect((await get('/api/other')).status).toBe(404)
+  })
+})
+
+describe('GET /api/articles/live-status (card 3bbe3588)', () => {
+  const noCache = () => liveReader.__resetLiveFetchCache()
+  it('(g) ok: the live branch commit as origin has it', async () => {
+    noCache()
+    const r = await get('/api/articles/live-status')
+    expect(r.status).toBe(200)
+    expect(await r.json()).toEqual({ ok: true, branch: 'main', live_commit: firstCommit })
+  })
+
+  it('(g) error shapes: unreachable origin, branch missing on origin, unsafe configured branch', async () => {
+    try {
+      git('remote', 'set-url', 'origin', join(base, 'no-such-origin.git'))
+      noCache()
+      let r = await get('/api/articles/live-status')
+      expect(r.status).toBe(200)
+      expect(await r.json()).toEqual({ ok: false, branch: 'main', error: 'live_fetch_failed' })
+    } finally {
+      git('remote', 'set-url', 'origin', BARE)
+    }
+    h.env['ARTICLES_LIVE_BRANCH'] = 'not-on-origin'
+    try {
+      noCache()
+      let r = await get('/api/articles/live-status')
+      expect(await r.json()).toEqual({ ok: false, branch: 'not-on-origin', error: 'live_branch_missing' })
+      h.env['ARTICLES_LIVE_BRANCH'] = '-bad'
+      r = await get('/api/articles/live-status')
+      expect(r.status).toBe(200)
+      expect(await r.json()).toMatchObject({ ok: false, error: 'live_branch_missing' })
+    } finally {
+      delete h.env['ARTICLES_LIVE_BRANCH']
+    }
+  })
+
+  it('(g) the key live-status cannot be registered (it is a route segment)', async () => {
+    const r = await post('/api/articles/registry', { ...REG_BODY, key: 'live-status' }, { 'X-Agent-Key': 'key-brainy' })
+    expect(r.status).toBe(400)
+    expect(await r.json()).toMatchObject({ error: 'reserved_key' })
   })
 })
 

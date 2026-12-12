@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { deflateSync } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
+import { logger } from '../../logger.js'
 
 // Read-only access to the website repo through the git CLI. execFile only, never
 // a shell: every argument is its own argv entry. Reads go by COMMIT id, so one
@@ -49,7 +50,9 @@ export function isSafeBranch(branch: unknown): branch is string {
   return !branch.includes('..') && !branch.includes('//')
 }
 
-interface GitOut { ok: boolean; code: number; stdout: Buffer }
+interface GitOut { ok: boolean; code: number; stdout: Buffer; stderr: Buffer }
+
+const STDERR_CAP = 4096
 
 // The dashboard's environment minus every GIT_* variable: an inherited GIT_DIR, GIT_CONFIG*, GIT_INDEX_FILE or
 // GIT_NAMESPACE would point the reads (and the driver check) at something other than the repo the merge measures.
@@ -59,23 +62,23 @@ function inheritedEnv(): NodeJS.ProcessEnv {
   return env
 }
 
-function git(repo: string, args: string[], maxBuffer: number, extraEnv: Record<string, string> = {}): Promise<GitOut> {
+function git(repo: string, args: string[], maxBuffer: number, extraEnv: Record<string, string> = {}, timeoutMs: number = GIT_TIMEOUT_MS): Promise<GitOut> {
   return new Promise((resolve) => {
     execFile(
       'git',
       ['-C', repo, ...args],
       {
         encoding: 'buffer',
-        timeout: GIT_TIMEOUT_MS,
+        timeout: timeoutMs,
         maxBuffer,
         windowsHide: true,
         env: { ...inheritedEnv(), GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', GIT_NO_REPLACE_OBJECTS: '1', LC_ALL: 'C', ...extraEnv },
       },
-      (err, stdout) => {
+      (err, stdout, stderr) => {
         // A non-zero exit carries a numeric code; a spawn failure, a timeout or an overflow does not (-1).
         const raw = err ? (err as { code?: unknown }).code : 0
         const code = typeof raw === 'number' ? raw : -1
-        resolve({ ok: !err, code, stdout: Buffer.isBuffer(stdout) ? stdout : Buffer.alloc(0) })
+        resolve({ ok: !err, code, stdout: Buffer.isBuffer(stdout) ? stdout : Buffer.alloc(0), stderr: Buffer.isBuffer(stderr) ? stderr.subarray(0, STDERR_CAP) : Buffer.alloc(0) })
       },
     )
   })
@@ -203,4 +206,68 @@ export async function showFile(repo: string, commit: string, path: string, maxBy
   const body = await git(repo, ['show', spec], maxBytes + 1024)
   if (!body.ok) throw new ArticleReadError('git_failed')
   return body.stdout
+}
+
+// --- live branch from origin -------------------------------------------------------
+
+const FETCH_TIMEOUT_MS = 20_000
+const LIVE_CACHE_MS = 30_000
+
+export type LiveFetchResult =
+  | { ok: true; commit: string }
+  | { ok: false; error: 'live_fetch_failed' | 'live_branch_missing' }
+
+const liveCache = new Map<string, { at: number; commit: string }>()
+const liveInflight = new Map<string, Promise<LiveFetchResult>>()
+let liveNow: () => number = () => Date.now()
+
+/** Test-only: empties the live-fetch cache and in-flight map; an optional clock replaces Date.now. */
+export function __resetLiveFetchCache(now?: () => number): void {
+  liveCache.clear()
+  liveInflight.clear()
+  liveNow = now ?? (() => Date.now())
+}
+
+function firstStderrLine(buf: Buffer): string {
+  const line = buf.toString('utf8').split('\n').find((l) => l.trim() !== '') ?? ''
+  return line.replace(/:\/\/[^\s/@]*@/g, '://***@').slice(0, 200)
+}
+
+async function doLiveFetch(repo: string, branch: string): Promise<LiveFetchResult> {
+  const ref = `refs/remotes/origin/${branch}`
+  const out = await git(
+    repo,
+    ['-c', 'core.hooksPath=/dev/null', '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always', '-c', 'protocol.file.allow=always',
+      'fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--quiet', 'origin', `+refs/heads/${branch}:${ref}`],
+    4096, {}, FETCH_TIMEOUT_MS,
+  )
+  // The remote answered but has no such branch: git exits 128 with this fixed English line (LC_ALL=C), not a transport failure.
+  if (!out.ok && out.code === 128 && /couldn't find remote ref/.test(out.stderr.toString('utf8'))) return { ok: false, error: 'live_branch_missing' }
+  if (!out.ok) {
+    logger.warn({ branch, code: out.code, stderr: firstStderrLine(out.stderr) }, 'Article live branch fetch failed')
+    return { ok: false, error: 'live_fetch_failed' }
+  }
+  const rev = await git(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], 4096)
+  const sha = rev.ok ? rev.stdout.toString('utf8').trim() : ''
+  if (!COMMIT_RE.test(sha)) return { ok: false, error: 'live_branch_missing' }
+  return { ok: true, commit: sha }
+}
+
+/**
+ * The commit the live branch has on `origin`, fetched into refs/remotes/origin/<branch> (the local branch of the same
+ * name goes stale). A success is reused for 30 s, concurrent callers share one fetch, a failure is never cached.
+ */
+export function fetchLiveCommit(repo: string, branch: string): Promise<LiveFetchResult> {
+  if (!isSafeBranch(branch)) throw new ArticleReadError('bad_branch')
+  const key = `${repo}\0${branch}`
+  const hit = liveCache.get(key)
+  if (hit && liveNow() - hit.at < LIVE_CACHE_MS) return Promise.resolve({ ok: true, commit: hit.commit })
+  const pending = liveInflight.get(key)
+  if (pending) return pending
+  const p = doLiveFetch(repo, branch).then((r) => {
+    if (r.ok) liveCache.set(key, { at: liveNow(), commit: r.commit })
+    return r
+  }).finally(() => { liveInflight.delete(key) })
+  liveInflight.set(key, p)
+  return p
 }

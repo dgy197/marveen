@@ -4,7 +4,7 @@
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, linkSync, renameSync, closeSync, readFileSync, realpathSync, statSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, linkSync, renameSync, closeSync, readFileSync, realpathSync, statSync, rmSync, existsSync, chmodSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -457,6 +457,124 @@ describe('git reader', () => {
   it('isSafeRepoPath is strict', () => {
     expect(reader.isSafeRepoPath('src/content/blog/a-b_c.1.md')).toBe(true)
     for (const p of ['', '/a', 'a/..', '../a', 'a/./b', 'a b', 'á.md', 'a\\b', 5, null]) expect(reader.isSafeRepoPath(p), String(p)).toBe(false)
+  })
+})
+
+// --- live branch from origin (card 3bbe3588) --------------------------------
+
+describe('fetchLiveCommit', () => {
+  let clock = 0
+  let bareSeq = 0
+  const LIVE = 'live'
+  beforeEach(() => { clock = 1_000_000; reader.__resetLiveFetchCache(() => clock) })
+
+  /** A repo whose `live` branch is also on a local bare `origin` (a file remote, no network). */
+  function withOrigin(): { repo: string; bare: string; first: string } {
+    const { repo, commit } = makeRepo(LIVE, { 'a.txt': '1\n' })
+    const bare = join(base, `bare-${++bareSeq}.git`)
+    mkdirSync(bare)
+    git(bare, ['init', '--bare', '-q'])
+    git(repo, ['remote', 'add', 'origin', bare])
+    git(repo, ['push', '-q', 'origin', `${LIVE}:${LIVE}`])
+    return { repo, bare, first: commit }
+  }
+  /** A new commit on the live branch, pushed to origin. */
+  function advance(repo: string, n: number): string {
+    writeFiles(repo, { 'a.txt': `${n}\n` })
+    const sha = commitAll(repo, `live ${n}`)
+    git(repo, ['push', '-q', 'origin', `${LIVE}:${LIVE}`])
+    return sha
+  }
+
+  it('resolves the origin commit, not the local branch (c: the local one is stale)', async () => {
+    const fx = withOrigin()
+    const ahead = advance(fx.repo, 2)
+    git(fx.repo, ['reset', '-q', '--hard', fx.first])
+    expect(await reader.resolveCommit(fx.repo, LIVE)).toBe(fx.first)
+    expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: true, commit: ahead })
+  })
+
+  it('refuses an unsafe branch name before running git', () => {
+    const fx = withOrigin()
+    for (const b of ['../x', '-x', 'a b', '']) expect(() => reader.fetchLiveCommit(fx.repo, b), b).toThrow(/bad_branch/)
+  })
+
+  it('answers live_branch_missing when origin has no such branch', async () => {
+    const fx = withOrigin()
+    expect(await reader.fetchLiveCommit(fx.repo, 'not-on-origin')).toEqual({ ok: false, error: 'live_branch_missing' })
+  })
+
+  it('answers live_fetch_failed when there is no origin remote or it is unreachable', async () => {
+    const fx = withOrigin()
+    git(fx.repo, ['remote', 'set-url', 'origin', join(base, 'no-such-origin.git')])
+    expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: false, error: 'live_fetch_failed' })
+    git(fx.repo, ['remote', 'remove', 'origin'])
+    expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: false, error: 'live_fetch_failed' })
+  })
+
+  it('(d) a success is reused for 30 s, then fetched again', async () => {
+    const fx = withOrigin()
+    const c1 = fx.first
+    expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: true, commit: c1 })
+    const c2 = advance(fx.repo, 2)
+    clock += 29_999
+    expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: true, commit: c1 })
+    clock += 1
+    expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: true, commit: c2 })
+  })
+
+  it('(d) a failure is not cached: the next call fetches again', async () => {
+    const fx = withOrigin()
+    git(fx.repo, ['remote', 'set-url', 'origin', join(base, 'not-yet.git')])
+    expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: false, error: 'live_fetch_failed' })
+    git(fx.repo, ['remote', 'set-url', 'origin', fx.bare])
+    expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: true, commit: fx.first })
+  })
+
+  it('(e) concurrent callers share one in-flight fetch', async () => {
+    const fx = withOrigin()
+    const p1 = reader.fetchLiveCommit(fx.repo, LIVE)
+    const p2 = reader.fetchLiveCommit(fx.repo, LIVE)
+    expect(p2).toBe(p1)
+    expect(await p1).toEqual({ ok: true, commit: fx.first })
+    // Another branch of the same repo is its own key.
+    const other = reader.fetchLiveCommit(fx.repo, 'other')
+    expect(other).not.toBe(p1)
+    await other
+  })
+
+  it('(f) a repo-local reference-transaction hook does not run during the fetch', async () => {
+    const fx = withOrigin()
+    const marker = join(base, `hook-ran-${bareSeq}.txt`)
+    writeFileSync(marker, '')
+    const hook = join(fx.repo, '.git', 'hooks', 'reference-transaction')
+    writeFileSync(hook, `#!/bin/sh\necho ran >> "${marker}"\n`)
+    chmodSync(hook, 0o755)
+    // New commits reach origin through a separate clone, so nothing here touches a ref of `fx.repo` itself.
+    const advanceViaClone = (n: number): string => {
+      const clone = join(base, `clone-${++bareSeq}`)
+      git(base, ['clone', '-q', '-b', LIVE, fx.bare, clone])
+      writeFiles(clone, { 'a.txt': `${n}\n` })
+      const sha = commitAll(clone, `live ${n}`)
+      git(clone, ['push', '-q', 'origin', `HEAD:refs/heads/${LIVE}`])
+      return sha
+    }
+    // Control: a plain fetch of a new commit does fire the hook, so an unchanged marker below is meaningful.
+    advanceViaClone(2)
+    git(fx.repo, ['fetch', '-q', 'origin'])
+    const ran = readFileSync(marker, 'utf8').length
+    expect(ran).toBeGreaterThan(0)
+    const c3 = advanceViaClone(3)
+    expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: true, commit: c3 })
+    expect(readFileSync(marker, 'utf8').length).toBe(ran)
+  })
+
+  it('(h) an ext:: origin is refused by the protocol allow-list and runs no command', async () => {
+    const fx = withOrigin()
+    const marker = join(base, `ext-ran-${bareSeq}.txt`)
+    git(fx.repo, ['remote', 'set-url', 'origin', `ext::sh -c "touch ${marker}"`])
+    expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: false, error: 'live_fetch_failed' })
+    expect(existsSync(marker)).toBe(false)
   })
 })
 

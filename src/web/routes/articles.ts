@@ -4,7 +4,7 @@ import { PROJECT_ROOT } from '../../config.js'
 import { addKanbanComment, createAgentMessage } from '../../db.js'
 import { logger } from '../../logger.js'
 import { articlesConfig, articlesLiveBranch, type ArticlesConfig } from '../articles/config.js'
-import { ArticleReadError, IMAGE_MAX_BYTES, isAncestor, MD_MAX_BYTES, mergeChangedFiles, type MergeChanges, resolveCommit, showFile } from '../articles/git-reader.js'
+import { ArticleReadError, fetchLiveCommit, IMAGE_MAX_BYTES, isAncestor, isSafeBranch, MD_MAX_BYTES, mergeChangedFiles, type MergeChanges, resolveCommit, showFile } from '../articles/git-reader.js'
 import { batchSummary, BODY_MAX_BYTES as CHANGES_BODY_MAX, BATCH_ID_RE, closeItem, findBatch, loadBatches, submitChanges, viewBatches, type ChangeBatch } from '../articles/changes.js'
 import { fmString, parseFrontmatter, type FmData } from '../articles/frontmatter.js'
 import { renderBlock, type RenderContext, type RenderImage } from '../articles/render.js'
@@ -36,7 +36,7 @@ const KEY_RE = /^[a-z0-9][a-z0-9-]{0,79}$/
 const IMAGE_ID_RE = /^img-(?:cover|[0-9a-f]{12})$/
 const REGISTRY_SIGNERS: ReadonlySet<string> = new Set(['lapszabasz', 'brainy'])
 const REGISTRY_MAX_BYTES = 16 * 1024
-const RESERVED_KEYS: ReadonlySet<string> = new Set(['registry', 'changes'])
+const RESERVED_KEYS: ReadonlySet<string> = new Set(['registry', 'changes', 'live-status'])
 const SOCIAL_MAX_BYTES = 64 * 1024
 const CSS_MAX_BYTES = 256 * 1024
 const META_STRING_MAX = 2000
@@ -361,7 +361,7 @@ async function handleRegistryWrite(ctx: RouteContext): Promise<void> {
     json(res, { error: 'body_invalid' }, 400)
     return
   }
-  // 'registry' and 'changes' are path segments of routes under /api/articles/, so an article cannot own those keys.
+  // 'registry', 'changes' and 'live-status' are path segments of routes under /api/articles/, so an article cannot own those keys.
   if (typeof body === 'object' && body !== null && RESERVED_KEYS.has(String((body as Record<string, unknown>)['key']))) {
     json(res, { error: 'reserved_key' }, 400)
     return
@@ -498,8 +498,10 @@ async function checkPublishScope(cfg: ArticlesConfig, entry: ArticleEntry, v: Ar
   // path change unreviewed, so its path is never allowed: while one is left the version cannot be published.
   if (v.unbound.length > 0) return { ok: false, status: 409, body: { error: 'image_unbound', src: v.unbound[0], srcs: v.unbound.slice(0, FOREIGN_FILES_MAX) } }
   const liveBranch = articlesLiveBranch()
-  const live = liveBranch ? await resolveCommit(cfg.repo, liveBranch) : null
-  if (!live) return { ok: false, status: 409, body: { error: 'live_branch_missing' } }
+  const liveRes = liveBranch && isSafeBranch(liveBranch) ? await fetchLiveCommit(cfg.repo, liveBranch) : null
+  if (!liveRes) return { ok: false, status: 409, body: { error: 'live_branch_missing' } }
+  if (!liveRes.ok) return { ok: false, status: 409, body: { error: liveRes.error } }
+  const live = liveRes.commit
   let merge: MergeChanges
   try {
     merge = await mergeChangedFiles(cfg.repo, live, v.commit)
@@ -701,6 +703,13 @@ export async function tryHandleArticles(ctx: RouteContext, webDir?: string): Pro
       // Verbatim: the item texts go out unchanged (no path scrubbing); the batch holds no path.
       if (!batch) json(res, { error: 'not_found' }, 404)
       else json(res, batch)
+      return true
+    }
+    if (path === '/api/articles/live-status') {
+      const branch = articlesLiveBranch()
+      if (!branch || !isSafeBranch(branch)) { json(res, { ok: false, branch: branch ?? null, error: 'live_branch_missing' }); return true }
+      const r = await fetchLiveCommit(cfg.repo, branch)
+      json(res, r.ok ? { ok: true, branch, live_commit: r.commit } : { ok: false, branch, error: r.error })
       return true
     }
     if (path === '/api/articles') { sendJson(ctx, cfg, await listJson(cfg)); return true }

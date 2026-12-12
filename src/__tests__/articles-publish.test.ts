@@ -65,6 +65,7 @@ const { tryHandleApprovals, ownerNotificationsSettled } = await import('../web/r
 const registry = await import('../web/articles/registry.js')
 const pp = await import('../web/articles/publish-payload.js')
 const ps = await import('../web/articles/publish-store.js')
+const liveReader = await import('../web/articles/git-reader.js')
 const { newCallbackNonce, nonceHash } = await import('../web/approval-callback-data.js')
 const { isStrictOwnerCategory, strictOwnerBinding } = await import('../web/owner-merge/strict-owner.js')
 
@@ -146,6 +147,10 @@ function advance(branch: string, key: string, edit = false): string {
 }
 const tipOf = (branch: string) => git('rev-parse', branch)
 
+let steppingNow = 0
+/** A clock that moves 31 s on every read: the live-commit reuse window never holds across two reads. */
+function setSteppingClock(): void { liveReader.__resetLiveFetchCache(() => (steppingNow += 31_000)) }
+
 beforeAll(() => {
   db.initDatabase(':memory:')
   db.createKanbanCard({ id: CARD, title: 'cikk kártya' })
@@ -156,6 +161,11 @@ beforeAll(() => {
   git('config', 'user.email', 'test@example.invalid')
   git('config', 'commit.gpgsign', 'false')
   commit({ 'README.md': 'site\n', 'src/styles/global.css': 'body { color: #111; }\n' }, 'init')
+  // The live branch is read from `origin` (card 3bbe3588). Here origin is the repo itself (a local file remote, no
+  // network), so origin/<live> always equals the local branch the older tests move; the clock below jumps past the
+  // 30 s reuse window on every read so no test sees a cached commit. The origin tests further down use a bare repo.
+  git('remote', 'add', 'origin', repo)
+  setSteppingClock()
   h.env['ARTICLES_REPO'] = repo
 })
 
@@ -746,6 +756,8 @@ describe('publish scope: the real merge result and the bound live commit (card 2
     expect(f.status).toBe(200)
     expect(press(f.body.approval_id).ok).toBe(true)
     git('update-ref', 'refs/heads/main', start)
+    // origin is this repo (card 3bbe3588): its tracking ref moves back with the force-push, so no ref keeps l1.
+    git('update-ref', 'refs/remotes/origin/main', start)
     git('reset', '-q', '--hard', 'main')
     // The loose commit object disappears: merge-base --is-ancestor now fails (exit 128), it does not answer "no".
     rmSync(join(repo, '.git', 'objects', l1.slice(0, 2), l1.slice(2)))
@@ -1148,5 +1160,94 @@ describe('POST /api/approvals/:id/consume', () => {
     }
     expect(consumedAt(id)).toBeNull()
     expect((await consume('gen-consume', id)).status).toBe(200)
+  })
+})
+
+// --- the live branch is read from origin, not from the local branch (card 3bbe3588) ---
+
+describe('publish scope: the live branch comes from origin (card 3bbe3588)', () => {
+  let seq = 0
+  /** A local bare repo as a file remote (no network). */
+  function mkBare(): string {
+    const b = join(base, `live-origin-${++seq}.git`)
+    mkdirSync(b)
+    execFileSync('git', ['-C', b, 'init', '--bare', '-q'], { env: GIT_ENV, stdio: 'ignore' })
+    return b
+  }
+  /** Points `origin` at `url` (null: no origin remote at all) for the body; the self-origin comes back afterwards. */
+  async function withOrigin<T>(url: string | null, body: () => Promise<T>): Promise<T> {
+    git('remote', 'remove', 'origin')
+    if (url !== null) git('remote', 'add', 'origin', url)
+    try {
+      return await body()
+    } finally {
+      try { git('remote', 'remove', 'origin') } catch { /* already gone */ }
+      git('remote', 'add', 'origin', repo)
+    }
+  }
+
+  it('(a) a stale local main: approve binds the ORIGIN commit as live_commit, and the consume agrees', async () => {
+    const staleMain = git('rev-parse', 'main')
+    const key = 'lo-stale'
+    mkArticle(key)
+    git('checkout', '-q', 'main')
+    const liveAhead = commit({ 'live-ahead.txt': 'on origin only\n' }, 'live ahead')
+    const bare = mkBare()
+    git('push', '-q', bare, 'main:main')
+    git('reset', '-q', '--hard', staleMain)
+    expect(git('rev-parse', 'main')).toBe(staleMain)
+    await withOrigin(bare, async () => {
+      const f = await approve(key)
+      expect(f.status).toBe(200)
+      expect(ps.approvedLiveCommit(f.body.approval_id)).toBe(liveAhead)
+      expect(ps.approvedLiveCommit(f.body.approval_id)).not.toBe(staleMain)
+      expect(press(f.body.approval_id).ok).toBe(true)
+      expect((await consume(key, f.body.approval_id)).status).toBe(200)
+    })
+  })
+
+  it('(b) no origin remote or an unreachable one: approve and consume are 409 live_fetch_failed, nothing is consumed', async () => {
+    const { id } = await approvedArticle('lo-fail')
+    const key = 'lo-fail2'
+    mkArticle(key)
+    await withOrigin(null, async () => {
+      expect(await approve(key)).toMatchObject({ status: 409, body: { error: 'live_fetch_failed' } })
+      expect(await consume('lo-fail', id)).toEqual({ status: 409, body: { error: 'live_fetch_failed' } })
+      expect(consumedAt(id)).toBeNull()
+    })
+    await withOrigin(join(base, 'no-such-origin.git'), async () => {
+      expect(await approve(key)).toMatchObject({ status: 409, body: { error: 'live_fetch_failed' } })
+      expect(await consume('lo-fail', id)).toEqual({ status: 409, body: { error: 'live_fetch_failed' } })
+      expect(consumedAt(id)).toBeNull()
+    })
+    expect(rowsOf(key)).toHaveLength(0)
+    // The same approval is still good once origin is back.
+    expect((await consume('lo-fail', id)).status).toBe(200)
+  })
+
+  it('(c) origin reachable but without the live branch: 409 live_branch_missing at approve and consume, not consumed', async () => {
+    const { id } = await approvedArticle('lo-miss')
+    const key = 'lo-miss2'
+    mkArticle(key)
+    const bare = mkBare()
+    git('push', '-q', bare, 'main:some-other-branch')
+    await withOrigin(bare, async () => {
+      expect(await approve(key)).toMatchObject({ status: 409, body: { error: 'live_branch_missing' } })
+      expect(await consume('lo-miss', id)).toEqual({ status: 409, body: { error: 'live_branch_missing' } })
+      expect(consumedAt(id)).toBeNull()
+    })
+    expect(rowsOf(key)).toHaveLength(0)
+    expect((await consume('lo-miss', id)).status).toBe(200)
+  })
+
+  it('(h) an ext:: origin is refused: 409 live_fetch_failed, and the command it names never runs', async () => {
+    const key = 'lo-ext'
+    mkArticle(key)
+    const marker = join(base, 'ext-ran.txt')
+    await withOrigin(`ext::sh -c "touch ${marker}"`, async () => {
+      expect(await approve(key)).toMatchObject({ status: 409, body: { error: 'live_fetch_failed' } })
+    })
+    expect(() => readFileSync(marker)).toThrow(/ENOENT/)
+    expect(rowsOf(key)).toHaveLength(0)
   })
 })
