@@ -13,6 +13,7 @@ the XML parser. Python 3.9 compatible.
 import argparse
 import datetime
 import gzip
+import hashlib
 import ipaddress
 import os
 import re
@@ -33,6 +34,22 @@ NUMBER_RE = re.compile(r"[0-9]{1,12}")
 UNSAFE_RE = re.compile(r"[^A-Za-z0-9 ._@:-]")
 DISPOSITIONS = ("none", "quarantine", "reject")
 RESULTS = ("pass", "fail", "softfail", "neutral", "none", "temperror", "permerror")
+
+
+EPOCH_MIN, EPOCH_MAX = 946684800, 4102444800  # 2000-01-01 .. 2100-01-01 UTC
+HASH_CAP = 64 * 1024 * 1024  # a file id never reads more than this (the file is untrusted)
+HASH_NAME_RE = re.compile(r"[0-9a-f]{64}\.(xml|xml\.gz|gz|zip)")
+
+
+def _file_id(fname, path):
+    """The file name when it already is a content-hash name, else the first 12 chars of its sha256."""
+    if HASH_NAME_RE.fullmatch(fname):
+        return fname
+    try:
+        with open(path, "rb") as fh:
+            return hashlib.sha256(fh.read(HASH_CAP)).hexdigest()[:12]
+    except Exception:
+        return "ismeretlen"
 
 
 def _safe(text):
@@ -131,6 +148,8 @@ def parse_report(data):
     begin, end = number(text(meta, "date_range/begin")), number(text(meta, "date_range/end"))
     if begin is None or end is None:
         raise Refused("ervenytelen datumtartomany")
+    if not (EPOCH_MIN <= begin <= end <= EPOCH_MAX):
+        raise Refused("a datumtartomany kivul esik a 2000-2100 tartomanyon")
     return {
         "org": _safe(text(meta, "org_name")),
         "id": _safe(text(meta, "report_id")),
@@ -147,12 +166,13 @@ def day(epoch):
 
 
 def collect(directory, since):
-    reports, warnings, seen = [], [], set()
+    reports, skipped, seen = [], [], set()
     for fname in sorted(os.listdir(directory)):
         path = os.path.join(directory, fname)
         if not fname.lower().endswith(EXTENSIONS) or os.path.islink(path) or not os.path.isfile(path):
             continue
         try:
+            found = []
             for data in read_documents(path):
                 rep = parse_report(data)
                 key = (rep["org"], rep["id"])
@@ -161,16 +181,17 @@ def collect(directory, since):
                 seen.add(key)
                 if since and day(rep["end"]) < since:
                     continue
-                reports.append(rep)
+                found.append(rep)
+            reports += found
         except Refused as exc:
-            warnings.append("%s: %s" % (_clean(fname), exc))
-        except (OSError, EOFError, zipfile.BadZipFile) as exc:
-            warnings.append("%s: nem olvashato (%s)" % (_clean(fname), type(exc).__name__))
+            skipped.append((_file_id(fname, path), str(exc)))
+        except Exception as exc:  # one bad file must never stop the run (zlib.error, ValueError, RuntimeError, ...)
+            skipped.append((_file_id(fname, path), "nem olvashato (%s)" % type(exc).__name__))
     reports.sort(key=lambda r: (r["begin"], r["org"], r["id"]))
-    return reports, warnings
+    return reports, skipped
 
 
-def render(reports, warnings):
+def render(reports, skipped):
     out = ["# DMARC osszesito", ""]
     total = {"pass": 0, "fail": 0}
     failing = {}
@@ -192,10 +213,12 @@ def render(reports, warnings):
         out += ["| %s | %s | %d |" % (ip, org, n) for (ip, org), n in sorted(failing.items(), key=lambda kv: (-kv[1], kv[0]))]
     else:
         out.append("Nincs.")
-    notes = warnings + ["%s %s: %d ervenytelen rekord eldobva" % (rep["org"], rep["id"], rep["dropped"])
-                        for rep in reports if rep["dropped"]]
+    notes = ["%s %s: %d ervenytelen rekord eldobva" % (rep["org"], rep["id"], rep["dropped"])
+             for rep in reports if rep["dropped"]]
     if notes:
         out += ["", "## Figyelmeztetesek", ""] + ["- " + w for w in notes]
+    if skipped:
+        out += ["", "## Kihagyott fajlok", ""] + ["- %s: %s" % (fid, _clean(reason)) for fid, reason in skipped]
     return "\n".join(out) + "\n"
 
 
@@ -213,8 +236,8 @@ def main(argv=None):
     if not os.path.isdir(args.dir):
         print("dmarc-summary: nincs ilyen mappa: %s" % _clean(args.dir), file=sys.stderr)
         return 2
-    reports, warnings = collect(args.dir, args.since)
-    sys.stdout.write(render(reports, warnings))
+    reports, skipped = collect(args.dir, args.since)
+    sys.stdout.write(render(reports, skipped))
     return 0
 
 

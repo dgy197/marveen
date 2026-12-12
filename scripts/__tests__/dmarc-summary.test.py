@@ -8,6 +8,7 @@ read from or written to the real store/dmarc-reports, and there is no network.
 """
 import contextlib
 import gzip
+import hashlib
 import importlib.util
 import io
 import os
@@ -43,6 +44,11 @@ class SummaryTest(unittest.TestCase):
     def put(self, name, data):
         with open(os.path.join(self.dir, name), "wb") as fh:
             fh.write(data)
+        return hashlib.sha256(data).hexdigest()[:12]  # how a skipped file is named in the output
+
+    def hash_of(self, name):
+        with open(os.path.join(self.dir, name), "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()[:12]
 
     def run_main(self, *extra):
         buf = io.StringIO()
@@ -79,18 +85,18 @@ class SummaryTest(unittest.TestCase):
 
     def test_doctype_and_entity_documents_are_refused_before_parsing(self):
         evil = b'<!DOCTYPE feedback [<!ENTITY x "boom">]>'
-        self.put("evil.xml", report(rid="9", prefix=evil.decode()))
-        self.put("evil2.xml.gz", gzip.compress(report(rid="8", prefix='<!doctype a>')))
+        a = self.put("evil.xml", report(rid="9", prefix=evil.decode()))
+        b = self.put("evil2.xml.gz", gzip.compress(report(rid="8", prefix='<!doctype a>')))
         self.put("ok.xml", report(rid="1"))
         _, out = self.run_main()
         self.assertIn("Jelentesek: 1", out)
-        self.assertIn("evil.xml: DOCTYPE/ENTITY", out)
-        self.assertIn("evil2.xml.gz: DOCTYPE/ENTITY", out)
+        self.assertIn("- %s: DOCTYPE/ENTITY" % a, out)
+        self.assertIn("- %s: DOCTYPE/ENTITY" % b, out)
 
     def test_utf16_document_is_refused(self):
-        self.put("u16.xml", report().decode().encode("utf-16"))
+        a = self.put("u16.xml", report().decode().encode("utf-16"))
         _, out = self.run_main()
-        self.assertIn("u16.xml: DOCTYPE/ENTITY", out)
+        self.assertIn("- %s: DOCTYPE/ENTITY" % a, out)
 
     def test_duplicates_are_counted_once_by_org_and_report_id(self):
         self.put("a.xml", report(rid="1"))
@@ -106,30 +112,63 @@ class SummaryTest(unittest.TestCase):
                 zf.writestr("m%d.xml" % i, report(rid=str(i)))
         with zipfile.ZipFile(os.path.join(self.dir, "other.zip"), "w") as zf:
             zf.writestr("run.sh", b"echo hi")
+        ids = {n: self.hash_of(n) for n in ("many.zip", "other.zip")}
         _, out = self.run_main()
         self.assertIn("Jelentesek: 0", out)
-        self.assertIn("many.zip: a zip tobb", out)
-        self.assertIn("other.zip: a zip nem .xml", out)
+        self.assertIn("- %s: a zip tobb" % ids["many.zip"], out)
+        self.assertIn("- %s: a zip nem .xml" % ids["other.zip"], out)
 
     def test_decompressed_size_cap(self):
         old = ds.MAX_DOC
         ds.MAX_DOC = 200
         try:
-            self.put("big.xml.gz", gzip.compress(report(rows=tuple(("1.1.1.%d" % i, 1, "pass", "pass") for i in range(20)))))
+            a = self.put("big.xml.gz", gzip.compress(report(rows=tuple(("1.1.1.%d" % i, 1, "pass", "pass") for i in range(20)))))
             _, out = self.run_main()
         finally:
             ds.MAX_DOC = old
-        self.assertIn("big.xml.gz: a kicsomagolt dokumentum nagyobb", out)
+        self.assertIn("- %s: a kicsomagolt dokumentum nagyobb" % a, out)
 
     def test_garbage_and_bad_zip_are_warnings_not_crashes(self):
-        self.put("junk.xml", b"not xml at all")
-        self.put("bad.zip", b"PK\x03\x04 broken")
+        a = self.put("junk.xml", b"not xml at all")
+        b = self.put("bad.zip", b"PK\x03\x04 broken")
         self.put("note.txt", b"ignored")
         code, out = self.run_main()
         self.assertEqual(code, 0)
-        self.assertIn("junk.xml: nem ertelmezheto XML", out)
-        self.assertIn("bad.zip: nem olvashato", out)
+        self.assertIn("- %s: nem ertelmezheto XML" % a, out)
+        self.assertIn("- %s: nem olvashato" % b, out)
         self.assertNotIn("note.txt", out)
+
+    def test_bad_files_are_skipped_listed_and_do_not_stop_the_run(self):
+        self.put("good.xml", report(rid="1"))
+        corrupt = self.put("corrupt.gz", gzip.compress(report(rid="2"))[:-12] + b"\x00garbage")
+        utf7 = self.put("utf7.xml", b'<?xml version="1.0" encoding="utf-7"?>' + report(rid="3"))
+        early = self.put("early.xml", report(rid="4").replace(b"1700000000", b"100"))
+        late = self.put("late.xml", report(rid="5").replace(b"1700000000", b"99999999999"))
+        neg = self.put("neg.xml", report(rid="6").replace(b"1700000000", b"-5"))
+        enc = os.path.join(self.dir, "enc.zip")
+        with zipfile.ZipFile(enc, "w") as zf:
+            zf.writestr("a.xml", report(rid="7"))
+        with open(enc, "rb") as fh:  # set the "encrypted" flag bit: reading it raises RuntimeError
+            raw = bytearray(fh.read())
+        for sig, off in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+            raw[raw.index(sig) + off] |= 1
+        with open(enc, "wb") as fh:
+            fh.write(bytes(raw))
+        encid = self.hash_of("enc.zip")
+        code, out = self.run_main()
+        self.assertEqual(code, 0)
+        self.assertIn("Jelentesek: 1", out)
+        self.assertIn("DMARC pass: 5 level", out)
+        section = out.split("## Kihagyott fajlok")[1]
+        for fid in (corrupt, utf7, early, late, neg, encid):
+            self.assertIn("- %s: " % fid, section)
+        self.assertEqual(len([l for l in section.splitlines() if l.startswith("- ")]), 6)
+
+    def test_content_hash_named_file_is_listed_by_its_name(self):
+        name = "a" * 64 + ".xml"
+        self.put(name, b"not xml")
+        _, out = self.run_main()
+        self.assertIn("- %s: nem ertelmezheto XML" % name, out)
 
     def test_since_filters_on_the_end_day(self):
         self.put("old.xml", report(rid="1", end=END))
