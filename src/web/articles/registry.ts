@@ -363,6 +363,12 @@ export function upsertEntry(input: unknown, agentId: string): UpsertResult {
   }
   if (!merged.branch) return { ok: false, error: 'bad_branch' }
   if (!merged.hu_path) return { ok: false, error: 'bad_hu_path' }
+  // One file, one article: an entry naming another entry's HU or EN file could get that live text overwritten under
+  // its own approval (the publish scope refuses an existing clash too).
+  const mine = [merged.hu_path, merged.en_path].filter((p): p is string => typeof p === 'string')
+  if (entries.some((e) => e.key !== f.key && [e.hu_path, e.en_path].some((p) => p !== undefined && mine.includes(p)))) {
+    return { ok: false, error: 'path_taken' }
+  }
 
   const entry = buildEntry(merged, new Date().toISOString(), agentId)
   if (idx === -1) entries.push(entry)

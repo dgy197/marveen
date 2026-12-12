@@ -85,10 +85,10 @@ beforeAll(() => {
   git('config', 'commit.gpgsign', 'false')
   commit({ 'README.md': 'site\n' }, 'init')
   git('checkout', '-q', '-b', 'content/blog-chg')
-  commit({ 'src/content/blog/chg.md': V1, 'src/assets/blog/a.png': PNG, 'src/styles/global.css': 'body { color: #111; }\n' }, 'v1')
+  commit({ 'src/content/blog/chg.md': V1, 'src/content/blog/chg-nc.md': V1, 'src/assets/blog/a.png': PNG, 'src/styles/global.css': 'body { color: #111; }\n' }, 'v1')
   h.env['ARTICLES_REPO'] = repo
   expect(registry.upsertEntry({ key: 'chg-post', branch: 'content/blog-chg', hu_path: 'src/content/blog/chg.md', card: CARD }, 'brainy').ok).toBe(true)
-  expect(registry.upsertEntry({ key: 'no-card', branch: 'content/blog-chg', hu_path: 'src/content/blog/chg.md' }, 'brainy').ok).toBe(true)
+  expect(registry.upsertEntry({ key: 'no-card', branch: 'content/blog-chg', hu_path: 'src/content/blog/chg-nc.md' }, 'brainy').ok).toBe(true)
 })
 
 let server: http.Server
@@ -296,7 +296,7 @@ describe('status against a newer version', () => {
 })
 
 describe('registry: card field and the lapszabasz token', () => {
-  const REG = { key: 'reg-post', branch: 'content/blog-chg', hu_path: 'src/content/blog/chg.md', status: 'vazlat' }
+  const REG = { key: 'reg-post', branch: 'content/blog-chg', hu_path: 'src/content/blog/reg-post.md', status: 'vazlat' }
   it('lapszabasz own token writes the registry; another agent token and the plain shared token do not', async () => {
     const ok = await post('/api/articles/registry', { ...REG, card: 'abcd1234' }, 'agent:lapszabasz')
     expect(ok.status).toBe(200)
@@ -339,7 +339,7 @@ describe('byte-exact ranges in change items', () => {
 
   beforeAll(() => {
     git('checkout', '-q', '-b', 'content/blog-offs', 'main')
-    commit({ [VEC_PATH]: vecBytes, 'src/content/blog/offs-long.md': LONGMD, 'src/content/blog/offs-bin.md': BADUTF, ...CSS }, 'offs v1')
+    commit({ [VEC_PATH]: vecBytes, 'src/content/blog/offs-old.md': vecBytes, 'src/content/blog/offs-long.md': LONGMD, 'src/content/blog/offs-bin.md': BADUTF, ...CSS }, 'offs v1')
     git('checkout', '-q', '-b', 'content/blog-offs-ex', 'main')
     commit({ 'src/content/blog/offs-exact.md': EXACT_V1, ...CSS }, 'offs-exact v1')
     git('checkout', '-q', 'content/blog-chg')
@@ -347,7 +347,7 @@ describe('byte-exact ranges in change items', () => {
       expect(registry.upsertEntry({ key, branch, hu_path }, 'brainy').ok, key).toBe(true)
     }
     reg('offs-post', 'content/blog-offs', VEC_PATH)
-    reg('offs-old', 'content/blog-offs', VEC_PATH)
+    reg('offs-old', 'content/blog-offs', 'src/content/blog/offs-old.md')
     reg('offs-long', 'content/blog-offs', 'src/content/blog/offs-long.md')
     reg('offs-bin', 'content/blog-offs', 'src/content/blog/offs-bin.md')
     reg('offs-exact', 'content/blog-offs-ex', 'src/content/blog/offs-exact.md')

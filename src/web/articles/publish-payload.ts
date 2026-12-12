@@ -15,7 +15,9 @@ export const ARTICLE_PUBLISH_REQUESTER = 'lapszabasz'
 export const ARTICLE_PUBLISH_TIMEOUT_S = 1800
 export const ARTICLE_PUBLISH_CONSUME_WINDOW_S = 900
 
-export const ARTICLE_PUBLISH_PAYLOAD_KEYS = ['branch', 'commit', 'key', 'kind', 'v', 'version_hash'] as const
+// live_commit (card 2367c89e): the live-branch commit the approve measured the scope against; the consume accepts the
+// live branch only there or after it (a descendant), never moved back or sideways.
+export const ARTICLE_PUBLISH_PAYLOAD_KEYS = ['branch', 'commit', 'key', 'kind', 'live_commit', 'v', 'version_hash'] as const
 const MAX_PAYLOAD_CHARS = 1024
 const SHA1_HEX_RE = /^[0-9a-f]{40}$/
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/
@@ -28,6 +30,7 @@ export interface ArticlePublishPayload {
   readonly key: string
   readonly branch: string
   readonly commit: string
+  readonly live_commit: string
   readonly version_hash: string
 }
 
@@ -42,8 +45,8 @@ export function articlePublishContentHash(canonical: string): string {
 }
 
 /** The canonical payload text and its hash for one article version (what the approve route files). */
-export function buildArticlePublishPayload(p: { key: string; branch: string; commit: string; versionHash: string }): { canonical: string; contentHash: string } {
-  const canonical = canonicalJson({ v: 1, kind: ARTICLE_PUBLISH_CATEGORY, key: p.key, branch: p.branch, commit: p.commit, version_hash: p.versionHash })
+export function buildArticlePublishPayload(p: { key: string; branch: string; commit: string; liveCommit: string; versionHash: string }): { canonical: string; contentHash: string } {
+  const canonical = canonicalJson({ v: 1, kind: ARTICLE_PUBLISH_CATEGORY, key: p.key, branch: p.branch, commit: p.commit, live_commit: p.liveCommit, version_hash: p.versionHash })
   if (canonical === null) throw new Error('article_publish payload is not canonicalisable')
   return { canonical, contentHash: articlePublishContentHash(canonical) }
 }
@@ -64,6 +67,7 @@ export function parseArticlePublishPayload(raw: unknown): ArticlePublishPayloadR
   if (typeof o['key'] !== 'string' || !KEY_RE.test(o['key'])) return { ok: false, field: 'key' }
   if (typeof o['branch'] !== 'string' || !BRANCH_RE.test(o['branch'])) return { ok: false, field: 'branch' }
   if (typeof o['commit'] !== 'string' || !SHA1_HEX_RE.test(o['commit'])) return { ok: false, field: 'commit' }
+  if (typeof o['live_commit'] !== 'string' || !SHA1_HEX_RE.test(o['live_commit'])) return { ok: false, field: 'live_commit' }
   if (typeof o['version_hash'] !== 'string' || !SHA256_HEX_RE.test(o['version_hash'])) return { ok: false, field: 'version_hash' }
   const canonical = canonicalJson(o)
   if (canonical === null || canonical !== raw) return { ok: false, field: 'canonical_form' }

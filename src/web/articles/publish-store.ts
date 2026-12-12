@@ -60,7 +60,19 @@ export function publishStateFor(
 
 export type ArticlePublishConsumeRefusal =
   | 'bad_request' | 'not_found' | 'wrong_category' | 'not_server_filed' | 'already_consumed' | 'not_approved' | 'unbound'
-  | 'not_owner_verified' | 'expired' | 'key_mismatch' | 'moved' | 'hash_mismatch'
+  | 'not_owner_verified' | 'expired' | 'key_mismatch' | 'moved' | 'hash_mismatch' | 'live_moved'
+
+/**
+ * The live-branch commit an article_publish approval was filed against, or null (no row, another category, a payload its
+ * content_hash does not approve). The consume route reads it BEFORE the transaction to run its async ancestry check;
+ * the payload is immutable under its content_hash, and the transaction re-reads and re-binds it.
+ */
+export function approvedLiveCommit(id: string): string | null {
+  const a = typeof id === 'string' && id !== '' ? getApproval(id) : null
+  if (!a || a.category !== ARTICLE_PUBLISH_CATEGORY) return null
+  const b = articlePublishBinding(a)
+  return b.bound ? b.payload.live_commit : null
+}
 
 export type ArticlePublishConsumeResult =
   | { ok: true; approval: Approval; payload: ArticlePublishPayload }
@@ -80,7 +92,9 @@ export function consumeArticlePublishApproval(p: {
   key: string
   ownerId: string
   consumer: string
-  current: { branch: string; commit: string; versionHash: string }
+  /** `liveVerified`: the approved live_commit when the caller proved the live branch is still there or descends from
+   * it (approvedLiveCommit + isAncestor), else null; anything but the approved value refuses with live_moved. */
+  current: { branch: string; commit: string; versionHash: string; liveVerified: string | null }
   nowS?: number
 }): ArticlePublishConsumeResult {
   const { id, key, ownerId, consumer, current } = p
@@ -112,6 +126,7 @@ export function consumeArticlePublishApproval(p: {
     if (approved.key !== key) return refuse('key_mismatch')
     if (approved.branch !== current.branch || approved.commit !== current.commit) return refuse('moved')
     if (approved.version_hash !== current.versionHash) return refuse('hash_mismatch')
+    if (current.liveVerified === null || current.liveVerified !== approved.live_commit) return refuse('live_moved')
     const changes = db.prepare(`
       UPDATE approvals SET consumed_at = ?, consumed_by = ?, consumed_ref = ?
        WHERE id = ? AND category = ? AND status = 'approved' AND consumed_at IS NULL

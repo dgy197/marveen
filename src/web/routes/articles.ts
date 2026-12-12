@@ -4,7 +4,7 @@ import { PROJECT_ROOT } from '../../config.js'
 import { addKanbanComment, createAgentMessage } from '../../db.js'
 import { logger } from '../../logger.js'
 import { articlesConfig, articlesLiveBranch, type ArticlesConfig } from '../articles/config.js'
-import { ArticleReadError, changedFilesSince, IMAGE_MAX_BYTES, type ChangedFile, MD_MAX_BYTES, resolveCommit, showFile } from '../articles/git-reader.js'
+import { ArticleReadError, IMAGE_MAX_BYTES, isAncestor, MD_MAX_BYTES, mergeChangedFiles, type MergeChanges, resolveCommit, showFile } from '../articles/git-reader.js'
 import { batchSummary, BODY_MAX_BYTES as CHANGES_BODY_MAX, BATCH_ID_RE, closeItem, findBatch, loadBatches, submitChanges, viewBatches, type ChangeBatch } from '../articles/changes.js'
 import { fmString, parseFrontmatter, type FmData } from '../articles/frontmatter.js'
 import { renderBlock, type RenderContext, type RenderImage } from '../articles/render.js'
@@ -13,7 +13,7 @@ import { FM_FIELDS, IMAGE_TYPES, loadArticleVersion, type ArticleVersion, type L
 import {
   ARTICLE_PUBLISH_CATEGORY, ARTICLE_PUBLISH_REQUESTER, ARTICLE_PUBLISH_TIMEOUT_S, articlePublishDescription, buildArticlePublishPayload,
 } from '../articles/publish-payload.js'
-import { consumeArticlePublishApproval, publishStateFor, type PublishState } from '../articles/publish-store.js'
+import { approvedLiveCommit, consumeArticlePublishApproval, publishStateFor, type PublishState } from '../articles/publish-store.js'
 import { json, methodNotAllowed, readBody, RequestBodyTooLargeError, serveFile } from '../http-helpers.js'
 import { vaultReadSignature } from '../vault-acl.js'
 import { fileServerApproval, telegramOwnerUserId } from './approvals.js'
@@ -370,7 +370,7 @@ async function handleRegistryWrite(ctx: RouteContext): Promise<void> {
   const before = typeof key === 'string' ? getEntry(key) : null
   const r = upsertEntry(body, signer.agent)
   if (!r.ok) {
-    const status = r.error === 'registry_full' ? 409 : r.error === 'registry_unreadable' ? 500 : 400
+    const status = r.error === 'registry_full' || r.error === 'path_taken' ? 409 : r.error === 'registry_unreadable' ? 500 : 400
     json(res, { error: r.error }, status)
     return
   }
@@ -475,17 +475,23 @@ async function readSmallJson(ctx: RouteContext, allowed: readonly string[]): Pro
 
 const FOREIGN_FILES_MAX = 20
 
-type PublishScope = { ok: true } | { ok: false; status: number; body: Record<string, unknown> }
+/** `live`: the live-branch commit the check measured against (the approve binds it, the consume re-checks it). */
+type PublishScope = { ok: true; live: string } | { ok: false; status: number; body: Record<string, unknown> }
 
 /**
  * The approval binds a whole commit but the version hash covers only the article files, so the files
- * the commit changes against the live branch must all belong to the article: its HU/EN markdown and the
- * repo paths of the images this very version references, all of which are read and under the hash (else image_unbound).
- * Anything else is refused (foreign_files). Every allowed path must also be a plain file (100644/100755, so no symlink or
- * submodule: bad_file_mode), and an image that already exists may only be changed under the article's own
- * `<root>blog/<key>/` folder, never a shared one (overwrites_shared_image).
+ * merging the commit would change on the live branch (the real merge result, see mergeChangedFiles) must all belong to
+ * the article: its HU/EN markdown and the repo paths of the images this very version references, all of which are read
+ * and under the hash (else image_unbound). Anything else is refused (foreign_files). A merge that conflicts is refused
+ * (merge_conflict), and so is one whose result at an article path is not the tip's own bytes (merge_differs). Every
+ * allowed path must also be a plain file (100644/100755, so no symlink or submodule: bad_file_mode), an image already on
+ * the live branch is never changed (overwrites_shared_image), and the HU/EN path must not be another registered
+ * article's (path_taken).
  */
 async function checkPublishScope(cfg: ArticlesConfig, entry: ArticleEntry, v: ArticleVersion): Promise<PublishScope> {
+  // Two registry entries naming one file would let one article's approval overwrite the other's live text.
+  const clash = loadRegistry().find((e) => e.key !== entry.key && [e.hu_path, e.en_path].some((p) => p !== undefined && (p === entry.hu_path || p === entry.en_path)))
+  if (clash) return { ok: false, status: 409, body: { error: 'path_taken', key: clash.key } }
   // An EN markdown that exists but could not be read is outside the version hash while its path is allowed to change.
   if (entry.en_path && v.unbound.includes(entry.en_path)) return { ok: false, status: 409, body: { error: 'en_unbound', path: entry.en_path } }
   // An image whose bytes are outside the version hash (unresolved, deleted, unreadable, over the cap) would let its
@@ -494,13 +500,15 @@ async function checkPublishScope(cfg: ArticlesConfig, entry: ArticleEntry, v: Ar
   const liveBranch = articlesLiveBranch()
   const live = liveBranch ? await resolveCommit(cfg.repo, liveBranch) : null
   if (!live) return { ok: false, status: 409, body: { error: 'live_branch_missing' } }
-  let changed: ChangedFile[]
+  let merge: MergeChanges
   try {
-    changed = await changedFilesSince(cfg.repo, live, v.commit)
+    merge = await mergeChangedFiles(cfg.repo, live, v.commit)
   } catch (err) {
     if (!(err instanceof ArticleReadError)) throw err
     return { ok: false, status: 502, body: { error: 'diff_unreadable' } }
   }
+  if (merge.kind === 'conflict') return { ok: false, status: 409, body: { error: 'merge_conflict' } }
+  const changed = merge.files
   if (entry.en_path) {
     const enChange = changed.find((f) => f.path === entry.en_path)
     // Deleting the EN translation that is on the live branch is not covered by the hash: the owner never sees it.
@@ -518,12 +526,17 @@ async function checkPublishScope(cfg: ArticlesConfig, entry: ArticleEntry, v: Ar
   // something other than the bytes the hash covers. A deletion has no mode left.
   const badMode = changed.filter((f) => f.status !== 'D' && f.newMode !== '100644' && f.newMode !== '100755')
   if (badMode.length > 0) return { ok: false, status: 409, body: { error: 'bad_file_mode', files: badMode.slice(0, FOREIGN_FILES_MAX).map((f) => f.path) } }
-  // An image that is already on the live branch is never replaced: other pages may use it, and no folder can be
-  // proven to belong to this article (a key may equal a shared folder name such as `authors` or `en`). New images only.
+  // An image that is already on the live branch is not changed by this check's merge: the list is measured against the
+  // live commit itself (M/T), and a new image whose path appeared on the live branch meanwhile conflicts (merge_conflict
+  // above). Other pages may use it, and no folder can be proven to belong to this article (a key may equal a shared
+  // folder name such as `authors` or `en`). New images only. Git still decides the final merge: a conflict resolved by
+  // hand outside this check is not covered.
   const shared = changed.filter((f) => imagePaths.has(f.path) && f.path !== entry.hu_path && f.path !== entry.en_path
     && (f.status === 'M' || f.status === 'T'))
   if (shared.length > 0) return { ok: false, status: 409, body: { error: 'overwrites_shared_image', files: shared.slice(0, FOREIGN_FILES_MAX).map((f) => f.path) } }
-  return { ok: true }
+  // The hash covers the tip's bytes; where git would combine both sides the merged bytes were never shown to the owner.
+  if (merge.drift.length > 0) return { ok: false, status: 409, body: { error: 'merge_differs', files: merge.drift.slice(0, FOREIGN_FILES_MAX) } }
+  return { ok: true, live }
 }
 
 /** The owner asks for the article's publish approval; the server reads the tip and the hash itself and files it. */
@@ -542,13 +555,13 @@ async function handleApprove(ctx: RouteContext, cfg: ArticlesConfig, key: string
   if (!COMMIT_RE.test(v.commit)) { json(res, { error: 'commit_unreadable' }, 502); return }
   if (asked !== v.hash) { json(res, { error: 'stale_version' }, 409); return }
   if (hasOpenChanges(entry)) { json(res, { error: 'open_changes' }, 409); return }
-  if (scope && !scope.ok) { json(res, scope.body, scope.status); return }
+  if (!scope || !scope.ok) { if (scope) json(res, scope.body, scope.status); return }
   // The same version the page shows (hash AND tip): a request filed for an older tip with the same bytes cannot be spent
   // any more, so it must not block a new one (the page offers can_request for it).
   const state = publishStateFor(entry.key, { versionHash: v.hash, commit: v.commit })
   if (state.state === 'pending') { json(res, { error: 'already_pending', approval_id: state.approval_id }, 409); return }
   if (state.state !== 'none') { json(res, { error: 'already_approved', approval_id: state.approval_id }, 409); return }
-  const payload = { key: entry.key, branch: entry.branch, commit: v.commit, versionHash: v.hash }
+  const payload = { key: entry.key, branch: entry.branch, commit: v.commit, liveCommit: scope.live, versionHash: v.hash }
   const built = buildArticlePublishPayload(payload)
   const approval = fileServerApproval({
     agent_id: ARTICLE_PUBLISH_REQUESTER,
@@ -585,6 +598,7 @@ async function handlePublishConsume(ctx: RouteContext, cfg: ArticlesConfig, key:
   // The branch tip NOW, then one synchronous transaction that re-checks everything and spends the row.
   const v = await loadVersion(cfg, entry)
   // Files outside the article: refused BEFORE the row is touched, so nothing is consumed.
+  let liveVerified: string | null = null
   if (COMMIT_RE.test(v.commit)) {
     const scope = await checkPublishScope(cfg, entry, v)
     if (!scope.ok) {
@@ -592,10 +606,20 @@ async function handlePublishConsume(ctx: RouteContext, cfg: ArticlesConfig, key:
       json(res, scope.body, scope.status)
       return
     }
+    // The live branch must still be where the approve measured it, or have moved forward from there: a ref moved back
+    // or sideways would make the scope above measure against a commit the owner's approval never saw.
+    const approvedLive = approvedLiveCommit(id)
+    if (approvedLive !== null) {
+      try {
+        if (approvedLive === scope.live || await isAncestor(cfg.repo, approvedLive, scope.live)) liveVerified = approvedLive
+      } catch (err) {
+        if (!(err instanceof ArticleReadError)) throw err
+      }
+    }
   }
   const r = consumeArticlePublishApproval({
     id, key: entry.key, ownerId, consumer: ARTICLE_PUBLISH_REQUESTER,
-    current: { branch: entry.branch, commit: v.commit, versionHash: v.hash },
+    current: { branch: entry.branch, commit: v.commit, versionHash: v.hash, liveVerified },
   })
   if (!r.ok) {
     logger.warn({ key: entry.key, reason: r.reason }, 'Article publish approval not consumed')

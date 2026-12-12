@@ -11,7 +11,7 @@ import http from 'node:http'
 import net from 'node:net'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, realpathSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -218,12 +218,12 @@ const rowsOf = (key: string) => db.getDb().prepare(`SELECT id FROM approvals WHE
 const consumedAt = (id: string) => db.getApproval(id)?.consumed_at ?? null
 
 // --- the payload -----------------------------------------------------------------------
-const GOOD = { key: 'my-post', branch: 'content/blog-my-post', commit: 'a'.repeat(40), versionHash: 'b'.repeat(64) }
+const GOOD = { key: 'my-post', branch: 'content/blog-my-post', commit: 'a'.repeat(40), liveCommit: 'f'.repeat(40), versionHash: 'b'.repeat(64) }
 
 describe('article_publish payload', () => {
   it('builds the canonical text (sorted keys, compact) and its sha256, and parses it back', () => {
     const { canonical, contentHash } = pp.buildArticlePublishPayload(GOOD)
-    expect(canonical).toBe(`{"branch":"${GOOD.branch}","commit":"${GOOD.commit}","key":"my-post","kind":"article_publish","v":1,"version_hash":"${GOOD.versionHash}"}`)
+    expect(canonical).toBe(`{"branch":"${GOOD.branch}","commit":"${GOOD.commit}","key":"my-post","kind":"article_publish","live_commit":"ffffffffffffffffffffffffffffffffffffffff","v":1,"version_hash":"${GOOD.versionHash}"}`)
     expect(contentHash).toBe(createHash('sha256').update(canonical, 'utf8').digest('hex'))
     const parsed = pp.parseArticlePublishPayload(canonical)
     expect(parsed.ok && parsed.contentHash).toBe(contentHash)
@@ -329,7 +329,7 @@ describe('POST /api/articles/:key/approve', () => {
     const id: string = first.body.approval_id
     const row = db.getApproval(id)!
     const hash = await hashOf('ap-ok')
-    const built = pp.buildArticlePublishPayload({ key: 'ap-ok', branch, commit: tip, versionHash: hash })
+    const built = pp.buildArticlePublishPayload({ key: 'ap-ok', branch, commit: tip, liveCommit: git('rev-parse', 'main'), versionHash: hash })
     expect([row.agent_id, row.category, row.status]).toEqual(['lapszabasz', 'article_publish', 'pending'])
     expect([row.action_payload, row.content_hash]).toEqual([built.canonical, built.contentHash])
     expect(row.action_description).toBe(pp.articlePublishDescription('Egy cím', { key: 'ap-ok', branch, commit: tip }))
@@ -443,7 +443,7 @@ describe('POST /api/articles/:key/publish-consume', () => {
 
   it('store: a version hash that differs from the approved one on the same tip is hash_mismatch, not consumed; the right one then passes', async () => {
     const { id, branch, tip } = await approvedArticle('pc-hash')
-    const current = { branch, commit: tip, versionHash: await hashOf('pc-hash') }
+    const current = { branch, commit: tip, versionHash: await hashOf('pc-hash'), liveVerified: git('rev-parse', 'main') }
     const wrong = ps.consumeArticlePublishApproval({ id, key: 'pc-hash', ownerId: OWNER, consumer: 'lapszabasz', current: { ...current, versionHash: 'e'.repeat(64) } })
     expect(wrong).toMatchObject({ ok: false, reason: 'hash_mismatch' })
     expect(consumedAt(id)).toBeNull()
@@ -536,10 +536,10 @@ describe('publish scope: files outside the article', () => {
     // A repo path that does not exist: a spawned git would fail with git_failed, never bad_commit.
     const nowhere = join(base, 'no-such-repo')
     for (const bad of ['', 'main', 'A'.repeat(40), 'a'.repeat(39), 'a'.repeat(41), '--output=/x', `${ok}\n`, ok + ' ' + ok]) {
-      await expect(reader.changedFilesSince(nowhere, bad, ok)).rejects.toMatchObject({ code: 'bad_commit' })
-      await expect(reader.changedFilesSince(nowhere, ok, bad)).rejects.toMatchObject({ code: 'bad_commit' })
+      await expect(reader.mergeChangedFiles(nowhere, bad, ok)).rejects.toMatchObject({ code: 'bad_commit' })
+      await expect(reader.mergeChangedFiles(nowhere, ok, bad)).rejects.toMatchObject({ code: 'bad_commit' })
     }
-    await expect(reader.changedFilesSince(nowhere, ok, ok)).rejects.toMatchObject({ code: 'git_failed' })
+    await expect(reader.mergeChangedFiles(nowhere, ok, ok)).rejects.toMatchObject({ code: 'git_failed' })
   })
 
   it('the diff function lists the changed paths with status and mode (NUL separated, spaces and non-ASCII intact) and nothing for an identical tip', async () => {
@@ -548,11 +548,13 @@ describe('publish scope: files outside the article', () => {
     const { tip } = mkScoped(key, { [mdPath(key)]: md(key, 'Publish teszt'), 'a b/ü.txt': 'x\n' })
     const main = git('rev-parse', 'main')
     const byPath = (a: { path: string }, b: { path: string }) => (a.path < b.path ? -1 : 1)
-    expect([...(await reader.changedFilesSince(repo, main, tip))].sort(byPath)).toEqual([
+    const r = await reader.mergeChangedFiles(repo, main, tip)
+    expect(r).toMatchObject({ kind: 'merged', drift: [] })
+    expect([...(r.kind === 'merged' ? r.files : [])].sort(byPath)).toEqual([
       { path: 'a b/ü.txt', status: 'A', newMode: '100644' },
       { path: mdPath(key), status: 'A', newMode: '100644' },
     ].sort(byPath))
-    expect(await reader.changedFilesSince(repo, main, main)).toEqual([])
+    expect(await reader.mergeChangedFiles(repo, main, main)).toEqual({ kind: 'merged', files: [], drift: [] })
   })
 
   it('the diff function reports a modification (M), a deletion (D, mode 000000), a symlink (120000) and a submodule entry (160000)', async () => {
@@ -571,7 +573,8 @@ describe('publish scope: files outside the article', () => {
     } finally {
       git('checkout', '-q', 'main')
     }
-    const got = await reader.changedFilesSince(repo, git('rev-parse', 'main'), git('rev-parse', branch))
+    const r = await reader.mergeChangedFiles(repo, git('rev-parse', 'main'), git('rev-parse', branch))
+    const got = r.kind === 'merged' ? r.files : []
     const byPath = new Map(got.map((f) => [f.path, f]))
     expect(got).toHaveLength(4)
     expect(byPath.get('README.md')).toEqual({ path: 'README.md', status: 'M', newMode: '100644' })
@@ -582,6 +585,155 @@ describe('publish scope: files outside the article', () => {
 })
 
 // --- BE3/BE4: an image reference may not smuggle a non-image path or an unread image under the approval -----
+describe('publish scope: the real merge result and the bound live commit (card 2367c89e)', () => {
+  const liveSha = () => git('rev-parse', 'main')
+
+  it('R1: a criss-cross history whose single-base diff hides a live-file revert is refused with foreign_files', async () => {
+    const key = 'mt-cc'
+    const branch = `content/blog-${key}`
+    const start = liveSha()
+    try {
+      git('checkout', '-q', 'main')
+      commit({ 'cc-g.txt': 'a\n' }, 'cc base')
+      git('checkout', '-q', '-b', branch)
+      const y1 = commit({ 'cc-y.txt': 'y\n' }, 'Y1')
+      git('checkout', '-q', 'main')
+      const x1 = commit({ 'cc-g.txt': 'c\n' }, 'X1')
+      git('merge', '-q', '--no-ff', '--no-edit', '--no-gpg-sign', y1)
+      git('checkout', '-q', branch)
+      git('merge', '-q', '--no-ff', '--no-edit', '--no-gpg-sign', x1)
+      commit({ 'cc-g.txt': 'a\n', [mdPath(key)]: md(key, 'Publish teszt') }, 'T2')
+      git('checkout', '-q', 'main')
+      expect(registry.upsertEntry({ key, branch, hu_path: mdPath(key) }, 'brainy').ok).toBe(true)
+      // The old single-base view: two merge bases, and live...tip does not show the revert.
+      expect(git('merge-base', '--all', 'main', branch).split('\n')).toHaveLength(2)
+      expect(git('diff', '--name-only', `main...${branch}`)).not.toContain('cc-g.txt')
+      const f = await approve(key)
+      expect(f).toEqual({ status: 409, body: { error: 'foreign_files', files: ['cc-g.txt'] } })
+      expect(rowsOf(key)).toHaveLength(0)
+    } finally {
+      git('checkout', '-q', 'main')
+      git('update-ref', 'refs/heads/main', start)
+      git('reset', '-q', '--hard', 'main')
+    }
+  })
+
+  it('R4: a new image whose path appeared on the live branch after the fork is merge_conflict; nothing is filed', async () => {
+    const key = 'mt-late'
+    const start = liveSha()
+    try {
+      mkScoped(key, { [mdPath(key)]: md(key, 'Publish teszt', '![ábra](/img/mt-late.png)'), 'public/img/mt-late.png': 'TIPPNG' })
+      commit({ 'public/img/mt-late.png': 'LIVEPNG' }, 'late live image')
+      expect(await approve(key)).toEqual({ status: 409, body: { error: 'merge_conflict' } })
+      expect(rowsOf(key)).toHaveLength(0)
+    } finally {
+      git('update-ref', 'refs/heads/main', start)
+      git('reset', '-q', '--hard', 'main')
+    }
+  })
+
+  it('merge_differs: the HU markdown edited on both sides merges cleanly, but the merged bytes are not the tip bytes', async () => {
+    const key = 'mt-drift'
+    const branch = `content/blog-${key}`
+    const start = liveSha()
+    const body = (first: string, last: string) => md(key, 'Publish teszt', [first, 'B.', 'C.', 'D.', 'E.', 'F.', 'G.', last].join('\n\n'))
+    try {
+      commit({ [mdPath(key)]: body('A.', 'H.') }, 'published')
+      git('checkout', '-q', '-b', branch)
+      commit({ [mdPath(key)]: body('A.', 'H tip.') }, 'tip edit')
+      git('checkout', '-q', 'main')
+      commit({ [mdPath(key)]: body('A live.', 'H.') }, 'live edit')
+      expect(registry.upsertEntry({ key, branch, hu_path: mdPath(key) }, 'brainy').ok).toBe(true)
+      expect(await approve(key)).toEqual({ status: 409, body: { error: 'merge_differs', files: [mdPath(key)] } })
+      expect(rowsOf(key)).toHaveLength(0)
+    } finally {
+      git('update-ref', 'refs/heads/main', start)
+      git('reset', '-q', '--hard', 'main')
+    }
+  })
+
+  it('R5: a live symlink image turned into a plain file (T, 100644) is overwrites_shared_image', async () => {
+    const key = 'mt-type'
+    const start = liveSha()
+    try {
+      mkdirSync(join(repo, 'public/img'), { recursive: true })
+      symlinkSync('../../README.md', join(repo, 'public/img/mt-type.png'))
+      git('add', '-A')
+      git('commit', '-q', '--no-gpg-sign', '-m', 'live symlink image')
+      git('checkout', '-q', '-b', `content/blog-${key}`)
+      unlinkSync(join(repo, 'public/img/mt-type.png'))
+      commit({ 'public/img/mt-type.png': 'PNGDATA', [mdPath(key)]: md(key, 'Publish teszt', '![ábra](/img/mt-type.png)') }, 'plain file')
+      git('checkout', '-q', 'main')
+      expect(registry.upsertEntry({ key, branch: `content/blog-${key}`, hu_path: mdPath(key) }, 'brainy').ok).toBe(true)
+      expect(await approve(key)).toEqual({ status: 409, body: { error: 'overwrites_shared_image', files: ['public/img/mt-type.png'] } })
+    } finally {
+      git('checkout', '-q', 'main')
+      git('update-ref', 'refs/heads/main', start)
+      git('reset', '-q', '--hard', 'main')
+    }
+  })
+
+  it('R5: an EN markdown that is unchanged yet unreadable (over 512 KB) is still en_unbound', async () => {
+    const key = 'mt-enbig'
+    const start = liveSha()
+    try {
+      commit({ [enPathOf(key)]: md(key, 'EN', 'x'.repeat(600 * 1024)) }, 'live big EN')
+      mkScoped(key, { [mdPath(key)]: md(key, 'Publish teszt') })
+      expect(registry.upsertEntry({ key, en_path: enPathOf(key) }, 'brainy').ok).toBe(true)
+      expect(await approve(key)).toEqual({ status: 409, body: { error: 'en_unbound', path: enPathOf(key) } })
+    } finally {
+      git('update-ref', 'refs/heads/main', start)
+      git('reset', '-q', '--hard', 'main')
+    }
+  })
+
+  it('R2: an entry naming another entry\'s HU or EN path is path_taken; an existing clash in the file is refused at approve', async () => {
+    expect(registry.upsertEntry({ key: 'mt-pa', branch: 'content/blog-mt-pa', hu_path: mdPath('mt-pa'), en_path: enPathOf('mt-pa') }, 'brainy').ok).toBe(true)
+    expect(registry.upsertEntry({ key: 'mt-pb', branch: 'content/blog-mt-pb', hu_path: mdPath('mt-pa') }, 'brainy')).toEqual({ ok: false, error: 'path_taken' })
+    expect(registry.upsertEntry({ key: 'mt-pb', branch: 'content/blog-mt-pb', hu_path: mdPath('mt-pb'), en_path: enPathOf('mt-pa') }, 'brainy')).toEqual({ ok: false, error: 'path_taken' })
+    expect(registry.upsertEntry({ key: 'mt-pa', branch: 'content/blog-mt-pa', hu_path: mdPath('mt-pa'), en_path: enPathOf('mt-pa') }, 'brainy').ok).toBe(true)
+    const key = 'mt-pc'
+    mkScoped(key, { [mdPath(key)]: md(key, 'Publish teszt') })
+    const { STORE_DIR } = await import('../config.js')
+    const file = join(STORE_DIR, 'article-registry.json')
+    const saved = readFileSync(file, 'utf8')
+    try {
+      const doc = JSON.parse(saved) as { entries: Array<Record<string, unknown>> }
+      const mine = doc.entries.find((e) => e['key'] === key)!
+      doc.entries.push({ ...mine, key: 'mt-pd', branch: 'content/blog-mt-pd' })
+      writeFileSync(file, JSON.stringify(doc))
+      expect(await approve(key)).toEqual({ status: 409, body: { error: 'path_taken', key: 'mt-pd' } })
+      expect(rowsOf(key)).toHaveLength(0)
+    } finally {
+      writeFileSync(file, saved)
+    }
+  })
+
+  it('live SHA (3bbe3588): the live branch moved back after the approval is live_moved and not consumed; moved forward it passes', async () => {
+    const key = 'mt-live'
+    const start = liveSha()
+    const { branch, tip } = mkArticle(key)
+    const l1 = commit({ 'mt-live-1.txt': '1\n' }, 'live 1')
+    const f = await approve(key)
+    expect(f.status).toBe(200)
+    expect(JSON.parse(db.getApproval(f.body.approval_id)!.action_payload!).live_commit).toBe(l1)
+    expect(press(f.body.approval_id).ok).toBe(true)
+    git('update-ref', 'refs/heads/main', start)
+    git('reset', '-q', '--hard', 'main')
+    expect(await consume(key, f.body.approval_id)).toEqual({ status: 409, body: { error: 'live_moved' } })
+    expect(consumedAt(f.body.approval_id)).toBeNull()
+    // The store refuses a missing or foreign proof as well.
+    const current = { branch, commit: tip, versionHash: await hashOf(key) }
+    expect(ps.consumeArticlePublishApproval({ id: f.body.approval_id, key, ownerId: OWNER, consumer: 'lapszabasz', current: { ...current, liveVerified: null } })).toMatchObject({ ok: false, reason: 'live_moved' })
+    expect(ps.consumeArticlePublishApproval({ id: f.body.approval_id, key, ownerId: OWNER, consumer: 'lapszabasz', current: { ...current, liveVerified: start } })).toMatchObject({ ok: false, reason: 'live_moved' })
+    git('update-ref', 'refs/heads/main', l1)
+    git('reset', '-q', '--hard', 'main')
+    commit({ 'mt-live-2.txt': '2\n' }, 'live 2')
+    expect((await consume(key, f.body.approval_id)).status).toBe(200)
+    expect(consumedAt(f.body.approval_id)).not.toBeNull()
+  })
+})
+
 describe('publish scope: unbound image references', () => {
   const MW_REF = '![x](/../src/middleware.ts)'
 
