@@ -138,6 +138,34 @@ class SummaryTest(unittest.TestCase):
         self.assertIn("Jelentesek: 1", out)
         self.assertIn("jelentes: 2", out)
 
+    def test_attacker_fields_are_allowlisted_not_rendered(self):
+        def rec(ip, count, disp="none"):
+            return ("<record><row><source_ip>%s</source_ip><count>%s</count><policy_evaluated><disposition>%s</disposition>"
+                    "<dkim>pass</dkim><spf>pass</spf></policy_evaluated></row></record>" % (ip, count, disp))
+        xml = ("<feedback><report_metadata><org_name>Evil | x [klikk](https://evil.example)\n**SURGOS**</org_name>"
+               "<report_id>r|1</report_id><date_range><begin>%d</begin><end>%d</end></date_range></report_metadata>"
+               "<policy_published><domain>fireeng.hu</domain></policy_published>%s</feedback>"
+               % (BEGIN, END, rec("1.2.3.4", "-500") + rec("1.2.3.4", "9" * 20) + rec("1.2.3.4 | x", "3")
+                  + rec("8.8.8.8", "4", "&lt;b&gt;") + rec("2001:db8::1", "6")))
+        self.put("evil.xml", xml.encode())
+        code, out = self.run_main()
+        self.assertEqual(code, 0)
+        self.assertNotIn("](", out)
+        self.assertNotIn("-500", out)
+        self.assertNotIn("9" * 20, out)
+        self.assertNotIn("x [", out)
+        self.assertNotIn("<b>", out)
+        self.assertNotIn("**", out)
+        self.assertIn("3 ervenytelen rekord eldobva", out)
+        heading = [l for l in out.splitlines() if l.startswith("## Evil")]
+        self.assertEqual(len(heading), 1)
+        self.assertNotIn("|", heading[0])
+        rows = [l for l in out.splitlines() if l.startswith("| 8.8.8.8") or l.startswith("| 2001:db8::1")]
+        self.assertEqual(rows, ["| 8.8.8.8 | 4 | ismeretlen | pass | pass | pass |",
+                                "| 2001:db8::1 | 6 | none | pass | pass | pass |"])
+        self.assertIn("Jelentesek: 1", out)
+        self.assertIn("DMARC pass: 10 level", out)
+
     def test_missing_directory_is_exit_2(self):
         self.assertEqual(ds.main(["--dir", os.path.join(self.dir, "nope")]), 2)
 

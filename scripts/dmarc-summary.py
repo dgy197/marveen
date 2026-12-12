@@ -13,7 +13,9 @@ the XML parser. Python 3.9 compatible.
 import argparse
 import datetime
 import gzip
+import ipaddress
 import os
+import re
 import sys
 import zipfile
 import xml.etree.ElementTree as ET
@@ -25,6 +27,27 @@ EXTENSIONS = (".xml", ".xml.gz", ".gz", ".zip")
 
 class Refused(Exception):
     pass
+
+
+NUMBER_RE = re.compile(r"[0-9]{1,12}")
+UNSAFE_RE = re.compile(r"[^A-Za-z0-9 ._@:-]")
+DISPOSITIONS = ("none", "quarantine", "reject")
+RESULTS = ("pass", "fail", "softfail", "neutral", "none", "temperror", "permerror")
+
+
+def _safe(text):
+    """Free text of the report: only letters, digits, space and . _ - @ : survive (others become _), 80 chars."""
+    return UNSAFE_RE.sub("_", str(text))[:80]
+
+
+def _ip(text):
+    """The normalised address, or None when it is not exactly an IP address."""
+    if "%" in text:
+        return None
+    try:
+        return str(ipaddress.ip_address(text))
+    except ValueError:
+        return None
 
 
 def _clean(text):
@@ -80,31 +103,42 @@ def parse_report(data):
         return (found.text or "").strip() if found is not None and found.text else default
 
     def number(value):
-        try:
-            return int(value)
-        except ValueError:
-            return 0
+        """int of a plain 1-12 digit ASCII string, else None (never int() on attacker text)."""
+        return int(value) if NUMBER_RE.fullmatch(value) else None
 
-    rows = []
+    def result(value):
+        value = value.lower()
+        return value if value in RESULTS else "ismeretlen"
+
+    rows, dropped = [], 0
     for rec in root.findall("record"):
         row = rec.find("row")
         ev = row.find("policy_evaluated") if row is not None else None
-        spf, dkim = text(ev, "spf"), text(ev, "dkim")
+        ip, count = _ip(text(row, "source_ip")), number(text(row, "count"))
+        if ip is None or count is None:
+            dropped += 1
+            continue
+        disposition = text(ev, "disposition").lower()
+        spf, dkim = result(text(ev, "spf")), result(text(ev, "dkim"))
         rows.append({
-            "ip": text(row, "source_ip"),
-            "count": number(text(row, "count", "0")),
-            "disposition": text(ev, "disposition"),
+            "ip": ip,
+            "count": count,
+            "disposition": disposition if disposition in DISPOSITIONS else "ismeretlen",
             "spf": spf,
             "dkim": dkim,
             "dmarc": "pass" if "pass" in (spf, dkim) else "fail",
         })
+    begin, end = number(text(meta, "date_range/begin")), number(text(meta, "date_range/end"))
+    if begin is None or end is None:
+        raise Refused("ervenytelen datumtartomany")
     return {
-        "org": text(meta, "org_name"),
-        "id": text(meta, "report_id"),
-        "begin": number(text(meta, "date_range/begin", "0")),
-        "end": number(text(meta, "date_range/end", "0")),
-        "domain": text(root, "policy_published/domain"),
+        "org": _safe(text(meta, "org_name")),
+        "id": _safe(text(meta, "report_id")),
+        "begin": begin,
+        "end": end,
+        "domain": _safe(text(root, "policy_published/domain")),
         "rows": rows,
+        "dropped": dropped,
     }
 
 
@@ -158,8 +192,10 @@ def render(reports, warnings):
         out += ["| %s | %s | %d |" % (ip, org, n) for (ip, org), n in sorted(failing.items(), key=lambda kv: (-kv[1], kv[0]))]
     else:
         out.append("Nincs.")
-    if warnings:
-        out += ["", "## Figyelmeztetesek", ""] + ["- " + w for w in warnings]
+    notes = warnings + ["%s %s: %d ervenytelen rekord eldobva" % (rep["org"], rep["id"], rep["dropped"])
+                        for rep in reports if rep["dropped"]]
+    if notes:
+        out += ["", "## Figyelmeztetesek", ""] + ["- " + w for w in notes]
     return "\n".join(out) + "\n"
 
 
