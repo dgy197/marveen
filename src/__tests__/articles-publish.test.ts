@@ -804,6 +804,49 @@ describe('publish scope: the real merge result and the bound live commit (card 2
       writeFileSync(join(m.dir, '.git', 'info', 'attributes'), '* merge=union\n')
       await expect(reader.mergeChangedFiles(m.dir, m.live, m.tip)).rejects.toMatchObject({ code: 'unsafe_repo' })
     })
+    it('F3: an empty-named merge driver ([merge ""], key merge..driver) is refused as well', async () => {
+      const reader = await import('../web/articles/git-reader.js')
+      const m = mini()
+      appendConfig(m.dir, '[merge ""]\n\tdriver = true\n')
+      await expect(reader.mergeChangedFiles(m.dir, m.live, m.tip)).rejects.toMatchObject({ code: 'unsafe_repo' })
+    })
+
+    it('F1/F2: a global "keep" driver with merge.default (via HOME or GIT_CONFIG_GLOBAL) never reaches the merge: still a conflict', async () => {
+      const reader = await import('../web/articles/git-reader.js')
+      const m = mini()
+      const home = mkdtempSync(join(base, 'home-'))
+      const keep = '[merge "keep"]\n\tdriver = true\n[merge]\n\tdefault = keep\n'
+      writeFileSync(join(home, '.gitconfig'), keep)
+      const saved = { HOME: process.env['HOME'], XDG: process.env['XDG_CONFIG_HOME'], GLOBAL: process.env['GIT_CONFIG_GLOBAL'], DIR: process.env['GIT_DIR'] }
+      // Sanity: plain git with this HOME really merges cleanly (the driver keeps the live side).
+      const plain = execFileSync('git', ['-C', m.dir, 'merge-tree', '--write-tree', m.live, m.tip], { env: { ...GIT_ENV, HOME: home, XDG_CONFIG_HOME: home, GIT_CONFIG_GLOBAL: join(home, '.gitconfig') }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+      expect(plain.trim()).toMatch(/^[0-9a-f]{40}$/)
+      try {
+        process.env['HOME'] = home
+        process.env['XDG_CONFIG_HOME'] = home
+        expect(await reader.mergeChangedFiles(m.dir, m.live, m.tip)).toEqual({ kind: 'conflict' })
+        process.env['GIT_CONFIG_GLOBAL'] = join(home, '.gitconfig')
+        process.env['GIT_DIR'] = join(home, 'no-such-git-dir')
+        expect(await reader.mergeChangedFiles(m.dir, m.live, m.tip)).toEqual({ kind: 'conflict' })
+      } finally {
+        for (const [k, v] of [['HOME', saved.HOME], ['XDG_CONFIG_HOME', saved.XDG], ['GIT_CONFIG_GLOBAL', saved.GLOBAL], ['GIT_DIR', saved.DIR]] as const) {
+          if (v === undefined) delete process.env[k]
+          else process.env[k] = v
+        }
+      }
+    })
+
+    it('F4: a refs/replace entry for the tip is ignored: the real tip is measured (still a conflict)', async () => {
+      const reader = await import('../web/articles/git-reader.js')
+      const m = mini()
+      m.g('checkout', '-q', '-b', 'decoy', 'main~1')
+      writeFileSync(join(m.dir, 'g.txt'), 'g\n'); m.g('add', '-A'); m.g('commit', '-q', '--no-gpg-sign', '-m', 'decoy')
+      const decoy = m.g('rev-parse', 'decoy')
+      m.g('checkout', '-q', 'main')
+      m.g('replace', m.tip, decoy)
+      expect(m.g('rev-parse', `${m.tip}^{tree}`)).toBe(m.g('rev-parse', `${decoy}^{tree}`))
+      expect(await reader.mergeChangedFiles(m.dir, m.live, m.tip)).toEqual({ kind: 'conflict' })
+    })
   })
 })
 

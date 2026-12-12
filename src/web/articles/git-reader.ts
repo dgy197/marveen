@@ -51,6 +51,14 @@ export function isSafeBranch(branch: unknown): branch is string {
 
 interface GitOut { ok: boolean; code: number; stdout: Buffer }
 
+// The dashboard's environment minus every GIT_* variable: an inherited GIT_DIR, GIT_CONFIG*, GIT_INDEX_FILE or
+// GIT_NAMESPACE would point the reads (and the driver check) at something other than the repo the merge measures.
+function inheritedEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {}
+  for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('GIT_')) env[k] = v
+  return env
+}
+
 function git(repo: string, args: string[], maxBuffer: number, extraEnv: Record<string, string> = {}): Promise<GitOut> {
   return new Promise((resolve) => {
     execFile(
@@ -61,7 +69,7 @@ function git(repo: string, args: string[], maxBuffer: number, extraEnv: Record<s
         timeout: GIT_TIMEOUT_MS,
         maxBuffer,
         windowsHide: true,
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C', ...extraEnv },
+        env: { ...inheritedEnv(), GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', GIT_NO_REPLACE_OBJECTS: '1', LC_ALL: 'C', ...extraEnv },
       },
       (err, stdout) => {
         // A non-zero exit carries a numeric code; a spawn failure, a timeout or an overflow does not (-1).
@@ -143,8 +151,8 @@ export async function mergeChangedFiles(repo: string, liveCommit: string, tipCom
   // The merge must be git's plain one, the one a driver-less merge (GitHub's) makes: no system or global config, no
   // attributes from the work tree, the global attributes file or the repo config. What these switches cannot shut off is
   // refused instead (fail closed): a merge driver or merge.default in the repo config, a non-empty .git/info/attributes.
-  const isolated = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' }
-  const drivers = await git(repo, ['config', '--get-regexp', '^merge\\.(default|.+\\.driver)$'], 4096, isolated)
+  const isolated = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ATTR_NOSYSTEM: '1' }
+  const drivers = await git(repo, ['config', '--get-regexp', '^merge\\.(default|.*\\.driver)$'], 4096, isolated)
   if (drivers.code !== 1) throw new ArticleReadError(drivers.ok ? 'unsafe_repo' : 'git_failed')
   if (await nonEmptyFile(join(commonDir, 'info', 'attributes'))) throw new ArticleReadError('unsafe_repo')
   const scratch = await mkdtemp(join(tmpdir(), 'articles-merge-'))
