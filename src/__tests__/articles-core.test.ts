@@ -202,7 +202,7 @@ describe('article registry', () => {
   it('accepts social paths under the right agent folder (existing or not yet written)', () => {
     const r = registry.upsertEntry({ ...valid, social: { linkedin: 'agents/kommunikacio/linkedin.md', facebook: 'agents/lapszabasz/fb.md' } }, 'kommunikacio')
     expect(r.ok).toBe(true)
-    const later = registry.upsertEntry({ ...valid, key: 'later', social: { linkedin: 'agents/kommunikacio/not-written-yet.md' } }, 'kommunikacio')
+    const later = registry.upsertEntry({ ...valid, key: 'later', hu_path: 'src/content/blog/later.md', social: { linkedin: 'agents/kommunikacio/not-written-yet.md' } }, 'kommunikacio')
     expect(later.ok).toBe(true)
     expect(registry.resolveSocialFile('agents/kommunikacio/linkedin.md')).toBe(join(realpathSync(projectRoot), 'agents', 'kommunikacio', 'linkedin.md'))
     expect(registry.resolveSocialFile('agents/kommunikacio/not-written-yet.md')).toBeNull()
@@ -380,9 +380,9 @@ describe('article registry', () => {
   })
 
   it('caps the registry at 500 entries but still updates existing ones', () => {
-    const entries = Array.from({ length: 500 }, (_, i) => ({ ...valid, key: `k${i}`, status: 'vazlat', updated_at: '2026-12-08T10:00:00.000Z', updated_by: 'brainy' }))
+    const entries = Array.from({ length: 500 }, (_, i) => ({ ...valid, key: `k${i}`, hu_path: `src/content/blog/k${i}.md`, status: 'vazlat', updated_at: '2026-12-08T10:00:00.000Z', updated_by: 'brainy' }))
     writeFileSync(REG, JSON.stringify({ version: 1, entries }))
-    expect(registry.upsertEntry({ ...valid, key: 'one-too-many' }, 'brainy')).toEqual({ ok: false, error: 'registry_full' })
+    expect(registry.upsertEntry({ ...valid, key: 'one-too-many', hu_path: 'src/content/blog/one-too-many.md' }, 'brainy')).toEqual({ ok: false, error: 'registry_full' })
     expect(registry.upsertEntry({ key: 'k7', status: 'elo' }, 'brainy').ok).toBe(true)
     expect(registry.loadRegistry()).toHaveLength(500)
   })
