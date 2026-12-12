@@ -605,9 +605,13 @@ describe('publish scope: the real merge result and the bound live commit (card 2
       commit({ 'cc-g.txt': 'a\n', [mdPath(key)]: md(key, 'Publish teszt') }, 'T2')
       git('checkout', '-q', 'main')
       expect(registry.upsertEntry({ key, branch, hu_path: mdPath(key) }, 'brainy').ok).toBe(true)
-      // The old single-base view: two merge bases, and live...tip does not show the revert.
-      expect(git('merge-base', '--all', 'main', branch).split('\n')).toHaveLength(2)
-      expect(git('diff', '--name-only', `main...${branch}`)).not.toContain('cc-g.txt')
+      // The single-base view: two merge bases, and diffing the tip against one of them (Y1, where cc-g.txt is still `a`)
+      // hides the revert. Which one `live...tip` picks depends on commit timestamps, so the test pins the existence of
+      // the hiding base, not git's choice; the gate must refuse either way.
+      const bases = git('merge-base', '--all', 'main', branch).split('\n')
+      expect(bases).toHaveLength(2)
+      expect(bases).toContain(y1)
+      expect(git('diff', '--name-only', y1, branch)).not.toContain('cc-g.txt')
       const f = await approve(key)
       expect(f).toEqual({ status: 409, body: { error: 'foreign_files', files: ['cc-g.txt'] } })
       expect(rowsOf(key)).toHaveLength(0)
@@ -731,6 +735,75 @@ describe('publish scope: the real merge result and the bound live commit (card 2
     commit({ 'mt-live-2.txt': '2\n' }, 'live 2')
     expect((await consume(key, f.body.approval_id)).status).toBe(200)
     expect(consumedAt(f.body.approval_id)).not.toBeNull()
+  })
+
+  it('MINOR-5: an approved live commit whose object is gone (force-push, gc) is live_moved, never a pass on a git error', async () => {
+    const key = 'mt-gone'
+    const start = liveSha()
+    mkArticle(key)
+    const l1 = commit({ 'mt-gone-1.txt': '1\n' }, 'live gone')
+    const f = await approve(key)
+    expect(f.status).toBe(200)
+    expect(press(f.body.approval_id).ok).toBe(true)
+    git('update-ref', 'refs/heads/main', start)
+    git('reset', '-q', '--hard', 'main')
+    // The loose commit object disappears: merge-base --is-ancestor now fails (exit 128), it does not answer "no".
+    rmSync(join(repo, '.git', 'objects', l1.slice(0, 2), l1.slice(2)))
+    expect(() => git('cat-file', '-e', l1)).toThrow()
+    expect(await consume(key, f.body.approval_id)).toEqual({ status: 409, body: { error: 'live_moved' } })
+    expect(consumedAt(f.body.approval_id)).toBeNull()
+  })
+
+  describe('MINOR-3: the measured merge is git\'s plain merge (no drivers, no attributes)', () => {
+    // A small repo of its own: f.txt is `b` on main and `c` on the tip, a conflict for a plain merge.
+    function mini(): { dir: string; live: string; tip: string; g: (...a: string[]) => string } {
+      const dir = mkdtempSync(join(base, 'mini-'))
+      const g = (...a: string[]) => execFileSync('git', ['-C', dir, ...a], { env: GIT_ENV, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+      g('init', '-q', '-b', 'main')
+      writeFileSync(join(dir, 'f.txt'), 'a\n'); g('add', '-A'); g('commit', '-q', '--no-gpg-sign', '-m', 'base')
+      g('checkout', '-q', '-b', 'tip')
+      writeFileSync(join(dir, 'f.txt'), 'c\n'); g('commit', '-q', '--no-gpg-sign', '-am', 'tip')
+      g('checkout', '-q', 'main')
+      writeFileSync(join(dir, 'f.txt'), 'b\n'); g('commit', '-q', '--no-gpg-sign', '-am', 'live')
+      return { dir, live: g('rev-parse', 'main'), tip: g('rev-parse', 'tip'), g }
+    }
+    const appendConfig = (dir: string, text: string) => writeFileSync(join(dir, '.git', 'config'), readFileSync(join(dir, '.git', 'config'), 'utf8') + text)
+
+    it('a work-tree .gitattributes with merge=union does not turn the conflict into a clean merge', async () => {
+      const reader = await import('../web/articles/git-reader.js')
+      const m = mini()
+      writeFileSync(join(m.dir, '.gitattributes'), '* merge=union\n')
+      expect(await reader.mergeChangedFiles(m.dir, m.live, m.tip)).toEqual({ kind: 'conflict' })
+    })
+
+    it('a repo core.attributesFile with merge=union is overridden: still a conflict', async () => {
+      const reader = await import('../web/articles/git-reader.js')
+      const m = mini()
+      const attrs = join(m.dir, '..', `attrs-${Date.now()}`)
+      writeFileSync(attrs, '* merge=union\n')
+      appendConfig(m.dir, `[core]\n\tattributesFile = ${attrs}\n`)
+      expect(await reader.mergeChangedFiles(m.dir, m.live, m.tip)).toEqual({ kind: 'conflict' })
+    })
+
+    it('a merge driver or merge.default in the repo config is refused (unsafe_repo), never measured', async () => {
+      const reader = await import('../web/articles/git-reader.js')
+      const a = mini()
+      appendConfig(a.dir, '[merge "keep"]\n\tdriver = true\n')
+      await expect(reader.mergeChangedFiles(a.dir, a.live, a.tip)).rejects.toMatchObject({ code: 'unsafe_repo' })
+      const b = mini()
+      appendConfig(b.dir, '[merge]\n\tdefault = union\n')
+      await expect(reader.mergeChangedFiles(b.dir, b.live, b.tip)).rejects.toMatchObject({ code: 'unsafe_repo' })
+    })
+
+    it('a non-empty .git/info/attributes is refused (unsafe_repo); an empty one is fine', async () => {
+      const reader = await import('../web/articles/git-reader.js')
+      const m = mini()
+      mkdirSync(join(m.dir, '.git', 'info'), { recursive: true })
+      writeFileSync(join(m.dir, '.git', 'info', 'attributes'), '')
+      expect(await reader.mergeChangedFiles(m.dir, m.live, m.tip)).toEqual({ kind: 'conflict' })
+      writeFileSync(join(m.dir, '.git', 'info', 'attributes'), '* merge=union\n')
+      await expect(reader.mergeChangedFiles(m.dir, m.live, m.tip)).rejects.toMatchObject({ code: 'unsafe_repo' })
+    })
   })
 })
 

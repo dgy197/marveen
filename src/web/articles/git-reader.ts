@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { deflateSync } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 
@@ -22,6 +23,7 @@ export type ArticleReadErrorCode =
   | 'too_large'
   | 'git_failed'
   | 'frontmatter_invalid'
+  | 'unsafe_repo'
 
 export class ArticleReadError extends Error {
   constructor(public readonly code: ArticleReadErrorCode, message?: string) {
@@ -107,6 +109,18 @@ function parseRaw(buf: Buffer): ChangedFile[] {
   return files
 }
 
+// git's well-known empty tree (SHA-1): as the attribute source it means "no attributes at all".
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
+
+async function nonEmptyFile(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).size > 0
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw new ArticleReadError('git_failed')
+  }
+}
+
 const RAW_DIFF = ['diff', '--raw', '-z', '--no-abbrev', '--no-renames', '--no-ext-diff', '--ignore-submodules=none']
 
 /**
@@ -126,10 +140,21 @@ export async function mergeChangedFiles(repo: string, liveCommit: string, tipCom
   const dirOut = await git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir'], 4096)
   const commonDir = dirOut.stdout.toString('utf8').trim()
   if (!dirOut.ok || !isAbsolute(commonDir)) throw new ArticleReadError('git_failed')
+  // The merge must be git's plain one, the one a driver-less merge (GitHub's) makes: no system or global config, no
+  // attributes from the work tree, the global attributes file or the repo config. What these switches cannot shut off is
+  // refused instead (fail closed): a merge driver or merge.default in the repo config, a non-empty .git/info/attributes.
+  const isolated = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' }
+  const drivers = await git(repo, ['config', '--get-regexp', '^merge\\.(default|.+\\.driver)$'], 4096, isolated)
+  if (drivers.code !== 1) throw new ArticleReadError(drivers.ok ? 'unsafe_repo' : 'git_failed')
+  if (await nonEmptyFile(join(commonDir, 'info', 'attributes'))) throw new ArticleReadError('unsafe_repo')
   const scratch = await mkdtemp(join(tmpdir(), 'articles-merge-'))
   try {
-    const env = { GIT_OBJECT_DIRECTORY: scratch, GIT_ALTERNATE_OBJECT_DIRECTORIES: join(commonDir, 'objects'), GIT_LITERAL_PATHSPECS: '1' }
-    const merged = await git(repo, ['merge-tree', '--write-tree', '--no-messages', '-z', liveCommit, tipCommit], DIFF_MAX_BYTES, env)
+    // The empty tree is not stored in every repo, and --attr-source needs the object: write it (a loose object is the
+    // zlib-deflated "tree 0\0", and git checks it against its id when read).
+    await mkdir(join(scratch, EMPTY_TREE.slice(0, 2)))
+    await writeFile(join(scratch, EMPTY_TREE.slice(0, 2), EMPTY_TREE.slice(2)), deflateSync(Buffer.from('tree 0\0', 'latin1')))
+    const env = { ...isolated, GIT_OBJECT_DIRECTORY: scratch, GIT_ALTERNATE_OBJECT_DIRECTORIES: join(commonDir, 'objects'), GIT_LITERAL_PATHSPECS: '1' }
+    const merged = await git(repo, [`--attr-source=${EMPTY_TREE}`, '-c', 'core.attributesFile=/dev/null', 'merge-tree', '--write-tree', '--no-messages', '-z', liveCommit, tipCommit], DIFF_MAX_BYTES, env)
     if (merged.code === 1) return { kind: 'conflict' }
     const tree = merged.stdout.toString('utf8').split('\0')[0] ?? ''
     if (!merged.ok || !COMMIT_RE.test(tree)) throw new ArticleReadError('git_failed')

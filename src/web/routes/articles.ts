@@ -505,6 +505,8 @@ async function checkPublishScope(cfg: ArticlesConfig, entry: ArticleEntry, v: Ar
     merge = await mergeChangedFiles(cfg.repo, live, v.commit)
   } catch (err) {
     if (!(err instanceof ArticleReadError)) throw err
+    // A merge driver or repo attributes could make the measured merge differ from the real one: refused, never measured.
+    if (err.code === 'unsafe_repo') return { ok: false, status: 409, body: { error: 'unsafe_repo_config' } }
     return { ok: false, status: 502, body: { error: 'diff_unreadable' } }
   }
   if (merge.kind === 'conflict') return { ok: false, status: 409, body: { error: 'merge_conflict' } }

@@ -152,7 +152,7 @@ beforeAll(() => {
     pr: 12,
   }, 'brainy')
   expect(ok.ok).toBe(true)
-  expect(registry.upsertEntry({ key: 'no-branch', branch: 'content/blog-missing', hu_path: 'src/content/blog/post.md' }, 'brainy').ok).toBe(true)
+  expect(registry.upsertEntry({ key: 'no-branch', branch: 'content/blog-missing', hu_path: 'src/content/blog/no-branch.md' }, 'brainy').ok).toBe(true)
   expect(registry.upsertEntry({ key: 'broken-post', branch: 'content/blog-test', hu_path: 'src/content/blog/broken.md' }, 'brainy').ok).toBe(true)
 })
 
