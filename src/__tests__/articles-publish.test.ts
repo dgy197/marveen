@@ -825,6 +825,8 @@ describe('publish scope: the real merge result and the bound live commit (card 2
         process.env['HOME'] = home
         process.env['XDG_CONFIG_HOME'] = home
         expect(await reader.mergeChangedFiles(m.dir, m.live, m.tip)).toEqual({ kind: 'conflict' })
+        // GIT_CONFIG_GLOBAL is overridden by the isolated env anyway, so this step pins the isolation, not the GIT_*
+        // filter; the filter itself is pinned by the GIT_DIR here and by the GIT_CONFIG test below (D1).
         process.env['GIT_CONFIG_GLOBAL'] = join(home, '.gitconfig')
         process.env['GIT_DIR'] = join(home, 'no-such-git-dir')
         expect(await reader.mergeChangedFiles(m.dir, m.live, m.tip)).toEqual({ kind: 'conflict' })
@@ -833,6 +835,20 @@ describe('publish scope: the real merge result and the bound live commit (card 2
           if (v === undefined) delete process.env[k]
           else process.env[k] = v
         }
+      }
+    })
+
+    it('D1: an inherited GIT_CONFIG=/dev/null cannot blind the driver check: a repo keep driver is still unsafe_repo', async () => {
+      const reader = await import('../web/articles/git-reader.js')
+      const m = mini()
+      appendConfig(m.dir, '[merge "keep"]\n\tdriver = true\n[merge]\n\tdefault = keep\n')
+      const saved = process.env['GIT_CONFIG']
+      try {
+        process.env['GIT_CONFIG'] = '/dev/null'
+        await expect(reader.mergeChangedFiles(m.dir, m.live, m.tip)).rejects.toMatchObject({ code: 'unsafe_repo' })
+      } finally {
+        if (saved === undefined) delete process.env['GIT_CONFIG']
+        else process.env['GIT_CONFIG'] = saved
       }
     })
 
