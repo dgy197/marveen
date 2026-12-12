@@ -466,7 +466,8 @@ describe('fetchLiveCommit', () => {
   let clock = 0
   let bareSeq = 0
   const LIVE = 'live'
-  beforeEach(() => { clock = 1_000_000; reader.__resetLiveFetchCache(() => clock) })
+  beforeEach(() => { clock = 1_000_000; reader.__resetLiveFetchCache(() => clock); (reader as any).__setLiveFetchTestPolicy?.({ allowFile: true }) })
+  afterAll(() => { (reader as any).__setLiveFetchTestPolicy?.(null) })
 
   /** A repo whose `live` branch is also on a local bare `origin` (a file remote, no network). */
   function withOrigin(): { repo: string; bare: string; first: string } {
@@ -569,13 +570,103 @@ describe('fetchLiveCommit', () => {
     expect(readFileSync(marker, 'utf8').length).toBe(ran)
   })
 
-  it('(h) an ext:: origin is refused by the protocol allow-list and runs no command', async () => {
+  it('(h) an ext:: origin is refused by the URL rule and runs no command', async () => {
     const fx = withOrigin()
     const marker = join(base, `ext-ran-${bareSeq}.txt`)
     git(fx.repo, ['remote', 'set-url', 'origin', `ext::sh -c "touch ${marker}"`])
-    expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: false, error: 'live_fetch_failed' })
+    expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: false, error: 'unsafe_repo' })
     expect(existsSync(marker)).toBe(false)
   })
+
+  // --- B1: repo-local config must not redirect or arm the fetch (each case: unsafe result AND no marker) ---
+  const EXT = (marker: string): string => `ext::sh -c "touch ${marker}; false"`
+  const markerOf = (name: string): string => join(base, `${name}-${++bareSeq}.marker`)
+
+  it('(a) repo config protocol.ext.allow=always with an ext origin: unsafe_repo, marker absent', async () => {
+    const fx = withOrigin()
+    const marker = markerOf('a')
+    git(fx.repo, ['config', 'protocol.ext.allow', 'always'])
+    git(fx.repo, ['remote', 'set-url', 'origin', EXT(marker)])
+    expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: false, error: 'unsafe_repo' })
+    expect(existsSync(marker)).toBe(false)
+  })
+
+  it('(b) remote.origin.uploadpack script on a file origin: unsafe_repo, marker absent', async () => {
+    const fx = withOrigin()
+    const marker = markerOf('b')
+    const script = join(base, `upload-${bareSeq}.sh`)
+    writeFileSync(script, `#!/bin/sh\ntouch "${marker}"\nexec git-upload-pack "$@"\n`)
+    chmodSync(script, 0o755)
+    git(fx.repo, ['config', 'remote.origin.uploadpack', script])
+    expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: false, error: 'unsafe_repo' })
+    expect(existsSync(marker)).toBe(false)
+  })
+
+  it('(c) url.<ext>.insteadOf rewriting the file origin: unsafe_repo, marker absent', async () => {
+    const fx = withOrigin()
+    const marker = markerOf('c')
+    git(fx.repo, ['config', `url.${EXT(marker)}.insteadOf`, fx.bare])
+    expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: false, error: 'unsafe_repo' })
+    expect(existsSync(marker)).toBe(false)
+  })
+
+  it('(d) repo credential.helper: unsafe_repo (a file transport never asks a credential, so the marker check is only a sanity check)', async () => {
+    const fx = withOrigin()
+    const marker = markerOf('d')
+    git(fx.repo, ['config', 'credential.helper', `!touch ${marker}`])
+    expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: false, error: 'unsafe_repo' })
+    expect(existsSync(marker)).toBe(false)
+  })
+
+  it('(e) repo http.proxy: unsafe_repo', async () => {
+    const fx = withOrigin()
+    git(fx.repo, ['config', 'http.proxy', 'http://127.0.0.1:9'])
+    expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: false, error: 'unsafe_repo' })
+  })
+
+  it('(e) an unsafe result is never cached', async () => {
+    const fx = withOrigin()
+    git(fx.repo, ['config', 'http.proxy', 'http://127.0.0.1:9'])
+    expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: false, error: 'unsafe_repo' })
+    git(fx.repo, ['config', '--unset', 'http.proxy'])
+    expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: true, commit: fx.first })
+  })
+
+  it('(f) production policy: a file origin is unsafe_repo', async () => {
+    const fx = withOrigin()
+    ;(reader as any).__setLiveFetchTestPolicy?.(null)
+    expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: false, error: 'unsafe_repo' })
+  })
+
+  it('(f) isAllowedOriginUrl: https GitHub only in production, a local path only with allowFile', () => {
+    const f = (reader as any).isAllowedOriginUrl as ((u: string, a: boolean) => boolean) | undefined
+    expect(typeof f).toBe('function')
+    for (const u of ['https://github.com/a/b', 'https://github.com/a/b.git', 'https://github.com/Fireeng-x/site_1.git']) expect(f?.(u, false), u).toBe(true)
+    for (const u of ['https://user:tok@github.com/a/b', 'https://github.com.evil/a/b', 'http://github.com/a/b', 'ext::x', '/tmp/x', 'https://github.com/a/b?x=1', 'https://github.com/a', 'git@github.com:a/b.git', '']) {
+      expect(f?.(u, false), u).toBe(false)
+    }
+    expect(f?.('/tmp/x', true)).toBe(true)
+    for (const u of ['ext::x', 'file:///tmp/x', 'relative/path', 'https://user:tok@github.com/a/b']) expect(f?.(u, true), u).toBe(false)
+  })
+
+  it('(g) a GLOBAL credential.helper (the owner own setup) does not make the repo unsafe', async () => {
+    const fx = withOrigin()
+    const home = join(base, `home-${++bareSeq}`)
+    mkdirSync(home)
+    writeFileSync(join(home, '.gitconfig'), '[credential]\n\thelper = osxkeychain\n')
+    const saved = { HOME: process.env['HOME'], XDG: process.env['XDG_CONFIG_HOME'] }
+    process.env['HOME'] = home
+    process.env['XDG_CONFIG_HOME'] = join(home, '.config')
+    try {
+      expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: true, commit: fx.first })
+    } finally {
+      if (saved.HOME === undefined) delete process.env['HOME']; else process.env['HOME'] = saved.HOME
+      if (saved.XDG === undefined) delete process.env['XDG_CONFIG_HOME']; else process.env['XDG_CONFIG_HOME'] = saved.XDG
+    }
+  })
+
+  // (h) B4 (rev-parse failing after a good fetch -> live_fetch_failed) is NOT unit-tested: it needs git to fail
+  // between the two calls, which takes mocking of execFile that the module does not expose. The code path is a plain branch.
 })
 
 // --- frontmatter ----------------------------------------------------------

@@ -215,11 +215,12 @@ const LIVE_CACHE_MS = 30_000
 
 export type LiveFetchResult =
   | { ok: true; commit: string }
-  | { ok: false; error: 'live_fetch_failed' | 'live_branch_missing' }
+  | { ok: false; error: 'live_fetch_failed' | 'live_branch_missing' | 'unsafe_repo' }
 
 const liveCache = new Map<string, { at: number; commit: string }>()
 const liveInflight = new Map<string, Promise<LiveFetchResult>>()
 let liveNow: () => number = () => Date.now()
+let liveTestPolicy: { allowFile: boolean } | null = null
 
 /** Test-only: empties the live-fetch cache and in-flight map; an optional clock replaces Date.now. */
 export function __resetLiveFetchCache(now?: () => number): void {
@@ -228,18 +229,68 @@ export function __resetLiveFetchCache(now?: () => number): void {
   liveNow = now ?? (() => Date.now())
 }
 
+/** Test-only: lets the fetch use a local file origin (transport `file`, absolute-path URL). null = production policy. */
+export function __setLiveFetchTestPolicy(p: { allowFile: boolean } | null): void {
+  liveTestPolicy = p
+}
+
+const GITHUB_ORIGIN_RE = /^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+?(\.git)?$/
+const LOCAL_ORIGIN_RE = /^\/[^\0]+$/
+
+/** Production: a plain https GitHub repo URL (no userinfo, no query). With allowFile (tests only) an absolute local path too. */
+export function isAllowedOriginUrl(url: string, allowFile: boolean): boolean {
+  if (GITHUB_ORIGIN_RE.test(url)) return true
+  return allowFile && LOCAL_ORIGIN_RE.test(url)
+}
+
+// Config keys that can redirect the transport, run a command or change the credentials of the fetch. git lowercases
+// section and variable names, so the git-side pattern is lowercase; the JS check below is case-insensitive as well.
+const DANGEROUS_KEY_GIT_RE = '^(protocol\\..*|url\\..*|credential\\..*|http\\..*|remote\\.origin\\.(uploadpack|receivepack|vcs|proxy|pushurl|tagopt)|core\\.(sshcommand|askpass|gitproxy|fsmonitor))$'
+const DANGEROUS_KEY_RE = new RegExp(DANGEROUS_KEY_GIT_RE, 'i')
+const REPO_SCOPES: ReadonlySet<string> = new Set(['local', 'worktree', 'command'])
+
 function firstStderrLine(buf: Buffer): string {
   const line = buf.toString('utf8').split('\n').find((l) => l.trim() !== '') ?? ''
   return line.replace(/:\/\/[^\s/@]*@/g, '://***@').slice(0, 200)
 }
 
 async function doLiveFetch(repo: string, branch: string): Promise<LiveFetchResult> {
+  const allowFile = liveTestPolicy?.allowFile === true
+  // The origin URL must be a plain GitHub https URL: a repo-local config cannot be trusted with anything else.
+  const urlOut = await git(repo, ['config', '--get-all', 'remote.origin.url'], 4096)
+  if (!urlOut.ok) {
+    if (urlOut.code !== 1) logger.warn({ branch, code: urlOut.code }, 'Article live branch: origin url read failed')
+    return { ok: false, error: 'live_fetch_failed' }
+  }
+  const urls = urlOut.stdout.toString('utf8').split('\n').filter((l) => l !== '')
+  if (urls.length === 0) return { ok: false, error: 'live_fetch_failed' }
+  if (urls.length !== 1 || !isAllowedOriginUrl(urls[0]!, allowFile)) {
+    logger.warn({ branch }, 'Article live branch fetch refused: origin url is not an allowed https GitHub url')
+    return { ok: false, error: 'unsafe_repo' }
+  }
+  // Repo-local (or command-scope) config that can redirect the transport or run a command. Global and system config is
+  // the owner's own setup (e.g. the keychain credential helper) and stays allowed.
+  const cfg = await git(repo, ['config', '--show-scope', '--includes', '--get-regexp', DANGEROUS_KEY_GIT_RE], 65536)
+  if (!cfg.ok && !(cfg.code === 1 && cfg.stdout.length === 0)) {
+    logger.warn({ branch, code: cfg.code }, 'Article live branch: config scan failed')
+    return { ok: false, error: 'live_fetch_failed' }
+  }
+  const bad: string[] = []
+  for (const line of cfg.stdout.toString('utf8').split('\n')) {
+    const m = /^(\w+)\t(\S+)/.exec(line)
+    if (m && REPO_SCOPES.has(m[1]!) && DANGEROUS_KEY_RE.test(m[2]!)) bad.push(m[2]!)
+  }
+  if (bad.length > 0) {
+    // Key names only, never values: a value can hold a credential or a command.
+    logger.warn({ branch, keys: [...new Set(bad)].slice(0, 10) }, 'Article live branch fetch refused: unsafe repo-local git config')
+    return { ok: false, error: 'unsafe_repo' }
+  }
   const ref = `refs/remotes/origin/${branch}`
   const out = await git(
     repo,
-    ['-c', 'core.hooksPath=/dev/null', '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always', '-c', 'protocol.file.allow=always',
-      'fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--quiet', 'origin', `+refs/heads/${branch}:${ref}`],
-    4096, {}, FETCH_TIMEOUT_MS,
+    ['-c', 'core.hooksPath=/dev/null',
+      'fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--no-auto-maintenance', '--quiet', 'origin', `+refs/heads/${branch}:${ref}`],
+    65536, { GIT_ALLOW_PROTOCOL: allowFile ? 'https:file' : 'https' }, FETCH_TIMEOUT_MS,
   )
   // The remote answered but has no such branch: git exits 128 with this fixed English line (LC_ALL=C), not a transport failure.
   if (!out.ok && out.code === 128 && /couldn't find remote ref/.test(out.stderr.toString('utf8'))) return { ok: false, error: 'live_branch_missing' }
@@ -249,7 +300,10 @@ async function doLiveFetch(repo: string, branch: string): Promise<LiveFetchResul
   }
   const rev = await git(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], 4096)
   const sha = rev.ok ? rev.stdout.toString('utf8').trim() : ''
-  if (!COMMIT_RE.test(sha)) return { ok: false, error: 'live_branch_missing' }
+  if (!COMMIT_RE.test(sha)) {
+    logger.warn({ branch, code: rev.code }, 'Article live branch: rev-parse after a good fetch gave no commit')
+    return { ok: false, error: 'live_fetch_failed' }
+  }
   return { ok: true, commit: sha }
 }
 

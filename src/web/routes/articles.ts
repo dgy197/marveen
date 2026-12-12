@@ -500,7 +500,7 @@ async function checkPublishScope(cfg: ArticlesConfig, entry: ArticleEntry, v: Ar
   const liveBranch = articlesLiveBranch()
   const liveRes = liveBranch && isSafeBranch(liveBranch) ? await fetchLiveCommit(cfg.repo, liveBranch) : null
   if (!liveRes) return { ok: false, status: 409, body: { error: 'live_branch_missing' } }
-  if (!liveRes.ok) return { ok: false, status: 409, body: { error: liveRes.error } }
+  if (!liveRes.ok) return { ok: false, status: 409, body: { error: liveRes.error === 'unsafe_repo' ? 'unsafe_repo_config' : liveRes.error } }
   const live = liveRes.commit
   let merge: MergeChanges
   try {

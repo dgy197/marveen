@@ -165,6 +165,7 @@ beforeAll(() => {
   // network), so origin/<live> always equals the local branch the older tests move; the clock below jumps past the
   // 30 s reuse window on every read so no test sees a cached commit. The origin tests further down use a bare repo.
   git('remote', 'add', 'origin', repo)
+  ;(liveReader as any).__setLiveFetchTestPolicy?.({ allowFile: true })
   setSteppingClock()
   h.env['ARTICLES_REPO'] = repo
 })
@@ -1240,14 +1241,31 @@ describe('publish scope: the live branch comes from origin (card 3bbe3588)', () 
     expect((await consume('lo-miss', id)).status).toBe(200)
   })
 
-  it('(h) an ext:: origin is refused: 409 live_fetch_failed, and the command it names never runs', async () => {
+  it('(h) an ext:: origin is refused: 409 unsafe_repo_config, and the command it names never runs', async () => {
     const key = 'lo-ext'
     mkArticle(key)
     const marker = join(base, 'ext-ran.txt')
     await withOrigin(`ext::sh -c "touch ${marker}"`, async () => {
-      expect(await approve(key)).toMatchObject({ status: 409, body: { error: 'live_fetch_failed' } })
+      expect(await approve(key)).toMatchObject({ status: 409, body: { error: 'unsafe_repo_config' } })
     })
     expect(() => readFileSync(marker)).toThrow(/ENOENT/)
     expect(rowsOf(key)).toHaveLength(0)
+  })
+
+  it('(h) repo-local url.insteadOf: 409 unsafe_repo_config at approve and at consume, the approval is not spent, marker absent', async () => {
+    const { id } = await approvedArticle('lo-uns')
+    const key = 'lo-uns2'
+    mkArticle(key)
+    const marker = join(base, 'insteadof-ran.txt')
+    git('config', `url.ext::sh -c "touch ${marker}; false".insteadOf`, repo)
+    try {
+      expect(await approve(key)).toMatchObject({ status: 409, body: { error: 'unsafe_repo_config' } })
+      expect(await consume('lo-uns', id)).toEqual({ status: 409, body: { error: 'unsafe_repo_config' } })
+      expect(consumedAt(id)).toBeNull()
+    } finally {
+      git('config', '--unset-all', `url.ext::sh -c "touch ${marker}; false".insteadOf`)
+    }
+    expect(() => readFileSync(marker)).toThrow(/ENOENT/)
+    expect((await consume('lo-uns', id)).status).toBe(200)
   })
 })

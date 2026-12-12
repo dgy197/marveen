@@ -136,6 +136,7 @@ beforeAll(() => {
   mkdirSync(BARE)
   execFileSync('git', ['-C', BARE, 'init', '--bare', '-q'], { env: GIT_ENV, stdio: 'ignore' })
   git('remote', 'add', 'origin', BARE)
+  ;(liveReader as any).__setLiveFetchTestPolicy?.({ allowFile: true })
   git('push', '-q', 'origin', 'main:main')
   git('checkout', '-q', '-b', 'content/blog-test')
   commit({
