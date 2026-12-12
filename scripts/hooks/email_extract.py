@@ -2872,7 +2872,7 @@ def _forbidden_codepoint(text: str):
 #      path is no reader; no alias is resolved): "read". Only the program is trusted here, steps 2 and 3 already
 #      removed everything that could chain, redirect or substitute;
 #   5. any other head must be exactly `[npx] tsx <path>/graph-mail.ts <verb>` with a
-#      bare literal verb (verify, list, show, send, forward), and the rest must fit
+#      bare literal verb (verify, list, show, send, forward, dmarc-sweep), and the rest must fit
 #      that verb's closed flag table, each flag once, as its own token, never
 #      --flag=value, nothing unknown, nothing positional; for send and forward the
 #      regex reading and the shlex reading of every value must be the same;
@@ -2899,7 +2899,7 @@ _GM_CLI_PATHS = frozenset(("scripts/graph-mail.ts",) + (
     (_REPO_ROOT + "/scripts/graph-mail.ts",) if _REPO_ROOT else ()))
 _GM_HEAD_RE = re.compile(
     r"^[ \t]*(?:npx[ \t]+)?tsx[ \t]+((?:[A-Za-z0-9._/-]*/)?graph-mail\.ts)[ \t]+"
-    r"(verify|list|show|send|forward)(?=[ \t]|\Z)")
+    r"(verify|list|show|send|forward|dmarc-sweep)(?=[ \t]|\Z)")
 
 
 def _gm_head(cmd):
@@ -2911,6 +2911,7 @@ def _gm_head(cmd):
 _GM_FLAGS = {
     "list": {"--unread": 0, "--top": 1, "--folder": 1, "--since": 1},
     "show": {"--id": 1},
+    "dmarc-sweep": {"--dry": 0},
     "send": {"--to": 1, "--cc": 1, "--subject": 1, "--body": 1, "--body-file": 1,
              "--body-sha256": 1, "--html": 0, "--attach": 1, "--render": 1},
 }
@@ -2930,7 +2931,7 @@ _GM_SINCE_RE = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?(?:Z|[+-][0-9]{2}:[0-9]{2}))?\Z")
 GM_HELP = ("Helyes alakok (egy sorban, `npx tsx scripts/graph-mail.ts` utan, operator, valtozo es "
            "ujsor nelkul): verify | list [--unread] [--top N] [--since YYYY-MM-DD|ISO-ido Z vagy +HH:MM] "
-           "[--folder inbox|sentitems] | show --id <id> | "
+           "[--folder inbox|sentitems|dmarc] | show --id <id> | dmarc-sweep [--dry] | "
            "send --to <cim> --subject '<targy>' --body '<egysoros szoveg>' [--cc <cim>] [--html | --render lines-v1] "
            "[--attach '<abszolut ut>'] (vagy --body-file <kimeno-mappa>/<nev> --body-sha256 <hex> a --body "
            "helyett) | forward --id <id> --to <cim>@fireeng.hu --comment-file <kimeno-mappa>/<nev> "
@@ -3069,14 +3070,18 @@ def classify_graph_mail(cmd):
             return ("deny", None, "a --top 1-3 szamjegy lehet")
         if "--since" in vals and not _GM_SINCE_RE.match(vals["--since"]):
             return ("deny", None, "a --since YYYY-MM-DD vagy ISO-ido (Z vagy +HH:MM) lehet")
-        if "--folder" in vals and vals["--folder"] not in ("inbox", "sentitems"):
-            return ("deny", None, "a --folder inbox vagy sentitems lehet")
+        if "--folder" in vals and vals["--folder"] not in ("inbox", "sentitems", "dmarc"):
+            return ("deny", None, "a --folder inbox, sentitems vagy dmarc lehet")
         return ("read", None, None)
     if verb == "show":
         if "--id" not in vals:
             return ("deny", None, "hianyzik a --id")
         if not graph_message_id_ok(vals["--id"]):
             return ("deny", None, f"a --id nem Graph-uzenetazonosito alaku ({vals['--id'][:60]!r})")
+        return ("read", None, None)
+    if verb == "dmarc-sweep":
+        # Reads the inbox, writes only <repo>/store/dmarc-reports and moves mails into the DMARC folder:
+        # it never sends, so it is no "send" and must not reach _gm_send_fields (the walk allowed only --dry).
         return ("read", None, None)
     fields, reason = _gm_send_fields(rest, vals, order)
     return ("send", fields, None) if fields is not None else ("deny", None, reason)

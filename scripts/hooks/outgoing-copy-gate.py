@@ -623,7 +623,9 @@ _GRAPHMAIL = re.compile(r"^graph-mail(\.ts|\.js)?$", re.I)
 # verdict. Accepted false positive, fail-closed: a non-runner npx tool on the
 # file (`npx tsc graph-mail.ts`) counts as a send. Mirrored in
 # email-send-gate.mjs (GRAPHMAIL_READS / GRAPHMAIL_RUNNER).
-_GRAPHMAIL_READS = frozenset(("verify", "list", "show"))
+# dmarc-sweep (card 8ae9de1f) is the fourth non-send word: it reads the inbox and moves report mails into
+# the DMARC folder, nothing is sent.
+_GRAPHMAIL_READS = frozenset(("verify", "list", "show", "dmarc-sweep"))
 _GRAPHMAIL_RUNNER = re.compile(r"^(node|nodejs|tsx|ts-node|deno|bun|bunx|npx|pnpx|npm|pnpm|yarn)$", re.I)
 # The shell set is shared by the `-c` rule, the heredoc-to-shell rules and the pipe rule below
 # (card 11f53410: ksh, mksh, csh, tcsh and fish were not shells to the gate).

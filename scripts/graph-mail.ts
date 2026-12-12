@@ -3,7 +3,8 @@
 // hand (smoke test, quick read, one-off send or forward) without writing code.
 //
 //   tsx scripts/graph-mail.ts verify
-//   tsx scripts/graph-mail.ts list [--unread] [--top N] [--since YYYY-MM-DD|ISO] [--folder inbox|sentitems]
+//   tsx scripts/graph-mail.ts list [--unread] [--top N] [--since YYYY-MM-DD|ISO] [--folder inbox|sentitems|dmarc]
+//   tsx scripts/graph-mail.ts dmarc-sweep [--dry]
 //   tsx scripts/graph-mail.ts show --id <message id>
 //   tsx scripts/graph-mail.ts send --to a@b.hu[,c@d.hu] --subject "..." --body "..." [--cc ...] [--html | --render lines-v1] [--attach FILE]...
 //   tsx scripts/graph-mail.ts send --to a@b.hu[,c@d.hu] --subject "..." --body-file <outbox>/<name> --body-sha256 <hex> [--cc ...] [--html | --render lines-v1] [--attach FILE]...
@@ -12,7 +13,17 @@
 //
 // `list` prints every message's id as the last line of its block; `show`
 // prints one message (exact subject JSON-quoted, sender, time, whether it has
-// attachments) and only reads.
+// attachments) and only reads. `list --folder dmarc` reads the root folder "DMARC"
+// (not a Graph well-known name: its id is looked up first; a missing folder prints
+// "(no messages)" and is never created by `list`).
+//
+// `dmarc-sweep` (card 8ae9de1f) reads the inbox (newest first, at most 200 scanned, at
+// most 50 acted on per run), saves the attachments of DMARC aggregate-report mails of a
+// closed sender list to <repo>/store/dmarc-reports/<sha256>.<ext> (the name never comes
+// from the mail) and moves such a mail to the DMARC folder only after every attachment
+// is saved and re-read. --dry makes GET requests only. The only flag is --dry; any other
+// argument is exit 2. Output: one line per mail, then a SUMMARY line; exit 1 if any save
+// or move failed. Nothing is sent, forwarded or deleted.
 //
 // `send` takes exactly ONE body source, each flag once, as separate tokens, in
 // any order (anything else -- a second --to, --bcc, --flag=value, a positional,
@@ -177,7 +188,8 @@ const REPO_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 
 const USAGE = [
   'usage: graph-mail.ts <verify|list|show|send|forward> [options] (see file header)',
-  '  list    [--unread] [--top N] [--since YYYY-MM-DD|ISO] [--folder inbox|sentitems]',
+  '  list    [--unread] [--top N] [--since YYYY-MM-DD|ISO] [--folder inbox|sentitems|dmarc]',
+  '  dmarc-sweep [--dry]   (save DMARC report attachments of the known reporters, move those mails to the DMARC folder)',
   '  show    --id <message id>',
   '  send    --to a@b.hu[,c@d.hu] --subject "..." --body "..." [--cc ...] [--html | --render lines-v1] [--attach FILE]... (--attach repeatable, at most 3)',
   '  send    --to a@b.hu[,c@d.hu] --subject "..." --body-file <outbox>/<name> --body-sha256 <hex> [--cc ...] [--html | --render lines-v1] [--attach FILE]... (--attach repeatable, at most 3)',
@@ -844,11 +856,38 @@ async function main(): Promise<number> {
       console.log(`OK -- reachable mailbox: ${r.mailbox}`)
       return 0
     }
+    case 'dmarc-sweep': {
+      const extra = process.argv.slice(3).filter((a) => a !== '--dry')
+      if (extra.length > 0 || process.argv.slice(3).length > 1) {
+        console.error(`dmarc-sweep: only an optional --dry is accepted\n${USAGE}`)
+        return 2
+      }
+      // Loaded here only: the other verbs (and the stubbed-transport CLI tests) never need it.
+      const { dmarcSweep, formatSweep } = await import('../src/dmarc-sweep.js')
+      const r = await dmarcSweep({ dry: has('dry') })
+      for (const row of formatSweep(r)) console.log(row)
+      return r.failed > 0 ? 1 : 0
+    }
     case 'list': {
+      const folderArg = flag('folder')
+      if (folderArg !== undefined && !['inbox', 'sentitems', 'dmarc'].includes(folderArg)) {
+        console.error(`list: --folder must be inbox, sentitems or dmarc\n${USAGE}`)
+        return 2
+      }
+      let folder = folderArg
+      if (folderArg === 'dmarc') {
+        const { resolveDmarcFolderId } = await import('../src/dmarc-sweep.js')
+        const id = await resolveDmarcFolderId()
+        if (id === null) {
+          console.log('(no messages)')
+          return 0
+        }
+        folder = id
+      }
       const msgs = await listMessages({
         top: flag('top') ? Number(flag('top')) : undefined,
         since: flag('since') ? parseSince(flag('since')!) : undefined,
-        folder: flag('folder'),
+        folder,
         unreadOnly: has('unread'),
       })
       if (msgs.length === 0) {

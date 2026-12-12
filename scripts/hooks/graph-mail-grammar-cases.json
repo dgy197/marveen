@@ -1352,6 +1352,90 @@
       "cmd": "npx tsx scripts/graph-mail.ts forward --id AAMkAGFmZXN0MDEyMzQ1Njc4OQ== --to kovacs@fireeng.hu --comment 'Szia' --orig-subject 'Targy' --render lines-v1",
       "expect": "deny",
       "rule": "RENDER"
+    },
+    {
+      "name": "read: list --folder dmarc",
+      "cmd": "npx tsx scripts/graph-mail.ts list --folder dmarc",
+      "expect": "read",
+      "rule": "DMARC"
+    },
+    {
+      "name": "read: dmarc-sweep",
+      "cmd": "npx tsx scripts/graph-mail.ts dmarc-sweep",
+      "expect": "read",
+      "rule": "DMARC"
+    },
+    {
+      "name": "read: dmarc-sweep --dry",
+      "cmd": "npx tsx scripts/graph-mail.ts dmarc-sweep --dry",
+      "expect": "read",
+      "rule": "DMARC"
+    },
+    {
+      "name": "read: dmarc-sweep with the pinned repo path",
+      "cmd": "npx tsx {REPO}/scripts/graph-mail.ts dmarc-sweep --dry",
+      "expect": "read",
+      "rule": "DMARC"
+    },
+    {
+      "name": "deny list: --folder drafts is no folder of the allowlist",
+      "cmd": "npx tsx scripts/graph-mail.ts list --folder drafts",
+      "expect": "deny",
+      "rule": "DMARC"
+    },
+    {
+      "name": "deny dmarc-sweep: --id is no flag of it",
+      "cmd": "npx tsx scripts/graph-mail.ts dmarc-sweep --id AAMkAGFmZXN0MDEyMzQ1Njc4OQ==",
+      "expect": "deny",
+      "rule": "DMARC"
+    },
+    {
+      "name": "deny dmarc-sweep: --to is no flag of it",
+      "cmd": "npx tsx scripts/graph-mail.ts dmarc-sweep --to a@fireeng.hu",
+      "expect": "deny",
+      "rule": "DMARC"
+    },
+    {
+      "name": "deny dmarc-sweep: --dry twice",
+      "cmd": "npx tsx scripts/graph-mail.ts dmarc-sweep --dry --dry",
+      "expect": "deny",
+      "rule": "DMARC"
+    },
+    {
+      "name": "deny dmarc-sweep: --dry=value form",
+      "cmd": "npx tsx scripts/graph-mail.ts dmarc-sweep --dry=1",
+      "expect": "deny",
+      "rule": "DMARC"
+    },
+    {
+      "name": "deny dmarc-sweep: positional argument",
+      "cmd": "npx tsx scripts/graph-mail.ts dmarc-sweep now",
+      "expect": "deny",
+      "rule": "DMARC"
+    },
+    {
+      "name": "deny dmarc-sweep: a second command after a semicolon",
+      "cmd": "npx tsx scripts/graph-mail.ts dmarc-sweep; echo x",
+      "expect": "deny",
+      "rule": "DMARC"
+    },
+    {
+      "name": "deny dmarc-sweep: a dollar variable",
+      "cmd": "npx tsx scripts/graph-mail.ts dmarc-sweep $X",
+      "expect": "deny",
+      "rule": "DMARC"
+    },
+    {
+      "name": "deny dmarc-sweep: piped",
+      "cmd": "npx tsx scripts/graph-mail.ts dmarc-sweep --dry | cat",
+      "expect": "deny",
+      "rule": "DMARC"
+    },
+    {
+      "name": "deny dmarc-sweep: a non-pinned CLI path",
+      "cmd": "npx tsx /tmp/graph-mail.ts dmarc-sweep",
+      "expect": "deny",
+      "rule": "DMARC"
     }
   ]
 }

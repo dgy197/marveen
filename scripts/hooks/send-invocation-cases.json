@@ -70,6 +70,16 @@
       "expected": false
     },
     {
+      "name": "M365 CLI dmarc-sweep is a read word, not a send (card 8ae9de1f)",
+      "cmd": "npx tsx scripts/graph-mail.ts dmarc-sweep --dry",
+      "expected": false
+    },
+    {
+      "name": "M365 CLI unknown word after dmarc-sweep-like name stays a send",
+      "cmd": "npx tsx scripts/graph-mail.ts dmarc-sweeper",
+      "expected": true
+    },
+    {
       "name": "mail script via python with recipient",
       "cmd": "python3 /Users/marvin/ClaudeClaw/scripts/support-mail/send.py --to a@b.hu --subject \"X\" --body \"Y\"",
       "expected": true

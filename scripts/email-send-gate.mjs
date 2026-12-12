@@ -420,7 +420,8 @@ const GRAPHMAIL = /^graph-mail(\.ts|\.js)?$/i
 // `--`, a flag, a $VAR, nothing) is a send. Applies where the CLI RUNS: the file in
 // program position, or behind a node-like or package runner. See _GRAPHMAIL_READS
 // in hooks/outgoing-copy-gate.py (the python twin) for the full rationale.
-const GRAPHMAIL_READS = new Set(['verify', 'list', 'show'])
+// dmarc-sweep (card 8ae9de1f) is the fourth read word: it moves report mails into a folder, sends nothing.
+const GRAPHMAIL_READS = new Set(['verify', 'list', 'show', 'dmarc-sweep'])
 const GRAPHMAIL_RUNNER = /^(node|nodejs|tsx|ts-node|deno|bun|bunx|npx|pnpx|npm|pnpm|yarn)$/i
 // Shared by the `-c` rule, the heredoc-to-shell rules and the pipe rule (card 11f53410: ksh, mksh,
 // csh, tcsh and fish were not shells to the gate). Mirrors _WRAPPER_SHELL in outgoing-copy-gate.py.
