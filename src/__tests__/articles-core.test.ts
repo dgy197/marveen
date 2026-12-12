@@ -477,6 +477,8 @@ describe('fetchLiveCommit', () => {
     git(bare, ['init', '--bare', '-q'])
     git(repo, ['remote', 'add', 'origin', bare])
     git(repo, ['push', '-q', 'origin', `${LIVE}:${LIVE}`])
+    // makeRepo's commit.gpgsign is not on the live-fetch config allowlist.
+    git(repo, ['config', '--unset', 'commit.gpgsign'])
     return { repo, bare, first: commit }
   }
   /** A new commit on the live branch, pushed to origin. */
@@ -663,6 +665,96 @@ describe('fetchLiveCommit', () => {
       if (saved.HOME === undefined) delete process.env['HOME']; else process.env['HOME'] = saved.HOME
       if (saved.XDG === undefined) delete process.env['XDG_CONFIG_HOME']; else process.env['XDG_CONFIG_HOME'] = saved.XDG
     }
+  })
+
+  // --- N3: allowlist instead of deny-list ---
+  const trackingRef = (repo: string): string => git(repo, ['rev-parse', `refs/remotes/origin/${LIVE}`])
+  /** A new commit on the bare origin pushed from a separate clone, so the repo under test sees nothing until it fetches. */
+  function advanceBare(bare: string, n: number): string {
+    const clone = join(base, `clone-${++bareSeq}`)
+    git(base, ['clone', '-q', '-b', LIVE, bare, clone])
+    writeFiles(clone, { 'a.txt': `${n}\n` })
+    const sha = commitAll(clone, `live ${n}`)
+    git(clone, ['push', '-q', 'origin', `HEAD:refs/heads/${LIVE}`])
+    return sha
+  }
+
+  it('(a) B6: repo-local fetch.bundleURI (file or http) is unsafe_repo and nothing is fetched', async () => {
+    for (const uri of [`file://${join(base, 'no-bundle.bundle')}`, 'http://127.0.0.1:9/x.bundle']) {
+      const fx = withOrigin()
+      const before = trackingRef(fx.repo)
+      advanceBare(fx.bare, 2)
+      git(fx.repo, ['config', 'fetch.bundleURI', uri])
+      expect(await reader.fetchLiveCommit(fx.repo, LIVE), uri).toEqual({ ok: false, error: 'unsafe_repo' })
+      expect(trackingRef(fx.repo), uri).toBe(before)
+    }
+  })
+
+  it('(b) core.alternateRefsCommand (with and without an alternates file) and an alternates file alone: unsafe_repo, marker absent', async () => {
+    const withAlt = (fx: { repo: string; bare: string }): void => {
+      mkdirSync(join(fx.repo, '.git', 'objects', 'info'), { recursive: true })
+      writeFileSync(join(fx.repo, '.git', 'objects', 'info', 'alternates'), `${join(fx.bare, 'objects')}\n`)
+    }
+    const m1 = markerOf('b1')
+    const f1 = withOrigin()
+    git(f1.repo, ['config', 'core.alternateRefsCommand', `touch ${m1}`])
+    expect(await reader.fetchLiveCommit(f1.repo, LIVE)).toEqual({ ok: false, error: 'unsafe_repo' })
+    expect(existsSync(m1)).toBe(false)
+    const m2 = markerOf('b2')
+    const f2 = withOrigin()
+    withAlt(f2)
+    git(f2.repo, ['config', 'core.alternateRefsCommand', `touch ${m2}`])
+    expect(await reader.fetchLiveCommit(f2.repo, LIVE)).toEqual({ ok: false, error: 'unsafe_repo' })
+    expect(existsSync(m2)).toBe(false)
+    const f3 = withOrigin()
+    withAlt(f3)
+    expect(await reader.fetchLiveCommit(f3.repo, LIVE)).toEqual({ ok: false, error: 'unsafe_repo' })
+  })
+
+  it('(c) include.path to a file with an allowed key only, and includeIf, are unsafe_repo', async () => {
+    const f1 = withOrigin()
+    const inc = join(base, `inc-${++bareSeq}.cfg`)
+    writeFileSync(inc, '[user]\n\tname = Included\n')
+    git(f1.repo, ['config', 'include.path', inc])
+    expect(await reader.fetchLiveCommit(f1.repo, LIVE)).toEqual({ ok: false, error: 'unsafe_repo' })
+    const f2 = withOrigin()
+    git(f2.repo, ['config', `includeIf.gitdir:${f2.repo}/.path`, inc])
+    expect(await reader.fetchLiveCommit(f2.repo, LIVE)).toEqual({ ok: false, error: 'unsafe_repo' })
+  })
+
+  it('(d) a repo config with exactly the allowed keys fetches fine', async () => {
+    const fx = withOrigin()
+    git(fx.repo, ['config', 'core.ignorecase', 'false'])
+    git(fx.repo, ['config', 'core.precomposeunicode', 'true'])
+    git(fx.repo, ['config', 'user.name', 'Test'])
+    git(fx.repo, ['config', 'user.email', 'test@example.invalid'])
+    git(fx.repo, ['config', `branch.${LIVE}.remote`, 'origin'])
+    git(fx.repo, ['config', `branch.${LIVE}.merge`, `refs/heads/${LIVE}`])
+    const keys = git(fx.repo, ['config', '--local', '--list', '--name-only']).split('\n')
+    for (const k of ['core.repositoryformatversion', 'core.filemode', 'core.bare', 'core.logallrefupdates', 'core.ignorecase', 'core.precomposeunicode', 'remote.origin.url', 'remote.origin.fetch', 'user.name', 'user.email', `branch.${LIVE}.remote`, `branch.${LIVE}.merge`]) {
+      expect(keys, k).toContain(k)
+    }
+    const c2 = advanceBare(fx.bare, 2)
+    expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: true, commit: c2 })
+  })
+
+  it('(e) B7: the transport allowlist env is pinned at the helper level (prod https, test policy https:file)', () => {
+    expect(reader.liveFetchEnv(null)).toEqual({ GIT_ALLOW_PROTOCOL: 'https' })
+    expect(reader.liveFetchEnv({ allowFile: false })).toEqual({ GIT_ALLOW_PROTOCOL: 'https' })
+    expect(reader.liveFetchEnv({ allowFile: true })).toEqual({ GIT_ALLOW_PROTOCOL: 'https:file' })
+  })
+
+  it('(f) B8: the fetch reads the validated literal origin URL (a second bare repo is never touched; origin config unchanged)', async () => {
+    const fx = withOrigin()
+    const other = withOrigin()
+    const c2 = advanceBare(fx.bare, 2)
+    advanceBare(other.bare, 3)
+    expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: true, commit: c2 })
+    expect(git(fx.repo, ['config', '--get', 'remote.origin.url'])).toBe(fx.bare)
+    // pushurl is outside the allowlist, so there is no second URL knob to exploit.
+    git(fx.repo, ['config', 'remote.origin.pushurl', other.bare])
+    reader.__resetLiveFetchCache(() => clock)
+    expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: false, error: 'unsafe_repo' })
   })
 
   // (h) B4 (rev-parse failing after a good fetch -> live_fetch_failed) is NOT unit-tested: it needs git to fail

@@ -130,7 +130,7 @@ beforeAll(() => {
   git('symbolic-ref', 'HEAD', 'refs/heads/main')
   git('config', 'user.name', 'Test')
   git('config', 'user.email', 'test@example.invalid')
-  git('config', 'commit.gpgsign', 'false')
+  // commit.gpgsign is not set here: the live-fetch allowlist (card 3bbe3588) refuses any other repo-local key; GIT_ENV already isolates the global config.
   firstCommit = commit({ 'README.md': 'site\n' }, 'init')
   // The live branch is read from `origin` (card 3bbe3588): a local bare file remote, no network.
   mkdirSync(BARE)

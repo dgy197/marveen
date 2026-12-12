@@ -243,11 +243,21 @@ export function isAllowedOriginUrl(url: string, allowFile: boolean): boolean {
   return allowFile && LOCAL_ORIGIN_RE.test(url)
 }
 
-// Config keys that can redirect the transport, run a command or change the credentials of the fetch. git lowercases
-// section and variable names, so the git-side pattern is lowercase; the JS check below is case-insensitive as well.
-const DANGEROUS_KEY_GIT_RE = '^(protocol\\..*|url\\..*|credential\\..*|http\\..*|remote\\.origin\\.(uploadpack|receivepack|vcs|proxy|pushurl|tagopt)|core\\.(sshcommand|askpass|gitproxy|fsmonitor))$'
-const DANGEROUS_KEY_RE = new RegExp(DANGEROUS_KEY_GIT_RE, 'i')
-const REPO_SCOPES: ReadonlySet<string> = new Set(['local', 'worktree', 'command'])
+// ALLOWLIST of repo-level config keys (a deny-list does not converge: fetch.bundleURI, core.alternateRefsCommand, ...).
+// git lowercases section and variable names and keeps a subsection's case. Only scopes named here are the owner's own
+// setup and skip the check; local, worktree, command and any future scope must pass it.
+const TRUSTED_SCOPES: ReadonlySet<string> = new Set(['global', 'system', 'unknown'])
+const ALLOWED_REPO_KEYS: ReadonlySet<string> = new Set([
+  'core.repositoryformatversion', 'core.filemode', 'core.bare', 'core.logallrefupdates', 'core.ignorecase', 'core.precomposeunicode',
+  'remote.origin.url', 'remote.origin.fetch',
+  'user.name', 'user.email',
+])
+const ALLOWED_BRANCH_KEY_RE = /^branch\..+\.(remote|merge)$/
+
+/** The extra environment of the live fetch: https only in production, https and file under the test policy. */
+export function liveFetchEnv(policy: { allowFile: boolean } | null): Record<string, string> {
+  return { GIT_ALLOW_PROTOCOL: policy?.allowFile === true ? 'https:file' : 'https' }
+}
 
 function firstStderrLine(buf: Buffer): string {
   const line = buf.toString('utf8').split('\n').find((l) => l.trim() !== '') ?? ''
@@ -268,29 +278,44 @@ async function doLiveFetch(repo: string, branch: string): Promise<LiveFetchResul
     logger.warn({ branch }, 'Article live branch fetch refused: origin url is not an allowed https GitHub url')
     return { ok: false, error: 'unsafe_repo' }
   }
-  // Repo-local (or command-scope) config that can redirect the transport or run a command. Global and system config is
-  // the owner's own setup (e.g. the keychain credential helper) and stays allowed.
-  const cfg = await git(repo, ['config', '--show-scope', '--includes', '--get-regexp', DANGEROUS_KEY_GIT_RE], 65536)
-  if (!cfg.ok && !(cfg.code === 1 && cfg.stdout.length === 0)) {
+  // Every non-trusted-scope key must be on the allowlist; global and system config is the owner's own setup (e.g. the
+  // keychain credential helper) and stays allowed.
+  const cfg = await git(repo, ['config', '--show-scope', '--includes', '--list'], 65536)
+  if (!cfg.ok) {
     logger.warn({ branch, code: cfg.code }, 'Article live branch: config scan failed')
     return { ok: false, error: 'live_fetch_failed' }
   }
   const bad: string[] = []
   for (const line of cfg.stdout.toString('utf8').split('\n')) {
-    const m = /^(\w+)\t(\S+)/.exec(line)
-    if (m && REPO_SCOPES.has(m[1]!) && DANGEROUS_KEY_RE.test(m[2]!)) bad.push(m[2]!)
+    const m = /^([^\t]+)\t([^=]+?)(?:=|$)/.exec(line)
+    if (!m || TRUSTED_SCOPES.has(m[1]!)) continue
+    if (!ALLOWED_REPO_KEYS.has(m[2]!) && !ALLOWED_BRANCH_KEY_RE.test(m[2]!)) bad.push(m[2]!)
   }
   if (bad.length > 0) {
     // Key names only, never values: a value can hold a credential or a command.
-    logger.warn({ branch, keys: [...new Set(bad)].slice(0, 10) }, 'Article live branch fetch refused: unsafe repo-local git config')
+    logger.warn({ branch, keys: [...new Set(bad)].slice(0, 10) }, 'Article live branch fetch refused: git config key outside the allowlist')
     return { ok: false, error: 'unsafe_repo' }
   }
+  // An alternates file makes git read objects (and run nothing, but trust refs) from elsewhere: refuse it.
+  const alt = await git(repo, ['rev-parse', '--git-path', 'objects/info/alternates'], 4096)
+  if (!alt.ok) {
+    logger.warn({ branch, code: alt.code }, 'Article live branch: alternates path lookup failed')
+    return { ok: false, error: 'live_fetch_failed' }
+  }
+  const altRel = alt.stdout.toString('utf8').trim()
+  if (altRel === '') return { ok: false, error: 'live_fetch_failed' }
+  const altStat = await stat(isAbsolute(altRel) ? altRel : join(repo, altRel)).then(() => true, (e: NodeJS.ErrnoException) => (e.code === 'ENOENT' ? false : null))
+  if (altStat !== false) {
+    logger.warn({ branch }, 'Article live branch fetch refused: objects/info/alternates present')
+    return { ok: false, error: altStat === null ? 'live_fetch_failed' : 'unsafe_repo' }
+  }
   const ref = `refs/remotes/origin/${branch}`
+  // The fetch goes to the validated literal URL, not the name `origin` (so no remote-name config can redirect it).
   const out = await git(
     repo,
     ['-c', 'core.hooksPath=/dev/null',
-      'fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--no-auto-maintenance', '--quiet', 'origin', `+refs/heads/${branch}:${ref}`],
-    65536, { GIT_ALLOW_PROTOCOL: allowFile ? 'https:file' : 'https' }, FETCH_TIMEOUT_MS,
+      'fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--no-auto-maintenance', '--quiet', urls[0]!, `+refs/heads/${branch}:${ref}`],
+    65536, liveFetchEnv(liveTestPolicy), FETCH_TIMEOUT_MS,
   )
   // The remote answered but has no such branch: git exits 128 with this fixed English line (LC_ALL=C), not a transport failure.
   if (!out.ok && out.code === 128 && /couldn't find remote ref/.test(out.stderr.toString('utf8'))) return { ok: false, error: 'live_branch_missing' }

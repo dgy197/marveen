@@ -159,7 +159,7 @@ beforeAll(() => {
   git('symbolic-ref', 'HEAD', 'refs/heads/main')
   git('config', 'user.name', 'Test')
   git('config', 'user.email', 'test@example.invalid')
-  git('config', 'commit.gpgsign', 'false')
+  // commit.gpgsign is not set here: the live-fetch allowlist (card 3bbe3588) refuses any other repo-local key; GIT_ENV already isolates the global config.
   commit({ 'README.md': 'site\n', 'src/styles/global.css': 'body { color: #111; }\n' }, 'init')
   // The live branch is read from `origin` (card 3bbe3588). Here origin is the repo itself (a local file remote, no
   // network), so origin/<live> always equals the local branch the older tests move; the clock below jumps past the
