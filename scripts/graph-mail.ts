@@ -863,10 +863,11 @@ async function main(): Promise<number> {
         return 2
       }
       // Loaded here only: the other verbs (and the stubbed-transport CLI tests) never need it.
-      const { dmarcSweep, formatSweep } = await import('../src/dmarc-sweep.js')
+      const { allKindSkipped, dmarcSweep, formatSweep } = await import('../src/dmarc-sweep.js')
       const r = await dmarcSweep({ dry: has('dry') })
       for (const row of formatSweep(r)) console.log(row)
-      return r.failed > 0 ? 1 : 0
+      if (r.failed > 0) return 1
+      return allKindSkipped(r) ? 3 : 0
     }
     case 'list': {
       const folderArg = flag('folder')

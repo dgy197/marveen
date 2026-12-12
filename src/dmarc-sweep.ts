@@ -39,6 +39,8 @@ export interface SweepResult {
   lines: SweepLine[]
   scanned: number
   qualifying: number
+  envelopeMatched: number // mails whose subject and sender matched and whose attachments were looked at
+  kindSkipped: number // of those, skipped only for attachment-kind
   saved: number
   moved: number
   skipped: number
@@ -170,7 +172,7 @@ async function listAttachments(id: string): Promise<{ list: AttachmentInfo[]; mo
 
 export async function dmarcSweep(opts: { dry: boolean; reportsDir?: string }): Promise<SweepResult> {
   const dir = opts.reportsDir ?? DEFAULT_DIR
-  const res: SweepResult = { lines: [], scanned: 0, qualifying: 0, saved: 0, moved: 0, skipped: 0, failed: 0, dry: opts.dry }
+  const res: SweepResult = { lines: [], scanned: 0, qualifying: 0, envelopeMatched: 0, kindSkipped: 0, saved: 0, moved: 0, skipped: 0, failed: 0, dry: opts.dry }
   const msgs = (await collectPages(async (url) => {
     const q = new URLSearchParams({
       $top: '50',
@@ -200,8 +202,10 @@ export async function dmarcSweep(opts: { dry: boolean; reportsDir?: string }): P
     }
     try {
       const { list, more } = await listAttachments(m.id)
+      res.envelopeMatched++
       reason = attachmentSkipReason(list, more)
       if (reason) {
+        if (reason === 'attachment-kind') res.kindSkipped++
         line('SKIP', reason)
         continue
       }
@@ -231,8 +235,18 @@ export async function dmarcSweep(opts: { dry: boolean; reportsDir?: string }): P
   return res
 }
 
+/** True when every envelope-matching mail was skipped only for attachment-kind (Graph may not return @odata.type). */
+export function allKindSkipped(r: SweepResult): boolean {
+  return r.envelopeMatched > 0 && r.kindSkipped === r.envelopeMatched
+}
+
 export function formatSweep(r: SweepResult): string[] {
   const rows = r.lines.map((l) => `${l.kind} ${l.id} ${l.received} ${l.from} ${l.subject} ${l.detail}`.trimEnd())
+  if (allKindSkipped(r)) {
+    rows.push(
+      `WARNING all ${r.envelopeMatched} envelope-matching mails were skipped for attachment-kind (possible missing @odata.type in the Graph attachment list)`,
+    )
+  }
   rows.push(
     `SUMMARY dry=${r.dry} scanned=${r.scanned} qualifying=${r.qualifying} saved=${r.saved} moved=${r.moved} skipped=${r.skipped} failed=${r.failed}`,
   )

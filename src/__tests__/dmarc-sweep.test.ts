@@ -24,7 +24,7 @@ vi.mock('../graph-client.js', async (orig) => {
   }
 })
 
-import { MAX_ACTED, MAX_SCAN, dmarcSweep, formatSweep, resolveDmarcFolderId, saveReport } from '../dmarc-sweep.js'
+import { MAX_ACTED, MAX_SCAN, allKindSkipped, dmarcSweep, formatSweep, resolveDmarcFolderId, saveReport } from '../dmarc-sweep.js'
 
 const SENDER = 'noreply-dmarc-support@google.com'
 const GOOD_NAME = 'google.com!fireeng.hu!1700000000!1700086399.xml.gz'
@@ -195,6 +195,33 @@ describe('dmarc-sweep skip reasons', () => {
     expect(await reasonOf({ n: 1, atts: [{ id: 'a', name: GOOD_NAME, size: 5 * 1024 * 1024 + 1 }] })).toBe('attachment-size'))
   it('one bad attachment among good ones skips the whole message', async () =>
     expect(await reasonOf({ n: 1, atts: [{ id: 'a', name: GOOD_NAME }, { id: 'b', name: 'x.exe' }] })).toBe('attachment-name'))
+})
+
+describe('dmarc-sweep attachment-kind warning', () => {
+  // type '' stands for a Graph answer without @odata.type (the fake falls back to fileAttachment only for undefined)
+  const noType = (): { id: string; name: string; type: string } => ({ id: 'a', name: GOOD_NAME, type: '' })
+  it('warns (CLI exits 3) when every envelope-matching mail is skipped for attachment-kind', async () => {
+    install([{ n: 1, atts: [noType()] }, { n: 2, atts: [noType()] }])
+    const r = await dmarcSweep({ dry: false, reportsDir: dir })
+    expect(r.qualifying).toBe(0)
+    expect(allKindSkipped(r)).toBe(true)
+    const warn = formatSweep(r).filter((l) => l.startsWith('WARNING '))
+    expect(warn).toHaveLength(1)
+    expect(warn[0]).toContain('all 2 envelope-matching mails')
+    expect(warn[0]).toContain('attachment-kind')
+  })
+  it('does not warn when one mail qualifies', async () => {
+    install([{ n: 1, atts: [noType()] }, { n: 2 }])
+    const r = await dmarcSweep({ dry: true, reportsDir: dir })
+    expect(r.qualifying).toBe(1)
+    expect(allKindSkipped(r)).toBe(false)
+    expect(formatSweep(r).some((l) => l.startsWith('WARNING'))).toBe(false)
+  })
+  it('does not warn when no mail matched the envelope', async () => {
+    install([{ n: 1, from: 'evil@example.com' }])
+    const r = await dmarcSweep({ dry: true, reportsDir: dir })
+    expect(allKindSkipped(r)).toBe(false)
+  })
 })
 
 describe('dmarc-sweep caps', () => {
