@@ -52,13 +52,18 @@ describe('reactionRoute with the reply switch', () => {
   })
 
   it('every excluded category stays on the dashboard, server-filed or not', async () => {
-    expect([...REPLY_EXCLUDED_CATEGORIES].sort()).toEqual(['credential_alias', 'data_delete', 'email_standing_recipient', 'payment', 'update_rebase'])
+    expect([...REPLY_EXCLUDED_CATEGORIES].sort()).toEqual(['credential_alias', 'data_delete', 'email_standing_recipient', 'payment', 'tvmi_candidate_build', 'update_rebase'])
     for (const category of REPLY_EXCLUDED_CATEGORIES) {
       for (const serverFiled of [false, true]) {
         const r = await reactionRoute(request({ category, content_hash: 'h' }), serverFiled, deps(), 'x', 'u')
         expect(r, `${category} serverFiled=${serverFiled}`).toEqual({ ok: false, reason: 'category_not_for_slack_reply' })
       }
     }
+  })
+
+  it('slack reply excluded: a tvmi_candidate_build never takes the typed reply (card 06497daa, owner decides on the dashboard only)', async () => {
+    const r = await reactionRoute(request({ category: 'tvmi_candidate_build', content_hash: 'a'.repeat(64) }), false, deps(), 'x', 'u')
+    expect(r).toEqual({ ok: false, reason: 'category_not_for_slack_reply' })
   })
 
   it('a payment never takes the typed reply: the DM would show the description while the approval is bound to the payload (card a6eafcad)', async () => {

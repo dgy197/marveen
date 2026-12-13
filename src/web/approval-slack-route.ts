@@ -27,9 +27,10 @@ import { verifiedEnvelope, envelopeText } from '../approval-envelope.js'
 import { postApprovalPrompt, sweepOnce, slackCaller, type SlackCall, type ApprovalSlackPost, type Verdict, type ApprovalLang } from '../approval-slack.js'
 import { OWNER_TEXT, formatDecisionTime } from './approval-texts.js'
 import { UPDATE_REBASE_CATEGORY } from '../update-rebase-plan.js'
+import { TVMI_CANDIDATE_CATEGORY } from './tvmi-candidate/approval.js'
 
-/** Categories the typed reply never decides (see the header). */
-export const REPLY_EXCLUDED_CATEGORIES: ReadonlySet<string> = new Set([...STANDING_DECISION_CATEGORIES, 'data_delete', UPDATE_REBASE_CATEGORY, 'payment'])
+/** Categories the typed reply never decides (see the header). tvmi_candidate_build (card 06497daa) is the owner's dashboard decision only. */
+export const REPLY_EXCLUDED_CATEGORIES: ReadonlySet<string> = new Set([...STANDING_DECISION_CATEGORIES, 'data_delete', UPDATE_REBASE_CATEGORY, 'payment', TVMI_CANDIDATE_CATEGORY])
 
 const USER_ID_RX = /^[UW][A-Z0-9]{6,}$/
 

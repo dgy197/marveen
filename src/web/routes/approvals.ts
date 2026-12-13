@@ -67,6 +67,10 @@ import { approverScopeFor, mayApprove } from '../approver-access.js'
 import type { RouteContext } from './types.js'
 import { fileAgentSpecRequest, AGENT_CREATE_CATEGORY } from '../agent-create-approval.js'
 import { readVaultAcl, isAgentReadableDecodedVaultId, claimedAgentOf } from '../vault-acl.js'
+import {
+  TVMI_CANDIDATE_CATEGORY, TVMI_CANDIDATE_GRANTEE, TVMI_MAX_EXPIRY_S, TVMI_OWNER_DECIDED_ACTOR, TVMI_OWNER_RESOLVED_BY,
+  TVMI_RUN_REF_RE, tvmiConsumeReply,
+} from '../tvmi-candidate/approval.js'
 
 // Kanban 80d0e3c6: APPROVING is the owner's decision, so the two routes that make a row approved
 // (the born-approved POST and PATCH status=approved) take an owner credential. Measured before:
@@ -1134,6 +1138,12 @@ export function startApprovalTimeoutSweeper(): NodeJS.Timeout {
 function handleCategoryConsume(ctx: RouteContext, id: string, body: Record<string, unknown>): void {
   const { res } = ctx
   const { category, content_hash, consumer, ref, max_age_seconds } = body
+  // Card 06497daa: a tvmi_candidate_build row is spent only by the fejleszto's OWN token, as itself. Checked before any
+  // row lookup, so the shared bearer, an owner session and every other token get the same 403, even naming fejleszto.
+  const tvmi = category === TVMI_CANDIDATE_CATEGORY
+  const tokenAgent = ctx.auth?.kind === 'token' ? ctx.auth.tokenAgent : undefined
+  const tvmiDenied = (): void => json(res, identityDenialBody(tokenAgent ?? ctx.auth?.agent ?? '', MAIN_AGENT_ID, approvalNotGrantedReason(tokenAgent ?? ctx.auth?.agent ?? '')), 403)
+  if (tvmi && tokenAgent !== TVMI_CANDIDATE_GRANTEE) return tvmiDenied()
   if (!isCategoryKey(category)) {
     json(res, { error: 'category must be a category key (lower-case letters, digits, underscore; max 64)' }, 400)
     return
@@ -1150,7 +1160,9 @@ function handleCategoryConsume(ctx: RouteContext, id: string, body: Record<strin
     json(res, { error: 'ref, if given, must be 1-250 printable characters' }, 400)
     return
   }
-  const windowSeconds = categoryWindowSeconds(max_age_seconds)
+  if (tvmi && consumer.trim() !== tokenAgent) return tvmiDenied()
+  // The tvmi window is fixed; max_age_seconds cannot widen it (and is not even validated).
+  const windowSeconds = tvmi ? TVMI_MAX_EXPIRY_S : categoryWindowSeconds(max_age_seconds)
   if (windowSeconds === null) {
     json(res, { error: `max_age_seconds, if given, must be a whole number of seconds between 1 and ${CATEGORY_CONSUME_MAX_WINDOW_S}` }, 400)
     return
@@ -1165,7 +1177,7 @@ function handleCategoryConsume(ctx: RouteContext, id: string, body: Record<strin
   })
   if (result.ok) {
     logger.info({ id, category, consumer: consumer.trim(), ref: ref ?? null }, 'Approval consumed by the acting tool')
-    json(res, { ok: true, approval: result.approval })
+    json(res, { ok: true, approval: tvmi && result.approval ? tvmiConsumeReply(result.approval) : result.approval })
     return
   }
   if (result.reason === 'not_found') {
@@ -1771,6 +1783,33 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     // or no row is made (and so no button ever offered). The answer names the
     // first bad field, never the payload.
     const cat = category.trim()
+    // Card 06497daa (slice 1): a tvmi_candidate_build request is filed only by the fejleszto's OWN token, for itself.
+    // The shared bearer, an owner session, the main agent's for_agent lane and a born-approved row are all refused (403,
+    // no row); the lifetime comes from the request (timeout_at = now + timeout_seconds), never from the autonomy config.
+    if (cat === TVMI_CANDIDATE_CATEGORY) {
+      const refuse = (status: number, error: string, field?: string): true => { json(res, { error, ...(field ? { field } : {}) }, status); return true }
+      if (ctx.auth?.kind !== 'token' || ctx.auth.tokenAgent !== TVMI_CANDIDATE_GRANTEE || agent_id.trim() !== TVMI_CANDIDATE_GRANTEE) {
+        return refuse(403, `${cat} is filed only by the ${TVMI_CANDIDATE_GRANTEE} agent token, as itself`)
+      }
+      if (owner_approved_message_id !== undefined && owner_approved_message_id !== null) return refuse(403, `${cat} cannot be born approved`)
+      if (for_agent !== undefined && for_agent !== null && for_agent !== TVMI_CANDIDATE_GRANTEE) return refuse(403, `for_agent is not accepted for ${cat}`)
+      if (action_payload !== undefined) return refuse(400, `action_payload is not accepted for ${cat}`, 'action_payload')
+      if (typeof content_hash !== 'string') return refuse(400, `content_hash is required for ${cat}`, 'content_hash')
+      const runRef = (body as { run_ref?: unknown }).run_ref
+      if (typeof runRef !== 'string' || !TVMI_RUN_REF_RE.test(runRef)) return refuse(400, 'run_ref is required: 1-128 characters of [A-Za-z0-9._:-]', 'run_ref')
+      if (typeof timeout_seconds !== 'number' || !Number.isInteger(timeout_seconds) || timeout_seconds < 1 || timeout_seconds > TVMI_MAX_EXPIRY_S) {
+        return refuse(400, `timeout_seconds is required: a whole number of seconds from 1 to ${TVMI_MAX_EXPIRY_S}`, 'timeout_seconds')
+      }
+      const tvmi = createApproval({
+        id: randomUUID(), agent_id: TVMI_CANDIDATE_GRANTEE, category: cat, action_description: action_description.trim(),
+        timeout_at: Math.floor(Date.now() / 1000) + timeout_seconds, content_hash, run_ref: runRef,
+      })
+      notifyOwner(tvmi)
+      notifyMainAgent(tvmi)
+      logger.info({ id: tvmi.id, category: cat, run_ref: runRef }, 'Approval request created')
+      json(res, tvmi, 201)
+      return true
+    }
     if (claimsCreditGatePrefix(cat) && !isCreditGateCategory(cat)) {
       json(res, { error: 'category: the credit_gate_ prefix is reserved for credit_gate_calibration, credit_gate_canary, credit_gate_incident_clear, credit_gate_enforce, credit_gate_reservation_void and credit_gate_source_revalidate' }, 400)
       return true
@@ -2286,6 +2325,24 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
       const d = decideApproval({ approvalId: target.id, status: 'approved', evidence: { channel: 'dashboard', mode: 'owner' }, expectedContentHash: shown })
       if (d.outcome !== 'decided') { json(res, { error: `Not approved: ${d.outcome}` }, 409); return true }
       logger.info({ id: target.id }, 'payment approved by the owner on the dashboard')
+      json(res, d.approval)
+      return true
+    }
+
+    // Card 06497daa: a tvmi_candidate_build is approved only here, by the owner's session, with the hash the dashboard
+    // showed, and the same transaction records the owner's 'decided' event: the consume accepts no other approval.
+    if (target?.category === TVMI_CANDIDATE_CATEGORY && status === 'approved') {
+      const shown = body.content_hash
+      if (typeof shown !== 'string' || !/^[0-9a-f]{64}$/.test(shown)) {
+        json(res, { error: 'content_hash (the hash the owner was shown) is required to approve a tvmi_candidate_build request', field: 'content_hash' }, 400)
+        return true
+      }
+      const d = decideApproval({
+        approvalId: target.id, status: 'approved', evidence: { channel: 'dashboard', mode: 'owner' }, expectedContentHash: shown,
+        decidedEvent: { actor: TVMI_OWNER_DECIDED_ACTOR, reason: `approved ${TVMI_OWNER_RESOLVED_BY}`, ref: shown },
+      })
+      if (d.outcome !== 'decided') { json(res, { error: `Not approved: ${d.outcome}` }, 409); return true }
+      logger.info({ id: target.id }, 'tvmi_candidate_build approved by the owner on the dashboard')
       json(res, d.approval)
       return true
     }
