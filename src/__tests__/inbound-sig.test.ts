@@ -506,10 +506,11 @@ describe('the tvmi receipt key Bash rule', () => {
   // Card 41938397: the name rules also read the words the shell cuts at an unquoted < > ( ) | ; & (each row passed on
   // base 2a7c3ea3). The whitespace reading stays, so a quoted metachar inside a regex does not cut.
   it.each(['cat store/.inb*>out', '(cat store/.inb*)', 'cat store/.inb*<in', 'cat store/.inb*&>out', "rg -g'.inb*'>out . store",
+    "cat store/$'.in'b*>o", 'cat store/$".in"b*>o',
   ])('41938397: inbound key, cut at a metachar, denies %s', async (cmd) => {
     expect((await gate()).inboundSigKeyBashSegmentAllowed(cmd), cmd).toBe(false)
   })
-  it.each(['cat x/.tvmi-r*>out', 'cat x/.tvmi-r*<in', '(cat x/.tvmi-r*)', r`echo $'a\'b' x/.tvmi-r*>out`, "cat 'x x/.tvmi-r*>out",
+  it.each(['cat x/.tvmi-r*>out', 'cat x/.tvmi-r*<in', '(cat x/.tvmi-r*)', "cat x/$'.tv'mi-r*>o", 'cat x/$".tv"mi-r*>o', "npx tsx scripts/$'tv'mi*>o",r`echo $'a\'b' x/.tvmi-r*>out`, "cat 'x x/.tvmi-r*>out",
     'cat x/.tvmi-high*>out', '(cat x/.tvmi-high*)', 'npx tsx scripts/tvmi*>out', '(npx tsx scripts/tvmi*)', 'npx tsx scripts/tvmi*<in',
     'npx tsx scripts/tvmi*&>out', r`ls ~/Library/Application\ Support/Marveen>out`, r`ls ~/Library/Application\ Support/Marveen<in`,
     r`(ls ~/Library/Application\ Support/Mar*)`, r`cat<Library/Application\ Support/Marveen/x`,

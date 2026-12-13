@@ -574,7 +574,7 @@ export function inboundSigKeyBashSegmentAllowed(seg, definite) {
 // `(npx tsx scripts/tvmi*)`), next to the whitespace cut, which stays: deny-only. Quoted metachars do not cut (a
 // `grep -E 'x(.*)y'` keeps its word); unresolvable quoting cuts at every metachar (fail closed, as globRefs does).
 function shellCutWords(raw, unquoted) {
-  const qw = quotedWords(raw)
+  const qw = quotedWords(raw.replace(/\$(?=['"])/g, '')) // `$'..'`/`$".."` lose the `$` as in `unquoted` (BE C6: x/$'.tv'mi-r*>o)
   return qw ? qw.map((w) => w.map((x) => x.c).join('')) : unquoted.split(/[\s<>()|;&]+/)
 }
 
