@@ -10,6 +10,7 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 import { ensureInboundSigKey } from './inbound-sig.js'
+import { ensureTvmiReceiptKey } from './web/tvmi-candidate/receipt-key.js'
 import { execFileSync } from 'node:child_process'
 import { runLsof } from './lsof.js'
 import type { Server as HttpServer } from 'node:http'
@@ -513,6 +514,8 @@ async function main(): Promise<void> {
   // HMACINBOUND1125: the inbound signature key first, so every row this process writes is signed and the
   // channel coordinator (a separate process) finds the key when it writes its next handoff row.
   if (!ensureInboundSigKey()) logger.error('inbound signature key could not be created (store/.inbound-sig-key): no agent message row can be written and no row is delivered until the key exists')
+  // Card 06497daa (2a): the tvmi consume-receipt key, outside store/. Created here only; the consume route just loads it.
+  if (!ensureTvmiReceiptKey()) logger.error('tvmi receipt key could not be created (~/Library/Application Support/Marveen): tvmi_candidate_build consume answers 409 until the key exists')
   // Database
   initDatabase()
   startSpawnBroker()

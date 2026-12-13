@@ -71,6 +71,7 @@ import {
   TVMI_CANDIDATE_CATEGORY, TVMI_CANDIDATE_GRANTEE, TVMI_MAX_EXPIRY_S, TVMI_OWNER_DECIDED_ACTOR, TVMI_OWNER_RESOLVED_BY,
   TVMI_RUN_REF_RE, tvmiConsumeReply,
 } from '../tvmi-candidate/approval.js'
+import { loadTvmiReceiptKey, signTvmiReceipt, tvmiReceiptPublicJwk, TVMI_RECEIPT_ID_RE } from '../tvmi-candidate/receipt-key.js'
 
 // Kanban 80d0e3c6: APPROVING is the owner's decision, so the two routes that make a row approved
 // (the born-approved POST and PATCH status=approved) take an owner credential. Measured before:
@@ -1167,6 +1168,19 @@ function handleCategoryConsume(ctx: RouteContext, id: string, body: Record<strin
     json(res, { error: `max_age_seconds, if given, must be a whole number of seconds between 1 and ${CATEGORY_CONSUME_MAX_WINDOW_S}` }, 400)
     return
   }
+  if (tvmi) {
+    // Before the transaction: a row is never spent without a receipt key, and the id is one the signer accepts (so the
+    // post-commit signer cannot throw on it).
+    if (!TVMI_RECEIPT_ID_RE.test(id)) {
+      json(res, { ok: false, reason: 'not_found' }, 404)
+      return
+    }
+    if (!loadTvmiReceiptKey()) {
+      logger.warn({ id, category }, 'tvmi consume refused: the receipt key does not load')
+      json(res, { ok: false, reason: 'receipt_key_unavailable' }, 409)
+      return
+    }
+  }
   const result = consumeCategoryApproval({
     id,
     category,
@@ -1177,7 +1191,20 @@ function handleCategoryConsume(ctx: RouteContext, id: string, body: Record<strin
   })
   if (result.ok) {
     logger.info({ id, category, consumer: consumer.trim(), ref: ref ?? null }, 'Approval consumed by the acting tool')
-    json(res, { ok: true, approval: tvmi && result.approval ? tvmiConsumeReply(result.approval) : result.approval })
+    if (!tvmi) {
+      json(res, { ok: true, approval: result.approval })
+      return
+    }
+    // The row is spent now (contract). The receipt is signed from the row, not the request body; a failure here is a 500
+    // and the caller must not act, but the approval stays spent.
+    try {
+      const row = result.approval!
+      const receipt = signTvmiReceipt(row.id, row.content_hash ?? '')
+      json(res, { ok: true, approval: tvmiConsumeReply(row), receipt })
+    } catch (err) {
+      logger.error({ id, category, error: err instanceof Error ? err.name : 'unknown' }, 'tvmi receipt signing failed after the consume committed')
+      json(res, { ok: false, reason: 'receipt_failed' }, 500)
+    }
     return
   }
   if (result.reason === 'not_found') {
@@ -2060,6 +2087,15 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     notifyMainAgent(approval)
     logger.info({ id, agent_id, category, chatApprovedMessageId, forAgent }, chatApprovedMessageId != null ? 'Approval created as already approved in chat' : 'Approval request created')
     json(res, approval, 201)
+    return true
+  }
+
+  // GET /api/approvals/tvmi-receipt-key -- the public half of the receipt key (card 06497daa 2a). Placed before the
+  // /api/approvals/:id matcher below, which would take it for an approval id. Public JWK only, never a `d`.
+  if (path === '/api/approvals/tvmi-receipt-key' && method === 'GET') {
+    const jwk = tvmiReceiptPublicJwk()
+    if (!jwk) json(res, { ok: false, reason: 'receipt_key_unavailable' }, 409)
+    else json(res, jwk)
     return true
   }
 

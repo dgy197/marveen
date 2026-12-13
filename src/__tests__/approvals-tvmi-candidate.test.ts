@@ -1,9 +1,21 @@
 // Card 06497daa (slice 1, 4a): the routes of the single-use owner approval `tvmi_candidate_build`. Filed only by the
 // fejleszto's OWN token, decided only by the owner's dashboard session with the shown hash, consumed only by that token.
 // Requests go through the real gate (gateRequest) and then the real route, as web.ts chains them.
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest'
 import type http from 'node:http'
 import { Readable } from 'node:stream'
+import { createPrivateKey, createPublicKey, verify } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+// Part 2a: the consume reply carries an Ed25519 receipt. Every test uses a temp key dir through the seam (the real
+// ~/Library is never touched); signFail makes the signer throw after the commit for the one test that needs it.
+const signFail = vi.hoisted(() => ({ message: null as string | null }))
+vi.mock('../web/tvmi-candidate/receipt-key.js', async (importOriginal) => {
+  const m = await importOriginal<typeof import('../web/tvmi-candidate/receipt-key.js')>()
+  return { ...m, signTvmiReceipt: (...a: Parameters<typeof m.signTvmiReceipt>) => { if (signFail.message !== null) throw new Error(signFail.message); return m.signTvmiReceipt(...a) } }
+})
 
 vi.mock('../config.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../config.js')>()), MAIN_AGENT_ID: 'fo-agens', TELEGRAM_BOT_TOKEN: '' }))
 vi.mock('../web/telegram.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../web/telegram.js')>()), sendTelegramMessage: vi.fn(async () => null) }))
@@ -14,6 +26,8 @@ import { createSession, _clearSessionCacheForTest } from '../web/auth-sessions.j
 import { tryHandleApprovals } from '../web/routes/approvals.js'
 import { GENERIC_BUTTON_CATEGORIES } from '../web/approval-generic-buttons.js'
 import { teamsCardRoute } from '../web/approval-teams-card.js'
+import { logger } from '../logger.js'
+import { TVMI_RECEIPT_KEY_FILE, _setTvmiReceiptKeyDirForTest, ensureTvmiReceiptKey } from '../web/tvmi-candidate/receipt-key.js'
 
 const MAIN = 'fo-agens'
 const MAIN_TOKEN = 'f'.repeat(64)
@@ -81,6 +95,16 @@ async function approved(over: Record<string, unknown> = {}): Promise<string> {
   expect(a.status, JSON.stringify(a.body)).toBe(200)
   return f.body.id as string
 }
+
+const KEYDIR = mkdtempSync(join(tmpdir(), 'tvmi-at-key-'))
+beforeAll(() => {
+  _setTvmiReceiptKeyDirForTest(KEYDIR)
+  expect(ensureTvmiReceiptKey()).toBe(true)
+})
+afterAll(() => {
+  _setTvmiReceiptKeyDirForTest(undefined)
+  rmSync(KEYDIR, { recursive: true, force: true })
+})
 
 beforeEach(() => {
   initDatabase(':memory:')
@@ -217,5 +241,77 @@ describe('consume: POST /api/approvals/:id/consume', () => {
     const second = await consume(id)
     expect(second.status).toBe(409)
     expect(second.body.reason).toBe('already_consumed')
+  })
+})
+
+describe('consume receipt and the public key (part 2a)', () => {
+  const pemFile = () => readFileSync(join(KEYDIR, TVMI_RECEIPT_KEY_FILE), 'utf8')
+  const dOfKey = () => String(createPrivateKey(pemFile()).export({ format: 'jwk' }).d)
+  let spies: Array<{ mockRestore: () => void }> = []
+  afterEach(() => { signFail.message = null; spies.forEach((s) => s.mockRestore()); spies = []; _setTvmiReceiptKeyDirForTest(KEYDIR) })
+
+  it('missing key: 409 and the approval is not consumed (retry works once the key is back)', async () => {
+    const id = await approved()
+    _setTvmiReceiptKeyDirForTest(mkdtempSync(join(tmpdir(), 'tvmi-at-empty-')))
+    const r = await consume(id)
+    expect(r.status, JSON.stringify(r.body)).toBe(409)
+    expect(r.body).toEqual({ ok: false, reason: 'receipt_key_unavailable' })
+    expect(getApproval(id)!.consumed_at).toBeNull()
+    _setTvmiReceiptKeyDirForTest(KEYDIR)
+    expect((await consume(id)).status).toBe(200)
+  })
+
+  it('success carries a receipt that verifies over the row', async () => {
+    const id = await approved()
+    const r = await consume(id)
+    expect(r.status, JSON.stringify(r.body)).toBe(200)
+    expect(Object.keys(r.body).sort()).toEqual(['approval', 'ok', 'receipt'])
+    expect(Object.keys(r.body.approval).sort()).toEqual(['category', 'consumed_at', 'consumed_by', 'content_hash', 'id', 'status'])
+    expect(Object.keys(r.body.receipt).sort()).toEqual(['alg', 'kid', 'sig'])
+    const jwk = (await call('GET', '/api/approvals/tvmi-receipt-key', MAIN_TOKEN)).body
+    expect(r.body.receipt).toMatchObject({ alg: 'Ed25519', kid: jwk.kid })
+    const row = getApproval(id)!
+    const pub = createPublicKey({ key: { kty: jwk.kty, crv: jwk.crv, x: jwk.x }, format: 'jwk' })
+    expect(verify(null, Buffer.from(JSON.stringify([row.id, row.content_hash])), pub, Buffer.from(r.body.receipt.sig, 'base64url'))).toBe(true)
+  })
+
+  it('sign failure after commit: 500, spent, nothing secret logged or replied', async () => {
+    const id = await approved()
+    const d = dOfKey()
+    const logSpies = (['info', 'warn', 'error', 'debug'] as const).map((l) => vi.spyOn(logger, l))
+    spies = logSpies
+    signFail.message = `boom ${d} ${pemFile()}`
+    const r = await consume(id)
+    expect(r.status).toBe(500)
+    expect(r.body).toEqual({ ok: false, reason: 'receipt_failed' })
+    expect(getApproval(id)!.consumed_at).not.toBeNull()
+    signFail.message = null
+    expect((await consume(id)).body.reason).toBe('already_consumed')
+    const pemBody = pemFile().split('\n').filter((l) => l && !l.startsWith('-----')).join('')
+    const seen = JSON.stringify([r.body, logSpies.map((s) => s.mock.calls)])
+    for (const secret of [d, pemBody, 'PRIVATE KEY', 'boom']) expect(seen).not.toContain(secret)
+    expect(seen).toContain(id)
+  })
+
+  it('other categories get no receipt', async () => {
+    createApproval({ id: 'other-1', agent_id: 'agent-a', category: 'ad_launch', action_description: 'x', content_hash: HASH })
+    expect(resolveApproval('other-1', 'approved', 'owner-tg-101')).toBeTruthy()
+    const r = await routeOnly('POST', '/api/approvals/other-1/consume', {}, { category: 'ad_launch', content_hash: HASH, consumer: 'agent-a' })
+    expect(r.status, JSON.stringify(r.body)).toBe(200)
+    expect(r.body.ok).toBe(true)
+    expect(r.body).not.toHaveProperty('receipt')
+    expect(r.body.approval.id).toBe('other-1')
+  })
+
+  it('pubkey endpoint returns the public JWK only (409 without a key)', async () => {
+    const r = await call('GET', '/api/approvals/tvmi-receipt-key', MAIN_TOKEN)
+    expect(r.status, JSON.stringify(r.body)).toBe(200)
+    expect(Object.keys(r.body).sort()).toEqual(['crv', 'kid', 'kty', 'x'])
+    expect(r.body).toMatchObject({ kty: 'OKP', crv: 'Ed25519' })
+    expect(JSON.stringify(r.body)).not.toContain(dOfKey())
+    _setTvmiReceiptKeyDirForTest(mkdtempSync(join(tmpdir(), 'tvmi-at-empty-')))
+    const none = await call('GET', '/api/approvals/tvmi-receipt-key', MAIN_TOKEN)
+    expect(none.status).toBe(409)
+    expect(none.body).toEqual({ ok: false, reason: 'receipt_key_unavailable' })
   })
 })
