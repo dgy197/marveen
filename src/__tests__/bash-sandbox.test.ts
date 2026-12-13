@@ -68,6 +68,11 @@ describe('allowWrite', () => {
       join(tmpRoot, 'agents', 'soma'), '/Users/u/worktrees/soma', '/Users/u/Library/x/ai-reports', '/abs/out',
     ])
   })
+  it('allowWrite drops the tvmi dir and paths inside it (06497daa 2b), keeps a sibling and an ancestor', () => {
+    const t = '~/Library/Application Support/Marveen'
+    writeFileSync(f, JSON.stringify({ agents: { soma: [t, `${t}/.tvmi-highwater`, `${t}2`, '~/Library'] } }))
+    expect(sandboxWritePaths('soma', f, '/Users/u').slice(2)).toEqual(['/Users/u/Library/Application Support/Marveen2', '/Users/u/Library'])
+  })
 })
 
 describe('per-agent hosts from store/bash-sandbox-hosts.json', () => {

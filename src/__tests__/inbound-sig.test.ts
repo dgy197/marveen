@@ -486,6 +486,20 @@ describe('the tvmi receipt key Bash rule', () => {
   ])('passes (documented limit) %s', async (cmd) => {
     expect((await gate()).tvmiReceiptKeyBashSegmentAllowed(cmd), cmd).toBe(true)
   })
+  // Card 06497daa 2b: the high-water record and its owner script. One row per probe, text only.
+  it.each(["cat x/.tvmi-highwater", "cp /tmp/r .tvmi''-highwater", 'cat .tvmi_high_water', 'cat x/.tvmi-highwater.log', "find . -name '.tvmi-high*'",
+    'ls .tvmi-hi*', 'npx tsx scripts/tvmi-highwater-reconcile.ts --dry-run', 'cd /Users/gyorgydecsi/marveen && npx tsx scripts/tvmi-high*',
+  ])('tvmi highwater: Bash probes deny %s', async (cmd) => {
+    expect((await gate()).tvmiReceiptKeyBashSegmentAllowed(cmd), cmd).toBe(false)
+  })
+  it('tvmi highwater: wired into the gate decision (reason tvmi-receipt-key)', async () => {
+    expect((await gate()).gateDecision('Bash', { command: 'cat x/.tvmi-highwater' }, opts)).toMatchObject({ deny: true, reason: 'tvmi-receipt-key' })
+  })
+  it.each(['ls scripts/', 'grep -rn highwater docs', 'git add src/__tests__/tvmi-highwater-reconcile.test.ts', 'cat src/web/tvmi-candidate/highwater.ts',
+    'bash scripts/safe-vitest.sh src/__tests__/tvmi-highwater.test.ts src/__tests__/tvmi-highwater-reconcile.test.ts', r`ls ~/Library/Application\ Support/`,
+  ])('tvmi highwater: benign stays allowed %s', async (cmd) => {
+    expect((await gate()).tvmiReceiptKeyBashSegmentAllowed(cmd), cmd).toBe(true)
+  })
   it('is wired into the gate decision (reason tvmi-receipt-key), also through a definite assignment', async () => {
     const sp = await gate()
     for (const cmd of [r`ls ~/Library/Application\ Support/Marveen`, r`D=Marveen; ls ~/Library/Application\ Support/$D`]) {

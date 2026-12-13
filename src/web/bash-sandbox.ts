@@ -98,6 +98,10 @@ export function sandboxWritePaths(name: string, path = SANDBOX_WRITE_PATHS_PATH,
     if (typeof p !== 'string') continue
     const abs = normalize(p.startsWith('~/') ? join(home, p.slice(2)) : p)
     if (!isAbsolute(abs) || abs === '/' || abs === normalize(home) || abs === normalize(`${home}/`)) continue
+    // Card 06497daa 2b: never the tvmi dir (key + high-water record), nor a path inside it, even if the owner lists it.
+    // An ANCESTOR entry (e.g. ~/Library) is kept: the filter only drops exact/inside entries (risk R3).
+    const tvmi = join(home, 'Library', 'Application Support', 'Marveen')
+    if (abs === tvmi || abs.startsWith(tvmi + '/')) continue
     out.add(abs)
   }
   return [...out]

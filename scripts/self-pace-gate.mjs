@@ -592,13 +592,17 @@ function keyNameGlobsAllowed(words, name) {
 // sockets live there) is not the home dir and passes. THE LIMIT is the inbound rule's: a name built at run time
 // (`cd ~/Library/Application\ Support && ls Marveen`, a variable from the environment, `$(...)`) passes.
 const TVMI_RECEIPT_KEY_NAME = ['.tvmi', 'receipt', 'key'].join('-')
-const TVMI_RECEIPT_KEY_MENTION_RX = /\.tvmi[-_]?receipt[-_]?key\b|\.tvmi[-_]?receipt[\w.-]*[*?[]/i
+// 2b: the high-water record (`.tvmi` + `-high` + `water`, dot-anchored) and its owner script, only as `...reconcile.ts`
+// (the `tvmi-highwater*.test.ts` names stay nameable); a `scripts/tvmi-high*` glob runs the script by glob.
+const TVMI_HIGHWATER_NAME = ['.tvmi', 'highwater'].join('-')
+const TVMI_RECEIPT_KEY_MENTION_RX = /\.tvmi[-_]?receipt[-_]?key\b|\.tvmi[-_]?receipt[\w.-]*[*?[]|\.tvmi[-_]?high[-_]?water|tvmi[-_]?highwater[-_]?reconcile\.ts\b|scripts\/tvmi[-_]?high[\w.-]*[*?[]/i
 export function tvmiReceiptKeyBashSegmentAllowed(seg, definite) {
   const raw = substituteDefinite(String(seg ?? ''), definite)
   const unquoted = raw.replace(/\$(?=['"])|["'\\]/g, '')
   if (TVMI_RECEIPT_KEY_MENTION_RX.test(raw) || TVMI_RECEIPT_KEY_MENTION_RX.test(unquoted)) return false
   const words = unquoted.split(/\s+/)
   if (!keyNameGlobsAllowed(words, TVMI_RECEIPT_KEY_NAME) || !inboundSigFileOptGlobsAllowed(words, TVMI_RECEIPT_KEY_NAME)) return false
+  if (!keyNameGlobsAllowed(words, TVMI_HIGHWATER_NAME) || !inboundSigFileOptGlobsAllowed(words, TVMI_HIGHWATER_NAME)) return false
   const g = (glob, name) => globComponentRegex(glob.trim())?.test(name) ?? false
   const alts = (s, n) => s.split(/[{},]/).some((a) => g(a, n))
   const hit = (p) => p.some((c, i) => i + 2 < p.length && !(i > 0 && /(^|\s)$/.test(p[i - 1])) && alts(c.split(/\s+/).pop(), 'Library') &&

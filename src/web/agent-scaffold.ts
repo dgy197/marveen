@@ -1437,7 +1437,7 @@ export function writeAgentSettingsFromProfile(name: string, profile: ProfileTemp
   if (!denyList.includes(SUBAGENT_TOTP_STORE_DENY)) denyList.push(SUBAGENT_TOTP_STORE_DENY)
   for (const rule of SUBAGENT_VAULT_KEY_DENY) if (!denyList.includes(rule)) denyList.push(rule)
   for (const rule of SUBAGENT_INBOUND_SIG_KEY_DENY) if (!denyList.includes(rule)) denyList.push(rule)
-  for (const rule of SUBAGENT_TVMI_RECEIPT_KEY_DENY) if (!denyList.includes(rule)) denyList.push(rule)
+  for (const rule of [...SUBAGENT_TVMI_RECEIPT_KEY_DENY, ...SUBAGENT_TVMI_WRITE_DENY]) if (!denyList.includes(rule)) denyList.push(rule)
   if (profile.permissionMode === 'strict') {
     for (const rule of strictSelfProtectDeny(agentRoot)) if (!denyList.includes(rule)) denyList.push(rule)
   }
@@ -2359,6 +2359,9 @@ export const SUBAGENT_INBOUND_SIG_KEY_DENY = ['Read(//**/store/.inbound-sig-key)
 // Card 06497daa 2a: the tvmi receipt key (Ed25519 private key, ~/Library/Application Support/Marveen). Narrowed to the file:
 // the system dir /Library/Application Support/Marveen holds the mxd-run sockets. Space-free; the trailing * also covers a .tmp-<pid> leftover.
 export const SUBAGENT_TVMI_RECEIPT_KEY_DENY = [`Read(//**/Marveen/${['.tvmi', 'receipt', 'key'].join('-')}*)`]
+// Card 06497daa 2b: no sub-agent edits or writes anything dot-tvmi in that dir (the receipt key and the high-water record + log).
+// An Edit rule covers every file-editing tool; the Write twin follows the convention above. Space-free like 2a.
+export const SUBAGENT_TVMI_WRITE_DENY = ['Edit', 'Write'].map((t) => `${t}(//**/Marveen/.tvmi-*)`)
 
 // AGENTISO1123 (PR-A, Dani S3): a STRICT agent may not rewrite the files that define its own limits. Same OS user, so
 // this is a rule layer, not an OS boundary: it stops the file tools, not a script that opens the file itself. Covered:
