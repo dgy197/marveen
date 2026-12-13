@@ -593,16 +593,25 @@ function keyNameGlobsAllowed(words, name) {
 // (`cd ~/Library/Application\ Support && ls Marveen`, a variable from the environment, `$(...)`) passes.
 const TVMI_RECEIPT_KEY_NAME = ['.tvmi', 'receipt', 'key'].join('-')
 // 2b: the high-water record (`.tvmi` + `-high` + `water`, dot-anchored) and its owner script, only as `...reconcile.ts`
-// (the `tvmi-highwater*.test.ts` names stay nameable); a `scripts/tvmi-high*` glob runs the script by glob.
+// (the `tvmi-highwater*.test.ts` names stay nameable); a glob that reaches the script: tvmiReconcileGlob below.
 const TVMI_HIGHWATER_NAME = ['.tvmi', 'highwater'].join('-')
-const TVMI_RECEIPT_KEY_MENTION_RX = /\.tvmi[-_]?receipt[-_]?key\b|\.tvmi[-_]?receipt[\w.-]*[*?[]|\.tvmi[-_]?high[-_]?water|tvmi[-_]?highwater[-_]?reconcile\.ts\b|scripts\/tvmi[-_]?high[\w.-]*[*?[]/i
+const TVMI_RECEIPT_KEY_MENTION_RX = /\.tvmi[-_]?receipt[-_]?key\b|\.tvmi[-_]?receipt[\w.-]*[*?[]|\.tvmi[-_]?high[-_]?water|tvmi[-_]?highwater[-_]?reconcile\.ts\b/i
+// 2b review E1: a glob that can expand to the owner script runs it (`scripts/tvmi*`, `tvmi-h*` in scripts/): its last
+// component matches the script name and its directory matches `scripts` (no dir or `..`: only with a literal tvmi, so
+// `*.ts` stays allowed; a cwd-relative bare glob is the documented limit). Test-dir globs stay allowed.
+const TVMI_RECONCILE_SCRIPT = ['tvmi', 'highwater', 'reconcile.ts'].join('-')
+function tvmiReconcileGlob(w) {
+  if (!/[*?[]/.test(w)) return false
+  const parts = w.replace(/\/+$/, '').split('/'), last = parts.pop() ?? '', dir = parts.filter((c) => c && c !== '.').pop()
+  return !!globComponentRegex(last)?.test(TVMI_RECONCILE_SCRIPT) && ((dir === undefined || dir === '..') ? /tvmi/i.test(last) : !!globComponentRegex(dir)?.test('scripts'))
+}
 export function tvmiReceiptKeyBashSegmentAllowed(seg, definite) {
   const raw = substituteDefinite(String(seg ?? ''), definite)
   const unquoted = raw.replace(/\$(?=['"])|["'\\]/g, '')
   if (TVMI_RECEIPT_KEY_MENTION_RX.test(raw) || TVMI_RECEIPT_KEY_MENTION_RX.test(unquoted)) return false
   const words = unquoted.split(/\s+/)
   if (!keyNameGlobsAllowed(words, TVMI_RECEIPT_KEY_NAME) || !inboundSigFileOptGlobsAllowed(words, TVMI_RECEIPT_KEY_NAME)) return false
-  if (!keyNameGlobsAllowed(words, TVMI_HIGHWATER_NAME) || !inboundSigFileOptGlobsAllowed(words, TVMI_HIGHWATER_NAME)) return false
+  if (!keyNameGlobsAllowed(words, TVMI_HIGHWATER_NAME) || !inboundSigFileOptGlobsAllowed(words, TVMI_HIGHWATER_NAME) || words.some(tvmiReconcileGlob)) return false
   const g = (glob, name) => globComponentRegex(glob.trim())?.test(name) ?? false
   const alts = (s, n) => s.split(/[{},]/).some((a) => g(a, n))
   const hit = (p) => p.some((c, i) => i + 2 < p.length && !(i > 0 && /(^|\s)$/.test(p[i - 1])) && alts(c.split(/\s+/).pop(), 'Library') &&

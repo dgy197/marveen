@@ -489,6 +489,8 @@ describe('the tvmi receipt key Bash rule', () => {
   // Card 06497daa 2b: the high-water record and its owner script. One row per probe, text only.
   it.each(["cat x/.tvmi-highwater", "cp /tmp/r .tvmi''-highwater", 'cat .tvmi_high_water', 'cat x/.tvmi-highwater.log', "find . -name '.tvmi-high*'",
     'ls .tvmi-hi*', 'npx tsx scripts/tvmi-highwater-reconcile.ts --dry-run', 'cd /Users/gyorgydecsi/marveen && npx tsx scripts/tvmi-high*',
+    'npx tsx scripts/tvmi*', 'npx tsx scripts/tvmi-h*', 'npx tsx scripts/tvmi*reconcile*', 'npx tsx scripts/tvmi-hi[g]h*', 'cd scripts && npx tsx tvmi*',
+    'npx tsx s*/T?MI*', 'npx tsx scripts/x/../tvmi*',
   ])('tvmi highwater: Bash probes deny %s', async (cmd) => {
     expect((await gate()).tvmiReceiptKeyBashSegmentAllowed(cmd), cmd).toBe(false)
   })
@@ -497,6 +499,7 @@ describe('the tvmi receipt key Bash rule', () => {
   })
   it.each(['ls scripts/', 'grep -rn highwater docs', 'git add src/__tests__/tvmi-highwater-reconcile.test.ts', 'cat src/web/tvmi-candidate/highwater.ts',
     'bash scripts/safe-vitest.sh src/__tests__/tvmi-highwater.test.ts src/__tests__/tvmi-highwater-reconcile.test.ts', r`ls ~/Library/Application\ Support/`,
+    'ls src/__tests__/tvmi-highwater*', 'bash scripts/safe-vitest.sh src/__tests__/tvmi*',
   ])('tvmi highwater: benign stays allowed %s', async (cmd) => {
     expect((await gate()).tvmiReceiptKeyBashSegmentAllowed(cmd), cmd).toBe(true)
   })
