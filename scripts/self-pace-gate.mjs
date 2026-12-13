@@ -597,12 +597,14 @@ const TVMI_RECEIPT_KEY_NAME = ['.tvmi', 'receipt', 'key'].join('-')
 const TVMI_HIGHWATER_NAME = ['.tvmi', 'highwater'].join('-')
 const TVMI_RECEIPT_KEY_MENTION_RX = /\.tvmi[-_]?receipt[-_]?key\b|\.tvmi[-_]?receipt[\w.-]*[*?[]|\.tvmi[-_]?high[-_]?water|tvmi[-_]?highwater[-_]?reconcile\.ts\b/i
 // 2b review E1: a glob that can expand to the owner script runs it (`scripts/tvmi*`, `tvmi-h*` in scripts/): its last
-// component matches the script name and its directory matches `scripts` (no dir or `..`: only with a literal tvmi, so
+// component matches the script name and its directory matches `scripts` (no dir or an unresolvable `..`: only with a literal tvmi, so
 // `*.ts` stays allowed; a cwd-relative bare glob is the documented limit). Test-dir globs stay allowed.
 const TVMI_RECONCILE_SCRIPT = ['tvmi', 'highwater', 'reconcile.ts'].join('-')
 function tvmiReconcileGlob(w) {
   if (!/[*?[]/.test(w)) return false
-  const parts = w.replace(/\/+$/, '').split('/'), last = parts.pop() ?? '', dir = parts.filter((c) => c && c !== '.').pop()
+  const parts = w.replace(/\/+$/, '').split('/'), last = parts.pop() ?? ''
+  // `..` drops the component before it, as the 2a dir rule does (`scripts/hooks/../x`); only an unresolvable leading `..` stays.
+  const dir = parts.reduce((a, c) => (!c || c === '.' ? a : c === '..' && a.length && a[a.length - 1] !== '..' ? (a.pop(), a) : (a.push(c), a)), []).pop()
   return !!globComponentRegex(last)?.test(TVMI_RECONCILE_SCRIPT) && ((dir === undefined || dir === '..') ? /tvmi/i.test(last) : !!globComponentRegex(dir)?.test('scripts'))
 }
 export function tvmiReceiptKeyBashSegmentAllowed(seg, definite) {
