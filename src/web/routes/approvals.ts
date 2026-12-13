@@ -10,8 +10,8 @@ import {
   createAgentMessage, setApprovalTelegramMessageId, resolveApprovalFromTelegram,
   setApprovalCallbackNonceHashes, getDb, isOwnerVerified, PAYLOAD_MISMATCH_RESOLVER,
   getMemoryById, setGenericButtonBinds, resolveGenericApprovalFromTelegram, isGenericButtonIssued,
-  decideApproval, markApprovalNotified, createServerFiledApproval, isServerFiledApproval,
-  type Approval, type ApprovalTelegramRefusal,
+  decideApproval, markApprovalNotified, createServerFiledApproval, isServerFiledApproval, tvmiConsumedState,
+  type Approval, type ApprovalTelegramRefusal, type TvmiAdvance,
 } from '../../db.js'
 import { logger } from '../../logger.js'
 import { findDuplicateKey, hasFormatChars } from '../strict-json.js'
@@ -72,6 +72,7 @@ import {
   TVMI_RUN_REF_RE, tvmiConsumeReply,
 } from '../tvmi-candidate/approval.js'
 import { loadTvmiReceiptKey, signTvmiReceipt, tvmiReceiptPublicJwk, TVMI_RECEIPT_ID_RE } from '../tvmi-candidate/receipt-key.js'
+import { advanceTvmiHighwater, classifyTvmiHighwater, readTvmiHighwater, TvmiHighwaterError } from '../tvmi-candidate/highwater.js'
 
 // Kanban 80d0e3c6: APPROVING is the owner's decision, so the two routes that make a row approved
 // (the born-approved POST and PATCH status=approved) take an owner credential. Measured before:
@@ -1168,6 +1169,7 @@ function handleCategoryConsume(ctx: RouteContext, id: string, body: Record<strin
     json(res, { error: `max_age_seconds, if given, must be a whole number of seconds between 1 and ${CATEGORY_CONSUME_MAX_WINDOW_S}` }, 400)
     return
   }
+  let advance: TvmiAdvance | undefined
   if (tvmi) {
     // Before the transaction: a row is never spent without a receipt key, and the id is one the signer accepts (so the
     // post-commit signer cannot throw on it).
@@ -1180,15 +1182,45 @@ function handleCategoryConsume(ctx: RouteContext, id: string, body: Record<strin
       json(res, { ok: false, reason: 'receipt_key_unavailable' }, 409)
       return
     }
+    // Card 06497daa (2b): DB and the out-of-DB high-water record must agree, else 409 and nothing is consumed.
+    const hw = readTvmiHighwater()
+    const state = hw.ok ? classifyTvmiHighwater(hw.rec, tvmiConsumedState(hw.rec.head)) : hw.state
+    if (!hw.ok || state !== 'ok') {
+      logger.warn({ id, category, state }, 'tvmi consume refused: the high-water record is frozen')
+      json(res, { ok: false, reason: 'highwater_frozen' }, 409)
+      return
+    }
+    const run = getApproval(id)?.run_ref
+    if (run && hw.rec.runs.includes(run)) {
+      json(res, { ok: false, reason: 'already_consumed' }, 409)
+      return
+    }
+    const rec = hw.rec
+    advance = (row, n) => {
+      if (n !== rec.consumed + 1 || !row.run_ref) throw new TvmiHighwaterError('db and record disagree inside the transaction')
+      advanceTvmiHighwater(rec, {
+        v: 1, generation: rec.generation + 1, consumed: n, head: { id: row.id, binding: row.content_hash ?? '', run_ref: row.run_ref },
+        runs: [...rec.runs, row.run_ref], reconciled_at: rec.reconciled_at,
+      })
+    }
   }
-  const result = consumeCategoryApproval({
-    id,
-    category,
-    contentHash: typeof content_hash === 'string' ? content_hash : null,
-    consumer: consumer.trim(),
-    ref: typeof ref === 'string' ? ref.trim() : null,
-    windowSeconds,
-  })
+  let result: ReturnType<typeof consumeCategoryApproval>
+  try {
+    result = consumeCategoryApproval({
+      id,
+      category,
+      contentHash: typeof content_hash === 'string' ? content_hash : null,
+      consumer: consumer.trim(),
+      ref: typeof ref === 'string' ? ref.trim() : null,
+      windowSeconds,
+      tvmiAdvance: advance,
+    })
+  } catch (err) {
+    if (!(err instanceof TvmiHighwaterError)) throw err
+    logger.error({ id, category, error: err.message }, 'tvmi consume rolled back: the high-water record was not written')
+    json(res, { ok: false, reason: 'highwater_write_failed' }, 500)
+    return
+  }
   if (result.ok) {
     logger.info({ id, category, consumer: consumer.trim(), ref: ref ?? null }, 'Approval consumed by the acting tool')
     if (!tvmi) {

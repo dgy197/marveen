@@ -31,7 +31,7 @@ export function _setTvmiReceiptKeyDirForTest(dir: string | undefined): void {
   else g[TEST_DIR_SLOT] = dir
 }
 
-function resolveDir(dir?: string): string | null {
+export function tvmiSecureDir(dir?: string): string | null {
   if (dir !== undefined) return dir
   if (process.env.VITEST) return (globalThis as Record<symbol, string | undefined>)[TEST_DIR_SLOT] ?? null
   return join(homedir(), 'Library', 'Application Support', 'Marveen')
@@ -43,7 +43,7 @@ let cache: { path: string; sig: string; key: LoadedKey } | null = null
 
 /** The key, or null when the file is missing, a symlink, not owner-only (0600), unparsable or not Ed25519. Never creates. */
 export function loadTvmiReceiptKey(dir?: string): LoadedKey | null {
-  const d = resolveDir(dir)
+  const d = tvmiSecureDir(dir)
   if (!d) return null
   const path = join(d, TVMI_RECEIPT_KEY_FILE)
   try {
@@ -69,7 +69,7 @@ export function loadTvmiReceiptKey(dir?: string): LoadedKey | null {
  * overwritten (rename would replace it). Returns true when a loadable key exists afterwards.
  */
 export function ensureTvmiReceiptKey(dir?: string): boolean {
-  const d = resolveDir(dir)
+  const d = tvmiSecureDir(dir)
   if (!d) return false
   try {
     mkdirSync(d, { recursive: true, mode: 0o700 })

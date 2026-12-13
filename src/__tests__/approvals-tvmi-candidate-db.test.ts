@@ -26,7 +26,7 @@ function filed(id: string, run: string | null, opts: { owner?: boolean; ttl?: nu
   return d.outcome === 'decided'
 }
 const consume = (id: string, over: Partial<Parameters<typeof consumeCategoryApproval>[0]> = {}) =>
-  consumeCategoryApproval({ id, category: CAT, contentHash: HASH, consumer: 'fejleszto', windowSeconds: W, ...over })
+  consumeCategoryApproval({ id, category: CAT, contentHash: HASH, consumer: 'fejleszto', windowSeconds: W, tvmiAdvance: () => {}, ...over })
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'approvals-tvmi-db-'))
@@ -86,6 +86,13 @@ describe('tvmi_candidate_build consume (db layer)', () => {
     }
     expect(getApproval('a')!.consumed_at).toBeNull()
     expect(consume('a').ok).toBe(true)
+  })
+
+  it('no high-water callback: refused highwater_frozen, nothing spent', () => {
+    filed('hw', 'run-14')
+    expect(consume('hw', { tvmiAdvance: undefined })).toMatchObject({ ok: false, reason: 'highwater_frozen' })
+    expect(getApproval('hw')!.consumed_at).toBeNull()
+    expect(consume('hw').ok).toBe(true)
   })
 
   it('refusal writes consume_refused', () => {

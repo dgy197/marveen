@@ -10372,6 +10372,8 @@ export type ApprovalConsumeRefusal =
   | 'not_found' | 'wrong_category' | 'already_consumed' | 'not_approved' | 'hash_mismatch' | 'expired' | 'unbound'
   // Card ba394c0b: the row exists and matches the anchor, but the server did not file it / its stored payload is not the bound shape.
   | 'not_server_filed' | 'payload_mismatch'
+  // Card 06497daa (2b): a tvmi consume without the high-water advance callback is never spent.
+  | 'highwater_frozen'
 
 export interface ApprovalConsumeResult {
   ok: boolean
@@ -10440,6 +10442,15 @@ export function consumeApproval(params: {
   })()
 }
 
+export type TvmiAdvance = (row: Approval, consumedCount: number) => void
+
+// Card 06497daa (2b): the DB side of the high-water check, SELECT only. headOk: `head` is a consumed tvmi row with that binding.
+export function tvmiConsumedState(head: { id: string; binding: string } | null): { count: number; headOk: boolean } {
+  const q = (sql: string, ...p: unknown[]) => db.prepare(sql).get(TVMI_CANDIDATE_CATEGORY, ...p) as { n: number }
+  const count = q('SELECT COUNT(*) AS n FROM approvals WHERE category = ? AND consumed_at IS NOT NULL').n
+  return { count, headOk: head !== null && q('SELECT COUNT(*) AS n FROM approvals WHERE category = ? AND consumed_at IS NOT NULL AND id = ? AND content_hash = ?', head.id, head.binding).n === 1 }
+}
+
 // The window bounds for consumeCategoryApproval. The acting tool names its own
 // policy (for example 2 h for one tool, 24 h for another) and the server
 // enforces it in the same write; the cap keeps a caller from turning an
@@ -10499,6 +10510,9 @@ export function consumeCategoryApproval(params: {
   ref?: string | null
   windowSeconds: number
   nowS?: number
+  // Card 06497daa (2b): tvmi only. Runs inside the transaction as its last statement before COMMIT, with the consumed
+  // row and the consumed tvmi count after the UPDATE; a throw rolls the consume back (the record is written first).
+  tvmiAdvance?: TvmiAdvance
 }): ApprovalConsumeResult {
   const now = params.nowS ?? Math.floor(Date.now() / 1000)
   const ref = params.ref ?? null
@@ -10513,6 +10527,11 @@ export function consumeCategoryApproval(params: {
       const pre = getApproval(params.id)
       if (pre) event.run(params.id, 'consume_refused', 'wrong_category', params.consumer, ref, now)
       return { ok: false, reason: 'wrong_category', approval: pre }
+    }
+    if (isTvmi && !params.tvmiAdvance) {
+      const pre = getApproval(params.id)
+      if (pre) event.run(params.id, 'consume_refused', 'highwater_frozen', params.consumer, ref, now)
+      return { ok: false, reason: 'highwater_frozen', approval: pre }
     }
     let payloadBinding = ''
     const bindArgs: Array<string | null> = []
@@ -10557,6 +10576,7 @@ export function consumeCategoryApproval(params: {
     const row = getApproval(params.id)
     if (changes === 1) {
       event.run(params.id, 'consumed', null, params.consumer, ref, now)
+      if (isTvmi) params.tvmiAdvance!(row!, tvmiConsumedState(null).count)
       return { ok: true, approval: row }
     }
     let reason: ApprovalConsumeRefusal

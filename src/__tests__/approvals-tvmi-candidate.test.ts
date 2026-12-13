@@ -5,7 +5,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } 
 import type http from 'node:http'
 import { Readable } from 'node:stream'
 import { createPrivateKey, createPublicKey, verify } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -20,7 +20,7 @@ vi.mock('../web/tvmi-candidate/receipt-key.js', async (importOriginal) => {
 vi.mock('../config.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../config.js')>()), MAIN_AGENT_ID: 'fo-agens', TELEGRAM_BOT_TOKEN: '' }))
 vi.mock('../web/telegram.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../web/telegram.js')>()), sendTelegramMessage: vi.fn(async () => null) }))
 
-import { initDatabase, getApproval, getDb, listApprovals, createApproval, resolveApproval, createDashboardUser, TELEGRAM_BUTTON_CATEGORIES } from '../db.js'
+import { initDatabase, getApproval, getDb, listApprovals, listApprovalEvents, createApproval, resolveApproval, createDashboardUser, tvmiConsumedState, TELEGRAM_BUTTON_CATEGORIES } from '../db.js'
 import { gateRequest, SESSION_COOKIE_NAME } from '../web/auth-gate.js'
 import { createSession, _clearSessionCacheForTest } from '../web/auth-sessions.js'
 import { tryHandleApprovals } from '../web/routes/approvals.js'
@@ -28,6 +28,7 @@ import { GENERIC_BUTTON_CATEGORIES } from '../web/approval-generic-buttons.js'
 import { teamsCardRoute } from '../web/approval-teams-card.js'
 import { logger } from '../logger.js'
 import { TVMI_RECEIPT_KEY_FILE, _setTvmiReceiptKeyDirForTest, ensureTvmiReceiptKey } from '../web/tvmi-candidate/receipt-key.js'
+import { TVMI_HIGHWATER_FILE } from '../web/tvmi-candidate/highwater.js'
 
 const MAIN = 'fo-agens'
 const MAIN_TOKEN = 'f'.repeat(64)
@@ -101,6 +102,10 @@ beforeAll(() => {
   _setTvmiReceiptKeyDirForTest(KEYDIR)
   expect(ensureTvmiReceiptKey()).toBe(true)
 })
+// Part 2b: the high-water record lives next to the key; a fresh DB per test needs a fresh genesis record per test.
+const HW = () => join(KEYDIR, TVMI_HIGHWATER_FILE)
+const G0 = { v: 1, generation: 1, consumed: 0, head: null, runs: [], reconciled_at: 0 }
+const putHw = (text: string, mode = 0o600) => { rmSync(HW(), { force: true }); writeFileSync(HW(), text, { mode }); chmodSync(HW(), mode) }
 afterAll(() => {
   _setTvmiReceiptKeyDirForTest(undefined)
   rmSync(KEYDIR, { recursive: true, force: true })
@@ -108,6 +113,7 @@ afterAll(() => {
 
 beforeEach(() => {
   initDatabase(':memory:')
+  putHw(JSON.stringify(G0))
   _clearSessionCacheForTest()
   ownerCookie = createSession({ userId: createDashboardUser('owner', 'x'.repeat(60)).id, username: 'owner' })
 })
@@ -313,5 +319,82 @@ describe('consume receipt and the public key (part 2a)', () => {
     const none = await call('GET', '/api/approvals/tvmi-receipt-key', MAIN_TOKEN)
     expect(none.status).toBe(409)
     expect(none.body).toEqual({ ok: false, reason: 'receipt_key_unavailable' })
+  })
+})
+
+describe('high-water record (part 2b)', () => {
+  const rec = () => JSON.parse(readFileSync(HW(), 'utf8'))
+  const patch = (f: (r: any) => void) => { const r = rec(); f(r); putHw(JSON.stringify(r)) }
+  const spendFirst = async () => { const id = await approved(); expect((await consume(id)).status).toBe(200); return id }
+
+  it('consume advances the record exactly once', async () => {
+    const id = await spendFirst()
+    expect(rec()).toEqual({ v: 1, generation: 2, consumed: 1, head: { id, binding: HASH, run_ref: 'run-1' }, runs: ['run-1'], reconciled_at: 0 })
+    expect(statSync(HW()).mode & 0o777).toBe(0o600)
+    expect((await consume(id)).status).toBe(409)
+    expect(rec().generation).toBe(2)
+  })
+
+  it('process restart: consistent state consumes', async () => {
+    await spendFirst()
+    vi.resetModules()
+    const fresh = await import('../web/tvmi-candidate/highwater.js')
+    const r = fresh.readTvmiHighwater()
+    expect(r.ok && fresh.classifyTvmiHighwater(r.rec, tvmiConsumedState(r.rec.head))).toBe('ok')
+    expect((await consume(await approved({ run_ref: 'run-2' }))).status).toBe(200)
+    expect(rec()).toMatchObject({ generation: 3, consumed: 2, runs: ['run-1', 'run-2'] })
+  })
+
+  // Old snapshot restore is simulated by writing consumed_at back (VACUUM INTO + reopen was not tried: no test run allowed here).
+  it.each<[string, (first: string, target: string) => void]>([
+    ['record absent', () => rmSync(HW())],
+    ['record unparsable', () => putHw('{"v":1')],
+    ['record schema violation (extra key)', () => patch((r) => { r.x = 1 })],
+    ['record is a symlink', () => { const t = join(KEYDIR, 'copy'); writeFileSync(t, JSON.stringify(rec()), { mode: 0o600 }); rmSync(HW()); symlinkSync(t, HW()) }],
+    ['record mode 0644', () => chmodSync(HW(), 0o644)],
+    ['stale: ledger loss / old snapshot restored', (first) => { getDb().prepare('UPDATE approvals SET consumed_at = NULL, consumed_by = NULL WHERE id = ?').run(first) }],
+    ['ahead: record rolled back', () => putHw(JSON.stringify(G0))],
+    ['forked: head binding differs', () => patch((r) => { r.head.binding = 'cd'.repeat(32) })],
+    ['C3: record advanced for the target, DB untouched', (_f, target) => patch((r) => { r.generation++; r.consumed++; r.head = { id: target, binding: HASH, run_ref: 'run-2' }; r.runs.push('run-2') })],
+  ])('frozen state refuses without consuming: %s', async (_n, arrange) => {
+    const first = await spendFirst()
+    const target = await approved({ run_ref: 'run-2' })
+    arrange(first, target)
+    const r = await consume(target)
+    expect(r.status, JSON.stringify(r.body)).toBe(409)
+    expect(r.body).toEqual({ ok: false, reason: 'highwater_frozen' })
+    expect(getApproval(target)!.consumed_at).toBeNull()
+    expect(listApprovalEvents(target).map((e) => e.event)).not.toContain('consumed')
+  })
+
+  it('record write failure rolls back', async () => {
+    const id = await approved()
+    chmodSync(KEYDIR, 0o500)
+    try {
+      const r = await consume(id)
+      expect(r.status, JSON.stringify(r.body)).toBe(500)
+      expect(r.body).toEqual({ ok: false, reason: 'highwater_write_failed' })
+    } finally { chmodSync(KEYDIR, 0o700) }
+    expect(getApproval(id)!.consumed_at).toBeNull()
+    expect(listApprovalEvents(id).map((e) => e.event)).not.toContain('consumed')
+    expect(rec().generation).toBe(1)
+    expect((await consume(id)).status).toBe(200)
+  })
+
+  it('run in the record is never respent', async () => {
+    const id = await approved()
+    patch((r) => { r.runs.push('run-1') })
+    const r = await consume(id)
+    expect([r.status, r.body.reason]).toEqual([409, 'already_consumed'])
+    expect(getApproval(id)!.consumed_at).toBeNull()
+  })
+
+  it('other categories ignore the record', async () => {
+    rmSync(HW())
+    createApproval({ id: 'other-2', agent_id: 'agent-a', category: 'ad_launch', action_description: 'x', content_hash: HASH })
+    expect(resolveApproval('other-2', 'approved', 'owner-tg-101')).toBeTruthy()
+    const r = await routeOnly('POST', '/api/approvals/other-2/consume', {}, { category: 'ad_launch', content_hash: HASH, consumer: 'agent-a' })
+    expect(r.status, JSON.stringify(r.body)).toBe(200)
+    expect(existsSync(HW())).toBe(false)
   })
 })
