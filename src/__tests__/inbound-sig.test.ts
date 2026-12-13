@@ -503,6 +503,34 @@ describe('the tvmi receipt key Bash rule', () => {
   ])('tvmi highwater: benign stays allowed %s', async (cmd) => {
     expect((await gate()).tvmiReceiptKeyBashSegmentAllowed(cmd), cmd).toBe(true)
   })
+  // Card 41938397: the name rules also read the words the shell cuts at an unquoted < > ( ) | ; & (each row passed on
+  // base 2a7c3ea3). The whitespace reading stays, so a quoted metachar inside a regex does not cut.
+  it.each(['cat store/.inb*>out', '(cat store/.inb*)', 'cat store/.inb*<in', 'cat store/.inb*&>out', "rg -g'.inb*'>out . store",
+  ])('41938397: inbound key, cut at a metachar, denies %s', async (cmd) => {
+    expect((await gate()).inboundSigKeyBashSegmentAllowed(cmd), cmd).toBe(false)
+  })
+  it.each(['cat x/.tvmi-r*>out', 'cat x/.tvmi-r*<in', '(cat x/.tvmi-r*)', r`echo $'a\'b' x/.tvmi-r*>out`, "cat 'x x/.tvmi-r*>out",
+    'cat x/.tvmi-high*>out', '(cat x/.tvmi-high*)', 'npx tsx scripts/tvmi*>out', '(npx tsx scripts/tvmi*)', 'npx tsx scripts/tvmi*<in',
+    'npx tsx scripts/tvmi*&>out', r`ls ~/Library/Application\ Support/Marveen>out`, r`ls ~/Library/Application\ Support/Marveen<in`,
+    r`(ls ~/Library/Application\ Support/Mar*)`, r`cat<Library/Application\ Support/Marveen/x`,
+    r`cat >/Library/Application\ Support/Marveen/x`, // denied on base too (the whitespace reading): the cut reading adds, never removes
+  ])('41938397: tvmi key, high-water record, script and key dir, cut at a metachar, deny %s', async (cmd) => {
+    expect((await gate()).tvmiReceiptKeyBashSegmentAllowed(cmd), cmd).toBe(false)
+  })
+  it('41938397: wired into the gate decision, one row per rule', async () => {
+    const sp = await gate()
+    for (const [cmd, reason] of [['cat store/.inb*>out', 'inbound-sig-key'], ['cat x/.tvmi-r*>out', 'tvmi-receipt-key'],
+      ['(npx tsx scripts/tvmi*)', 'tvmi-receipt-key'], [r`ls ~/Library/Application\ Support/Marveen>out`, 'tvmi-receipt-key']]) {
+      expect(sp.gateDecision('Bash', { command: cmd }, opts), cmd).toMatchObject({ deny: true, reason })
+    }
+  })
+  it.each(['echo x>y.txt', 'ls>out', 'ls 2>&1', 'ls -la>out.txt', '(ls src/*.ts)', 'cat src/*.ts|wc -l', "awk '{print $1}'<in>out",
+    "grep -E 'x(.*)y' f", r`sed 's/\(.*\)/x/' f`, "grep -E 'a|.*key' f", r`sed -E 's/^(.*)$/\1/' f`, "grep -E '<.*>' f", "grep -rn 'foo(.*)' src>out",
+  ])('41938397: benign stays allowed (a quoted metachar does not cut) %s', async (cmd) => {
+    const sp = await gate()
+    expect([sp.inboundSigKeyBashSegmentAllowed(cmd), sp.tvmiReceiptKeyBashSegmentAllowed(cmd), sp.gateDecision('Bash', { command: cmd }, opts)?.deny ?? false], cmd)
+      .toEqual([true, true, false])
+  })
   it('is wired into the gate decision (reason tvmi-receipt-key), also through a definite assignment', async () => {
     const sp = await gate()
     for (const cmd of [r`ls ~/Library/Application\ Support/Marveen`, r`D=Marveen; ls ~/Library/Application\ Support/$D`]) {

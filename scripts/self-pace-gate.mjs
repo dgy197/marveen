@@ -566,8 +566,16 @@ export function inboundSigKeyBashSegmentAllowed(seg, definite) {
   const raw = substituteDefinite(String(seg ?? ''), definite)
   const unquoted = raw.replace(/\$(?=['"])|["'\\]/g, '')
   if (INBOUND_SIG_KEY_MENTION_RX.test(raw) || INBOUND_SIG_KEY_MENTION_RX.test(unquoted)) return false
-  const words = unquoted.split(/\s+/)
-  return keyNameGlobsAllowed(words, INBOUND_SIG_KEY_NAME) && inboundSigFileOptGlobsAllowed(words)
+  return [unquoted.split(/\s+/), shellCutWords(raw, unquoted)].every((words) =>
+    keyNameGlobsAllowed(words, INBOUND_SIG_KEY_NAME) && inboundSigFileOptGlobsAllowed(words))
+}
+
+// Card 41938397: the name rules also read the words the SHELL cuts at an unquoted `< > ( ) | ; &` (`cat x/.tvmi-r*>out`,
+// `(npx tsx scripts/tvmi*)`), next to the whitespace cut, which stays: deny-only. Quoted metachars do not cut (a
+// `grep -E 'x(.*)y'` keeps its word); unresolvable quoting cuts at every metachar (fail closed, as globRefs does).
+function shellCutWords(raw, unquoted) {
+  const qw = quotedWords(raw)
+  return qw ? qw.map((w) => w.map((x) => x.c).join('')) : unquoted.split(/[\s<>()|;&]+/)
 }
 
 function keyNameGlobsAllowed(words, name) {
@@ -611,15 +619,20 @@ export function tvmiReceiptKeyBashSegmentAllowed(seg, definite) {
   const raw = substituteDefinite(String(seg ?? ''), definite)
   const unquoted = raw.replace(/\$(?=['"])|["'\\]/g, '')
   if (TVMI_RECEIPT_KEY_MENTION_RX.test(raw) || TVMI_RECEIPT_KEY_MENTION_RX.test(unquoted)) return false
-  const words = unquoted.split(/\s+/)
-  if (!keyNameGlobsAllowed(words, TVMI_RECEIPT_KEY_NAME) || !inboundSigFileOptGlobsAllowed(words, TVMI_RECEIPT_KEY_NAME)) return false
-  if (!keyNameGlobsAllowed(words, TVMI_HIGHWATER_NAME) || !inboundSigFileOptGlobsAllowed(words, TVMI_HIGHWATER_NAME) || words.some(tvmiReconcileGlob)) return false
+  const cut = shellCutWords(raw, unquoted)
+  for (const words of [unquoted.split(/\s+/), cut]) {
+    if (!keyNameGlobsAllowed(words, TVMI_RECEIPT_KEY_NAME) || !inboundSigFileOptGlobsAllowed(words, TVMI_RECEIPT_KEY_NAME)) return false
+    if (!keyNameGlobsAllowed(words, TVMI_HIGHWATER_NAME) || !inboundSigFileOptGlobsAllowed(words, TVMI_HIGHWATER_NAME) || words.some(tvmiReconcileGlob)) return false
+  }
   const g = (glob, name) => globComponentRegex(glob.trim())?.test(name) ?? false
   const alts = (s, n) => s.split(/[{},]/).some((a) => g(a, n))
   const hit = (p) => p.some((c, i) => i + 2 < p.length && !(i > 0 && /(^|\s)$/.test(p[i - 1])) && alts(c.split(/\s+/).pop(), 'Library') &&
     alts(p[i + 1], 'Application Support') && alts(p[i + 2].split(/\s+/)[0], 'Marveen'))
-  const p = unquoted.split(/\/+/).filter((c) => c !== '.')
-  return !hit(p) && !hit(p.reduce((a, c) => (c === '..' && a.length ? (a.pop(), a) : (a.push(c), a)), []))
+  // the dir rule on both readings too (card 41938397): `cat<Library/...`, `.../Marveen>out`
+  return [unquoted, cut.join(' ')].every((u) => {
+    const p = u.split(/\/+/).filter((c) => c !== '.')
+    return !hit(p) && !hit(p.reduce((a, c) => (c === '..' && a.length ? (a.pop(), a) : (a.push(c), a)), []))
+  })
 }
 
 // Card 31fbe508 GO8 (ours, DENY-ONLY on top of the upstream reading above; Gyuri A, tg 9358): a grep/rg file-pattern
