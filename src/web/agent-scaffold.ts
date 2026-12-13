@@ -2357,8 +2357,8 @@ export const SUBAGENT_VAULT_KEY_DENY = ['Read(//**/store/.vault-key)', 'Read(//*
 // it could sign a row in the owner's voice; denied like the vault key, through the same merge below.
 export const SUBAGENT_INBOUND_SIG_KEY_DENY = ['Read(//**/store/.inbound-sig-key)']
 // Card 06497daa 2a: the tvmi receipt key (Ed25519 private key, ~/Library/Application Support/Marveen). Narrowed to the file:
-// the system dir /Library/Application Support/Marveen holds the mxd-run sockets. The space in the rule is measured at deploy.
-export const SUBAGENT_TVMI_RECEIPT_KEY_DENY = [`Read(//**/Library/Application Support/Marveen/${['.tvmi', 'receipt', 'key'].join('-')})`]
+// the system dir /Library/Application Support/Marveen holds the mxd-run sockets. Space-free; the trailing * also covers a .tmp-<pid> leftover.
+export const SUBAGENT_TVMI_RECEIPT_KEY_DENY = [`Read(//**/Marveen/${['.tvmi', 'receipt', 'key'].join('-')}*)`]
 
 // AGENTISO1123 (PR-A, Dani S3): a STRICT agent may not rewrite the files that define its own limits. Same OS user, so
 // this is a rule layer, not an OS boundary: it stops the file tools, not a script that opens the file itself. Covered:

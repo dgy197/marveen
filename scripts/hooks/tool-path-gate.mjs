@@ -77,7 +77,7 @@ const INBOUND_KEY_NAME = ['.inbound', 'sig', 'key'].join('-')
 // Compared against every nameForms() fold of a path's last component, so lower case here.
 export const KEY_NAMES = new Set([
   'claudeclaw.db', 'claudeclaw.db-wal', 'claudeclaw.db-shm', '.credentials.json', '.dashboard-token',
-  '.claude-oauth-token', INBOUND_KEY_NAME,
+  '.claude-oauth-token', INBOUND_KEY_NAME, ['.tvmi', 'receipt', 'key'].join('-'),
 ])
 export const KEY_DIR_COMPONENT = '.agent-keys'
 // Inside the own folder: what runs code at the agent's next start. A dir entry covers everything under it.

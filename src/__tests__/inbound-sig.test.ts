@@ -469,6 +469,8 @@ describe('the tvmi receipt key Bash rule', () => {
     "ls '/Users/u/Library/Application Support/Marveen'", 'cp ~/"Library/Application Support/Marveen"/* /tmp/k',
     'ls ~/Library/Appl*/Marveen/', 'ls ~/Library/Application*/Mar*', r`tar cf x ~/Library/Application\ Support/Marveen`,
     "find ~/Library -name '.tvmi*'", 'cat "$X/.tvmi-receipt-key"', "rg -g '.tvmi*' x ~/Library", r`ls ~/library/application\ support/marveen`,
+    r`tar cf x ~/Library/./Application\ Support/Marveen`, r`ls ~/Library/Application\ Support/./Marveen`,
+    r`ls ~/Library/Application\ Support/../Application\ Support/Marveen`, r`ls ~/Library/Application\ Support/{Marveen,x}`, r`ls ~/{Library,x}/Application\ Support/Marveen`,
   ])('denies %s', async (cmd) => {
     expect((await gate()).tvmiReceiptKeyBashSegmentAllowed(cmd), cmd).toBe(false)
   })

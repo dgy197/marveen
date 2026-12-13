@@ -95,7 +95,8 @@ describe('(A) the baseline reaches EVERY profile, including ones added later', (
   })
 
   it('card 06497daa 2a: every profile denies the Read tool on the tvmi receipt key file, exactly once', () => {
-    expect(SUBAGENT_TVMI_RECEIPT_KEY_DENY).toEqual(['Read(//**/Library/Application Support/Marveen/.tvmi-receipt-key)'])
+    expect(SUBAGENT_TVMI_RECEIPT_KEY_DENY).toEqual(['Read(//**/Marveen/.tvmi-receipt-key*)'])
+    expect(SUBAGENT_TVMI_RECEIPT_KEY_DENY[0].endsWith('*)')).toBe(true) // also covers a .tvmi-receipt-key.tmp-<pid> leftover
     for (const profile of profiles) {
       writeAgentSettingsFromProfile(NAME, loadProfileTemplate(profile.id))
       writeAgentSettingsFromProfile(NAME, loadProfileTemplate(profile.id))

@@ -600,9 +600,11 @@ export function tvmiReceiptKeyBashSegmentAllowed(seg, definite) {
   const words = unquoted.split(/\s+/)
   if (!keyNameGlobsAllowed(words, TVMI_RECEIPT_KEY_NAME) || !inboundSigFileOptGlobsAllowed(words, TVMI_RECEIPT_KEY_NAME)) return false
   const g = (glob, name) => globComponentRegex(glob.trim())?.test(name) ?? false
-  const p = unquoted.split(/\/+/)
-  return !p.some((c, i) => i + 2 < p.length && !(i > 0 && /(^|\s)$/.test(p[i - 1])) && g(c.split(/\s+/).pop(), 'Library') &&
-    p[i + 1].split(/[{},]/).some((a) => g(a, 'Application Support')) && g(p[i + 2].split(/\s+/)[0], 'Marveen'))
+  const alts = (s, n) => s.split(/[{},]/).some((a) => g(a, n))
+  const hit = (p) => p.some((c, i) => i + 2 < p.length && !(i > 0 && /(^|\s)$/.test(p[i - 1])) && alts(c.split(/\s+/).pop(), 'Library') &&
+    alts(p[i + 1], 'Application Support') && alts(p[i + 2].split(/\s+/)[0], 'Marveen'))
+  const p = unquoted.split(/\/+/).filter((c) => c !== '.')
+  return !hit(p) && !hit(p.reduce((a, c) => (c === '..' && a.length ? (a.pop(), a) : (a.push(c), a)), []))
 }
 
 // Card 31fbe508 GO8 (ours, DENY-ONLY on top of the upstream reading above; Gyuri A, tg 9358): a grep/rg file-pattern

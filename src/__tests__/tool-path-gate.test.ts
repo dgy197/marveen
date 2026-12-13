@@ -274,6 +274,13 @@ describe('read tools', () => {
   ] as const)('allow: %s', (_l, mk) => {
     expect(dec('Read', { file_path: mk() }).decision).toBe('allow')
   })
+
+  it('key-name: tvmi receipt key', () => {
+    const k = ['.tvmi', 'receipt', 'key'].join('-')
+    expect(dec('Read', { file_path: join(elsewhere, k) })).toMatchObject({ decision: 'deny', reason: 'key-name' })
+    expect(dec('Grep', { pattern: 'x', path: own, glob: k })).toMatchObject({ decision: 'deny', reason: 'key-name' })
+    expect(dec('Glob', { pattern: join(elsewhere, k) })).toMatchObject({ decision: 'deny', reason: 'key-name' })
+  })
 })
 
 describe('Grep / Glob roots', () => {
