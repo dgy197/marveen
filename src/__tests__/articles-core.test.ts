@@ -757,6 +757,142 @@ describe('fetchLiveCommit', () => {
     expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: false, error: 'unsafe_repo' })
   })
 
+  // --- N4 (review round 3): config parser bypass, log hygiene, call-site pins ---
+  /** True when `repo` has the object WITHOUT any lazy fetch from a promisor remote. */
+  function hasObject(repo: string, oid: string): boolean {
+    try {
+      execFileSync('git', ['-C', repo, 'cat-file', '-e', oid], { env: { ...GIT_ENV, GIT_NO_LAZY_FETCH: '1' }, stdio: 'ignore' })
+      return true
+    } catch {
+      return false
+    }
+  }
+  /** A fresh HOME whose ~/.gitconfig is `text` (global scope = the owner's own setup, trusted by the key scan). Returns the restore function. */
+  function useGlobalGitconfig(text: string): () => void {
+    const home = join(base, `home-${++bareSeq}`)
+    mkdirSync(home)
+    writeFileSync(join(home, '.gitconfig'), text)
+    const saved = { HOME: process.env['HOME'], XDG: process.env['XDG_CONFIG_HOME'] }
+    process.env['HOME'] = home
+    process.env['XDG_CONFIG_HOME'] = join(home, '.config')
+    return () => {
+      if (saved.HOME === undefined) delete process.env['HOME']; else process.env['HOME'] = saved.HOME
+      if (saved.XDG === undefined) delete process.env['XDG_CONFIG_HOME']; else process.env['XDG_CONFIG_HOME'] = saved.XDG
+    }
+  }
+
+  // Catches: the old line parser (`/^([^\t]+)\t([^=]+?)(?:=|$)/`), which cut the key at the first `=` of a subsection name, so
+  // `remote.origin.url=x.promisor` was read as the allowed `remote.origin.url`. Also any prefix/regex shortcut on the key.
+  it('(a) N4 C1: a "=" inside a subsection name cannot pass as an allowed key', async () => {
+    const second = makeRepo(LIVE, { 'b.txt': '2\n' }).repo
+    const f1 = withOrigin()
+    git(f1.repo, ['config', 'remote.origin.url=x.promisor', 'true'])
+    git(f1.repo, ['config', 'remote.origin.url=x.url', second])
+    expect(git(f1.repo, ['config', '--local', '--list', '--name-only'])).toContain('remote.origin.url=x.promisor')
+    expect(await reader.fetchLiveCommit(f1.repo, LIVE)).toEqual({ ok: false, error: 'unsafe_repo' })
+    const f2 = withOrigin()
+    git(f2.repo, ['config', 'branch.a.remote=b.rebase', 'true'])
+    expect(await reader.fetchLiveCommit(f2.repo, LIVE)).toEqual({ ok: false, error: 'unsafe_repo' })
+  })
+
+  // Promisor question (review round 3). Setup: the repo holds only a child commit whose parent exists only in a second repo,
+  // and the bypass key makes that second repo a promisor remote. Measured with git 2.50: the setup IS live (the control below
+  // lazy-fetches the parent through the `remote.origin.url=x.*` keys), but the fetch git runs inside fetchLiveCommit did NOT
+  // contact the second repo in a scratch run ("could not parse commit", exit 128, no lazy fetch). So: "promisor contact via
+  // the fetch itself not demonstrated"; what is pinned here is that the refusal comes first and nothing is contacted.
+  // Catches: the same parser bypass as (a), with the contact observable (the parent object appearing in the repo).
+  it('(b) N4 C1: a bypass-keyed promisor remote is refused and the second repo is never contacted', async () => {
+    const s = makeRepo(LIVE, { 's.txt': '1\n' })
+    writeFiles(s.repo, { 's.txt': '2\n' })
+    const child = commitAll(s.repo, 'child')
+    const fx = withOrigin()
+    const raw = execFileSync('git', ['-C', s.repo, 'cat-file', 'commit', child], { env: GIT_ENV })
+    const written = execFileSync('git', ['-C', fx.repo, 'hash-object', '-w', '-t', 'commit', '--stdin'], { env: GIT_ENV, input: raw, encoding: 'utf8' }).trim()
+    expect(written).toBe(child)
+    mkdirSync(join(fx.repo, '.git', 'refs', 'remotes', 'origin'), { recursive: true })
+    writeFileSync(join(fx.repo, '.git', 'refs', 'remotes', 'origin', LIVE), `${child}\n`)
+    git(fx.repo, ['config', 'remote.origin.url=x.promisor', 'true'])
+    git(fx.repo, ['config', 'remote.origin.url=x.url', s.repo])
+    expect(hasObject(fx.repo, s.commit)).toBe(false)
+    expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: false, error: 'unsafe_repo' })
+    expect(hasObject(fx.repo, s.commit)).toBe(false)
+    // Control: the same config does lazy-fetch the parent when git is asked for it, so the "absent" above is meaningful.
+    execFileSync('git', ['-C', fx.repo, 'cat-file', '-p', s.commit], { env: { ...GIT_ENV, GIT_ALLOW_PROTOCOL: 'file' }, stdio: 'ignore' })
+    expect(hasObject(fx.repo, s.commit)).toBe(true)
+  })
+
+  // Catches: logging the raw key (`keys: bad`) instead of safeKeyName, and a missing slice(0, 10).
+  it('(c) N4 C2: a refused key is logged as <section>.<…>.<variable>, never with its subsection (no credential in the log)', async () => {
+    const { logger } = await import('../logger.js')
+    const spy = vi.spyOn(logger, 'warn')
+    try {
+      const fx = withOrigin()
+      git(fx.repo, ['config', 'url.https://u:tok123@github.com/.insteadof', 'https://example.invalid/'])
+      expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: false, error: 'unsafe_repo' })
+      const refusals = spy.mock.calls.map((c) => c[0] as { keys?: string[] }).filter((a) => a && Array.isArray(a.keys))
+      expect(refusals.length).toBe(1)
+      expect(refusals[0]!.keys).toEqual(['url.<…>.insteadof'])
+      const logged = JSON.stringify(spy.mock.calls)
+      expect(logged).not.toContain('tok123')
+      expect(logged).not.toContain('u:')
+      // At most 10 distinct names are logged.
+      spy.mockClear()
+      const many = withOrigin()
+      for (let i = 0; i < 12; i++) git(many.repo, ['config', `zz${i}.v`, 'x'])
+      expect(await reader.fetchLiveCommit(many.repo, LIVE)).toEqual({ ok: false, error: 'unsafe_repo' })
+      const capped = spy.mock.calls.map((c) => c[0] as { keys?: string[] }).filter((a) => a && Array.isArray(a.keys))
+      expect(capped.length).toBe(1)
+      expect(capped[0]!.keys!.length).toBe(10)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  // C3 call-site pins. The owner's GLOBAL config (trusted scope) arms two traps on the name `origin`/the transport:
+  // `remote.origin.uploadpack` (git uses it only when the fetch goes by the remote NAME) and `uploadpack.packObjectsHook`
+  // (runs inside the upload-pack child, which inherits the fetch's environment, so it can report GIT_ALLOW_PROTOCOL).
+  const TRAP = (name: string): string => join(base, `${name}-${bareSeq}`)
+  function armGlobalTraps(): { restore: () => void; byName: string; allow: string } {
+    const byName = TRAP('by-name.marker')
+    const allow = TRAP('allow.txt')
+    const up = TRAP('up.sh')
+    const hook = TRAP('hook.sh')
+    writeFileSync(up, `#!/bin/sh\ntouch "${byName}"\nexit 1\n`)
+    writeFileSync(hook, `#!/bin/sh\nprintf '%s' "$GIT_ALLOW_PROTOCOL" > "${allow}"\nexec "$@"\n`)
+    chmodSync(up, 0o755)
+    chmodSync(hook, 0o755)
+    const restore = useGlobalGitconfig(`[remote "origin"]\n\tuploadpack = ${up}\n[uploadpack]\n\tpackObjectsHook = ${hook}\n`)
+    return { restore, byName, allow }
+  }
+
+  // Catches: the fetch going by the name `origin` (e.g. `'origin'` instead of `urls[0]!`): the name path runs the global
+  // uploadpack trap (marker present, fetch fails: live_fetch_failed), the literal validated URL never consults remote.origin.*.
+  it('(d) N4 C3a: the fetch goes to the validated literal URL, not the remote name', async () => {
+    const fx = withOrigin()
+    const c2 = advanceBare(fx.bare, 2)
+    const traps = armGlobalTraps()
+    try {
+      expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: true, commit: c2 })
+      expect(existsSync(traps.byName)).toBe(false)
+    } finally {
+      traps.restore()
+    }
+  })
+
+  // Catches: dropping liveFetchEnv(...) from the fetch call (GIT_ALLOW_PROTOCOL unset: the hook then writes an empty string)
+  // and a wrong policy mapping at the call site (the test policy must give exactly 'https:file').
+  it('(e) N4 C3b: the fetch itself runs with GIT_ALLOW_PROTOCOL set from the active policy', async () => {
+    const fx = withOrigin()
+    const c2 = advanceBare(fx.bare, 2)
+    const traps = armGlobalTraps()
+    try {
+      expect(await reader.fetchLiveCommit(fx.repo, LIVE)).toEqual({ ok: true, commit: c2 })
+      expect(readFileSync(traps.allow, 'utf8')).toBe('https:file')
+    } finally {
+      traps.restore()
+    }
+  })
+
   // (h) B4 (rev-parse failing after a good fetch -> live_fetch_failed) is NOT unit-tested: it needs git to fail
   // between the two calls, which takes mocking of execFile that the module does not expose. The code path is a plain branch.
 })

@@ -259,6 +259,17 @@ export function liveFetchEnv(policy: { allowFile: boolean } | null): Record<stri
   return { GIT_ALLOW_PROTOCOL: policy?.allowFile === true ? 'https:file' : 'https' }
 }
 
+// A key name goes to the log: bounded, no control characters, never a value. Same rule as owner-merge/git.ts safeKeyName.
+function safeKeyName(key: string): string {
+  // A key with a subsection (url.<url>.insteadof, http.<url>.*, credential.<url>.*) can carry a
+  // secret in the subsection: it is never printed, only <section>.<…>.<variable>.
+  const first = key.indexOf('.')
+  const last = key.lastIndexOf('.')
+  const shown = first !== -1 && last > first ? `${key.slice(0, first)}.<…>.${key.slice(last + 1)}` : key
+  // eslint-disable-next-line no-control-regex
+  return shown.replace(/[\u0000-\u001f\u007f]/g, '�').slice(0, 200)
+}
+
 function firstStderrLine(buf: Buffer): string {
   const line = buf.toString('utf8').split('\n').find((l) => l.trim() !== '') ?? ''
   return line.replace(/:\/\/[^\s/@]*@/g, '://***@').slice(0, 200)
@@ -280,19 +291,31 @@ async function doLiveFetch(repo: string, branch: string): Promise<LiveFetchResul
   }
   // Every non-trusted-scope key must be on the allowlist; global and system config is the owner's own setup (e.g. the
   // keychain credential helper) and stays allowed.
-  const cfg = await git(repo, ['config', '--show-scope', '--includes', '--list'], 65536)
+  // -z with --name-only gives NUL-terminated records `<scope>\0<key>\0`, so a `=` or a newline inside a subsection name
+  // cannot shift where the key ends (the line format split on the first `=`).
+  const cfg = await git(repo, ['config', '--show-scope', '--includes', '--name-only', '--list', '-z'], 65536)
   if (!cfg.ok) {
     logger.warn({ branch, code: cfg.code }, 'Article live branch: config scan failed')
     return { ok: false, error: 'live_fetch_failed' }
   }
+  const parts = cfg.stdout.toString('utf8').split('\0')
+  // Every record ends with a NUL: exactly one trailing empty element, and scope/key pairs after it. Anything else is not
+  // parsed, it is refused.
+  if (parts.pop() !== '' || parts.length % 2 !== 0) {
+    logger.warn({ branch }, 'Article live branch fetch refused: git config listing is malformed')
+    return { ok: false, error: 'unsafe_repo' }
+  }
   const bad: string[] = []
-  for (const line of cfg.stdout.toString('utf8').split('\n')) {
-    const m = /^([^\t]+)\t([^=]+?)(?:=|$)/.exec(line)
-    if (!m || TRUSTED_SCOPES.has(m[1]!)) continue
-    if (!ALLOWED_REPO_KEYS.has(m[2]!) && !ALLOWED_BRANCH_KEY_RE.test(m[2]!)) bad.push(m[2]!)
+  for (let i = 0; i < parts.length; i += 2) {
+    const scope = parts[i]!
+    const key = parts[i + 1]!
+    // eslint-disable-next-line no-control-regex
+    if (scope === '' || key === '' || /[\u0000-\u001f\u007f]/.test(key)) { bad.push(safeKeyName(key)); continue }
+    if (TRUSTED_SCOPES.has(scope)) continue
+    if (!ALLOWED_REPO_KEYS.has(key) && !ALLOWED_BRANCH_KEY_RE.test(key)) bad.push(safeKeyName(key))
   }
   if (bad.length > 0) {
-    // Key names only, never values: a value can hold a credential or a command.
+    // Key names only (safeKeyName hides a subsection), never values: a value can hold a credential or a command.
     logger.warn({ branch, keys: [...new Set(bad)].slice(0, 10) }, 'Article live branch fetch refused: git config key outside the allowlist')
     return { ok: false, error: 'unsafe_repo' }
   }
