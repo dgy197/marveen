@@ -39,7 +39,7 @@ export function approverGateDecision(auth: { kind: string }, path: string, metho
   const isApi = canonical === '/api' || canonical.startsWith('/api/') || path.startsWith('/api/')
   if (isApi) {
     if (exact && APPROVER_AUTH_ROUTES.has(`${m} ${path}`)) return null
-    if (exact && APPROVAL_ID_PATH.test(path) && path !== '/api/approvals/teams-card-action' && (m === 'GET' || m === 'PATCH')) return null
+    if (exact && APPROVAL_ID_PATH.test(path) && path !== '/api/approvals/teams-card-action' && path !== '/api/approvals/tvmi-receipt-key' && (m === 'GET' || m === 'PATCH')) return null
     return 'an approver session reaches only its sign-in and the approval decision'
   }
   if ((m === 'GET' || m === 'HEAD') && !requiresAuth(path, m)) return null
