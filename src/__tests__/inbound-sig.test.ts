@@ -457,3 +457,37 @@ describe('guards on the source', () => {
     expect(gate.SECURITY_TABLES).toContain('inbound_sig_log')
   })
 })
+
+// Card 06497daa 2a N2: the tvmi receipt key. Probes are TEXT fed to the pure function, nothing here launches them.
+describe('the tvmi receipt key Bash rule', () => {
+  const r = String.raw
+  const gate = () => import('../../scripts/self-pace-gate.mjs' as string)
+  const opts = { projectRoot: TMP, subAgent: true, cwd: TMP }
+  it.each([r`cat ~/Library/Application\ Support/Marveen/.tvmi-receipt-key`, r`ls ~/Library/Application\ Sup*/Marveen`,
+    r`ls ~/Lib*/Application\ Support/Marveen`, r`ls ~/Library/{Application\ Support,x}/Marveen`, "find ~/Library -name '.*'",
+    "cat .tvmi''-receipt-key", r`cat .tvmi\-receipt-key`, 'cat "$HOME/Library/Application Support/Marveen/x"',
+    "ls '/Users/u/Library/Application Support/Marveen'", 'cp ~/"Library/Application Support/Marveen"/* /tmp/k',
+    'ls ~/Library/Appl*/Marveen/', 'ls ~/Library/Application*/Mar*', r`tar cf x ~/Library/Application\ Support/Marveen`,
+    "find ~/Library -name '.tvmi*'", 'cat "$X/.tvmi-receipt-key"', "rg -g '.tvmi*' x ~/Library", r`ls ~/library/application\ support/marveen`,
+  ])('denies %s', async (cmd) => {
+    expect((await gate()).tvmiReceiptKeyBashSegmentAllowed(cmd), cmd).toBe(false)
+  })
+  it.each([r`ls ~/Library/Application\ Support/`, r`ls ~/Library/Application\ Support/Code`, 'cd /Users/gyorgydecsi/marveen && git status',
+    'cat /Users/gyorgydecsi/marveen/src/web/tvmi-candidate/approval.ts', 'grep -rn tvmiConsumeReply src', "find . -name '*.pem'",
+    'ls ~/Library/Caches', r`ls /Library/Application\ Support/Marveen/mxd-run`,
+  ])('allows %s', async (cmd) => {
+    expect((await gate()).tvmiReceiptKeyBashSegmentAllowed(cmd), cmd).toBe(true)
+  })
+  // DOCUMENTED PASSES (a text brake, not an OS boundary; the stated limit in self-pace-gate.mjs)
+  it.each([r`cd ~/Library/Application\ Support && ls Marveen`, 'ls $KEYDIR', 'ls $(echo ~/Library)', 'grep -r . ~/Library',
+    `python3 -c "print(open('.tvmi'+'-receipt'+'-key').read())"`,
+  ])('passes (documented limit) %s', async (cmd) => {
+    expect((await gate()).tvmiReceiptKeyBashSegmentAllowed(cmd), cmd).toBe(true)
+  })
+  it('is wired into the gate decision (reason tvmi-receipt-key), also through a definite assignment', async () => {
+    const sp = await gate()
+    for (const cmd of [r`ls ~/Library/Application\ Support/Marveen`, r`D=Marveen; ls ~/Library/Application\ Support/$D`]) {
+      expect([sp.gateDecision('Bash', { command: cmd }, opts)?.deny, sp.gateDecision('Bash', { command: cmd }, opts)?.reason], cmd).toEqual([true, 'tvmi-receipt-key'])
+    }
+  })
+})

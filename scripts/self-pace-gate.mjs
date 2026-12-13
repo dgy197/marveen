@@ -567,6 +567,10 @@ export function inboundSigKeyBashSegmentAllowed(seg, definite) {
   const unquoted = raw.replace(/\$(?=['"])|["'\\]/g, '')
   if (INBOUND_SIG_KEY_MENTION_RX.test(raw) || INBOUND_SIG_KEY_MENTION_RX.test(unquoted)) return false
   const words = unquoted.split(/\s+/)
+  return keyNameGlobsAllowed(words, INBOUND_SIG_KEY_NAME) && inboundSigFileOptGlobsAllowed(words)
+}
+
+function keyNameGlobsAllowed(words, name) {
   for (let i = 0; i < words.length; i++) {
     const w = words[i]
     if (!/[*?[]/.test(w)) continue
@@ -576,9 +580,29 @@ export function inboundSigKeyBashSegmentAllowed(seg, definite) {
     const afterFindName = /^-(?:i?name|i?path|i?wholename)$/.test(words[i - 1] ?? '')
     if (!afterFindName && !last.startsWith('.')) continue
     const rx = globComponentRegex(last)
-    if (rx && rx.test(INBOUND_SIG_KEY_NAME)) return false
+    if (rx && rx.test(name)) return false
   }
-  return inboundSigFileOptGlobsAllowed(words)
+  return true
+}
+
+// Card 06497daa 2a N2 (ours): the tvmi receipt key (src/web/tvmi-candidate/receipt-key.ts), the inbound key's deny class.
+// The name is built from pieces so this source does not name it. Besides the name (quoting removed, globs matched as
+// above) the home key DIRECTORY is denied: `<x>/Library/<Application Support>/<Marveen>` as three consecutive path
+// components, each a literal or a glob (no window, no length cap). An absolute `/Library/...` (the system mxd-run
+// sockets live there) is not the home dir and passes. THE LIMIT is the inbound rule's: a name built at run time
+// (`cd ~/Library/Application\ Support && ls Marveen`, a variable from the environment, `$(...)`) passes.
+const TVMI_RECEIPT_KEY_NAME = ['.tvmi', 'receipt', 'key'].join('-')
+const TVMI_RECEIPT_KEY_MENTION_RX = /\.tvmi[-_]?receipt[-_]?key\b|\.tvmi[-_]?receipt[\w.-]*[*?[]/i
+export function tvmiReceiptKeyBashSegmentAllowed(seg, definite) {
+  const raw = substituteDefinite(String(seg ?? ''), definite)
+  const unquoted = raw.replace(/\$(?=['"])|["'\\]/g, '')
+  if (TVMI_RECEIPT_KEY_MENTION_RX.test(raw) || TVMI_RECEIPT_KEY_MENTION_RX.test(unquoted)) return false
+  const words = unquoted.split(/\s+/)
+  if (!keyNameGlobsAllowed(words, TVMI_RECEIPT_KEY_NAME) || !inboundSigFileOptGlobsAllowed(words, TVMI_RECEIPT_KEY_NAME)) return false
+  const g = (glob, name) => globComponentRegex(glob.trim())?.test(name) ?? false
+  const p = unquoted.split(/\/+/)
+  return !p.some((c, i) => i + 2 < p.length && !(i > 0 && /(^|\s)$/.test(p[i - 1])) && g(c.split(/\s+/).pop(), 'Library') &&
+    p[i + 1].split(/[{},]/).some((a) => g(a, 'Application Support')) && g(p[i + 2].split(/\s+/)[0], 'Marveen'))
 }
 
 // Card 31fbe508 GO8 (ours, DENY-ONLY on top of the upstream reading above; Gyuri A, tg 9358): a grep/rg file-pattern
@@ -592,13 +616,13 @@ function inboundSigFileOpt(w) {
   if (/^-[A-Za-z]*g$/.test(w)) return null
   return /^-g(.+)$/.exec(w)?.[1] ?? (l && INBOUND_SIG_FILE_OPTS.some((n) => n.startsWith(l[1])) ? l[2] ?? null : undefined)
 }
-function inboundSigFileOptGlobsAllowed(words) {
+function inboundSigFileOptGlobsAllowed(words, name = INBOUND_SIG_KEY_NAME) {
   for (let i = 0; i < words.length; i++) {
     const fo = inboundSigFileOpt(words[i])
     const val = fo === null ? words[i + 1] : fo
     if (val === undefined || !/[*?[]/.test(val)) continue
     const rx = globComponentRegex(val.replace(/\/+$/, '').split('/').pop() ?? '')
-    if (rx && rx.test(INBOUND_SIG_KEY_NAME)) return false
+    if (rx && rx.test(name)) return false
   }
   return true
 }
@@ -5970,6 +5994,7 @@ function decide(toolName, toolInput, opts = {}) {
       const byIdx = definite !== null && r === 2 ? definite : null
       for (const [idx, seg] of segs.entries()) {
         if (!inboundSigKeyBashSegmentAllowed(seg, byIdx ? byIdx[idx] : undefined)) return { deny: true, reason: 'inbound-sig-key' }
+        if (!tvmiReceiptKeyBashSegmentAllowed(seg, byIdx ? byIdx[idx] : undefined)) return { deny: true, reason: 'tvmi-receipt-key' }
       }
     }
     // 3. The egress allowlist and the extra hooks: a plain read only (EGRESSSELFEDIT824).

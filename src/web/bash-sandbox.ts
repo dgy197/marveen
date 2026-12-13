@@ -118,7 +118,8 @@ export function sandboxAgentHosts(name: string, path = SANDBOX_HOSTS_PATH): stri
   return [...out].sort()
 }
 
-export function buildBashSandboxSettings(allowedDomains: string[], allowWrite: string[]): object {
+// denyRead: the tvmi receipt key dir (card 06497daa 2a), the OS boundary behind the Bash text gate (measured 12-07).
+export function buildBashSandboxSettings(allowedDomains: string[], allowWrite: string[], home = homedir()): object {
   return {
     sandbox: {
       enabled: true,
@@ -126,7 +127,7 @@ export function buildBashSandboxSettings(allowedDomains: string[], allowWrite: s
       failIfUnavailable: true,
       allowUnsandboxedCommands: false,
       network: { strictAllowlist: true, allowLocalBinding: true, allowedDomains },
-      filesystem: { allowWrite },
+      filesystem: { allowWrite, denyRead: [join(home, 'Library', 'Application Support', 'Marveen')] },
     },
   }
 }

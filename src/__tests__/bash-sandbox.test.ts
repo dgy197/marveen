@@ -112,13 +112,13 @@ describe('per-agent hosts from store/bash-sandbox-hosts.json', () => {
 
 describe('the settings block', () => {
   it('pins every measured key', () => {
-    expect(buildBashSandboxSettings(['dentalsalon.hu'], ['/w'])).toEqual({
+    expect(buildBashSandboxSettings(['dentalsalon.hu'], ['/w'], '/h')).toEqual({
       sandbox: {
         enabled: true,
         failIfUnavailable: true,
         allowUnsandboxedCommands: false,
         network: { strictAllowlist: true, allowLocalBinding: true, allowedDomains: ['dentalsalon.hu'] },
-        filesystem: { allowWrite: ['/w'] },
+        filesystem: { allowWrite: ['/w'], denyRead: ['/h/Library/Application Support/Marveen'] },
       },
     })
   })
