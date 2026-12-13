@@ -15,6 +15,7 @@ import { compareDeliveryOrder, deliveryRankSql } from './delivery-order.js'
 import { CREDIT_GATE_APPROVAL_CATEGORIES, creditGateBinding, isCreditGateCategory } from './web/credit-gate/approval-payload.js'
 import { PROD_MERGE_CATEGORY } from './web/owner-merge/approval-payload.js'
 import { ARTICLE_PUBLISH_CATEGORY } from './web/articles/publish-payload.js'
+import { TVMI_CANDIDATE_CATEGORY, TVMI_CANDIDATE_GRANTEE, TVMI_OWNER_DECIDED_ACTOR, TVMI_OWNER_RESOLVED_BY } from './web/tvmi-candidate/approval.js'
 import { STRICT_OWNER_CATEGORIES, isStrictOwnerCategory, strictOwnerBinding } from './web/owner-merge/strict-owner.js'
 import { ensureOwnerMergeSchema } from './web/owner-merge/schema.js'
 import { GENERIC_BUTTON_CATEGORIES, genericBinding, isGenericButtonCategory } from './web/approval-generic-buttons.js'
@@ -1934,6 +1935,10 @@ export function initDatabase(dbPathOverride?: string): void {
   // only; never updated. NULL (every older row) = no grant: the filer's own
   // token, and the main token, behave as before.
   try { db.exec('ALTER TABLE approvals ADD COLUMN for_agent TEXT') } catch { /* already exists */ }
+  // Card 06497daa: the run a tvmi_candidate_build approval is for (NULL for every other row). The partial unique index
+  // lets at most ONE consumed row exist per (category, run_ref): the cross-connection backstop of the consume branch.
+  try { db.exec('ALTER TABLE approvals ADD COLUMN run_ref TEXT') } catch { /* already exists */ }
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_approvals_run_once ON approvals(category, run_ref) WHERE consumed_at IS NOT NULL AND run_ref IS NOT NULL`)
   // APPROVALSLACK1030 (2): the request as it was posted into the owner's Slack DM, for the server's own reaction check.
   // The owner id is a SNAPSHOT taken at posting (a later change of SLACK_OWNER_USER_ID does not move an open request);
   // text_sha256 is over the exact posted text; decided_at closes the row once (a later reaction change only logs).
@@ -9470,6 +9475,8 @@ export interface Approval {
    *  or null when it never did (suppressed, failed, or not yet sent).
    *  Optional in the type only, like consumed_by above. */
   notified_at?: number | null
+  /** Card 06497daa: the run a tvmi_candidate_build approval is for; NULL for every other row. Optional like for_agent. */
+  run_ref?: string | null
 }
 
 export function createApproval(params: {
@@ -9481,11 +9488,12 @@ export function createApproval(params: {
   timeout_at?: number | null
   content_hash?: string | null
   for_agent?: string | null
+  run_ref?: string | null
 }): Approval {
   const now = Math.floor(Date.now() / 1000)
   db.prepare(`
-    INSERT INTO approvals (id, agent_id, category, action_description, action_payload, timeout_at, requested_at, content_hash, for_agent)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO approvals (id, agent_id, category, action_description, action_payload, timeout_at, requested_at, content_hash, for_agent, run_ref)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     params.id,
     params.agent_id,
@@ -9496,6 +9504,7 @@ export function createApproval(params: {
     now,
     params.content_hash ?? null,
     params.for_agent ?? null,
+    params.run_ref ?? null,
   )
   return {
     id: params.id,
@@ -9515,6 +9524,7 @@ export function createApproval(params: {
     consumed_at: null,
     for_agent: params.for_agent ?? null,
     notified_at: null,
+    run_ref: params.run_ref ?? null,
   }
 }
 
@@ -9546,7 +9556,7 @@ export function isServerFiledApproval(id: string): boolean {
 const APPROVAL_PUBLIC_COLUMNS = [
   'id', 'agent_id', 'category', 'action_description', 'action_payload', 'status',
   'timeout_at', 'telegram_message_id', 'requested_at', 'resolved_at', 'resolved_by',
-  'content_hash', 'consumed_at', 'notified_at', 'consumed_by', 'consumed_ref', 'for_agent',
+  'content_hash', 'consumed_at', 'notified_at', 'consumed_by', 'consumed_ref', 'for_agent', 'run_ref',
 ].join(', ')
 
 export function getApproval(id: string): Approval | undefined {
@@ -10493,10 +10503,17 @@ export function consumeCategoryApproval(params: {
   const now = params.nowS ?? Math.floor(Date.now() / 1000)
   const ref = params.ref ?? null
   const excluded = NOT_GENERICALLY_CONSUMED.map(() => '?').join(', ')
-  return db.transaction((): ApprovalConsumeResult => {
+  const isTvmi = params.category === TVMI_CANDIDATE_CATEGORY
+  const tx = db.transaction((): ApprovalConsumeResult => {
     const event = db.prepare(`
       INSERT INTO approval_events (approval_id, event, reason, actor, ref, created_at) VALUES (?, ?, ?, ?, ?, ?)
     `)
+    // Card 06497daa: only the grantee may spend a tvmi_candidate_build row (the route already answers 403; defence in depth).
+    if (isTvmi && params.consumer !== TVMI_CANDIDATE_GRANTEE) {
+      const pre = getApproval(params.id)
+      if (pre) event.run(params.id, 'consume_refused', 'wrong_category', params.consumer, ref, now)
+      return { ok: false, reason: 'wrong_category', approval: pre }
+    }
     let payloadBinding = ''
     const bindArgs: Array<string | null> = []
     if (params.category === PAYMENT_APPROVAL_CATEGORY) {
@@ -10517,11 +10534,26 @@ export function consumeCategoryApproval(params: {
     // Card e3099456: the mark is part of the same UPDATE, so it cannot be checked and then lost between read and write.
     const needMark = SERVER_FILED_ONLY_CATEGORIES.includes(params.category)
     const markBinding = needMark ? ' AND EXISTS (SELECT 1 FROM approval_server_filed s WHERE s.approval_id = approvals.id)' : ''
-    const changes = db.prepare(`
-      UPDATE approvals SET consumed_at = ?, consumed_by = ?, consumed_ref = ?
-       WHERE id = ? AND category = ? AND category NOT IN (${excluded}) AND status = 'approved' AND consumed_at IS NULL
-         AND content_hash IS ? AND resolved_at IS NOT NULL AND resolved_at >= ?${payloadBinding}${markBinding}
-    `).run(now, params.consumer, ref, params.id, params.category, ...NOT_GENERICALLY_CONSUMED, params.contentHash, now - params.windowSeconds, ...bindArgs).changes
+    // Card 06497daa: a tvmi row is spent only when it is hash-bound, unexpired (timeout_at), carries a run, was decided by the
+    // owner (resolved_by AND the 'decided' event decideApproval writes, bound to this content hash: a plain resolveApproval
+    // can write the resolved_by string, never the event), and no other row of the same run was consumed.
+    const tvmiBinding = isTvmi
+      ? ` AND content_hash IS NOT NULL AND timeout_at IS NOT NULL AND timeout_at > ? AND run_ref IS NOT NULL AND resolved_by = ?
+         AND EXISTS (SELECT 1 FROM approval_events d WHERE d.approval_id = approvals.id AND d.event = 'decided' AND d.actor = ? AND d.ref = approvals.content_hash)
+         AND NOT EXISTS (SELECT 1 FROM approvals b WHERE b.category = approvals.category AND b.run_ref = approvals.run_ref AND b.consumed_at IS NOT NULL)`
+      : ''
+    const tvmiArgs = isTvmi ? [now, TVMI_OWNER_RESOLVED_BY, TVMI_OWNER_DECIDED_ACTOR] : []
+    let changes = 0
+    try {
+      changes = db.prepare(`
+        UPDATE approvals SET consumed_at = ?, consumed_by = ?, consumed_ref = ?
+         WHERE id = ? AND category = ? AND category NOT IN (${excluded}) AND status = 'approved' AND consumed_at IS NULL
+           AND content_hash IS ? AND resolved_at IS NOT NULL AND resolved_at >= ?${payloadBinding}${markBinding}${tvmiBinding}
+      `).run(now, params.consumer, ref, params.id, params.category, ...NOT_GENERICALLY_CONSUMED, params.contentHash, now - params.windowSeconds, ...bindArgs, ...tvmiArgs).changes
+    } catch (err) {
+      // The run's unique index fired (a second connection spent the run between the NOT EXISTS read and the write): a refusal.
+      if (!(isTvmi && (err as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE')) throw err
+    }
     const row = getApproval(params.id)
     if (changes === 1) {
       event.run(params.id, 'consumed', null, params.consumer, ref, now)
@@ -10534,10 +10566,18 @@ export function consumeCategoryApproval(params: {
     else if (row.status !== 'approved') reason = 'not_approved'
     else if ((row.content_hash ?? null) !== params.contentHash) reason = 'hash_mismatch'
     else if (needMark && !isServerFiledApproval(params.id)) reason = 'not_server_filed'
+    else if (isTvmi && (row.content_hash == null || row.run_ref == null || row.timeout_at == null)) reason = 'unbound'
+    else if (isTvmi && db.prepare('SELECT 1 FROM approvals WHERE category = ? AND run_ref = ? AND consumed_at IS NOT NULL').get(row.category, row.run_ref)) reason = 'already_consumed'
+    else if (isTvmi && row.timeout_at != null && row.timeout_at <= now) reason = 'expired'
+    else if (isTvmi && !db.prepare(`SELECT 1 FROM approval_events WHERE approval_id = ? AND event = 'decided' AND actor = ? AND ref = ?`).get(row.id, TVMI_OWNER_DECIDED_ACTOR, row.content_hash)) reason = 'not_approved'
+    else if (isTvmi && row.resolved_by !== TVMI_OWNER_RESOLVED_BY) reason = 'not_approved'
     else reason = 'expired'
     if (row) event.run(params.id, 'consume_refused', reason, params.consumer, ref, now)
     return { ok: false, reason, approval: row }
-  })()
+  })
+  // The run's one-winner guarantee needs the write lock from BEGIN (a deferred transaction could read a stale NOT EXISTS
+  // and fail on the second connection's commit); the other categories keep their deferred transaction.
+  return isTvmi ? tx.immediate() : tx()
 }
 
 // fec6335f N2c: why a credit-gate consume was refused (classified like the
