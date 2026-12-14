@@ -370,7 +370,8 @@
   var sending = false
   var KIND_API = { note: 'megjegyzes', replace: 'csere', image: 'kep_megjegyzes' }
   var ITEM_STATUS_HU = { nyitott: 'nyitott', bekerult: 'bekerült', hianyzik: 'hiányzik', modositva: 'módosítva', arva: 'árva', lezarva: 'lezárva' }
-  var CLOSABLE = { nyitott: true, hianyzik: true, modositva: true, arva: true }
+  // bekerult too (card d8e32f83): the server no longer needs it closed, but the owner may still close it by hand
+  var CLOSABLE = { nyitott: true, bekerult: true, hianyzik: true, modositva: true, arva: true }
 
   async function sendNotes() {
     if (sending || !state.art || state.notes.length === 0) return

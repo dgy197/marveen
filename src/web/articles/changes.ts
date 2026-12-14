@@ -449,6 +449,20 @@ function scopeIssues(batch: ChangeBatch, current: ArticleVersion): ScopeIssue[] 
   return out
 }
 
+/**
+ * Whether an open batch still holds the article back, judged against the CURRENT version (card d8e32f83). A csere that
+ * is in the article now ('bekerult') does not hold it: the page offered no close button for it, so such a batch never
+ * closed and the publish request stayed off. Every other unclosed item holds it, as does a batch without items. If the
+ * replacement leaves the article again, the item is no longer 'bekerult' and the batch holds it again. The stored
+ * batch status is not changed here.
+ */
+export function batchHoldsOpen(batch: ChangeBatch, current: ArticleVersion): boolean {
+  if (batch.status !== 'open') return false
+  if (batch.items.length === 0) return true
+  const unchanged = batch.version_hash === current.hash
+  return batch.items.some((it) => !it.closed && itemStatus(it, current, unchanged) !== 'bekerult')
+}
+
 export function viewBatches(key: string, current: ArticleVersion): BatchView[] {
   return loadBatches(key).map((b) => {
     const unchanged = b.version_hash === current.hash

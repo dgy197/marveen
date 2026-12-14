@@ -292,6 +292,31 @@ describe('status against a newer version', () => {
     expect((await post(`/api/articles/changes/${batchId}/items/ffffffff/close`, {})).status).toBe(404)
     const after = (await article()).changes.find((c: any) => c.id === batchId)
     expect(after.items[2].status).toBe('lezarva')
+
+    // card d8e32f83: the replacement already in the article ('bekerult') does not hold the batch open. While any other
+    // item is unclosed the publish request stays off; once they are all closed it is on, with the csere still unclosed.
+    const canRequest = async (): Promise<boolean> => (await article()).publish.can_request
+    expect(await canRequest()).toBe(false)
+    for (const i of [1, 3]) expect((await post(`/api/articles/changes/${batchId}/items/${view.items[i].id}/close`, {})).status).toBe(200)
+    expect(await canRequest()).toBe(false) // the image note (4) is still open
+    expect((await post(`/api/articles/changes/${batchId}/items/${view.items[4].id}/close`, {})).status).toBe(200)
+    const done = await article()
+    const b = done.changes.find((c: any) => c.id === batchId)
+    expect([b.status, b.items.map((i: any) => i.status)]).toEqual(['open', ['bekerult', 'lezarva', 'lezarva', 'lezarva', 'lezarva']])
+    expect(done.publish.can_request).toBe(true)
+    // the list view agrees once the version is cached
+    const row = (await (await get('/api/articles')).json()).articles.find((r: any) => r.key === 'chg-post')
+    expect(row.publish.can_request).toBe(true)
+
+    // the replacement leaves the article again: the batch holds it again
+    commit({ 'src/content/blog/chg.md': V2.replace(TA, 'Egészen más mondat került ide.') }, 'v3')
+    clearArticleCaches()
+    const back = await article()
+    expect(back.changes.find((c: any) => c.id === batchId).items[0].status).toBe('hianyzik')
+    expect(back.publish.can_request).toBe(false)
+
+    // and the page offers a close button for a bekerult item too
+    expect(readFileSync(join(process.cwd(), 'web', 'articles.js'), 'utf8')).toMatch(/var CLOSABLE = \{[^}]*\bbekerult: true\b/)
   })
 })
 

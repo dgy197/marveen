@@ -5,7 +5,7 @@ import { addKanbanComment, createAgentMessage } from '../../db.js'
 import { logger } from '../../logger.js'
 import { articlesConfig, articlesLiveBranch, type ArticlesConfig } from '../articles/config.js'
 import { ArticleReadError, fetchLiveCommit, IMAGE_MAX_BYTES, isAncestor, isSafeBranch, MD_MAX_BYTES, mergeChangedFiles, type MergeChanges, resolveCommit, showFile } from '../articles/git-reader.js'
-import { batchSummary, BODY_MAX_BYTES as CHANGES_BODY_MAX, BATCH_ID_RE, closeItem, findBatch, loadBatches, submitChanges, viewBatches, type ChangeBatch } from '../articles/changes.js'
+import { batchHoldsOpen, batchSummary, BODY_MAX_BYTES as CHANGES_BODY_MAX, BATCH_ID_RE, closeItem, findBatch, loadBatches, submitChanges, viewBatches, type ChangeBatch } from '../articles/changes.js'
 import { fmString, parseFrontmatter, type FmData } from '../articles/frontmatter.js'
 import { renderBlock, type RenderContext, type RenderImage } from '../articles/render.js'
 import { getEntry, loadRegistry, openSocialFile, upsertEntry, type ArticleEntry } from '../articles/registry.js'
@@ -197,15 +197,22 @@ function readSocialText(rel: string): { text: string; truncated: boolean } | { e
   }
 }
 
-/** An open change batch (or the registry status that says so) holds the article back from a publish request. */
-function hasOpenChanges(entry: ArticleEntry): boolean {
-  return entry.status === 'modositas_kerve' || loadBatches(entry.key).some((b) => b.status === 'open')
+/**
+ * An open change batch (or the registry status that says so) holds the article back from a publish request. With the
+ * current version known, a batch whose only unclosed items are replacements already in the article no longer holds it
+ * (batchHoldsOpen, card d8e32f83); without it (the list view on a cold cache) every open batch still does.
+ */
+function hasOpenChanges(entry: ArticleEntry, current: ArticleVersion | null): boolean {
+  if (entry.status === 'modositas_kerve') return true
+  return loadBatches(entry.key).some((b) => (current ? batchHoldsOpen(b, current) : b.status === 'open'))
 }
 
 /** What the page shows about publishing: none | pending | approved | consumed, and whether a request may be made now. */
-function publishView(entry: ArticleEntry, version: { versionHash?: string; commit?: string }): PublishState & { can_request: boolean } {
+function publishView(
+  entry: ArticleEntry, version: { versionHash?: string; commit?: string }, current: ArticleVersion | null,
+): PublishState & { can_request: boolean } {
   const s = publishStateFor(entry.key, version)
-  return { ...s, can_request: s.state === 'none' && !hasOpenChanges(entry) }
+  return { ...s, can_request: s.state === 'none' && !hasOpenChanges(entry, current) }
 }
 
 async function articleJson(cfg: ArticlesConfig, entry: ArticleEntry): Promise<unknown> {
@@ -241,7 +248,7 @@ async function articleJson(cfg: ArticlesConfig, entry: ArticleEntry): Promise<un
     images: images.map((i) => ({ id: i.id, src: i.src, external: i.external, missing: i.missing, assetUrl: usable(i.id) ? assetUrl(i.id) : null })),
     social,
     changes: viewBatches(entry.key, v),
-    publish: publishView(entry, { versionHash: v.hash, commit: v.commit }),
+    publish: publishView(entry, { versionHash: v.hash, commit: v.commit }, v),
     siteCss: css.css,
     errors,
   }
@@ -284,7 +291,7 @@ async function listJson(cfg: ArticlesConfig): Promise<unknown> {
         commit: commit ? commit.slice(0, 12) : null,
         updated_at: e.updated_at,
         ...(e.pr !== undefined ? { pr: e.pr } : {}),
-        ...(commit ? { publish: publishView(e, { commit }) } : {}),
+        ...(commit ? { publish: publishView(e, { commit }, versionCache.get(versionKey(commit, e)) ?? null) } : {}),
         ...(error ? { error } : {}),
       }
     }))
@@ -558,7 +565,7 @@ async function handleApprove(ctx: RouteContext, cfg: ArticlesConfig, key: string
   // Nothing below awaits: the checks and the filing see one state, so two requests cannot both file.
   if (!COMMIT_RE.test(v.commit)) { json(res, { error: 'commit_unreadable' }, 502); return }
   if (asked !== v.hash) { json(res, { error: 'stale_version' }, 409); return }
-  if (hasOpenChanges(entry)) { json(res, { error: 'open_changes' }, 409); return }
+  if (hasOpenChanges(entry, v)) { json(res, { error: 'open_changes' }, 409); return }
   if (!scope || !scope.ok) { if (scope) json(res, scope.body, scope.status); return }
   // The same version the page shows (hash AND tip): a request filed for an older tip with the same bytes cannot be spent
   // any more, so it must not block a new one (the page offers can_request for it).
