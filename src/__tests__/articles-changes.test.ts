@@ -308,6 +308,13 @@ describe('status against a newer version', () => {
     const row = (await (await get('/api/articles')).json()).articles.find((r: any) => r.key === 'chg-post')
     expect(row.publish.can_request).toBe(true)
 
+    // the replacement text is in, but the anchored paragraph is still there too: 'bekerult', yet it still holds
+    commit({ 'src/content/blog/chg.md': V2.replace(TA, `${P1}\n\n${TA}`) }, 'v2b')
+    clearArticleCaches()
+    const both = await article()
+    expect(both.changes.find((c: any) => c.id === batchId).items[0].status).toBe('bekerult')
+    expect(both.publish.can_request).toBe(false)
+
     // the replacement leaves the article again: the batch holds it again
     commit({ 'src/content/blog/chg.md': V2.replace(TA, 'Egészen más mondat került ide.') }, 'v3')
     clearArticleCaches()

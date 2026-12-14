@@ -460,7 +460,19 @@ export function batchHoldsOpen(batch: ChangeBatch, current: ArticleVersion): boo
   if (batch.status !== 'open') return false
   if (batch.items.length === 0) return true
   const unchanged = batch.version_hash === current.hash
-  return batch.items.some((it) => !it.closed && itemStatus(it, current, unchanged) !== 'bekerult')
+  return batch.items.some((it) => !it.closed && !landed(it, current, unchanged))
+}
+
+/**
+ * A csere counts as landed when it is 'bekerult' AND, for a block anchor, the anchored block is gone: 'bekerult' alone
+ * only says the replacement text is in the article somewhere, which an untouched anchor next to a copy of the text
+ * would also give (review of d8e32f83). A frontmatter csere has no second place: its field value is the text.
+ */
+function landed(item: ChangeItem, current: ArticleVersion, unchanged: boolean): boolean {
+  if (itemStatus(item, current, unchanged) !== 'bekerult') return false
+  if (item.field) return true
+  const lang = item.lang === 'hu' ? current.hu : current.en
+  return !!lang && !anchorsOf(lang).blocks.has(item.anchor)
 }
 
 export function viewBatches(key: string, current: ArticleVersion): BatchView[] {
