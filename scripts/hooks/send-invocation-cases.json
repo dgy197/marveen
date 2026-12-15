@@ -16462,6 +16462,46 @@
       "name": "354b8fc7 B14 B14 keep: `<<'EOF' cat >f -n`: a redirection between cat and its option, a harmless body",
       "cmd": "<<'EOF' cat >f -n\nhello\nEOF",
       "expected": false
+    },
+    {
+      "name": "354b8fc7 S4/S5 B10 (B10a): `G=cat; unset -v G; $G $V`: a literal the line unsets does not resolve the hidden program",
+      "cmd": "G=cat; unset -v G; $G $V",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 S4/S5 B10 (B10b): `G=\" \"; $G $V`: a blank literal does not resolve the hidden program (it expands to nothing)",
+      "cmd": "G=\" \"; $G $V",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 S4/S5 B11: `nice -n 5 a<0x1c>* $V`: one whitespace class (the JS one) in both twins, 0x1c is no blank",
+      "cmd": "nice -n 5 a\u001c* $V",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 S4/S5 E2: `g?g $V`: a glob word in program position is a pure head",
+      "cmd": "g?g $V",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 S4/S5 E2 (E2fp): `./run-*.sh $ENV`: a glob head with a hidden argument, denied on purpose (name the script)",
+      "cmd": "./run-*.sh $ENV",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 S4/S5 keep: `G=cat; $G $V`: a literal the line assigns still resolves the head (R1)",
+      "cmd": "G=cat; $G $V",
+      "expected": false
+    },
+    {
+      "name": "354b8fc7 S4/S5 keep: `G=cat; unset -v X; $G $V`: unsetting another name does not touch the literal",
+      "cmd": "G=cat; unset -v X; $G $V",
+      "expected": false
+    },
+    {
+      "name": "354b8fc7 S4/S5 keep: `nice -n 5 ls $V`: a data program behind a wrapper, one hidden word",
+      "cmd": "nice -n 5 ls $V",
+      "expected": false
     }
   ]
 }

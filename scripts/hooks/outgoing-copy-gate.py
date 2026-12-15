@@ -2858,6 +2858,12 @@ _ALWAYS_RUNTIME = ("_", "BASH_REMATCH", "OPTARG")
 _POSITIONALS = tuple("123456789@*")
 _POSITIONAL_SET = re.compile(r"(?:^|[ \t\n\r\f\v;&|(){}])(?:set|shift|function)(?![A-Za-z0-9_])|\)[ \t\n\r\f\v]*\{")
 _IFS_SET = "\0IFS"
+# card 354b8fc7 (S4/S5, B10): `unset NAME` leaves a marker in the runtime set (a key no shell name can have): a literal the
+# line assigned and then unset no longer names a program for the hidden-head reading (_varargs_hidden_head). Twin: UNSET_MARK.
+_UNSET_MARK = "\0UNSET:"
+# A value that is only whitespace (and quote or backslash marks) expands to nothing when unquoted: `G=" "; $G $V` runs $V.
+# The whitespace class is the JS `\s` one on purpose (see _JS_SPACE below), so the twins agree.
+_BLANK_LITERAL = re.compile("^[\\t\\n\\v\\f\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff\"'\\\\]*\\Z")
 # an IFS that is empty or only whitespace (also the `$'\n'` form as the lexer hands it over) splits a literal value
 # no further than the default does -- `while IFS= read -r f` is everywhere and must not turn every reference runtime
 _IFS_SAFE = re.compile(r"(?:[ \t\n]|\\[nt])*")
@@ -3008,6 +3014,11 @@ def _names_from_head(h, names, depth: int) -> None:
     elif w == "getopts":
         if len(h) > 2:
             _add_runtime(names, h[2])
+    elif w == "unset":
+        for t in h[1:]:
+            m = None if t.startswith("-") else _NAME_HEAD.match(t)
+            if m:
+                names[1].add(_UNSET_MARK + m.group(0))
     elif w in ("for", "select"):
         if len(h) > 1:
             _add_runtime(names, h[1])
@@ -3593,7 +3604,7 @@ def _varargs_hidden_sends(toks) -> bool:
     while j < len(toks) and toks[j].startswith("-") and len(toks[j]) > 1:
         j += 1
     if j >= len(toks) or not (_VARARGS_PURE.match(toks[j])
-                              or (re.search(r"[?*\[{]", toks[j]) and not re.search(r"[\s$`]", toks[j]))):   # any hidden, one word
+                              or (re.search(r"[?*\[{]", toks[j]) and not (_JS_SPACE.search(toks[j]) or re.search(r"[$`]", toks[j])))):   # any hidden, one word
         return False
     q = j + 1
     while True:   # gog plain options, and gog value options with their value (`arch $G -a me $V`), stepped over
@@ -3631,7 +3642,7 @@ def _words_of(toks):
 def _varargs_hidden_glob(w: str) -> bool:
     """A glob (`?`, `*`, `[`) or a real brace expansion (`{a,b}`, `{1..3}`) in one word with no `$`, backtick or blank; `{}`
     (xargs / find placeholder) and the test brackets are literal words."""
-    if w in ("{}", "[[", "]]", "[", "]") or re.search(r"[\s$`]", w):
+    if w in ("{}", "[[", "]]", "[", "]") or (_JS_SPACE.search(w) is not None or re.search(r"[$`]", w)):   # card 354b8fc7 (B11): the JS whitespace class
         return False
     return bool(re.search(r"[?*\[]", w) or re.search(r"\{[^{}]*(?:,|\.\.)[^{}]*\}", w))
 
@@ -3646,10 +3657,15 @@ def _varargs_hidden_head(toks, names=None) -> bool:
     hb = _basename(head)
     if head in _CMD_POSITION_KEYWORDS or head in ("(", "[[", "coproc", "time"):
         return False
-    if _VARARGS_PURE_N.match(head):
+    # card 354b8fc7 (S4/S5, E2): a glob word in program position (`g?g $V`, `./run-*.sh $V`) is a pure head, like `$G`: the
+    # shell expands it to a program the line does not name. A `#` or `-` word is no program.
+    glob_head = (not _VARARGS_PURE_N.match(head) and not head.startswith(("#", "-")) and _varargs_hidden_glob(head))
+    if _VARARGS_PURE_N.match(head) or glob_head:
         if names:   # a name the line assigns a literal is resolved by R1, not guessed here
             mt = re.match(r"^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?\Z", head)
-            if mt and mt.group(1) in names[0]:
+            # a literal that is blank, or that the line unsets (B10), names no program: it does not resolve the head
+            if (mt and mt.group(1) in names[0] and (_UNSET_MARK + mt.group(1)) not in names[1]
+                    and not any(_BLANK_LITERAL.match(v) for v in names[0][mt.group(1)])):
                 return False
         j = k + 1
     else:
@@ -3987,7 +4003,7 @@ def _tmux_command_strings(prog, rest):
 def _wrapper_c_strings(prog, rest):
     if (_WRAPPER_SHELL.match(prog) or prog == "emulate" or prog in _VARARGS_DATA_PROGS or prog in _SENDER_LOOKUP_PROGS
             or prog in _C_DATA_PROGS or _PYTHON.match(prog) or _NODEISH.match(prog) or re.search(r"[$`]", prog)):
-        return []   # a hidden program word (`$PY -c "$T"`) stays the MAILGATEVARARGS1020 documented limit, as in M9
+        return []   # a hidden program word (`$PY -c "$T"`) stays the MAILGATEVARARGS1020 documented limit: the HEAD1 rule (_varargs_hidden_head) reads `$PY $V`, never a -c string
     # BE-1a9d7c32: su / sg / runuser take a user or group name (`su git -c`, `su $USER -c`, `su -s "$SH" x -c`), not a
     # program, so no later word stops the walk there; runuser's program only comes after `--`.
     userw = prog in _C_USER_WRAPPERS

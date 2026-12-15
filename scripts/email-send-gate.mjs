@@ -2730,6 +2730,11 @@ const ALWAYS_RUNTIME = ['_', 'BASH_REMATCH', 'OPTARG']
 const POSITIONALS = [...'123456789@*']
 const POSITIONAL_SET = /(?:^|[ \t\n\r\f\v;&|(){}])(?:set|shift|function)(?![A-Za-z0-9_])|\)[ \t\n\r\f\v]*\{/
 const IFS_SET = '\u0000IFS'
+// card 354b8fc7 (S4/S5, B10): `unset NAME` leaves a marker in the runtime set (a key no shell name can have): a literal the
+// line assigned and then unset no longer names a program for the hidden-head reading (varargsHiddenHead). Twin: _UNSET_MARK.
+const UNSET_MARK = '\u0000UNSET:'
+// A value that is only whitespace (and quote or backslash marks) expands to nothing when unquoted: `G=" "; $G $V` runs $V.
+const BLANK_LITERAL = /^[\s"'\\]*$/
 // an IFS that is empty or only whitespace (also the `$'\n'` form as the lexer hands it over) splits a literal value
 // no further than the default does -- `while IFS= read -r f` is everywhere and must not turn every reference runtime
 const IFS_SAFE = /^(?:[ \t\n]|\\[nt])*$/
@@ -2874,6 +2879,11 @@ function namesFromHead(h, names, depth) {
     }
   } else if (w === 'getopts') {
     if (h.length > 2) addRuntime(names, h[2])
+  } else if (w === 'unset') {
+    for (const t of h.slice(1)) {
+      const m = t.startsWith('-') ? null : NAME_HEAD.exec(t)
+      if (m) names.rt.add(UNSET_MARK + m[0])
+    }
   } else if (w === 'for' || w === 'select') {
     if (h.length > 1) addRuntime(names, h[1])
   } else if (w === 'let') {
@@ -3399,6 +3409,9 @@ function varargsHiddenGlob(w) {
   if (['{}', '[[', ']]', '[', ']'].includes(w) || /[\s$`]/.test(w)) return false
   return /[?*[]/.test(w) || /\{[^{}]*(?:,|\.\.)[^{}]*\}/.test(w)
 }
+// card 354b8fc7 (S4/S5, E2): set when the hidden-head reading denied a glob in program position, so the deny reason can say
+// how to name the program instead (the decision for a Bash command resets it before the read).
+let hiddenGlobHeadSeen = false
 function varargsHiddenHead(toks, names = null) {
   let k = 0
   while (k < toks.length && ENV_ASSIGN.test(toks[k])) k++
@@ -3407,10 +3420,14 @@ function varargsHiddenHead(toks, names = null) {
   const hb = basename(head)
   if (CMD_POSITION_KEYWORDS.has(head) || ['(', '[[', 'coproc', 'time'].includes(head)) return false
   let j
-  if (VARARGS_PURE_N.test(head)) {
+  // card 354b8fc7 (S4/S5, E2): a glob word in program position (`g?g $V`, `./run-*.sh $V`) is a pure head, like `$G`: the
+  // shell expands it to a program the line does not name. A `#` or `-` word is no program.
+  const globHead = !VARARGS_PURE_N.test(head) && !head.startsWith('#') && !head.startsWith('-') && varargsHiddenGlob(head)
+  if (VARARGS_PURE_N.test(head) || globHead) {
     if (names && names.lit) {
       const mt = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/.exec(head)
-      if (mt && names.lit.has(mt[1])) return false
+      // a literal that is blank, or that the line unsets (B10), names no program: it does not resolve the head
+      if (mt && names.lit.has(mt[1]) && !names.rt.has(UNSET_MARK + mt[1]) && !names.lit.get(mt[1]).some((v) => BLANK_LITERAL.test(v))) return false
     }
     j = k + 1
   } else {
@@ -3432,7 +3449,9 @@ function varargsHiddenHead(toks, names = null) {
     else if (q < toks.length && (GOG_OPT_WORD.test(toks[q]) || GOG_STRICT_PLAIN_OPTS.has(toks[q]))) q++
     else break
   }
-  return q < toks.length && VARARGS_PURE_N.test(toks[q])
+  const hit = q < toks.length && VARARGS_PURE_N.test(toks[q])
+  if (hit && globHead) hiddenGlobHeadSeen = true
+  return hit
 }
 
 
@@ -3702,7 +3721,7 @@ function tmuxCommandStrings(prog, rest) {
 
 function wrapperCStrings(prog, rest) {
   if (WRAPPER_SHELL.test(prog) || prog === 'emulate' || VARARGS_DATA_PROGS.has(prog) || SENDER_LOOKUP_PROGS.has(prog) ||
-      C_DATA_PROGS.has(prog) || PYTHON.test(prog) || NODEISH.test(prog) || /[$`]/.test(prog)) return [] // a hidden program word (`$PY -c "$T"`) stays the MAILGATEVARARGS1020 documented limit, as in M9
+      C_DATA_PROGS.has(prog) || PYTHON.test(prog) || NODEISH.test(prog) || /[$`]/.test(prog)) return [] // a hidden program word (`$PY -c "$T"`) stays the MAILGATEVARARGS1020 documented limit: the HEAD1 rule (varargsHiddenHead) reads `$PY $V`, never a -c string
   // BE-1a9d7c32: su / sg / runuser take a user or group name (`su git -c`, `su $USER -c`), no later word stops the walk
   // there; runuser's program only comes after `--`. Mirrors _wrapper_c_strings.
   let userw = C_USER_WRAPPERS.has(prog)
@@ -4724,6 +4743,12 @@ export function buildScriptSendMsg(botName, ownerName) {
     'futtasd. Valtozoval is mehet, ha UGYANEBBEN a parancsban, blokkon kivul, egyszer, literalis ertekkel allitod be ' +
     '(D=/abszolut/ut; python3 $D/x.py), es nem $(...), $HOME vagy egy elozo hivas adja az erteket. ' + buildGateMsg(botName, ownerName)
   )
+}
+
+// card 354b8fc7 (S4/S5, E2): a glob in program position (`./run-*.sh $ENV`) is read as a hidden program; the way out is
+// naming the program. The generic wording stays unchanged (brand-completeness pins it); the clause comes first.
+export function buildGlobHeadMsg(botName, ownerName) {
+  return 'TILTVA: a program helyen helyettesito karakter all. Ha ez NEM levelkuldes: nevezd meg a szkriptet pontosan (./run-x.sh) a glob helyett. ' + buildGateMsg(botName, ownerName)
 }
 
 export function buildWrapperDepthMsg() {
@@ -8548,7 +8573,11 @@ export function gateDecision(toolName, toolInput, isVerified = null, cwd = proce
   }
   if (name === 'Bash') {
     const cmd = String(toolInput?.command ?? '')
-    if (isSendInvocation(cmd)) return wrapperDepthHit(cmd) ? { deny: true, kind: 'wrapper-depth' } : { deny: true }
+    hiddenGlobHeadSeen = false
+    if (isSendInvocation(cmd)) {
+      if (wrapperDepthHit(cmd)) return { deny: true, kind: 'wrapper-depth' }
+      return hiddenGlobHeadSeen ? { deny: true, kind: 'glob-head' } : { deny: true }
+    }
     if (scriptRunSends(cmd, cwd)) return { deny: true, kind: 'script-send' }
   }
   // graph-forward N1b: a mail tool none of the names above lists, by its
@@ -8894,6 +8923,7 @@ if (isInvokedDirectly()) {
     if (kind === 'unverified-recipient') deny(buildUnverifiedRecipientMsg(addresses ?? []))
     if (kind === 'draft-required') deny(buildDraftOnlyMsg(ownerName))
     if (kind === 'wrapper-depth') deny(buildWrapperDepthMsg())
+    if (kind === 'glob-head') deny(buildGlobHeadMsg(botName, ownerName))
     if (kind === 'mail-rule-forward') deny(buildRuleForwardMsg())
     if (kind === 'header-injection') deny(buildHeaderInjectionMsg(decision.reason))
     if (kind === 'script-send') deny(buildScriptSendMsg(botName, ownerName))
