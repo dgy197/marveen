@@ -3756,6 +3756,8 @@ def _long_c_opt(t):
 _USER_RUNNERS = frozenset(("su", "ksu", "runuser"))
 _STDIN_RUNNER = re.compile(r"^(?:at|batch|su|ksu|runuser)$")
 _HEREDOC_RUNNER_PREFIX = frozenset(("sudo", "doas", "env", "nohup", "time", "exec", "command", "nice", "setsid", "stdbuf", "timeout"))
+# card 99a5dd62 (R1): reserved words that open a command; stepped over only at the start of the segment (`{ at now <<EOF`)
+_HEREDOC_RUNNER_LEAD = frozenset(("{", "!", "if", "then", "elif", "else", "do", "while", "until"))
 
 
 def _user_runner_head(prog, rest):
@@ -3800,7 +3802,11 @@ def _heredoc_runner_words(head: str):
     seg = re.split(r"[;&|(]", head)[-1]
     prev_opt = False
     words = [_HEREDOC_UNQUOTE.sub("", w) for w in seg.split()]
+    lead = True
     for k, w in enumerate(words):
+        if lead and w in _HEREDOC_RUNNER_LEAD:
+            continue
+        lead = False
         b = _basename(w)
         if _STDIN_RUNNER.match(b):
             return b, words[k + 1:]
@@ -3811,6 +3817,30 @@ def _heredoc_runner_words(head: str):
         else:
             return None
     return None
+
+
+def _open_tick_tail(head: str):
+    """card 99a5dd62 (R2): the text after the last OPENING backtick of a head (an odd count of unescaped backticks outside
+    single quotes) is a command of its own: `echo `at now <<EOF`. A closing backtick does not cut. None when the count is even.
+    Judged in addition to the head. Linear. Twin: openTickTail."""
+    at, odd, q, i, n = -1, False, "", 0, len(head)
+    while i < n:
+        c = head[i]
+        if q == "'":
+            if c == "'":
+                q = ""
+        elif c == "\\":
+            i += 1
+        elif c == '"':
+            q = "" if q else '"'
+        elif c == "'" and not q:
+            q = "'"
+        elif c == "`":
+            odd = not odd
+            if odd:
+                at = i
+        i += 1
+    return head[at + 1:] if odd else None
 
 
 def _runner_body_sends(m, body: str, prog, words, depth: int, names) -> bool:
@@ -6430,6 +6460,11 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
         # BE6: the base escape reading (flag dropped at a joined newline) is a 4th head, so `A=a\ \` NL `#x \` NL `at \` keeps `at`.
         heads = dict.fromkeys((_logical_head(cmd, m.start(), False, False), _logical_head(cmd, m.start(), False), _logical_head(cmd, m.start()),
                                _physical_head(cmd, m.start())))
+        # card 99a5dd62 (R2): the command after an opening backtick is one more head (`echo `at now <<EOF`), in addition
+        for h in list(heads):
+            t = _open_tick_tail(h)
+            if t is not None:
+                heads.setdefault(t)
         for head in heads:
             interp = _HEREDOC_INTERP.search(head)
             if interp and _heredoc_body_sends(body, _lang_of(interp.group(1))):

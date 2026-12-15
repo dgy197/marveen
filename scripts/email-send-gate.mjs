@@ -3508,6 +3508,8 @@ function longCOpt(t) {
 const USER_RUNNERS = new Set(['su', 'ksu', 'runuser'])
 const STDIN_RUNNER = /^(?:at|batch|su|ksu|runuser)$/
 const HEREDOC_RUNNER_PREFIX = new Set(['sudo', 'doas', 'env', 'nohup', 'time', 'exec', 'command', 'nice', 'setsid', 'stdbuf', 'timeout'])
+// card 99a5dd62 (R1): reserved words that open a command; stepped over only at the start of the segment (`{ at now <<EOF`)
+const HEREDOC_RUNNER_LEAD = new Set(['{', '!', 'if', 'then', 'elif', 'else', 'do', 'while', 'until'])
 function pickTok(toks, idxs, head = []) {
   const r = [...head, ...idxs.map((k) => toks[k])]
   if (toks.q) r.q = Array(head.length).concat(idxs.map((k) => toks.q[k]))
@@ -3559,8 +3561,11 @@ function heredocRunnerWords(head) {
   const parts = head.split(/[;&|(]/)
   const words = parts[parts.length - 1].split(/\s+/).filter(Boolean).map((w) => w.replace(/["'\\]/g, ''))
   let prevOpt = false
+  let lead = true
   for (let k = 0; k < words.length; k++) {
     const w = words[k]
+    if (lead && HEREDOC_RUNNER_LEAD.has(w)) continue
+    lead = false
     const b = basename(w)
     if (STDIN_RUNNER.test(b)) return [b, words.slice(k + 1)]
     if (w.startsWith('-') && w.length > 1) prevOpt = true
@@ -3568,6 +3573,23 @@ function heredocRunnerWords(head) {
     else return null
   }
   return null
+}
+// card 99a5dd62 (R2): the text after the last OPENING backtick of a head (an odd count of unescaped backticks outside single
+// quotes) is a command of its own: `echo `at now <<EOF`. A closing backtick does not cut (`echo `x` at` stays one command).
+// null when the count is even. Judged in addition to the head. Linear. Mirrors _open_tick_tail.
+function openTickTail(head) {
+  let at = -1
+  let odd = false
+  let q = ''
+  for (let i = 0; i < head.length; i++) {
+    const c = head[i]
+    if (q === "'") { if (c === "'") q = ''; continue }
+    if (c === '\\') i++
+    else if (c === '"') q = q ? '' : '"'
+    else if (c === "'" && !q) q = "'"
+    else if (c === '`') { odd = !odd; if (odd) at = i }
+  }
+  return odd ? head.slice(at + 1) : null
 }
 function runnerBodySends(m, body, prog, words, depth, names) {
   if (!runnerStdinShell(prog, words)) return false
@@ -5360,7 +5382,9 @@ function heredocProgramSends(cmd, depth = 0, names = null) {
     // Card 1698c329 (B15, BE4 F1): the operator-glued comment restart is judged IN ADDITION to the old logical head too: the
     // scanner cannot tell a comment from a `#` bash reads as a pattern (`[[ a =~ (x|#y) ]]`, `@(a|#b)`), so neither reading wins.
     // BE6: the base escape reading (flag dropped at a joined newline) is a 4th head, so `A=a\ \` NL `#x \` NL `at \` keeps `at`.
-    const heads = [...new Set([logicalHead(cmd, m.index, false, false), logicalHead(cmd, m.index, false), logicalHead(cmd, m.index), physicalHead(cmd, m.index)])]
+    const heads = new Set([logicalHead(cmd, m.index, false, false), logicalHead(cmd, m.index, false), logicalHead(cmd, m.index), physicalHead(cmd, m.index)])
+    // card 99a5dd62 (R2): the command after an opening backtick is one more head (`echo `at now <<EOF`), in addition
+    for (const h of [...heads]) { const t = openTickTail(h); if (t !== null) heads.add(t) }
     for (const head of heads) {
       const interp = HEREDOC_INTERP.exec(head)
       if (interp && heredocBodySends(body, langOf(interp[1]))) return true

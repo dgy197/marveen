@@ -16677,6 +16677,46 @@
       "name": "1698c329 (B15, BE6 F1): `env A=a\\ \\` + `#x \\` + `batch \\` + `-q b <<EOF`: an escaped blank before a backslash-newline keeps `a\\ ` + `#x` one word, the base escape reading is judged too, so the `batch` runner on a later physical line still counts",
       "cmd": "env A=a\\ \\\n#x \\\nbatch \\\n-q b <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
       "expected": true
+    },
+    {
+      "name": "99a5dd62 (R1): `{ at now <<EOF`: a reserved word that opens a command is stepped over, the runner after it reads the body as shell text",
+      "cmd": "{ at now <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF\n}",
+      "expected": true
+    },
+    {
+      "name": "99a5dd62 (R1): `! batch <<EOF`: `!` opens the command, the runner after it still counts",
+      "cmd": "! batch <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "99a5dd62 (R1): `if true; then at now <<EOF`: `then` opens the command, the runner after it still counts",
+      "cmd": "if true; then at now <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF\nfi",
+      "expected": true
+    },
+    {
+      "name": "99a5dd62 (R2): `echo `at now <<EOF`: the command after an opening backtick is a head of its own",
+      "cmd": "echo `at now <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF\n`",
+      "expected": true
+    },
+    {
+      "name": "99a5dd62 (R2): `echo `bash \\` + `-s <<EOF`: the shell after an opening backtick reads the body",
+      "cmd": "echo `bash \\\n-s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF\n`",
+      "expected": true
+    },
+    {
+      "name": "99a5dd62 (R2, keep): `echo `date` at now <<EOF`: a closing backtick does not cut, `at` is an argument of echo",
+      "cmd": "echo `date` at now <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": false
+    },
+    {
+      "name": "99a5dd62 (R2, keep): a single-quoted backtick is no substitution, `at` stays an argument of echo",
+      "cmd": "echo '`' at now <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": false
+    },
+    {
+      "name": "99a5dd62 (R1, keep): `{ echo at now <<EOF`: after the reserved word the command is echo, `at` is its argument",
+      "cmd": "{ echo at now <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF\n}",
+      "expected": false
     }
   ]
 }
