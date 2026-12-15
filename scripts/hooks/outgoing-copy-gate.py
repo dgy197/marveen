@@ -5931,7 +5931,7 @@ def _consumer_seg_end(s, start, aware, ops="|;&<>"):
     return n
 
 
-def _logical_head(cmd, at, ops_restart=True):
+def _logical_head(cmd, at, ops_restart=True, keep_esc=True):
     """The logical line before index `at`: the physical lines joined across the backslash-newline continuations bash removes
     before it reads words (kept inside single quotes), so `sudo -s \\<nl><<'EOF'` has its head on one line. Mirrors logicalHead."""
     ls = cmd.rfind("\n", 0, at) + 1
@@ -5955,7 +5955,7 @@ def _logical_head(cmd, at, ops_restart=True):
         elif c == "\\":
             if s[i + 1:i + 2] == "\n":
                 i += 2
-                esc = was_esc   # card 1698c329 (BE5): the join keeps `a\ ` + `#x` one word
+                esc = keep_esc and was_esc   # card 1698c329 (BE5): the join keeps `a\ ` + `#x` one word; keep_esc False = base (BE6)
                 continue
             out.append(s[i:i + 2])
             esc = True
@@ -6427,7 +6427,9 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
         # judged IN ADDITION (the union only turns an A into a D), so a line the join cannot read right is still read as on the base.
         # Card 1698c329 (B15, BE4 F1): the operator-glued comment restart is judged IN ADDITION to the old logical head too: the
         # scanner cannot tell a comment from a `#` bash reads as a pattern (`[[ a =~ (x|#y) ]]`, `@(a|#b)`), so neither reading wins.
-        heads = dict.fromkeys((_logical_head(cmd, m.start(), False), _logical_head(cmd, m.start()), _physical_head(cmd, m.start())))
+        # BE6: the base escape reading (flag dropped at a joined newline) is a 4th head, so `A=a\ \` NL `#x \` NL `at \` keeps `at`.
+        heads = dict.fromkeys((_logical_head(cmd, m.start(), False, False), _logical_head(cmd, m.start(), False), _logical_head(cmd, m.start()),
+                               _physical_head(cmd, m.start())))
         for head in heads:
             interp = _HEREDOC_INTERP.search(head)
             if interp and _heredoc_body_sends(body, _lang_of(interp.group(1))):

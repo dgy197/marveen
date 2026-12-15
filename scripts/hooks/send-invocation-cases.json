@@ -16662,6 +16662,21 @@
       "name": "1698c329 (B15, BE5 G13): an escaped blank before a backslash-newline keeps `a\\ ` + `#x` one word, so no comment restart drops the shell",
       "cmd": "[[ a =~ (x|#y) ]] ; python3 - a\\ \\\n#x \\\n<<'EOF'\nimport smtplib\nsmtplib.SMTP('h').sendmail('a','b@example.hu','m')\nEOF",
       "expected": true
+    },
+    {
+      "name": "1698c329 (B15, BE6 F1): `A=a\\ \\` + `#x \\` + `at \\` + `now <<EOF`: an escaped blank before a backslash-newline keeps `a\\ ` + `#x` one word, the base escape reading is judged too, so the `at` runner on a later physical line still counts",
+      "cmd": "A=a\\ \\\n#x \\\nat \\\nnow <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "1698c329 (B15, BE6 F1): `A=a\\ \\` + `#x \\` + `runuser \\` + `-u x <<EOF`: an escaped blank before a backslash-newline keeps `a\\ ` + `#x` one word, the base escape reading is judged too, so the `runuser` runner on a later physical line still counts",
+      "cmd": "A=a\\ \\\n#x \\\nrunuser \\\n-u x <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "1698c329 (B15, BE6 F1): `env A=a\\ \\` + `#x \\` + `batch \\` + `-q b <<EOF`: an escaped blank before a backslash-newline keeps `a\\ ` + `#x` one word, the base escape reading is judged too, so the `batch` runner on a later physical line still counts",
+      "cmd": "env A=a\\ \\\n#x \\\nbatch \\\n-q b <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
     }
   ]
 }

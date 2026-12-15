@@ -4929,7 +4929,7 @@ function consumerSegEnd(s, from, aware, ops = '|;&<>') {
 }
 // The logical line before index `at`: the physical lines joined across the backslash-newline continuations bash removes
 // before it reads words (kept inside single quotes), so `sudo -s \<nl><<'EOF'` has its head on one line. Mirrors _logical_head.
-function logicalHead(cmd, at, opsRestart = true) {
+function logicalHead(cmd, at, opsRestart = true, keepEsc = true) {
   let ls = cmd.lastIndexOf('\n', at - 1) + 1
   for (;;) {
     let b = ls - 2
@@ -4947,7 +4947,8 @@ function logicalHead(cmd, at, opsRestart = true) {
     esc = false
     if (q === "'") { out += c; if (c === "'") q = ''; continue }
     if (c === '\\') {
-      if (s[i + 1] === '\n') { i++; esc = wasEsc; continue } // card 1698c329 (BE5): the join keeps `a\ ` + `#x` one word
+      // card 1698c329 (BE5): the join keeps `a\ ` + `#x` one word; keepEsc false is the base reading (BE6: judged too)
+      if (s[i + 1] === '\n') { i++; esc = keepEsc && wasEsc; continue }
       out += c + (i + 1 < s.length ? s[i + 1] : '')
       i++
       esc = true
@@ -5358,7 +5359,8 @@ function heredocProgramSends(cmd, depth = 0, names = null) {
     // judged IN ADDITION (the union only turns an A into a D), so a line the join cannot read right is still read as on the base.
     // Card 1698c329 (B15, BE4 F1): the operator-glued comment restart is judged IN ADDITION to the old logical head too: the
     // scanner cannot tell a comment from a `#` bash reads as a pattern (`[[ a =~ (x|#y) ]]`, `@(a|#b)`), so neither reading wins.
-    const heads = [...new Set([logicalHead(cmd, m.index, false), logicalHead(cmd, m.index), physicalHead(cmd, m.index)])]
+    // BE6: the base escape reading (flag dropped at a joined newline) is a 4th head, so `A=a\ \` NL `#x \` NL `at \` keeps `at`.
+    const heads = [...new Set([logicalHead(cmd, m.index, false, false), logicalHead(cmd, m.index, false), logicalHead(cmd, m.index), physicalHead(cmd, m.index)])]
     for (const head of heads) {
       const interp = HEREDOC_INTERP.exec(head)
       if (interp && heredocBodySends(body, langOf(interp[1]))) return true
