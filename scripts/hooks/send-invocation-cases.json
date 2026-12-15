@@ -16512,6 +16512,66 @@
       "name": "354b8fc7 S4/S5 keep: `nice -n 5 ls $V`: a data program behind a wrapper, one hidden word",
       "cmd": "nice -n 5 ls $V",
       "expected": false
+    },
+    {
+      "name": "01ec4eb5 (BE2 #1): `nice -n 5 a<U+FEFF>* $V`: bash does not split on U+FEFF, the word is still a glob (PY D->A after B11)",
+      "cmd": "nice -n 5 a\ufeff* $V",
+      "expected": true
+    },
+    {
+      "name": "01ec4eb5 (BE2 #1): `arch -arm64 a<U+FEFF>* $V`: a glob behind a wrapper with a BOM in it",
+      "cmd": "arch -arm64 a\ufeff* $V",
+      "expected": true
+    },
+    {
+      "name": "01ec4eb5 (BE2 #1): `nice -n 5 g?g<U+FEFF> $V`: a glob behind a wrapper with a trailing BOM",
+      "cmd": "nice -n 5 g?g\ufeff $V",
+      "expected": true
+    },
+    {
+      "name": "01ec4eb5 (BE2 #1): `nice -n 5 a<VT>* $V`: VT is no bash blank, the word is still a glob",
+      "cmd": "nice -n 5 a\u000b* $V",
+      "expected": true
+    },
+    {
+      "name": "01ec4eb5 (BE2 #1): `nice -n 5 a<FF>* $V`: FF is no bash blank, the word is still a glob",
+      "cmd": "nice -n 5 a\f* $V",
+      "expected": true
+    },
+    {
+      "name": "01ec4eb5 (BE2 #1): `nice -n 5 a<NBSP>* $V`: NBSP is no bash blank, the word is still a glob",
+      "cmd": "nice -n 5 a\u00a0* $V",
+      "expected": true
+    },
+    {
+      "name": "01ec4eb5 (BE2 #1): `nice -n 5 a<U+2028>* $V`: U+2028 is no bash blank, the word is still a glob",
+      "cmd": "nice -n 5 a\u2028* $V",
+      "expected": true
+    },
+    {
+      "name": "01ec4eb5 (BE2 #1): `a<NBSP>* $V`: a glob head with an NBSP in it",
+      "cmd": "a\u00a0* $V",
+      "expected": true
+    },
+    {
+      "name": "01ec4eb5 (BE2 #1): `./r<U+FEFF>?n.sh $V`: a glob head with a BOM in it",
+      "cmd": "./r\ufeff?n.sh $V",
+      "expected": true
+    },
+    {
+      "name": "01ec4eb5 (BE2 #1): `xyz a<NBSP>* $V`: an unknown program, a glob operand with an NBSP, a hidden word (M9 reading)",
+      "cmd": "xyz a\u00a0* $V",
+      "expected": true
+    },
+    {
+      "name": "01ec4eb5 (BE2 #1): keep: `ls a<NBSP>*`: a data program, no hidden word",
+      "cmd": "ls a\u00a0*",
+      "expected": false
+    },
+    {
+      "name": "01ec4eb5 (BE2 #1): keep: `echo a<U+FEFF>* $V`: a data program, one hidden word",
+      "cmd": "echo a\ufeff* $V",
+      "expected": false
     }
   ]
 }

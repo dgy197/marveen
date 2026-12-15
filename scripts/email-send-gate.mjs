@@ -3372,6 +3372,10 @@ function xargsCurlSends(h, toks, prev, depth, names) {
 // send (fail-closed). The BE measured it on the fleet corpus: 2 of 14 523 ALLOW rows flip. Mirrors
 // _varargs_hidden_sends in hooks/outgoing-copy-gate.py.
 const VARARGS_PURE = /^(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^}]*\}|\$\([\s\S]*\)|`[\s\S]*`|\$[@*]|\$\{[A-Za-z_]\w*\[[@*]\]\})$/
+// card 01ec4eb5 (BE2 #1): a word holding one of these is no hidden glob. Only the bash blanks (space, tab, newline: the
+// default IFS) count, not the JS `\s` class: bash does not split on NBSP, VT, FF, U+2028 or U+FEFF, so `a<U+FEFF>*` stays a
+// glob. Twin: _GLOB_KILL.
+const GLOB_KILL = /[ \t\n$`]/
 const VARARGS_DATA_PROGS = new Set('python python3 node deno bun diff comm cmp cp mv rm ln ls cat head tail wc grep egrep rg sed awk sort uniq cut tr echo printf test [ shasum sha256sum md5 stat file du df find xargs tee jq git diff3 patch tar zip unzip pdftotext pdfinfo tesseract ffmpeg ffprobe magick convert sips open curl wget rsync scp ssh mkdir rmdir touch chmod chown realpath readlink basename dirname do then else done for while if bash sh zsh dash ksh until case select elif time [['.split(' '))
 function varargsHiddenSends(toks) {
   let k = 0
@@ -3383,7 +3387,7 @@ function varargsHiddenSends(toks) {
   if (head.startsWith('#') || head.startsWith('-') || VARARGS_DATA_PROGS.has(hb) || PYTHON.test(hb) || NODEISH.test(hb) || VARARGS_PURE.test(head)) return false
   let j = k + 1
   while (j < toks.length && toks[j].startsWith('-') && toks[j].length > 1) j++
-  if (j >= toks.length || !(VARARGS_PURE.test(toks[j]) || (/[?*[{]/.test(toks[j]) && !/[\s$`]/.test(toks[j])))) return false // the first: any hidden word (`g?g`), one word
+  if (j >= toks.length || !(VARARGS_PURE.test(toks[j]) || (/[?*[{]/.test(toks[j]) && !GLOB_KILL.test(toks[j])))) return false // the first: any hidden word (`g?g`), one word
   let q = j + 1
   for (;;) { // gog plain options, and gog value options with their value (`arch $G -a me $V`), stepped over
     if (q < toks.length && GOG_PLAIN_OPTS.has(toks[q])) q++
@@ -3406,7 +3410,7 @@ const VARARGS_PURE_N = /^(?!\$\(\()(?:\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9]|\$\{[^}]*
 const GOG_VALUE_OPTS_ALL = new Set([...GOG_VALUE_OPTS, '--acct'])
 const GOG_OPT_WORD = /^(?:--(?:account|client|color|enable-commands|select|acct)=[\s\S]*|-a[\s\S]+|-[hjpnyv]{2,})$/
 function varargsHiddenGlob(w) {
-  if (['{}', '[[', ']]', '[', ']'].includes(w) || /[\s$`]/.test(w)) return false
+  if (['{}', '[[', ']]', '[', ']'].includes(w) || GLOB_KILL.test(w)) return false
   return /[?*[]/.test(w) || /\{[^{}]*(?:,|\.\.)[^{}]*\}/.test(w)
 }
 // card 354b8fc7 (S4/S5, E2): set when the hidden-head reading denied a glob in program position, so the deny reason can say

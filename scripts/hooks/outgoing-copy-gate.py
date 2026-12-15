@@ -3590,6 +3590,12 @@ _VARARGS_PURE = re.compile(r"^(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^}]*\}|\$\(.*\)|`
 _VARARGS_DATA_PROGS = frozenset("python python3 node deno bun diff comm cmp cp mv rm ln ls cat head tail wc grep egrep rg sed awk sort uniq cut tr echo printf test [ shasum sha256sum md5 stat file du df find xargs tee jq git diff3 patch tar zip unzip pdftotext pdfinfo tesseract ffmpeg ffprobe magick convert sips open curl wget rsync scp ssh mkdir rmdir touch chmod chown realpath readlink basename dirname do then else done for while if bash sh zsh dash ksh until case select elif time [[".split())
 
 
+# card 01ec4eb5 (BE2 #1): a word holding one of these is no hidden glob. Only the bash blanks (space, tab, newline: the
+# default IFS) count, not the JS `\s` class (_JS_SPACE): bash does not split on NBSP, VT, FF, U+2028 or U+FEFF, so
+# `a<U+FEFF>*` stays a glob. Twin: GLOB_KILL.
+_GLOB_KILL = re.compile("[ \\t\\n$`]")
+
+
 def _varargs_hidden_sends(toks) -> bool:
     k = 0
     while k < len(toks) and _ENV_ASSIGN.match(toks[k]):
@@ -3604,7 +3610,7 @@ def _varargs_hidden_sends(toks) -> bool:
     while j < len(toks) and toks[j].startswith("-") and len(toks[j]) > 1:
         j += 1
     if j >= len(toks) or not (_VARARGS_PURE.match(toks[j])
-                              or (re.search(r"[?*\[{]", toks[j]) and not (_JS_SPACE.search(toks[j]) or re.search(r"[$`]", toks[j])))):   # any hidden, one word
+                              or (re.search(r"[?*\[{]", toks[j]) and not _GLOB_KILL.search(toks[j]))):   # any hidden, one word
         return False
     q = j + 1
     while True:   # gog plain options, and gog value options with their value (`arch $G -a me $V`), stepped over
@@ -3642,7 +3648,7 @@ def _words_of(toks):
 def _varargs_hidden_glob(w: str) -> bool:
     """A glob (`?`, `*`, `[`) or a real brace expansion (`{a,b}`, `{1..3}`) in one word with no `$`, backtick or blank; `{}`
     (xargs / find placeholder) and the test brackets are literal words."""
-    if w in ("{}", "[[", "]]", "[", "]") or (_JS_SPACE.search(w) is not None or re.search(r"[$`]", w)):   # card 354b8fc7 (B11): the JS whitespace class
+    if w in ("{}", "[[", "]]", "[", "]") or _GLOB_KILL.search(w):   # card 01ec4eb5 (BE2 #1): only the bash blanks
         return False
     return bool(re.search(r"[?*\[]", w) or re.search(r"\{[^{}]*(?:,|\.\.)[^{}]*\}", w))
 
