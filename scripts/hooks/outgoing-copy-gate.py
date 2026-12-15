@@ -3901,6 +3901,30 @@ def _lead_tail(head: str):
     return seg[mm.end():] if mm else None
 
 
+def _lead_tail_esc(head: str):
+    """card 83c66886: _lead_tail with the cut at the last command boundary the escape- and quote-aware reading sees
+    (`! A="a;b" sudo -s`: a quoted or escaped `;` is no boundary). Judged in addition to _lead_tail. Linear. Twin: leadTailEsc."""
+    start, q, i, n = 0, "", 0, len(head)
+    while i < n:
+        c = head[i]
+        if q == "'":
+            if c == "'":
+                q = ""
+        elif c == "\\":
+            i += 1
+        elif q == '"':
+            if c == '"':
+                q = ""
+        elif c in "'\"":
+            q = c
+        elif c in ";&|(\n":
+            start = i + 1
+        i += 1
+    seg = head[start:]
+    mm = _LEAD_WORDS.match(seg)
+    return seg[mm.end():] if mm else None
+
+
 def _joined_line(cmd: str, at: int) -> str:
     """card 99a5dd62 (R3b): the line that starts at `at`, carried over its backslash-newlines (they stay in the text).
     Linear. Twin: joinedLine."""
@@ -6556,6 +6580,11 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
         # card 99a5dd62 (BE-A 4a): the command after its opening reserved words is one more head (`! sudo -s <<EOF`), in addition
         for h in list(heads):
             t = _lead_tail(h)
+            if t is not None:
+                heads.setdefault(t)
+        # card 83c66886: the same cut at the escape- and quote-aware command boundary, in addition (`! A="a;b" sudo -s`)
+        for h in list(heads):
+            t = _lead_tail_esc(h)
             if t is not None:
                 heads.setdefault(t)
         for head in heads:

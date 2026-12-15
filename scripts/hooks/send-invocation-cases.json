@@ -16777,6 +16777,26 @@
       "name": "ae8e5d42 (keep): an escaped backtick opens no substitution, so `\\`#x` starts no comment and cat reads the body as data",
       "cmd": "echo \\`#x \\\ncat <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
       "expected": false
+    },
+    {
+      "name": "83c66886: `! A=\"a;b\" sudo -s <<EOF`: a quoted `;` is no command boundary, so the reserved word is cut and `sudo -s` reads the body",
+      "cmd": "! A=\"a;b\" sudo -s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "83c66886: `then A='a;b' doas -s <<EOF`: the cut is at the escape- and quote-aware boundary, `doas -s` reads the body",
+      "cmd": "if true; then A='a;b' doas -s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF\nfi",
+      "expected": true
+    },
+    {
+      "name": "83c66886: `! A=a\\;#x sudo -i <<EOF`: an escaped `;` is no command boundary",
+      "cmd": "! A=a\\;#x sudo -i <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "83c66886 (keep): `! A=\"a;b\" echo sudo -s <<EOF`: after the cut the command is echo, the body is data",
+      "cmd": "! A=\"a;b\" echo sudo -s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": false
     }
   ]
 }

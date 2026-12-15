@@ -3631,6 +3631,23 @@ function leadTail(head) {
   const mm = LEAD_WORDS.exec(seg)
   return mm ? seg.slice(mm[0].length) : null
 }
+// card 83c66886: leadTail with the cut at the last command boundary the escape- and quote-aware reading sees
+// (`! A="a;b" sudo -s`: a quoted or escaped `;` is no boundary). Judged in addition to leadTail. Linear. Mirrors _lead_tail_esc.
+function leadTailEsc(head) {
+  let start = 0
+  let q = ''
+  for (let i = 0; i < head.length; i++) {
+    const c = head[i]
+    if (q === "'") { if (c === "'") q = ''; continue }
+    if (c === '\\') { i++; continue }
+    if (q === '"') { if (c === '"') q = ''; continue }
+    if (c === "'" || c === '"') q = c
+    else if (c === ';' || c === '&' || c === '|' || c === '(' || c === '\n') start = i + 1
+  }
+  const seg = head.slice(start)
+  const mm = LEAD_WORDS.exec(seg)
+  return mm ? seg.slice(mm[0].length) : null
+}
 // card 99a5dd62 (R3b): the line that starts at `at`, carried over its backslash-newlines (they stay in the text). Linear.
 // Mirrors _joined_line.
 function joinedLine(cmd, at) {
@@ -5455,6 +5472,8 @@ function heredocProgramSends(cmd, depth = 0, names = null) {
     for (const h of [...heads]) { const t = openTickTail(h); if (t !== null) heads.add(t) }
     // card 99a5dd62 (BE-A 4a): the command after its opening reserved words is one more head (`! sudo -s <<EOF`), in addition
     for (const h of [...heads]) { const t = leadTail(h); if (t !== null) heads.add(t) }
+    // card 83c66886: the same cut at the escape- and quote-aware command boundary, in addition (`! A="a;b" sudo -s`)
+    for (const h of [...heads]) { const t = leadTailEsc(h); if (t !== null) heads.add(t) }
     for (const head of heads) {
       const interp = HEREDOC_INTERP.exec(head)
       if (interp && heredocBodySends(body, langOf(interp[1]))) return true
