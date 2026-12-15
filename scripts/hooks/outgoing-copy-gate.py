@@ -3800,8 +3800,54 @@ def _heredoc_runner_words(head: str):
     precommand words and options (with the value that follows an option) stepped over. Returns (name, words after it) or None.
     `echo at now <<EOF` and `git commit -m at <<EOF` are no runner. Linear. Twin: heredocRunnerWords."""
     seg = re.split(r"[;&|(]", head)[-1]
+    return _runner_from_words([_HEREDOC_UNQUOTE.sub("", w) for w in seg.split()])
+
+
+def _heredoc_runner_words_esc(head: str):
+    """card 99a5dd62 (R3): the words of the last command of a head read escape- and quote-aware: a backslash keeps the next
+    character in the word (`A=a\\;#x` and `A=a\\ x` are one word each), a backslash-newline is dropped, quotes are removed, an
+    unquoted `#` at a word start ends the line, an unquoted unescaped `; & | ( NL` starts a new command. Judged IN ADDITION
+    to _heredoc_runner_words, whose reading stays as it is. Linear. Twin: heredocRunnerWordsEsc."""
+    words, w, q, i, n = [], None, "", 0, len(head)
+    while i < n:
+        c = head[i]
+        i += 1
+        if q == "'":
+            if c == "'":
+                q = ""
+            else:
+                w += c
+        elif c == "\\":
+            if head[i:i + 1] != "\n":
+                w = (w or "") + head[i:i + 1]
+            i += 1
+        elif q == '"':
+            if c == '"':
+                q = ""
+            else:
+                w += c
+        elif c in "'\"":
+            q = c
+            w = w or ""
+        elif c == "#" and w is None:
+            break
+        elif c in ";&|(\n":
+            words, w = [], None
+        elif c in " \t":
+            if w is not None:
+                words.append(w)
+            w = None
+        else:
+            w = (w or "") + c
+    if w is not None:
+        words.append(w)
+    return _runner_from_words(words)
+
+
+def _runner_from_words(words):
+    """The runner of a command given as words: reserved words at the start, then env assignments, precommand words and
+    options (with the value after an option) stepped over. Shared by both runner-word readings. Twin: runnerFromWords."""
     prev_opt = False
-    words = [_HEREDOC_UNQUOTE.sub("", w) for w in seg.split()]
     lead = True
     for k, w in enumerate(words):
         if lead and w in _HEREDOC_RUNNER_LEAD:
@@ -3841,6 +3887,32 @@ def _open_tick_tail(head: str):
                 at = i
         i += 1
     return head[at + 1:] if odd else None
+
+
+# card 99a5dd62 (BE-A 4a): the head with the reserved words that open its last command cut off (`! sudo -s <<EOF`,
+# `then doas -s`): one more head, so every head reading (shell, `sudo -s`, interpreter, runner) sees the command itself.
+_LEAD_WORDS = re.compile(r"(?:[ \t]*(?:\{|!|if|then|elif|else|do|while|until)(?=[ \t]))+")
+
+
+def _lead_tail(head: str):
+    """None when the last segment does not start with a reserved opening word. Twin: leadTail."""
+    seg = head[max(head.rfind(";"), head.rfind("&"), head.rfind("|"), head.rfind("(")) + 1:]
+    mm = _LEAD_WORDS.match(seg)
+    return seg[mm.end():] if mm else None
+
+
+def _joined_line(cmd: str, at: int) -> str:
+    """card 99a5dd62 (R3b): the line that starts at `at`, carried over its backslash-newlines (they stay in the text).
+    Linear. Twin: joinedLine."""
+    end = cmd.find("\n", at)
+    while end >= 0:
+        k = end
+        while k > at and cmd[k - 1] == "\\":
+            k -= 1
+        if (end - k) % 2 == 0:
+            break
+        end = cmd.find("\n", end + 1)
+    return cmd[at:len(cmd) if end < 0 else end]
 
 
 def _runner_body_sends(m, body: str, prog, words, depth: int, names) -> bool:
@@ -6452,6 +6524,12 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
                     return True
             elif _heredoc_body_sends(pbody, _lang_of(piped.group(1))):
                 return True
+        if _HEREDOC_PIPE_EOL.search(m.group(1)):
+            # card 99a5dd62 (R3b): the consumer after the body read over its backslash-newlines with the escape-aware runner
+            # words (`EOF` NL `A=a\ \` NL `#x \` NL `at \` NL `now`), in addition to the one-line reading above
+            rc = _heredoc_runner_words_esc(_joined_line(cmd, _HEREDOC_AFTER.match(cmd, m.end()).end()))
+            if rc is not None and _runner_body_sends(m, cmd[m.end(1) + 1:m.end() - len(m.group(2))], rc[0], rc[1], depth, names):
+                return True
         body = cmd[m.end(1) + 1:m.end() - len(m.group(2))]
         # S2/S3 (B7 g5): the continuation lines in front of the opener belong to its head. Card 354b8fc7 (B12): the physical line is
         # judged IN ADDITION (the union only turns an A into a D), so a line the join cannot read right is still read as on the base.
@@ -6463,6 +6541,11 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
         # card 99a5dd62 (R2): the command after an opening backtick is one more head (`echo `at now <<EOF`), in addition
         for h in list(heads):
             t = _open_tick_tail(h)
+            if t is not None:
+                heads.setdefault(t)
+        # card 99a5dd62 (BE-A 4a): the command after its opening reserved words is one more head (`! sudo -s <<EOF`), in addition
+        for h in list(heads):
+            t = _lead_tail(h)
             if t is not None:
                 heads.setdefault(t)
         for head in heads:
@@ -6484,6 +6567,10 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
             # card 4637a9ac (M4d N2): `at now <<EOF`, `batch <<EOF`, `su x <<EOF` at command position: the body is shell text
             rn = _heredoc_runner_words(head)
             if rn is not None and _runner_body_sends(m, body, rn[0], rn[1], depth, names):
+                return True
+            # card 99a5dd62 (R3): the escape-aware word reading, in addition (judged only when it reads another runner)
+            rw = _heredoc_runner_words_esc(head)
+            if rw is not None and rw != rn and _runner_body_sends(m, body, rw[0], rw[1], depth, names):
                 return True
     return _written_then_run(cmd, written, depth, names)
 

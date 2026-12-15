@@ -3559,7 +3559,37 @@ function runnerStdinShell(prog, rest) {
 // The runner a here-doc opener line starts at COMMAND position, see _heredoc_runner_words. Linear.
 function heredocRunnerWords(head) {
   const parts = head.split(/[;&|(]/)
-  const words = parts[parts.length - 1].split(/\s+/).filter(Boolean).map((w) => w.replace(/["'\\]/g, ''))
+  return runnerFromWords(parts[parts.length - 1].split(/\s+/).filter(Boolean).map((w) => w.replace(/["'\\]/g, '')))
+}
+// card 99a5dd62 (R3): the words of the last command of a head read escape- and quote-aware: a backslash keeps the next
+// character in the word (`A=a\;#x` and `A=a\ x` are one word each), a backslash-newline is dropped, quotes are removed, an
+// unquoted `#` at a word start ends the line, an unquoted unescaped `; & | ( NL` starts a new command. Judged IN ADDITION to
+// heredocRunnerWords, whose reading stays as it is. Linear. Mirrors _heredoc_runner_words_esc.
+function heredocRunnerWordsEsc(head) {
+  let words = []
+  let w = null
+  let q = ''
+  for (let i = 0; i < head.length; i++) {
+    const c = head[i]
+    if (q === "'") { if (c === "'") q = ''; else w += c; continue }
+    if (c === '\\') {
+      if (head[i + 1] !== '\n') w = (w ?? '') + (head[i + 1] ?? '')
+      i++
+      continue
+    }
+    if (q === '"') { if (c === '"') q = ''; else w += c; continue }
+    if (c === "'" || c === '"') { q = c; w = w ?? ''; continue }
+    if (c === '#' && w === null) break
+    if (c === ';' || c === '&' || c === '|' || c === '(' || c === '\n') { words = []; w = null; continue }
+    if (c === ' ' || c === '\t') { if (w !== null) words.push(w); w = null; continue }
+    w = (w ?? '') + c
+  }
+  if (w !== null) words.push(w)
+  return runnerFromWords(words)
+}
+// The runner of a command given as words: reserved words at the start, then env assignments, precommand words and options
+// (with the value after an option) stepped over. Shared by both runner-word readings.
+function runnerFromWords(words) {
   let prevOpt = false
   let lead = true
   for (let k = 0; k < words.length; k++) {
@@ -3590,6 +3620,28 @@ function openTickTail(head) {
     else if (c === '`') { odd = !odd; if (odd) at = i }
   }
   return odd ? head.slice(at + 1) : null
+}
+// card 99a5dd62 (BE-A 4a): the head with the reserved words that open its last command cut off (`! sudo -s <<EOF`,
+// `then doas -s`): one more head, so every head reading (shell, `sudo -s`, interpreter, runner) sees the command itself.
+// null when the last segment does not start with one. Mirrors _lead_tail.
+const LEAD_WORDS = /^(?:[ \t]*(?:\{|!|if|then|elif|else|do|while|until)(?=[ \t]))+/
+function leadTail(head) {
+  const cut = Math.max(head.lastIndexOf(';'), head.lastIndexOf('&'), head.lastIndexOf('|'), head.lastIndexOf('('))
+  const seg = head.slice(cut + 1)
+  const mm = LEAD_WORDS.exec(seg)
+  return mm ? seg.slice(mm[0].length) : null
+}
+// card 99a5dd62 (R3b): the line that starts at `at`, carried over its backslash-newlines (they stay in the text). Linear.
+// Mirrors _joined_line.
+function joinedLine(cmd, at) {
+  let end = cmd.indexOf('\n', at)
+  while (end >= 0) {
+    let k = end
+    while (k > at && cmd[k - 1] === '\\') k--
+    if ((end - k) % 2 === 0) break
+    end = cmd.indexOf('\n', end + 1)
+  }
+  return cmd.slice(at, end < 0 ? cmd.length : end)
 }
 function runnerBodySends(m, body, prog, words, depth, names) {
   if (!runnerStdinShell(prog, words)) return false
@@ -5375,6 +5427,14 @@ function heredocProgramSends(cmd, depth = 0, names = null) {
         if (depth >= 3 || bodySends(pbody, depth, names, data)) return true
       } else if (heredocBodySends(pbody, langOf(piped[1]))) return true
     }
+    if (HEREDOC_PIPE_EOL.test(m[1])) {
+      // card 99a5dd62 (R3b): the consumer after the body read over its backslash-newlines with the escape-aware runner words
+      // (`EOF` NL `A=a\ \` NL `#x \` NL `at \` NL `now`), in addition to the one-line reading above
+      HEREDOC_AFTER.lastIndex = m.index + m[0].length
+      HEREDOC_AFTER.exec(cmd)
+      const rc = heredocRunnerWordsEsc(joinedLine(cmd, HEREDOC_AFTER.lastIndex))
+      if (rc !== null && runnerBodySends(m, cmd.slice(m.index + m[1].length + 1, m.index + m[0].length - m[2].length), rc[0], rc[1], depth, names)) return true
+    }
     const bodyStart = m.index + m[1].length + 1
     const body = cmd.slice(bodyStart, m.index + m[0].length - m[2].length)
     // S2/S3 (B7 g5): the continuation lines in front of the opener belong to its head. Card 354b8fc7 (B12): the physical line is
@@ -5385,6 +5445,8 @@ function heredocProgramSends(cmd, depth = 0, names = null) {
     const heads = new Set([logicalHead(cmd, m.index, false, false), logicalHead(cmd, m.index, false), logicalHead(cmd, m.index), physicalHead(cmd, m.index)])
     // card 99a5dd62 (R2): the command after an opening backtick is one more head (`echo `at now <<EOF`), in addition
     for (const h of [...heads]) { const t = openTickTail(h); if (t !== null) heads.add(t) }
+    // card 99a5dd62 (BE-A 4a): the command after its opening reserved words is one more head (`! sudo -s <<EOF`), in addition
+    for (const h of [...heads]) { const t = leadTail(h); if (t !== null) heads.add(t) }
     for (const head of heads) {
       const interp = HEREDOC_INTERP.exec(head)
       if (interp && heredocBodySends(body, langOf(interp[1]))) return true
@@ -5401,6 +5463,9 @@ function heredocProgramSends(cmd, depth = 0, names = null) {
       // card 4637a9ac (M4d N2): `at now <<EOF`, `batch <<EOF`, `su x <<EOF` at command position: the body is shell text
       const rn = heredocRunnerWords(head)
       if (rn !== null && runnerBodySends(m, body, rn[0], rn[1], depth, names)) return true
+      // card 99a5dd62 (R3): the escape-aware word reading, in addition (judged only when it reads another runner)
+      const re = heredocRunnerWordsEsc(head)
+      if (re !== null && JSON.stringify(re) !== JSON.stringify(rn) && runnerBodySends(m, body, re[0], re[1], depth, names)) return true
     }
   }
   return writtenThenRun(cmd, written, depth, names)

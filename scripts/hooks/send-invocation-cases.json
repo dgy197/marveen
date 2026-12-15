@@ -16717,6 +16717,46 @@
       "name": "99a5dd62 (R1, keep): `{ echo at now <<EOF`: after the reserved word the command is echo, `at` is its argument",
       "cmd": "{ echo at now <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF\n}",
       "expected": false
+    },
+    {
+      "name": "99a5dd62 (R3): `A=a\\;\\` + `#x \\` + `at \\` + `now <<EOF`: an escaped `;` stays in the word, the escape-aware word reading finds the runner",
+      "cmd": "A=a\\;\\\n#x \\\nat \\\nnow <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "99a5dd62 (R3): `A=a\\ \\` + `x \\` + `at \\` + `now <<EOF`: an escaped blank keeps `a x` one word, the runner after it counts",
+      "cmd": "A=a\\ \\\nx \\\nat \\\nnow <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "99a5dd62 (R3b): the consumer after the body is read over its backslash-newlines, so `A=a\\ \\` + `#x \\` + `at \\` + `now` gets the body",
+      "cmd": "cat <<'EOF' |\nsendmail x@example.hu < /tmp/m\nEOF\nA=a\\ \\\n#x \\\nat \\\nnow",
+      "expected": true
+    },
+    {
+      "name": "99a5dd62 (BE-A 4a): `! sudo -s <<EOF`: the command after an opening reserved word is a head of its own",
+      "cmd": "! sudo -s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "99a5dd62 (BE-A 4a): `if true; then sudo -s <<EOF`: the command after `then` is a head of its own",
+      "cmd": "if true; then sudo -s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF\nfi",
+      "expected": true
+    },
+    {
+      "name": "99a5dd62 (R3b, keep): `A=a \\` + `#x at now` after the body: `#x` starts a comment, no runner",
+      "cmd": "cat <<'EOF' |\nsendmail x@example.hu < /tmp/m\nEOF\nA=a \\\n#x at now",
+      "expected": false
+    },
+    {
+      "name": "99a5dd62 (BE-A 4a, keep): `! echo sudo -s <<EOF`: after the reserved word the command is echo",
+      "cmd": "! echo sudo -s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": false
+    },
+    {
+      "name": "99a5dd62 (R3, keep): `A=a\\ \\` + `x \\` + `echo at now <<EOF`: the command is echo, `at` is its argument",
+      "cmd": "A=a\\ \\\nx \\\necho at now <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": false
     }
   ]
 }
