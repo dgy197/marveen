@@ -580,6 +580,116 @@ def _route_walk(cmd: str, depth: int, acc: dict) -> None:
                         acc["other"] = True   # code that starts processes: what it runs is out of sight here
 
 
+# card f46c91ba (a0ce5102 BE B2 + B4): the strict check a "general" route must pass as well.
+# B2: a decoy sender next to a program the extractor cannot see into (`false && sendmail ... ; bash ./evil.sh`) anchored
+# the decoy. Now every command that starts at a real separator (; && || | & NL) must be a known sender or on a closed list
+# of programs that run nothing; any other program makes the route unreadable. Only the first segment of each piece is
+# read: the segmenter also cuts at `&>` / `>!` / `>|`, and the word after such a redirection is no program.
+# B4: the sender must be this project's own: send.py only as <root>/scripts/support-mail/send.py (absolute, or relative
+# with the cwd, or a literal `cd <root>` before it, equal to the root, by realpath); a system sender by bare name or a
+# known absolute path. graph-mail keeps its own classifier.
+_ROUTE_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_ROUTE_CLOSED = frozenset((
+    "echo", "printf", "true", "false", ":", "test", "[", "[[", "cd", "pwd", "export", "set", "unset", "sleep", "date",
+    "ls", "cat", "mkdir", "wc", "head", "tail", "grep", "read", "local", "shift", "tee", "sort", "uniq", "cut", "tr",
+    "sed", "awk", "jq", "stat", "touch", "basename", "dirname", "realpath", "readlink", "which", "type", "mktemp",
+    "shasum", "fi", "done", "{", "}", "then", "else", "elif", "do", "if", "while", "until", "for", "function", "in",
+    "esac", "case", "!"))
+_ROUTE_SYS_ABS = frozenset(("/usr/sbin/sendmail", "/usr/lib/sendmail", "/usr/bin/sendmail", "/usr/bin/mail",
+                            "/usr/bin/mailx"))
+_ROUTE_HELPERS = ("scripts/agent-msg.sh", "scripts/marveen-api.sh", "scripts/agent-msg-close.sh")
+_ROUTE_CD_UNSURE = re.compile(r"[$`*?\\[{~]")
+
+
+def _route_root_ok() -> bool:
+    return os.path.realpath(_ROUTE_ROOT) == _ROUTE_ROOT
+
+
+def _route_own_file(word: str, cwd, rel: str) -> bool:
+    """`word` names <root>/<rel>: absolute, or relative to a cwd that is the root, compared by realpath."""
+    canon = os.path.realpath(_ROUTE_ROOT + "/" + rel)
+    if not word.startswith("/"):
+        if cwd is None or os.path.realpath(cwd) != os.path.realpath(_ROUTE_ROOT):
+            return False
+        word = cwd + "/" + word
+    return os.path.realpath(word) == canon
+
+
+def _route_anchor_strict(h, cwd) -> bool:
+    prog = _basename(h[0])
+    if _SENDPY.match(prog):
+        return _route_own_file(h[0], cwd, "scripts/support-mail/send.py")
+    if _SENDER_PROG.match(prog) or _MAIL_PROG.match(prog):
+        return "/" not in h[0] or h[0] in _ROUTE_SYS_ABS
+    if _GRAPHMAIL.match(prog):
+        return True
+    words = [t for t in h[1:] if not t.startswith("-")]
+    if _PYTHON.match(prog):
+        return bool(words) and _route_own_file(words[0], cwd, "scripts/support-mail/send.py")
+    return bool(_GRAPHMAIL_RUNNER.match(prog)) and any(_GRAPHMAIL.match(_basename(t)) for t in words)
+
+
+def _route_pieces(text: str):
+    """The text cut at the real command separators (; && || | |& & NL), quote- and escape-aware; `&>`, `>&`, `<&`, `>|`
+    stay."""
+    out, start, q, i, n = [], 0, "", 0, len(text)
+    while i < n:
+        c = text[i]
+        if q == "'":
+            if c == "'":
+                q = ""
+        elif c == "\\":
+            i += 1
+        elif q == '"':
+            if c == '"':
+                q = ""
+        elif c in "'\"":
+            q = c
+        elif c in ";\n" or (c == "|" and text[i - 1:i] != ">") or (c == "&" and text[i - 1:i] not in ("<", ">") and text[i + 1:i + 2] != ">"):
+            out.append(text[start:i])
+            if text[i + 1:i + 2] in ("|", "&") and c in "|&":
+                i += 1
+            start = i + 1
+        i += 1
+    out.append(text[start:])
+    return out
+
+
+def _route_strict(cmd: str, cwd) -> bool:
+    """True when every command of the line passes B2 and every sending command passes B4 (see above). Raises on what it
+    cannot read (the caller fails closed)."""
+    bare = _strip_heredoc_bodies(cmd)
+    texts = [bare] + ([flatten_substitutions(bare)] if flatten_substitutions(bare) != bare else [])
+    for text in texts:
+        for comments in (True, False):
+            cw = cwd if isinstance(cwd, str) else None
+            for piece in _route_pieces(text):
+                segs = _segments_tokens(piece, comments)
+                if not segs:
+                    continue
+                toks = segs[0]
+                sends = _segment_is_send(toks, 0)
+                for h in _command_heads(_fold_subst_values(toks)):
+                    if h is None:
+                        raise ValueError("depth")
+                    if not h or h[0].startswith("#"):
+                        continue
+                    prog = _basename(h[0])
+                    if prog == "cd":
+                        cw = h[1].rstrip("/") or "/" if len(h) == 2 and h[1].startswith("/") and not _ROUTE_CD_UNSURE.search(h[1]) else None
+                        continue
+                    if sends:
+                        if not _route_anchor_strict(h, cw):
+                            return False
+                    elif prog in _ROUTE_CLOSED or h[0].startswith("-"):
+                        continue   # an option word is no program: a redirection took the word before it (`>! sendmail -t`)
+                    elif _WRAPPER_SHELL.match(prog) and len(h) >= 2 and any(_route_own_file(h[1], cw, r) for r in _ROUTE_HELPERS):
+                        continue
+                    else:
+                        return False
+    return True
+
+
 def send_route(cmd: str, cwd=None) -> str:
     """"none" (no send), "general" (the general extractor may anchor), "gog" (the strict gog reader) or "unreadable"
     (refused). See the block above; any error is "unreadable" (fail-closed). Python only: the JS twin never anchors."""
@@ -595,7 +705,14 @@ def send_route(cmd: str, cwd=None) -> str:
         return "unreadable"
     if gog or acc["gog"]:
         return "gog"
-    return "unreadable" if acc["other"] or not acc["sender"] else "general"
+    if acc["other"] or not acc["sender"]:
+        return "unreadable"
+    # card f46c91ba (a0ce5102 BE B2, B4): "general" only after the strict check below; it can only turn general into
+    # unreadable, never the other way.
+    try:
+        return "general" if _route_strict(cmd, cwd) else "unreadable"
+    except Exception:  # noqa: BLE001 -- fail-closed
+        return "unreadable"
 
 
 _SENDPY = re.compile(r"^send\.py$", re.I)
