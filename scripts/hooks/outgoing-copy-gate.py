@@ -6033,7 +6033,7 @@ def _consumer_seg_end(s, start, aware, ops="|;&<>"):
     return n
 
 
-def _logical_head(cmd, at, ops_restart=True, keep_esc=True):
+def _logical_head(cmd, at, ops_restart=True, keep_esc=True, tick_restart=False):
     """The logical line before index `at`: the physical lines joined across the backslash-newline continuations bash removes
     before it reads words (kept inside single quotes), so `sudo -s \\<nl><<'EOF'` has its head on one line. Mirrors logicalHead."""
     ls = cmd.rfind("\n", 0, at) + 1
@@ -6047,6 +6047,7 @@ def _logical_head(cmd, at, ops_restart=True, keep_esc=True):
     s = cmd[ls:at]
     out, q, i = [], "", 0
     esc = False   # the last char kept was the target of a backslash (`a\\ #b` is one word)
+    ticks, tick_at = 0, -1   # card ae8e5d42: unquoted, unescaped backticks kept so far; len(out) right after the last one
     while i < len(s):
         c = s[i]
         was_esc, esc = esc, False
@@ -6072,14 +6073,21 @@ def _logical_head(cmd, at, ops_restart=True, keep_esc=True):
             # continue: the line it ends is the end of the comment, so the head restarts after that newline (only when one follows).
             # Card 1698c329 (B15): an unquoted operator ends a word too, so a `#` glued to `;`, `&`, `|`, `(`, `)`, `<` or `>`
             # (`echo a;# x \`) is a word start as well (only with ops_restart; the caller judges both readings). Twin: logicalHead.
-            if c == "#" and not was_esc and (not out or out[-1][-1:] in (" \t;&|()<>" if ops_restart else " \t")):
+            # Card ae8e5d42: with tick_restart, a `#` right after an OPENING backtick is a word start too (a closing one is
+            # not); a head of its own, the caller judges it in addition. Twin: logicalHead.
+            if c == "#" and not was_esc and (not out or out[-1][-1:] in (" \t;&|()<>" if ops_restart else " \t")
+                                             or (tick_restart and ticks % 2 == 1 and len(out) == tick_at)):
                 k = s.find("\n", i)
                 if k >= 0:
                     out, q, i = [], "", k + 1
+                    ticks, tick_at = 0, -1
                     continue
             if c in "'\"":
                 q = c
             out.append(c)
+            if c == "`":
+                ticks += 1
+                tick_at = len(out)
         i += 1
     return "".join(out)
 
@@ -6538,6 +6546,8 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
         # BE6: the base escape reading (flag dropped at a joined newline) is a 4th head, so `A=a\ \` NL `#x \` NL `at \` keeps `at`.
         heads = dict.fromkeys((_logical_head(cmd, m.start(), False, False), _logical_head(cmd, m.start(), False), _logical_head(cmd, m.start()),
                                _physical_head(cmd, m.start())))
+        # card ae8e5d42: the reading where a `#` glued to an opening backtick opens a comment is one more head, in addition
+        heads.setdefault(_logical_head(cmd, m.start(), True, True, True))
         # card 99a5dd62 (R2): the command after an opening backtick is one more head (`echo `at now <<EOF`), in addition
         for h in list(heads):
             t = _open_tick_tail(h)

@@ -5003,7 +5003,7 @@ function consumerSegEnd(s, from, aware, ops = '|;&<>') {
 }
 // The logical line before index `at`: the physical lines joined across the backslash-newline continuations bash removes
 // before it reads words (kept inside single quotes), so `sudo -s \<nl><<'EOF'` has its head on one line. Mirrors _logical_head.
-function logicalHead(cmd, at, opsRestart = true, keepEsc = true) {
+function logicalHead(cmd, at, opsRestart = true, keepEsc = true, tickRestart = false) {
   let ls = cmd.lastIndexOf('\n', at - 1) + 1
   for (;;) {
     let b = ls - 2
@@ -5015,6 +5015,8 @@ function logicalHead(cmd, at, opsRestart = true, keepEsc = true) {
   let out = ''
   let q = ''
   let esc = false // the last char kept was the target of a backslash (`a\ #b` is one word)
+  let ticks = 0 // card ae8e5d42: unquoted, unescaped backticks kept so far (odd = inside a substitution)
+  let tickAt = -1 // out.length right after the last such backtick
   for (let i = 0; i < s.length; i++) {
     const c = s[i]
     const wasEsc = esc
@@ -5033,12 +5035,16 @@ function logicalHead(cmd, at, opsRestart = true, keepEsc = true) {
     // the line it ends is the end of the comment, so the head restarts after that newline (only when one follows).
     // Card 1698c329 (B15): an unquoted operator ends a word too, so a `#` glued to `;`, `&`, `|`, `(`, `)`, `<` or `>`
     // (`echo a;# x \`) is a word start as well (only with opsRestart; the caller judges both readings). Twin: _logical_head.
-    if (c === '#' && !wasEsc && (out === '' || (opsRestart ? /[ \t;&|()<>]$/ : /[ \t]$/).test(out))) {
+    // Card ae8e5d42: with tickRestart, a `#` right after an OPENING backtick (`echo `#x \`) is a word start too (a
+    // closing one is not); a head of its own, the caller judges it in addition. Twin: _logical_head.
+    if (c === '#' && !wasEsc && (out === '' || (opsRestart ? /[ \t;&|()<>]$/ : /[ \t]$/).test(out) ||
+        (tickRestart && ticks % 2 === 1 && out.length === tickAt))) {
       const k = s.indexOf('\n', i)
-      if (k >= 0) { out = ''; q = ''; i = k; continue }
+      if (k >= 0) { out = ''; q = ''; ticks = 0; tickAt = -1; i = k; continue }
     }
     if (c === "'" || c === '"') q = c
     out += c
+    if (c === '`') { ticks++; tickAt = out.length }
   }
   return out
 }
@@ -5443,6 +5449,8 @@ function heredocProgramSends(cmd, depth = 0, names = null) {
     // scanner cannot tell a comment from a `#` bash reads as a pattern (`[[ a =~ (x|#y) ]]`, `@(a|#b)`), so neither reading wins.
     // BE6: the base escape reading (flag dropped at a joined newline) is a 4th head, so `A=a\ \` NL `#x \` NL `at \` keeps `at`.
     const heads = new Set([logicalHead(cmd, m.index, false, false), logicalHead(cmd, m.index, false), logicalHead(cmd, m.index), physicalHead(cmd, m.index)])
+    // card ae8e5d42: the reading where a `#` glued to an opening backtick opens a comment is one more head, in addition
+    heads.add(logicalHead(cmd, m.index, true, true, true))
     // card 99a5dd62 (R2): the command after an opening backtick is one more head (`echo `at now <<EOF`), in addition
     for (const h of [...heads]) { const t = openTickTail(h); if (t !== null) heads.add(t) }
     // card 99a5dd62 (BE-A 4a): the command after its opening reserved words is one more head (`! sudo -s <<EOF`), in addition

@@ -16757,6 +16757,26 @@
       "name": "99a5dd62 (R3, keep): `A=a\\ \\` + `x \\` + `echo at now <<EOF`: the command is echo, `at` is its argument",
       "cmd": "A=a\\ \\\nx \\\necho at now <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
       "expected": false
+    },
+    {
+      "name": "ae8e5d42: `echo `#x \\` + `sudo \\` + `-s <<EOF`: a `#` glued to an OPENING backtick starts a comment, the head after it is judged too",
+      "cmd": "echo `#x \\\nsudo \\\n-s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF\n`",
+      "expected": true
+    },
+    {
+      "name": "ae8e5d42: `echo `#x \\` + `at \\` + `now <<EOF`: the runner after the comment that a glued `#` opens in a backtick counts",
+      "cmd": "echo `#x \\\nat \\\nnow <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF\n`",
+      "expected": true
+    },
+    {
+      "name": "ae8e5d42 (keep): `echo `#x` \\` + `cat <<EOF`: the backtick closes before the continuation, cat reads the body as data",
+      "cmd": "echo `#x` \\\ncat <<'EOF'\necho hi\nEOF",
+      "expected": false
+    },
+    {
+      "name": "ae8e5d42 (keep): an escaped backtick opens no substitution, so `\\`#x` starts no comment and cat reads the body as data",
+      "cmd": "echo \\`#x \\\ncat <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": false
     }
   ]
 }
