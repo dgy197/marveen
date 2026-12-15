@@ -3419,37 +3419,43 @@ function varargsHiddenHead(toks, names = null) {
   const head = toks[k]
   const hb = basename(head)
   if (CMD_POSITION_KEYWORDS.has(head) || ['(', '[[', 'coproc', 'time'].includes(head)) return false
-  let j
   // card 354b8fc7 (S4/S5, E2): a glob word in program position (`g?g $V`, `./run-*.sh $V`) is a pure head, like `$G`: the
   // shell expands it to a program the line does not name. A `#` or `-` word is no program.
   const globHead = !VARARGS_PURE_N.test(head) && !head.startsWith('#') && !head.startsWith('-') && varargsHiddenGlob(head)
+  // the gog option walk from index j, then a hidden word (`$V`)
+  const hiddenAfter = (j) => {
+    let q = j
+    for (;;) {
+      if (q < toks.length && GOG_PLAIN_OPTS.has(toks[q])) q++
+      else if (q + 1 < toks.length && GOG_VALUE_OPTS_ALL.has(toks[q])) q += 2
+      else if (q < toks.length && (GOG_OPT_WORD.test(toks[q]) || GOG_STRICT_PLAIN_OPTS.has(toks[q]))) q++
+      else break
+    }
+    return q < toks.length && VARARGS_PURE_N.test(toks[q])
+  }
   if (VARARGS_PURE_N.test(head) || globHead) {
     if (names && names.lit) {
       const mt = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/.exec(head)
       // a literal that is blank, or that the line unsets (B10), names no program: it does not resolve the head
       if (mt && names.lit.has(mt[1]) && !names.rt.has(UNSET_MARK + mt[1]) && !names.lit.get(mt[1]).some((v) => BLANK_LITERAL.test(v))) return false
     }
-    j = k + 1
-  } else {
-    if (toks.length - k < 3) return false
-    if (head.startsWith('#') || head.startsWith('-') || VARARGS_DATA_PROGS.has(hb) || PYTHON.test(hb) || NODEISH.test(hb)) return false
-    j = k + 1
-    while (j < toks.length && toks[j].startsWith('-') && toks[j].length > 1) j++
-    if (j < toks.length && !VARARGS_PURE_N.test(toks[j]) && !/[?*[{$`]/.test(toks[j])) {
-      j++ // one literal operand (`taskset 1`, `chroot /srv`, `op run --`, `strace -o log`) and its options
-      while (j < toks.length && toks[j].startsWith('-') && toks[j].length > 1) j++
+    if (hiddenAfter(k + 1)) {
+      if (globHead) hiddenGlobHeadSeen = true
+      return true
     }
-    if (j >= toks.length || !(VARARGS_PURE_N.test(toks[j]) || varargsHiddenGlob(toks[j]))) return false
-    j++
+    // R1-1: a glob head that is no pure hit also takes the wrapper reading below (`./run-*.sh 1 $V $W`)
+    if (!globHead) return false
   }
-  let q = j
-  for (;;) {
-    if (q < toks.length && GOG_PLAIN_OPTS.has(toks[q])) q++
-    else if (q + 1 < toks.length && GOG_VALUE_OPTS_ALL.has(toks[q])) q += 2
-    else if (q < toks.length && (GOG_OPT_WORD.test(toks[q]) || GOG_STRICT_PLAIN_OPTS.has(toks[q]))) q++
-    else break
+  if (toks.length - k < 3) return false
+  if (head.startsWith('#') || head.startsWith('-') || VARARGS_DATA_PROGS.has(hb) || PYTHON.test(hb) || NODEISH.test(hb)) return false
+  let j = k + 1
+  while (j < toks.length && toks[j].startsWith('-') && toks[j].length > 1) j++
+  if (j < toks.length && !VARARGS_PURE_N.test(toks[j]) && !/[?*[{$`]/.test(toks[j])) {
+    j++ // one literal operand (`taskset 1`, `chroot /srv`, `op run --`, `strace -o log`) and its options
+    while (j < toks.length && toks[j].startsWith('-') && toks[j].length > 1) j++
   }
-  const hit = q < toks.length && VARARGS_PURE_N.test(toks[q])
+  if (j >= toks.length || !(VARARGS_PURE_N.test(toks[j]) || varargsHiddenGlob(toks[j]))) return false
+  const hit = hiddenAfter(j + 1)
   if (hit && globHead) hiddenGlobHeadSeen = true
   return hit
 }

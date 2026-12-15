@@ -16499,6 +16499,16 @@
       "expected": false
     },
     {
+      "name": "354b8fc7 S4/S5 R1-1 (R1b): `./run-*.sh 1 $V $W`: a glob head also takes the wrapper reading (literal operand, then hidden words)",
+      "cmd": "./run-*.sh 1 $V $W",
+      "expected": true
+    },
+    {
+      "name": "354b8fc7 S4/S5 R1-1 (R1c): `g?g -x gmail $V $W`: a glob head also takes the wrapper reading (option, literal operand, hidden words)",
+      "cmd": "g?g -x gmail $V $W",
+      "expected": true
+    },
+    {
       "name": "354b8fc7 S4/S5 keep: `nice -n 5 ls $V`: a data program behind a wrapper, one hidden word",
       "cmd": "nice -n 5 ls $V",
       "expected": false

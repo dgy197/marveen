@@ -3660,6 +3660,20 @@ def _varargs_hidden_head(toks, names=None) -> bool:
     # card 354b8fc7 (S4/S5, E2): a glob word in program position (`g?g $V`, `./run-*.sh $V`) is a pure head, like `$G`: the
     # shell expands it to a program the line does not name. A `#` or `-` word is no program.
     glob_head = (not _VARARGS_PURE_N.match(head) and not head.startswith(("#", "-")) and _varargs_hidden_glob(head))
+
+    def hidden_after(j):   # the gog option walk from index j, then a hidden word (`$V`)
+        q = j
+        while True:
+            if q < len(toks) and toks[q] in _GOG_PLAIN_OPTS:
+                q += 1
+            elif q + 1 < len(toks) and toks[q] in _GOG_VALUE_OPTS_ALL:
+                q += 2
+            elif q < len(toks) and (_GOG_OPT_WORD.match(toks[q]) or toks[q] in _GOG_STRICT_PLAIN_OPTS):
+                q += 1
+            else:
+                break
+        return q < len(toks) and bool(_VARARGS_PURE_N.match(toks[q]))
+
     if _VARARGS_PURE_N.match(head) or glob_head:
         if names:   # a name the line assigns a literal is resolved by R1, not guessed here
             mt = re.match(r"^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?\Z", head)
@@ -3667,33 +3681,25 @@ def _varargs_hidden_head(toks, names=None) -> bool:
             if (mt and mt.group(1) in names[0] and (_UNSET_MARK + mt.group(1)) not in names[1]
                     and not any(_BLANK_LITERAL.match(v) for v in names[0][mt.group(1)])):
                 return False
-        j = k + 1
-    else:
-        if len(toks) - k < 3:
+        if hidden_after(k + 1):
+            return True
+        # R1-1: a glob head that is no pure hit also takes the wrapper reading below (`./run-*.sh 1 $V $W`)
+        if not glob_head:
             return False
-        if head.startswith(("#", "-")) or hb in _VARARGS_DATA_PROGS or _PYTHON.match(hb) or _NODEISH.match(hb):
-            return False
-        j = k + 1
+    if len(toks) - k < 3:
+        return False
+    if head.startswith(("#", "-")) or hb in _VARARGS_DATA_PROGS or _PYTHON.match(hb) or _NODEISH.match(hb):
+        return False
+    j = k + 1
+    while j < len(toks) and toks[j].startswith("-") and len(toks[j]) > 1:
+        j += 1
+    if j < len(toks) and not _VARARGS_PURE_N.match(toks[j]) and not re.search(r"[?*\[{$`]", toks[j]):
+        j += 1   # one literal operand (`taskset 1`, `chroot /srv`, `op run --`, `strace -o log`) and its options
         while j < len(toks) and toks[j].startswith("-") and len(toks[j]) > 1:
             j += 1
-        if j < len(toks) and not _VARARGS_PURE_N.match(toks[j]) and not re.search(r"[?*\[{$`]", toks[j]):
-            j += 1   # one literal operand (`taskset 1`, `chroot /srv`, `op run --`, `strace -o log`) and its options
-            while j < len(toks) and toks[j].startswith("-") and len(toks[j]) > 1:
-                j += 1
-        if j >= len(toks) or not (_VARARGS_PURE_N.match(toks[j]) or _varargs_hidden_glob(toks[j])):
-            return False
-        j += 1
-    q = j
-    while True:
-        if q < len(toks) and toks[q] in _GOG_PLAIN_OPTS:
-            q += 1
-        elif q + 1 < len(toks) and toks[q] in _GOG_VALUE_OPTS_ALL:
-            q += 2
-        elif q < len(toks) and (_GOG_OPT_WORD.match(toks[q]) or toks[q] in _GOG_STRICT_PLAIN_OPTS):
-            q += 1
-        else:
-            break
-    return q < len(toks) and bool(_VARARGS_PURE_N.match(toks[q]))
+    if j >= len(toks) or not (_VARARGS_PURE_N.match(toks[j]) or _varargs_hidden_glob(toks[j])):
+        return False
+    return hidden_after(j + 1)
 
 
 # card 1334a061 (M6): a sender behind a program the head walk does not know as a wrapper (`arch -arm64 sendmail x@y`,
