@@ -5967,7 +5967,9 @@ def _logical_head(cmd, at):
         else:
             # Card 354b8fc7 (B12): a `#` at a word start outside quotes opens a comment that a backslash-newline does NOT
             # continue: the line it ends is the end of the comment, so the head restarts after that newline (only when one follows).
-            if c == "#" and not was_esc and (not out or out[-1] in " \t"):
+            # Card 1698c329 (B15): an unquoted operator ends a word too, so a `#` glued to `;`, `&`, `|`, `(`, `)`, `<` or `>`
+            # (`echo a;# x \`) is a word start as well. Twin: logicalHead.
+            if c == "#" and not was_esc and (not out or out[-1][-1:] in " \t;&|()<>"):
                 k = s.find("\n", i)
                 if k >= 0:
                     out, q, i = [], "", k + 1

@@ -4956,7 +4956,9 @@ function logicalHead(cmd, at) {
     if (q === '"') { out += c; if (c === '"') q = ''; continue }
     // Card 354b8fc7 (B12): a `#` at a word start outside quotes opens a comment that a backslash-newline does NOT continue:
     // the line it ends is the end of the comment, so the head restarts after that newline (only when one follows).
-    if (c === '#' && !wasEsc && (out === '' || out.endsWith(' ') || out.endsWith('\t'))) {
+    // Card 1698c329 (B15): an unquoted operator ends a word too, so a `#` glued to `;`, `&`, `|`, `(`, `)`, `<` or `>`
+    // (`echo a;# x \`) is a word start as well. Twin: _logical_head.
+    if (c === '#' && !wasEsc && (out === '' || /[ \t;&|()<>]$/.test(out))) {
       const k = s.indexOf('\n', i)
       if (k >= 0) { out = ''; q = ''; i = k; continue }
     }

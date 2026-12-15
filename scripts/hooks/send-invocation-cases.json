@@ -16572,6 +16572,66 @@
       "name": "01ec4eb5 (BE2 #1): keep: `echo a<U+FEFF>* $V`: a data program, one hidden word",
       "cmd": "echo a\ufeff* $V",
       "expected": false
+    },
+    {
+      "name": "1698c329 (B15): a `#` glued to `;` opens a comment, the continued line does not carry the head",
+      "cmd": "echo a;# x \\\nsudo \\\n-s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "1698c329 (B15): a `#` glued to `&&` opens a comment",
+      "cmd": "echo a&&# x \\\nsudo \\\n-s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "1698c329 (B15): a `#` glued to `|` opens a comment",
+      "cmd": "echo a |# x \\\nsudo \\\n-s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "1698c329 (B15): a `#` glued to `||` opens a comment",
+      "cmd": "false||# x \\\nsudo \\\n-s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "1698c329 (B15): a `#` glued to `&` opens a comment",
+      "cmd": "sleep 1&# x \\\nsudo \\\n-s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "1698c329 (B15): a `#` glued to `(` opens a comment",
+      "cmd": "(# x \\\nsudo \\\n-s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF\n)",
+      "expected": true
+    },
+    {
+      "name": "1698c329 (B15): a `#` glued to `)` opens a comment",
+      "cmd": "(echo a)# x \\\nsudo \\\n-s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "1698c329 (B15): a `#` glued to `>` opens a comment",
+      "cmd": "echo a >f;echo b>#x \\\nsudo \\\n-s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "1698c329 (B15): a `#` glued to `<` opens a comment",
+      "cmd": "cat <#x \\\nsudo \\\n-s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "1698c329 (B15): keep: `\\;#` is one word, an escaped `;` is no operator",
+      "cmd": "echo a\\;# x \\\nsudo \\\n-s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": false
+    },
+    {
+      "name": "1698c329 (B15): keep: `'a;'#` is one word, a quoted `;` is no operator",
+      "cmd": "echo 'a;'# x \\\nsudo \\\n-s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": false
+    },
+    {
+      "name": "1698c329 (B15): keep: `echo a;# x`, a plain comment after an operator",
+      "cmd": "echo a;# x",
+      "expected": false
     }
   ]
 }
