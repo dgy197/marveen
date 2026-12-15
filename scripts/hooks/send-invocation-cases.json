@@ -16647,6 +16647,21 @@
       "name": "1698c329 (B15, BE4 F1 X6): `[[ a == @(a|#b) ]] && bash \\` + `-s <<EOF`: an extglob `#`, the old logical head is judged too",
       "cmd": "[[ a == @(a|#b) ]] && bash \\\n-s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
       "expected": true
+    },
+    {
+      "name": "1698c329 (B15, BE5 G1): `bash -s a\\ \\` + `#x \\` + heredoc after a `[[ =~ ]]` with `#`: an escaped blank before a backslash-newline keeps `a\\ ` + `#x` one word, so no comment restart drops the shell",
+      "cmd": "[[ a =~ (x|#y) ]] ; bash -s a\\ \\\n#x \\\n<<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "1698c329 (B15, BE5 G2): `bash \\` + `-s a\\ \\` + `#x \\` + heredoc: an escaped blank before a backslash-newline keeps `a\\ ` + `#x` one word, so no comment restart drops the shell",
+      "cmd": "[[ a =~ (x|#y) ]] ; bash \\\n-s a\\ \\\n#x \\\n<<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "1698c329 (B15, BE5 G13): an escaped blank before a backslash-newline keeps `a\\ ` + `#x` one word, so no comment restart drops the shell",
+      "cmd": "[[ a =~ (x|#y) ]] ; python3 - a\\ \\\n#x \\\n<<'EOF'\nimport smtplib\nsmtplib.SMTP('h').sendmail('a','b@example.hu','m')\nEOF",
+      "expected": true
     }
   ]
 }

@@ -5955,6 +5955,7 @@ def _logical_head(cmd, at, ops_restart=True):
         elif c == "\\":
             if s[i + 1:i + 2] == "\n":
                 i += 2
+                esc = was_esc   # card 1698c329 (BE5): the join keeps `a\ ` + `#x` one word
                 continue
             out.append(s[i:i + 2])
             esc = True

@@ -4947,7 +4947,7 @@ function logicalHead(cmd, at, opsRestart = true) {
     esc = false
     if (q === "'") { out += c; if (c === "'") q = ''; continue }
     if (c === '\\') {
-      if (s[i + 1] === '\n') { i++; continue }
+      if (s[i + 1] === '\n') { i++; esc = wasEsc; continue } // card 1698c329 (BE5): the join keeps `a\ ` + `#x` one word
       out += c + (i + 1 < s.length ? s[i + 1] : '')
       i++
       esc = true
