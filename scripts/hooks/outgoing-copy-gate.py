@@ -5931,7 +5931,7 @@ def _consumer_seg_end(s, start, aware, ops="|;&<>"):
     return n
 
 
-def _logical_head(cmd, at):
+def _logical_head(cmd, at, ops_restart=True):
     """The logical line before index `at`: the physical lines joined across the backslash-newline continuations bash removes
     before it reads words (kept inside single quotes), so `sudo -s \\<nl><<'EOF'` has its head on one line. Mirrors logicalHead."""
     ls = cmd.rfind("\n", 0, at) + 1
@@ -5968,8 +5968,8 @@ def _logical_head(cmd, at):
             # Card 354b8fc7 (B12): a `#` at a word start outside quotes opens a comment that a backslash-newline does NOT
             # continue: the line it ends is the end of the comment, so the head restarts after that newline (only when one follows).
             # Card 1698c329 (B15): an unquoted operator ends a word too, so a `#` glued to `;`, `&`, `|`, `(`, `)`, `<` or `>`
-            # (`echo a;# x \`) is a word start as well. Twin: logicalHead.
-            if c == "#" and not was_esc and (not out or out[-1][-1:] in " \t;&|()<>"):
+            # (`echo a;# x \`) is a word start as well (only with ops_restart; the caller judges both readings). Twin: logicalHead.
+            if c == "#" and not was_esc and (not out or out[-1][-1:] in (" \t;&|()<>" if ops_restart else " \t")):
                 k = s.find("\n", i)
                 if k >= 0:
                     out, q, i = [], "", k + 1
@@ -6424,9 +6424,10 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
         body = cmd[m.end(1) + 1:m.end() - len(m.group(2))]
         # S2/S3 (B7 g5): the continuation lines in front of the opener belong to its head. Card 354b8fc7 (B12): the physical line is
         # judged IN ADDITION (the union only turns an A into a D), so a line the join cannot read right is still read as on the base.
-        lhead = _logical_head(cmd, m.start())
-        phead = _physical_head(cmd, m.start())
-        for head in ((lhead,) if lhead == phead else (lhead, phead)):
+        # Card 1698c329 (B15, BE4 F1): the operator-glued comment restart is judged IN ADDITION to the old logical head too: the
+        # scanner cannot tell a comment from a `#` bash reads as a pattern (`[[ a =~ (x|#y) ]]`, `@(a|#b)`), so neither reading wins.
+        heads = dict.fromkeys((_logical_head(cmd, m.start(), False), _logical_head(cmd, m.start()), _physical_head(cmd, m.start())))
+        for head in heads:
             interp = _HEREDOC_INTERP.search(head)
             if interp and _heredoc_body_sends(body, _lang_of(interp.group(1))):
                 return True

@@ -4929,7 +4929,7 @@ function consumerSegEnd(s, from, aware, ops = '|;&<>') {
 }
 // The logical line before index `at`: the physical lines joined across the backslash-newline continuations bash removes
 // before it reads words (kept inside single quotes), so `sudo -s \<nl><<'EOF'` has its head on one line. Mirrors _logical_head.
-function logicalHead(cmd, at) {
+function logicalHead(cmd, at, opsRestart = true) {
   let ls = cmd.lastIndexOf('\n', at - 1) + 1
   for (;;) {
     let b = ls - 2
@@ -4957,8 +4957,8 @@ function logicalHead(cmd, at) {
     // Card 354b8fc7 (B12): a `#` at a word start outside quotes opens a comment that a backslash-newline does NOT continue:
     // the line it ends is the end of the comment, so the head restarts after that newline (only when one follows).
     // Card 1698c329 (B15): an unquoted operator ends a word too, so a `#` glued to `;`, `&`, `|`, `(`, `)`, `<` or `>`
-    // (`echo a;# x \`) is a word start as well. Twin: _logical_head.
-    if (c === '#' && !wasEsc && (out === '' || /[ \t;&|()<>]$/.test(out))) {
+    // (`echo a;# x \`) is a word start as well (only with opsRestart; the caller judges both readings). Twin: _logical_head.
+    if (c === '#' && !wasEsc && (out === '' || (opsRestart ? /[ \t;&|()<>]$/ : /[ \t]$/).test(out))) {
       const k = s.indexOf('\n', i)
       if (k >= 0) { out = ''; q = ''; i = k; continue }
     }
@@ -5356,9 +5356,10 @@ function heredocProgramSends(cmd, depth = 0, names = null) {
     const body = cmd.slice(bodyStart, m.index + m[0].length - m[2].length)
     // S2/S3 (B7 g5): the continuation lines in front of the opener belong to its head. Card 354b8fc7 (B12): the physical line is
     // judged IN ADDITION (the union only turns an A into a D), so a line the join cannot read right is still read as on the base.
-    const lhead = logicalHead(cmd, m.index)
-    const phead = physicalHead(cmd, m.index)
-    for (const head of lhead === phead ? [lhead] : [lhead, phead]) {
+    // Card 1698c329 (B15, BE4 F1): the operator-glued comment restart is judged IN ADDITION to the old logical head too: the
+    // scanner cannot tell a comment from a `#` bash reads as a pattern (`[[ a =~ (x|#y) ]]`, `@(a|#b)`), so neither reading wins.
+    const heads = [...new Set([logicalHead(cmd, m.index, false), logicalHead(cmd, m.index), physicalHead(cmd, m.index)])]
+    for (const head of heads) {
       const interp = HEREDOC_INTERP.exec(head)
       if (interp && heredocBodySends(body, langOf(interp[1]))) return true
       // CCDA9C57-R1 (A1, A5): a shell, `source` or `.` reads the body as a program (unless it runs a script
