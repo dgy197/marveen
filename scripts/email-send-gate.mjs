@@ -1933,6 +1933,8 @@ const WRAPPERS = new Map([
   ['builtin', ['', [], 0]],
   ['noglob', ['', [], 0]],
   ['nocorrect', ['', [], 0]],
+  // card 9c19cb70 (A2): zsh's `-` modifier runs the next word with a dash-prefixed argv[0], like exec -l
+  ['-', ['', [], 0]],
   // EVALXARGSMAIL1126: -J is BSD's replace string (a value, like -I); GNU's --replace takes only an attached value
   // (`--replace=R`), so the word after it is the command
   ['xargs', ['ILnPsdEaJ', ['arg-file', 'delimiter', 'eof', 'max-lines', 'max-args',

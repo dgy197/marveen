@@ -606,7 +606,7 @@ _ROUTE_CLOSED = frozenset((
     "jq", "stat", "touch", "basename", "dirname", "realpath", "readlink", "which", "type", "mktemp",
     "shasum", "fi", "done", "{", "}", "then", "else", "elif", "do", "if", "while", "until", "in", "!"))
 _ROUTE_LOOPS = frozenset(("for", "select", "foreach", "repeat"))
-_ROUTE_EXPAND_RISK = re.compile(r"\$\[|\$~|\(\(|\$\{(?![A-Za-z_][A-Za-z0-9_]*\}|[0-9@*#?$!-]\})")
+_ROUTE_EXPAND_RISK = re.compile(r"\$\[|\$[\^=~]*~|\(\(|\$\{(?![A-Za-z_][A-Za-z0-9_]*\}|[0-9@*#?$!-]\})")
 _ROUTE_SET_FLAGS = re.compile(r"^[-+](?=[euxvo])[euxv]*o?$")
 _ROUTE_SET_OPTS = frozenset(("pipefail", "errexit", "nounset", "xtrace", "verbose"))
 _ROUTE_PRINTF_FMT = re.compile(r"^(?:--|[A-Za-z0-9%@#:,._/+='\" ][^$`*?\[{]*)?$", re.S)
@@ -773,6 +773,8 @@ def _route_strict(cmd: str, cwd) -> bool:
                     if sends:
                         if not _route_anchor_strict(h, cw):
                             return False
+                    elif h[0] == "-":
+                        return False   # card 9c19cb70 (A2): zsh's `-` modifier, never a closed-list option word
                     elif h[0] in _ROUTE_CLOSED or h[0].startswith("-"):
                         continue   # an option word is no program: a redirection took the word before it (`>! sendmail -t`)
                     elif _WRAPPER_SHELL.match(h[0]) and len(h) >= 2 and any(_route_own_file(h[1], cw, r) for r in _ROUTE_HELPERS):
@@ -2513,6 +2515,8 @@ _WRAPPERS = {
     "builtin": ("", (), 0),
     "noglob": ("", (), 0),
     "nocorrect": ("", (), 0),
+    # card 9c19cb70 (A2): zsh's `-` modifier runs the next word with a dash-prefixed argv[0], like exec -l
+    "-": ("", (), 0),
     # EVALXARGSMAIL1126: -J is BSD's replace string (a value, like -I); GNU's --replace takes only an attached value
     # (`--replace=R`), so the word after it is the command
     "xargs": ("ILnPsdEaJ", ("arg-file", "delimiter", "eof", "max-lines", "max-args",

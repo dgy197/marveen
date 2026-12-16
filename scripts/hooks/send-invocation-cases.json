@@ -16817,6 +16817,26 @@
       "name": "5765f191 (V10, keep): `echo `a` #x \\` + `cat <<EOF`: the backtick is closed, the comment ends at the line and cat reads the body as data",
       "cmd": "echo `a` #x \\\ncat <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
       "expected": false
+    },
+    {
+      "name": "9c19cb70 (A2): zsh's `-` modifier before an absolute system sender",
+      "cmd": "- /usr/sbin/sendmail a@b.hu < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A2): zsh's `-` modifier before the own send.py",
+      "cmd": "- python3 /Users/x/marveen/scripts/support-mail/send.py --to a@b.hu --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A2): zsh's `-` modifier before msmtp",
+      "cmd": "- msmtp a@b.hu < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A2): zsh's `-` modifier before a bare sender",
+      "cmd": "- sendmail a@b.hu < /dev/null",
+      "expected": true
     }
   ]
 }
