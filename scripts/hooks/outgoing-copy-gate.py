@@ -607,7 +607,11 @@ _ROUTE_HELPERS = ("scripts/agent-msg.sh", "scripts/marveen-api.sh", "scripts/age
 _ROUTE_CD_UNSURE = re.compile(r"[$`*?\\[{~]")
 _ROUTE_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
 _ROUTE_OPENERS = frozenset(("!", "{", "(", "then", "do", "else", "elif", "if", "while", "until", "time"))
-_ROUTE_EXEC_SYNTAX = re.compile(r"\$\(|`|<\(|>\(")
+# card 2983b19d (BE R1-R3): searched in the raw text with the backslash-newlines removed (inside single quotes too, a
+# `[[ 'x[$(...)]' ]]` or `printf -v 'x[$(...)]'` runs it); `=(` is zsh's process substitution; a `(` glued to a word is a
+# zsh glob qualifier (`./x(e:'...':)`).
+_ROUTE_EXEC_SYNTAX = re.compile(r"\$\(|`|<\(|>\(|=\(")
+_ROUTE_GLOB_QUAL = re.compile(r"[^\s;&|<>()$=]\(")
 _ROUTE_FUNC_DEF = re.compile(r"\(\s*\)")
 _ROUTE_CD_SPLIT = re.compile(r"[()]|\|\||(?<![|>])\|(?!\|)|(?<![&<>])&(?![&>])")
 
@@ -693,12 +697,14 @@ def _route_strict(cmd: str, cwd) -> bool:
     cannot read (the caller fails closed)."""
     bare = _strip_heredoc_bodies(cmd)
     # card 2983b19d (F1 d, e): a program the walk cannot see (substitution, process substitution, function body)
-    if _ROUTE_EXEC_SYNTAX.search(_route_skeleton(bare, True)) or _ROUTE_FUNC_DEF.search(_route_skeleton(bare, False)):
+    skel = _route_skeleton(bare, False)
+    if (_ROUTE_EXEC_SYNTAX.search(bare.replace("\\\n", "")) or _ROUTE_FUNC_DEF.search(skel)
+            or _ROUTE_GLOB_QUAL.search(skel)):
         return False
     for m in _heredoc_matches(cmd):
-        if not _HEREDOC_QUOTED.search(m.group(1)) and re.search(r"\$\(|`", cmd[m.end(1):m.end()]):
+        if not _HEREDOC_QUOTED.search(m.group(1)) and re.search(r"\$\(|`", cmd[m.end(1):m.end()].replace("\\\n", "")):
             return False   # an unquoted heredoc body expands its substitutions
-    cd_line = not _ROUTE_CD_SPLIT.search(_route_skeleton(bare, False))
+    cd_line = not _ROUTE_CD_SPLIT.search(skel)
     texts = [bare] + ([flatten_substitutions(bare)] if flatten_substitutions(bare) != bare else [])
     for text in texts:
         for comments in (True, False):
@@ -723,6 +729,10 @@ def _route_strict(cmd: str, cwd) -> bool:
                     if h[0] in toks and any(_ROUTE_ASSIGN.match(t) for t in toks[:toks.index(h[0])]):
                         return False   # card 2983b19d (F1 c): behind a wrapper (`env BASH_ENV=x bash`, `sudo PATH=x`)
                     prog = _basename(h[0])
+                    # card 2983b19d (BE R2): `printf -v NAME` assigns, `set -a` / `-k` / `-o allexport|keyword` export
+                    if (h[0] == "printf" and any(t.startswith("-v") for t in h[1:])) or (h[0] == "set" and any(
+                            t in ("allexport", "keyword") or re.match(r"^[-+][A-Za-z]*[ak]", t) for t in h[1:])):
+                        return False
                     if prog == "cd":
                         lit = len(h) == 2 and h[1].startswith("/") and not _ROUTE_CD_UNSURE.search(h[1])
                         # card 2983b19d (F1 e): elsewhere the cd may run in a subshell or be skipped
