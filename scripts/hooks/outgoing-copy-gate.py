@@ -589,20 +589,53 @@ def _route_walk(cmd: str, depth: int, acc: dict) -> None:
 # with the cwd, or a literal `cd <root>` before it, equal to the root, by realpath); a system sender by bare name or a
 # known absolute path. graph-mail keeps its own classifier.
 _ROUTE_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Card 2983b19d (f46c91ba BE F1-F3): a closed-list program, a helper's shell and a system sender count only by their own
+# name (closed list, shell) or a known absolute path (sender: a bare name trusts the PATH); awk, sort (they start programs),
+# read, export, local (they set the environment), case, esac and function (a branch or a body the walk does not read) are
+# off the list. In front of the walk: a command substitution, process substitution or function definition anywhere in the
+# line (or a substitution in an unquoted heredoc body), and an assignment at a command word (`PATH=/x sendmail`, `X=1;`),
+# make the route unreadable. A literal cd sets the cwd only as the first command of a line with no subshell, pipe,
+# background or `||`.
 _ROUTE_CLOSED = frozenset((
-    "echo", "printf", "true", "false", ":", "test", "[", "[[", "cd", "pwd", "export", "set", "unset", "sleep", "date",
-    "ls", "cat", "mkdir", "wc", "head", "tail", "grep", "read", "local", "shift", "tee", "sort", "uniq", "cut", "tr",
-    "sed", "awk", "jq", "stat", "touch", "basename", "dirname", "realpath", "readlink", "which", "type", "mktemp",
-    "shasum", "fi", "done", "{", "}", "then", "else", "elif", "do", "if", "while", "until", "for", "function", "in",
-    "esac", "case", "!"))
+    "echo", "printf", "true", "false", ":", "test", "[", "[[", "cd", "pwd", "set", "unset", "sleep", "date",
+    "ls", "cat", "mkdir", "wc", "head", "tail", "grep", "shift", "tee", "uniq", "cut", "tr",
+    "sed", "jq", "stat", "touch", "basename", "dirname", "realpath", "readlink", "which", "type", "mktemp",
+    "shasum", "fi", "done", "{", "}", "then", "else", "elif", "do", "if", "while", "until", "for", "in", "!"))
 _ROUTE_SYS_ABS = frozenset(("/usr/sbin/sendmail", "/usr/lib/sendmail", "/usr/bin/sendmail", "/usr/bin/mail",
                             "/usr/bin/mailx"))
 _ROUTE_HELPERS = ("scripts/agent-msg.sh", "scripts/marveen-api.sh", "scripts/agent-msg-close.sh")
 _ROUTE_CD_UNSURE = re.compile(r"[$`*?\\[{~]")
+_ROUTE_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
+_ROUTE_OPENERS = frozenset(("!", "{", "(", "then", "do", "else", "elif", "if", "while", "until", "time"))
+_ROUTE_EXEC_SYNTAX = re.compile(r"\$\(|`|<\(|>\(")
+_ROUTE_FUNC_DEF = re.compile(r"\(\s*\)")
+_ROUTE_CD_SPLIT = re.compile(r"[()]|\|\||(?<![|>])\|(?!\|)|(?<![&<>])&(?![&>])")
 
 
-def _route_root_ok() -> bool:
-    return os.path.realpath(_ROUTE_ROOT) == _ROUTE_ROOT
+def _route_skeleton(text: str, keep_dq: bool) -> str:
+    """`text` with the single-quoted contents and the escaped characters blanked, and unless keep_dq the double-quoted
+    contents too: what is left is what the shell reads as syntax (inside double quotes `$(` and a backtick still run)."""
+    out, q, i, n = [], "", 0, len(text)
+    while i < n:
+        c = text[i]
+        if q == "'":
+            out.append("'" if c == "'" else " ")
+            if c == "'":
+                q = ""
+        elif c == "\\":
+            out.append("  ")
+            i += 2
+            continue
+        elif q == '"':
+            out.append(c if keep_dq or c == '"' else " ")
+            if c == '"':
+                q = ""
+        else:
+            if c in "'\"":
+                q = c
+            out.append(c)
+        i += 1
+    return "".join(out)
 
 
 def _route_own_file(word: str, cwd, rel: str) -> bool:
@@ -620,7 +653,7 @@ def _route_anchor_strict(h, cwd) -> bool:
     if _SENDPY.match(prog):
         return _route_own_file(h[0], cwd, "scripts/support-mail/send.py")
     if _SENDER_PROG.match(prog) or _MAIL_PROG.match(prog):
-        return "/" not in h[0] or h[0] in _ROUTE_SYS_ABS
+        return h[0] in _ROUTE_SYS_ABS   # card 2983b19d (F2): a bare name is whatever the PATH finds
     if _GRAPHMAIL.match(prog):
         return True
     words = [t for t in h[1:] if not t.startswith("-")]
@@ -659,31 +692,48 @@ def _route_strict(cmd: str, cwd) -> bool:
     """True when every command of the line passes B2 and every sending command passes B4 (see above). Raises on what it
     cannot read (the caller fails closed)."""
     bare = _strip_heredoc_bodies(cmd)
+    # card 2983b19d (F1 d, e): a program the walk cannot see (substitution, process substitution, function body)
+    if _ROUTE_EXEC_SYNTAX.search(_route_skeleton(bare, True)) or _ROUTE_FUNC_DEF.search(_route_skeleton(bare, False)):
+        return False
+    for m in _heredoc_matches(cmd):
+        if not _HEREDOC_QUOTED.search(m.group(1)) and re.search(r"\$\(|`", cmd[m.end(1):m.end()]):
+            return False   # an unquoted heredoc body expands its substitutions
+    cd_line = not _ROUTE_CD_SPLIT.search(_route_skeleton(bare, False))
     texts = [bare] + ([flatten_substitutions(bare)] if flatten_substitutions(bare) != bare else [])
     for text in texts:
         for comments in (True, False):
             cw = cwd if isinstance(cwd, str) else None
-            for piece in _route_pieces(text):
+            for k, piece in enumerate(_route_pieces(text)):
                 segs = _segments_tokens(piece, comments)
                 if not segs:
                     continue
+                for seg in segs:   # card 2983b19d (F1 c): an assignment at a command word sets PATH, BASH_ENV, ...
+                    j = 0
+                    while j < len(seg) and seg[j] in _ROUTE_OPENERS:
+                        j += 1
+                    if j < len(seg) and _ROUTE_ASSIGN.match(seg[j]):
+                        return False
                 toks = segs[0]
                 sends = _segment_is_send(toks, 0)
-                for h in _command_heads(_fold_subst_values(toks)):
+                for hi, h in enumerate(_command_heads(_fold_subst_values(toks))):
                     if h is None:
                         raise ValueError("depth")
                     if not h or h[0].startswith("#"):
                         continue
+                    if h[0] in toks and any(_ROUTE_ASSIGN.match(t) for t in toks[:toks.index(h[0])]):
+                        return False   # card 2983b19d (F1 c): behind a wrapper (`env BASH_ENV=x bash`, `sudo PATH=x`)
                     prog = _basename(h[0])
                     if prog == "cd":
-                        cw = h[1].rstrip("/") or "/" if len(h) == 2 and h[1].startswith("/") and not _ROUTE_CD_UNSURE.search(h[1]) else None
+                        lit = len(h) == 2 and h[1].startswith("/") and not _ROUTE_CD_UNSURE.search(h[1])
+                        # card 2983b19d (F1 e): elsewhere the cd may run in a subshell or be skipped
+                        cw = (h[1].rstrip("/") or "/") if lit and cd_line and k == 0 and hi == 0 else None
                         continue
                     if sends:
                         if not _route_anchor_strict(h, cw):
                             return False
-                    elif prog in _ROUTE_CLOSED or h[0].startswith("-"):
+                    elif h[0] in _ROUTE_CLOSED or h[0].startswith("-"):
                         continue   # an option word is no program: a redirection took the word before it (`>! sendmail -t`)
-                    elif _WRAPPER_SHELL.match(prog) and len(h) >= 2 and any(_route_own_file(h[1], cw, r) for r in _ROUTE_HELPERS):
+                    elif _WRAPPER_SHELL.match(h[0]) and len(h) >= 2 and any(_route_own_file(h[1], cw, r) for r in _ROUTE_HELPERS):
                         continue
                     else:
                         return False

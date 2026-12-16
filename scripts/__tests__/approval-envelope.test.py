@@ -113,8 +113,9 @@ def mcp(to=("a@b.hu",), cc=(), bcc=(), subject="Teszt tárgy", body="Kedves Ügy
 def bash(cmd):
     # card f46c91ba (B4): the vectors named `python3 scripts/send.py`, a send.py that is not this project's own; such a
     # sender is now unreadable (no anchor). The project's own send.py gets no gate anchor by design (it spends the
-    # approval itself), so the anchored general form these parity vectors need is a system sender by bare name.
-    cmd = cmd.replace("python3 scripts/send.py", "sendmail")
+    # approval itself), so the anchored general form these parity vectors need is a system sender. Card 2983b19d (F2): by
+    # its absolute system path, a bare name is unreadable (the PATH decides what runs).
+    cmd = cmd.replace("python3 scripts/send.py", "/usr/sbin/sendmail")
     return {"tool_name": "Bash", "tool_input": {"command": cmd}}
 
 
