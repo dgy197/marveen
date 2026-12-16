@@ -745,7 +745,7 @@ def _route_strict(cmd: str, cwd) -> bool:
                     j = 0
                     while j < len(seg) and seg[j] in _ROUTE_OPENERS:
                         j += 1
-                    if j < len(seg) and (_ROUTE_ASSIGN.match(seg[j]) or seg[j] in _ROUTE_LOOPS):
+                    if j < len(seg) and (_ROUTE_ASSIGN.match(seg[j]) or seg[j] in _ROUTE_LOOPS or seg[j] == "-"):
                         return False   # card 9c19cb70 (M-3): a loop variable is an assignment too
                 toks = segs[0]
                 sends = _segment_is_send(toks, 0)
