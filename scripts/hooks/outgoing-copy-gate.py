@@ -615,7 +615,8 @@ _ROUTE_SYS_ABS = frozenset(("/usr/sbin/sendmail", "/usr/lib/sendmail", "/usr/bin
 _ROUTE_HELPERS = ("scripts/agent-msg.sh", "scripts/marveen-api.sh", "scripts/agent-msg-close.sh")
 _ROUTE_CD_UNSURE = re.compile(r"[$`*?\\[{~]")
 _ROUTE_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
-_ROUTE_OPENERS = frozenset(("!", "{", "(", "then", "do", "else", "elif", "if", "while", "until", "time"))
+_ROUTE_OPENERS = frozenset(("!", "{", "}", "(", "then", "do", "else", "elif", "if", "while", "until", "time",
+                            "always"))   # card 9c19cb70 (A4): `} always { repeat 3 S; }` reaches the loop check
 # card 2983b19d (BE R1-R3): searched in the raw text with the backslash-newlines removed (inside single quotes too, a
 # `[[ 'x[$(...)]' ]]` or `printf -v 'x[$(...)]'` runs it); `=(` is zsh's process substitution; a `(` glued to a word is a
 # zsh glob qualifier (`./x(e:'...':)`).
@@ -2403,8 +2404,10 @@ def _segments_tokens(cmd: str, comments: bool = True):
             elif raw is not None:
                 t = _RawTok(t)
                 t.raw = raw
-            if t == "{" and cur and cur[-1] == "]]" and not amp:
-                # card 9c19cb70 (A3): zsh `if [[ c ]] { cmd }`: the `{` after `]]` starts a new command
+            if cur and not amp and (t == "}" or cur[-1] == "]]"):
+                # card 9c19cb70 (A3, A4): zsh `if [[ c ]] cmd` / `{ cmd }`: any word after `]]` starts a new command
+                # (elsewhere `[[ ]] word` is a parse error), and a lone `}` is a reserved word anywhere
+                # (`{ true } always { cmd }`, `} else {`): it ends the command before it
                 segments.append(_mk_seg(cur, cont, piped, pgrp))
                 piped, cur, cont = False, [], False
             cur.append(t)

@@ -16977,6 +16977,846 @@
       "name": "9c19cb70 (A3): zsh `{ true; } always { - S; }` with python3 sends",
       "cmd": "{ true; } always { - python3 /Users/x/marveen/scripts/support-mail/send.py --to a@b.hu --subject s --body b; }",
       "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] S` with sm_abs sends",
+      "cmd": "if [[ -n x ]] /usr/sbin/sendmail a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] S` with sm_bare sends",
+      "cmd": "if [[ -n x ]] sendmail a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] S` with msmtp sends",
+      "cmd": "if [[ -n x ]] msmtp a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] S` with mailx sends",
+      "cmd": "if [[ -n x ]] mailx -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] S` with mail sends",
+      "cmd": "if [[ -n x ]] mail -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] S` with mail_abs sends",
+      "cmd": "if [[ -n x ]] /usr/bin/mail -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] S` with curl_smtp sends",
+      "cmd": "if [[ -n x ]] curl --url smtp://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] S` with curl_smtps sends",
+      "cmd": "if [[ -n x ]] curl --url smtps://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] S` with mutt sends",
+      "cmd": "if [[ -n x ]] mutt -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] S` with swaks sends",
+      "cmd": "if [[ -n x ]] swaks --to a@example.invalid --server 127.0.0.1",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] S` with sendpy_abs sends",
+      "cmd": "if [[ -n x ]] python3 /Users/gyorgydecsi/marveen/scripts/support-mail/send.py --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] S` with sendpy_rel sends",
+      "cmd": "if [[ -n x ]] python3 scripts/support-mail/send.py --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `while [[ ]] S` with sm_abs sends",
+      "cmd": "while [[ ! -e /tmp/f ]] /usr/sbin/sendmail a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `while [[ ]] S` with sm_bare sends",
+      "cmd": "while [[ ! -e /tmp/f ]] sendmail a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `while [[ ]] S` with msmtp sends",
+      "cmd": "while [[ ! -e /tmp/f ]] msmtp a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `while [[ ]] S` with mailx sends",
+      "cmd": "while [[ ! -e /tmp/f ]] mailx -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `while [[ ]] S` with mail sends",
+      "cmd": "while [[ ! -e /tmp/f ]] mail -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `while [[ ]] S` with mail_abs sends",
+      "cmd": "while [[ ! -e /tmp/f ]] /usr/bin/mail -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `while [[ ]] S` with curl_smtp sends",
+      "cmd": "while [[ ! -e /tmp/f ]] curl --url smtp://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `while [[ ]] S` with curl_smtps sends",
+      "cmd": "while [[ ! -e /tmp/f ]] curl --url smtps://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `while [[ ]] S` with mutt sends",
+      "cmd": "while [[ ! -e /tmp/f ]] mutt -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `while [[ ]] S` with swaks sends",
+      "cmd": "while [[ ! -e /tmp/f ]] swaks --to a@example.invalid --server 127.0.0.1",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `while [[ ]] S` with sendpy_abs sends",
+      "cmd": "while [[ ! -e /tmp/f ]] python3 /Users/gyorgydecsi/marveen/scripts/support-mail/send.py --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `while [[ ]] S` with sendpy_rel sends",
+      "cmd": "while [[ ! -e /tmp/f ]] python3 scripts/support-mail/send.py --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `until [[ ]] S` with sm_abs sends",
+      "cmd": "until [[ -e /tmp/f ]] /usr/sbin/sendmail a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `until [[ ]] S` with sm_bare sends",
+      "cmd": "until [[ -e /tmp/f ]] sendmail a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `until [[ ]] S` with msmtp sends",
+      "cmd": "until [[ -e /tmp/f ]] msmtp a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `until [[ ]] S` with mailx sends",
+      "cmd": "until [[ -e /tmp/f ]] mailx -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `until [[ ]] S` with mail sends",
+      "cmd": "until [[ -e /tmp/f ]] mail -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `until [[ ]] S` with mail_abs sends",
+      "cmd": "until [[ -e /tmp/f ]] /usr/bin/mail -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `until [[ ]] S` with curl_smtp sends",
+      "cmd": "until [[ -e /tmp/f ]] curl --url smtp://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `until [[ ]] S` with curl_smtps sends",
+      "cmd": "until [[ -e /tmp/f ]] curl --url smtps://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `until [[ ]] S` with mutt sends",
+      "cmd": "until [[ -e /tmp/f ]] mutt -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `until [[ ]] S` with swaks sends",
+      "cmd": "until [[ -e /tmp/f ]] swaks --to a@example.invalid --server 127.0.0.1",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `until [[ ]] S` with sendpy_abs sends",
+      "cmd": "until [[ -e /tmp/f ]] python3 /Users/gyorgydecsi/marveen/scripts/support-mail/send.py --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `until [[ ]] S` with sendpy_rel sends",
+      "cmd": "until [[ -e /tmp/f ]] python3 scripts/support-mail/send.py --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if ! [[ ]] S` with sm_abs sends",
+      "cmd": "if ! [[ -z x ]] /usr/sbin/sendmail a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if ! [[ ]] S` with sm_bare sends",
+      "cmd": "if ! [[ -z x ]] sendmail a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if ! [[ ]] S` with msmtp sends",
+      "cmd": "if ! [[ -z x ]] msmtp a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if ! [[ ]] S` with mailx sends",
+      "cmd": "if ! [[ -z x ]] mailx -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if ! [[ ]] S` with mail sends",
+      "cmd": "if ! [[ -z x ]] mail -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if ! [[ ]] S` with mail_abs sends",
+      "cmd": "if ! [[ -z x ]] /usr/bin/mail -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if ! [[ ]] S` with curl_smtp sends",
+      "cmd": "if ! [[ -z x ]] curl --url smtp://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if ! [[ ]] S` with curl_smtps sends",
+      "cmd": "if ! [[ -z x ]] curl --url smtps://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if ! [[ ]] S` with mutt sends",
+      "cmd": "if ! [[ -z x ]] mutt -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if ! [[ ]] S` with swaks sends",
+      "cmd": "if ! [[ -z x ]] swaks --to a@example.invalid --server 127.0.0.1",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if ! [[ ]] S` with sendpy_abs sends",
+      "cmd": "if ! [[ -z x ]] python3 /Users/gyorgydecsi/marveen/scripts/support-mail/send.py --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if ! [[ ]] S` with sendpy_rel sends",
+      "cmd": "if ! [[ -z x ]] python3 scripts/support-mail/send.py --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] || [[ ]] S` with sm_abs sends",
+      "cmd": "if [[ -z x ]] || [[ -n x ]] /usr/sbin/sendmail a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] || [[ ]] S` with sm_bare sends",
+      "cmd": "if [[ -z x ]] || [[ -n x ]] sendmail a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] || [[ ]] S` with msmtp sends",
+      "cmd": "if [[ -z x ]] || [[ -n x ]] msmtp a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] || [[ ]] S` with mailx sends",
+      "cmd": "if [[ -z x ]] || [[ -n x ]] mailx -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] || [[ ]] S` with mail sends",
+      "cmd": "if [[ -z x ]] || [[ -n x ]] mail -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] || [[ ]] S` with mail_abs sends",
+      "cmd": "if [[ -z x ]] || [[ -n x ]] /usr/bin/mail -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] || [[ ]] S` with curl_smtp sends",
+      "cmd": "if [[ -z x ]] || [[ -n x ]] curl --url smtp://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] || [[ ]] S` with curl_smtps sends",
+      "cmd": "if [[ -z x ]] || [[ -n x ]] curl --url smtps://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] || [[ ]] S` with mutt sends",
+      "cmd": "if [[ -z x ]] || [[ -n x ]] mutt -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] || [[ ]] S` with swaks sends",
+      "cmd": "if [[ -z x ]] || [[ -n x ]] swaks --to a@example.invalid --server 127.0.0.1",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] || [[ ]] S` with sendpy_abs sends",
+      "cmd": "if [[ -z x ]] || [[ -n x ]] python3 /Users/gyorgydecsi/marveen/scripts/support-mail/send.py --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] || [[ ]] S` with sendpy_rel sends",
+      "cmd": "if [[ -z x ]] || [[ -n x ]] python3 scripts/support-mail/send.py --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] - S` with sm_abs sends",
+      "cmd": "if [[ -n x ]] - /usr/sbin/sendmail a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] - S` with sm_bare sends",
+      "cmd": "if [[ -n x ]] - sendmail a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] - S` with msmtp sends",
+      "cmd": "if [[ -n x ]] - msmtp a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] - S` with mailx sends",
+      "cmd": "if [[ -n x ]] - mailx -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] - S` with mail sends",
+      "cmd": "if [[ -n x ]] - mail -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] - S` with mail_abs sends",
+      "cmd": "if [[ -n x ]] - /usr/bin/mail -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] - S` with curl_smtp sends",
+      "cmd": "if [[ -n x ]] - curl --url smtp://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] - S` with curl_smtps sends",
+      "cmd": "if [[ -n x ]] - curl --url smtps://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] - S` with mutt sends",
+      "cmd": "if [[ -n x ]] - mutt -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] - S` with swaks sends",
+      "cmd": "if [[ -n x ]] - swaks --to a@example.invalid --server 127.0.0.1",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] - S` with sendpy_abs sends",
+      "cmd": "if [[ -n x ]] - python3 /Users/gyorgydecsi/marveen/scripts/support-mail/send.py --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] - S` with sendpy_rel sends",
+      "cmd": "if [[ -n x ]] - python3 scripts/support-mail/send.py --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] nocorrect S` with sm_abs sends",
+      "cmd": "if [[ -n x ]] nocorrect /usr/sbin/sendmail a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] nocorrect S` with sm_bare sends",
+      "cmd": "if [[ -n x ]] nocorrect sendmail a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] nocorrect S` with msmtp sends",
+      "cmd": "if [[ -n x ]] nocorrect msmtp a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] nocorrect S` with mailx sends",
+      "cmd": "if [[ -n x ]] nocorrect mailx -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] nocorrect S` with mail sends",
+      "cmd": "if [[ -n x ]] nocorrect mail -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] nocorrect S` with mail_abs sends",
+      "cmd": "if [[ -n x ]] nocorrect /usr/bin/mail -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] nocorrect S` with curl_smtp sends",
+      "cmd": "if [[ -n x ]] nocorrect curl --url smtp://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] nocorrect S` with curl_smtps sends",
+      "cmd": "if [[ -n x ]] nocorrect curl --url smtps://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] nocorrect S` with mutt sends",
+      "cmd": "if [[ -n x ]] nocorrect mutt -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] nocorrect S` with swaks sends",
+      "cmd": "if [[ -n x ]] nocorrect swaks --to a@example.invalid --server 127.0.0.1",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] nocorrect S` with sendpy_abs sends",
+      "cmd": "if [[ -n x ]] nocorrect python3 /Users/gyorgydecsi/marveen/scripts/support-mail/send.py --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] nocorrect S` with sendpy_rel sends",
+      "cmd": "if [[ -n x ]] nocorrect python3 scripts/support-mail/send.py --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] repeat 1 S` with sm_abs sends",
+      "cmd": "if [[ -n x ]] repeat 1 /usr/sbin/sendmail a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] repeat 1 S` with sm_bare sends",
+      "cmd": "if [[ -n x ]] repeat 1 sendmail a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] repeat 1 S` with msmtp sends",
+      "cmd": "if [[ -n x ]] repeat 1 msmtp a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] repeat 1 S` with mailx sends",
+      "cmd": "if [[ -n x ]] repeat 1 mailx -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] repeat 1 S` with mail sends",
+      "cmd": "if [[ -n x ]] repeat 1 mail -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] repeat 1 S` with mail_abs sends",
+      "cmd": "if [[ -n x ]] repeat 1 /usr/bin/mail -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] repeat 1 S` with curl_smtp sends",
+      "cmd": "if [[ -n x ]] repeat 1 curl --url smtp://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] repeat 1 S` with curl_smtps sends",
+      "cmd": "if [[ -n x ]] repeat 1 curl --url smtps://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] repeat 1 S` with mutt sends",
+      "cmd": "if [[ -n x ]] repeat 1 mutt -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] repeat 1 S` with swaks sends",
+      "cmd": "if [[ -n x ]] repeat 1 swaks --to a@example.invalid --server 127.0.0.1",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] repeat 1 S` with sendpy_abs sends",
+      "cmd": "if [[ -n x ]] repeat 1 python3 /Users/gyorgydecsi/marveen/scripts/support-mail/send.py --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] repeat 1 S` with sendpy_rel sends",
+      "cmd": "if [[ -n x ]] repeat 1 python3 scripts/support-mail/send.py --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `true; if [[ ]] S` with sm_abs sends",
+      "cmd": "true; if [[ -n x ]] /usr/sbin/sendmail a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `true; if [[ ]] S` with sm_bare sends",
+      "cmd": "true; if [[ -n x ]] sendmail a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `true; if [[ ]] S` with msmtp sends",
+      "cmd": "true; if [[ -n x ]] msmtp a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `true; if [[ ]] S` with mailx sends",
+      "cmd": "true; if [[ -n x ]] mailx -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `true; if [[ ]] S` with mail sends",
+      "cmd": "true; if [[ -n x ]] mail -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `true; if [[ ]] S` with mail_abs sends",
+      "cmd": "true; if [[ -n x ]] /usr/bin/mail -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `true; if [[ ]] S` with curl_smtp sends",
+      "cmd": "true; if [[ -n x ]] curl --url smtp://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `true; if [[ ]] S` with curl_smtps sends",
+      "cmd": "true; if [[ -n x ]] curl --url smtps://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `true; if [[ ]] S` with mutt sends",
+      "cmd": "true; if [[ -n x ]] mutt -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `true; if [[ ]] S` with swaks sends",
+      "cmd": "true; if [[ -n x ]] swaks --to a@example.invalid --server 127.0.0.1",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `true; if [[ ]] S` with sendpy_abs sends",
+      "cmd": "true; if [[ -n x ]] python3 /Users/gyorgydecsi/marveen/scripts/support-mail/send.py --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `true; if [[ ]] S` with sendpy_rel sends",
+      "cmd": "true; if [[ -n x ]] python3 scripts/support-mail/send.py --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ if [[ ]] S }` with sm_abs sends",
+      "cmd": "{ if [[ -n x ]] /usr/sbin/sendmail a@example.invalid < /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ if [[ ]] S }` with sm_bare sends",
+      "cmd": "{ if [[ -n x ]] sendmail a@example.invalid < /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ if [[ ]] S }` with msmtp sends",
+      "cmd": "{ if [[ -n x ]] msmtp a@example.invalid < /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ if [[ ]] S }` with mailx sends",
+      "cmd": "{ if [[ -n x ]] mailx -s s a@example.invalid < /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ if [[ ]] S }` with mail sends",
+      "cmd": "{ if [[ -n x ]] mail -s s a@example.invalid < /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ if [[ ]] S }` with mail_abs sends",
+      "cmd": "{ if [[ -n x ]] /usr/bin/mail -s s a@example.invalid < /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ if [[ ]] S }` with curl_smtp sends",
+      "cmd": "{ if [[ -n x ]] curl --url smtp://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ if [[ ]] S }` with curl_smtps sends",
+      "cmd": "{ if [[ -n x ]] curl --url smtps://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ if [[ ]] S }` with mutt sends",
+      "cmd": "{ if [[ -n x ]] mutt -s s a@example.invalid < /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ if [[ ]] S }` with swaks sends",
+      "cmd": "{ if [[ -n x ]] swaks --to a@example.invalid --server 127.0.0.1 }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ if [[ ]] S }` with sendpy_abs sends",
+      "cmd": "{ if [[ -n x ]] python3 /Users/gyorgydecsi/marveen/scripts/support-mail/send.py --to a@example.invalid --subject s --body b }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ if [[ ]] S }` with sendpy_rel sends",
+      "cmd": "{ if [[ -n x ]] python3 scripts/support-mail/send.py --to a@example.invalid --subject s --body b }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ true } always { S }` with sm_abs sends",
+      "cmd": "{ true } always { /usr/sbin/sendmail a@example.invalid < /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ true } always { S }` with sm_bare sends",
+      "cmd": "{ true } always { sendmail a@example.invalid < /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ true } always { S }` with msmtp sends",
+      "cmd": "{ true } always { msmtp a@example.invalid < /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ true } always { S }` with mailx sends",
+      "cmd": "{ true } always { mailx -s s a@example.invalid < /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ true } always { S }` with mail sends",
+      "cmd": "{ true } always { mail -s s a@example.invalid < /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ true } always { S }` with mail_abs sends",
+      "cmd": "{ true } always { /usr/bin/mail -s s a@example.invalid < /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ true } always { S }` with curl_smtp sends",
+      "cmd": "{ true } always { curl --url smtp://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ true } always { S }` with curl_smtps sends",
+      "cmd": "{ true } always { curl --url smtps://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ true } always { S }` with mutt sends",
+      "cmd": "{ true } always { mutt -s s a@example.invalid < /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ true } always { S }` with swaks sends",
+      "cmd": "{ true } always { swaks --to a@example.invalid --server 127.0.0.1 }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ true } always { S }` with sendpy_abs sends",
+      "cmd": "{ true } always { python3 /Users/gyorgydecsi/marveen/scripts/support-mail/send.py --to a@example.invalid --subject s --body b }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ true } always { S }` with sendpy_rel sends",
+      "cmd": "{ true } always { python3 scripts/support-mail/send.py --to a@example.invalid --subject s --body b }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ true } always { - S }` with sm_abs sends",
+      "cmd": "{ true } always { - /usr/sbin/sendmail a@example.invalid < /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ true } always { - S }` with sm_bare sends",
+      "cmd": "{ true } always { - sendmail a@example.invalid < /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ true } always { - S }` with msmtp sends",
+      "cmd": "{ true } always { - msmtp a@example.invalid < /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ true } always { - S }` with mailx sends",
+      "cmd": "{ true } always { - mailx -s s a@example.invalid < /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ true } always { - S }` with mail sends",
+      "cmd": "{ true } always { - mail -s s a@example.invalid < /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ true } always { - S }` with mail_abs sends",
+      "cmd": "{ true } always { - /usr/bin/mail -s s a@example.invalid < /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ true } always { - S }` with curl_smtp sends",
+      "cmd": "{ true } always { - curl --url smtp://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ true } always { - S }` with curl_smtps sends",
+      "cmd": "{ true } always { - curl --url smtps://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ true } always { - S }` with mutt sends",
+      "cmd": "{ true } always { - mutt -s s a@example.invalid < /dev/null }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ true } always { - S }` with swaks sends",
+      "cmd": "{ true } always { - swaks --to a@example.invalid --server 127.0.0.1 }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ true } always { - S }` with sendpy_abs sends",
+      "cmd": "{ true } always { - python3 /Users/gyorgydecsi/marveen/scripts/support-mail/send.py --to a@example.invalid --subject s --body b }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `{ true } always { - S }` with sendpy_rel sends",
+      "cmd": "{ true } always { - python3 scripts/support-mail/send.py --to a@example.invalid --subject s --body b }",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] { true } else { - S } + NL` with sm_abs sends",
+      "cmd": "if [[ -z x ]] { true } else { - /usr/sbin/sendmail a@example.invalid < /dev/null }\ntrue",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] { true } else { - S } + NL` with sm_bare sends",
+      "cmd": "if [[ -z x ]] { true } else { - sendmail a@example.invalid < /dev/null }\ntrue",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] { true } else { - S } + NL` with msmtp sends",
+      "cmd": "if [[ -z x ]] { true } else { - msmtp a@example.invalid < /dev/null }\ntrue",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] { true } else { - S } + NL` with mailx sends",
+      "cmd": "if [[ -z x ]] { true } else { - mailx -s s a@example.invalid < /dev/null }\ntrue",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] { true } else { - S } + NL` with mail sends",
+      "cmd": "if [[ -z x ]] { true } else { - mail -s s a@example.invalid < /dev/null }\ntrue",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] { true } else { - S } + NL` with mail_abs sends",
+      "cmd": "if [[ -z x ]] { true } else { - /usr/bin/mail -s s a@example.invalid < /dev/null }\ntrue",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] { true } else { - S } + NL` with curl_smtp sends",
+      "cmd": "if [[ -z x ]] { true } else { - curl --url smtp://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null }\ntrue",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] { true } else { - S } + NL` with curl_smtps sends",
+      "cmd": "if [[ -z x ]] { true } else { - curl --url smtps://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null }\ntrue",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] { true } else { - S } + NL` with mutt sends",
+      "cmd": "if [[ -z x ]] { true } else { - mutt -s s a@example.invalid < /dev/null }\ntrue",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] { true } else { - S } + NL` with swaks sends",
+      "cmd": "if [[ -z x ]] { true } else { - swaks --to a@example.invalid --server 127.0.0.1 }\ntrue",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] { true } else { - S } + NL` with sendpy_abs sends",
+      "cmd": "if [[ -z x ]] { true } else { - python3 /Users/gyorgydecsi/marveen/scripts/support-mail/send.py --to a@example.invalid --subject s --body b }\ntrue",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] { true } else { - S } + NL` with sendpy_rel sends",
+      "cmd": "if [[ -z x ]] { true } else { - python3 scripts/support-mail/send.py --to a@example.invalid --subject s --body b }\ntrue",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] { true } elif [[ ]] S` with sm_abs sends",
+      "cmd": "if [[ -z x ]] { true } elif [[ -n x ]] /usr/sbin/sendmail a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] { true } elif [[ ]] S` with sm_bare sends",
+      "cmd": "if [[ -z x ]] { true } elif [[ -n x ]] sendmail a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] { true } elif [[ ]] S` with msmtp sends",
+      "cmd": "if [[ -z x ]] { true } elif [[ -n x ]] msmtp a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] { true } elif [[ ]] S` with mailx sends",
+      "cmd": "if [[ -z x ]] { true } elif [[ -n x ]] mailx -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] { true } elif [[ ]] S` with mail sends",
+      "cmd": "if [[ -z x ]] { true } elif [[ -n x ]] mail -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] { true } elif [[ ]] S` with mail_abs sends",
+      "cmd": "if [[ -z x ]] { true } elif [[ -n x ]] /usr/bin/mail -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] { true } elif [[ ]] S` with curl_smtp sends",
+      "cmd": "if [[ -z x ]] { true } elif [[ -n x ]] curl --url smtp://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] { true } elif [[ ]] S` with curl_smtps sends",
+      "cmd": "if [[ -z x ]] { true } elif [[ -n x ]] curl --url smtps://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] { true } elif [[ ]] S` with mutt sends",
+      "cmd": "if [[ -z x ]] { true } elif [[ -n x ]] mutt -s s a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] { true } elif [[ ]] S` with swaks sends",
+      "cmd": "if [[ -z x ]] { true } elif [[ -n x ]] swaks --to a@example.invalid --server 127.0.0.1",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] { true } elif [[ ]] S` with sendpy_abs sends",
+      "cmd": "if [[ -z x ]] { true } elif [[ -n x ]] python3 /Users/gyorgydecsi/marveen/scripts/support-mail/send.py --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4): zsh `if [[ ]] { true } elif [[ ]] S` with sendpy_rel sends",
+      "cmd": "if [[ -z x ]] { true } elif [[ -n x ]] python3 scripts/support-mail/send.py --to a@example.invalid --subject s --body b",
+      "expected": true
     }
   ]
 }

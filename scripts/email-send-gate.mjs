@@ -1759,13 +1759,15 @@ export function segmentsTokens(cmd, comments = true) {
       else {
         const raw = tok.includes(INERT) ? tok.split('\x03').join('&') : null
         const t = raw === null ? tok.split('\x03').join('&') : raw.split(INERT).join('$')
-        if (!opened && REDIR_HEAD.test(t)) { if (!cur.q) cur.q = []; cur.q[cur.length] = true } // quoted operator: see redirWidth
-        else if (raw !== null) { if (!cur.r) cur.r = []; cur.r[cur.length] = raw } // s5b: the word has a single-quoted `$`
-        if (t === '{' && cur.length && cur[cur.length - 1] === ']]' && !amp) {
-          // card 9c19cb70 (A3): zsh `if [[ c ]] { cmd }`: the `{` after `]]` starts a new command
+        if (cur.length && !amp && (t === '}' || cur[cur.length - 1] === ']]')) {
+          // card 9c19cb70 (A3, A4): zsh `if [[ c ]] cmd` / `{ cmd }`: any word after `]]` starts a new command
+          // (elsewhere `[[ ]] word` is a parse error), and a lone `}` is a reserved word anywhere
+          // (`{ true } always { cmd }`, `} else {`): it ends the command before it. Cut before the q/r marks.
           if (cont) cur.cont = true; else if (piped) { cur.piped = true; cur.grp = grpPipe }
           segments.push(cur); piped = false; cur = []; cont = false
         }
+        if (!opened && REDIR_HEAD.test(t)) { if (!cur.q) cur.q = []; cur.q[cur.length] = true } // quoted operator: see redirWidth
+        else if (raw !== null) { if (!cur.r) cur.r = []; cur.r[cur.length] = raw } // s5b: the word has a single-quoted `$`
         cur.push(t)
       }
       tok = ''

