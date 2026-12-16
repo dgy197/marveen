@@ -596,11 +596,20 @@ _ROUTE_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__
 # line (or a substitution in an unquoted heredoc body), and an assignment at a command word (`PATH=/x sendmail`, `X=1;`),
 # make the route unreadable. A literal cd sets the cwd only as the first command of a line with no subshell, pipe,
 # background or `||`.
+# Card 9c19cb70 (2983b19d delta-BE M-1..M-5, R4): `[[` (its arithmetic runs a substitution held in a value), unset (an
+# array subscript), sed (GNU `e`, `w FILE`) and for (its variable is an assignment) are off the list; set takes only an
+# allow-list of flags, printf only a plain first word; a `${` other than `${NAME}`, `$[`, `$~`, `((` and a `(` glued to a
+# word (also after `)` or an escaped character) make the route unreadable.
 _ROUTE_CLOSED = frozenset((
-    "echo", "printf", "true", "false", ":", "test", "[", "[[", "cd", "pwd", "set", "unset", "sleep", "date",
+    "echo", "printf", "true", "false", ":", "test", "[", "cd", "pwd", "set", "sleep", "date",
     "ls", "cat", "mkdir", "wc", "head", "tail", "grep", "shift", "tee", "uniq", "cut", "tr",
-    "sed", "jq", "stat", "touch", "basename", "dirname", "realpath", "readlink", "which", "type", "mktemp",
-    "shasum", "fi", "done", "{", "}", "then", "else", "elif", "do", "if", "while", "until", "for", "in", "!"))
+    "jq", "stat", "touch", "basename", "dirname", "realpath", "readlink", "which", "type", "mktemp",
+    "shasum", "fi", "done", "{", "}", "then", "else", "elif", "do", "if", "while", "until", "in", "!"))
+_ROUTE_LOOPS = frozenset(("for", "select", "foreach", "repeat"))
+_ROUTE_EXPAND_RISK = re.compile(r"\$\[|\$~|\(\(|\$\{(?![A-Za-z_][A-Za-z0-9_]*\}|[0-9@*#?$!-]\})")
+_ROUTE_SET_FLAGS = re.compile(r"^[-+](?=[euxvo])[euxv]*o?$")
+_ROUTE_SET_OPTS = frozenset(("pipefail", "errexit", "nounset", "xtrace", "verbose"))
+_ROUTE_PRINTF_FMT = re.compile(r"^(?:--|[A-Za-z0-9%@#:,._/+='\" ][^$`*?\[{]*)?$", re.S)
 _ROUTE_SYS_ABS = frozenset(("/usr/sbin/sendmail", "/usr/lib/sendmail", "/usr/bin/sendmail", "/usr/bin/mail",
                             "/usr/bin/mailx"))
 _ROUTE_HELPERS = ("scripts/agent-msg.sh", "scripts/marveen-api.sh", "scripts/agent-msg-close.sh")
@@ -611,14 +620,31 @@ _ROUTE_OPENERS = frozenset(("!", "{", "(", "then", "do", "else", "elif", "if", "
 # `[[ 'x[$(...)]' ]]` or `printf -v 'x[$(...)]'` runs it); `=(` is zsh's process substitution; a `(` glued to a word is a
 # zsh glob qualifier (`./x(e:'...':)`).
 _ROUTE_EXEC_SYNTAX = re.compile(r"\$\(|`|<\(|>\(|=\(")
-_ROUTE_GLOB_QUAL = re.compile(r"[^\s;&|<>()$=]\(")
+_ROUTE_GLOB_QUAL = re.compile(r"[^\s;&|<>($=]\(")
 _ROUTE_FUNC_DEF = re.compile(r"\(\s*\)")
 _ROUTE_CD_SPLIT = re.compile(r"[()]|\|\||(?<![|>])\|(?!\|)|(?<![&<>])&(?![&>])")
 
 
-def _route_skeleton(text: str, keep_dq: bool) -> str:
-    """`text` with the single-quoted contents and the escaped characters blanked, and unless keep_dq the double-quoted
-    contents too: what is left is what the shell reads as syntax (inside double quotes `$(` and a backtick still run)."""
+def _route_set_ok(args) -> bool:
+    """card 9c19cb70 (M-2): `set` with only -e -u -x -v clusters and -o / +o one of _ROUTE_SET_OPTS (no `--`, no
+    positional word, no -A, no other option name in any spelling)."""
+    k = 0
+    while k < len(args):
+        t = args[k]
+        if not _ROUTE_SET_FLAGS.match(t):
+            return False
+        k += 1
+        if t.endswith("o"):
+            if k < len(args) and args[k] not in _ROUTE_SET_OPTS:
+                return False
+            k += 1
+    return True
+
+
+def _route_skeleton(text: str, keep_dq: bool, esc: str = " ") -> str:
+    """`text` with the single-quoted contents and the escaped characters blanked (an escape becomes `esc` twice), and
+    unless keep_dq the double-quoted contents too: what is left is what the shell reads as syntax (inside double quotes
+    `$(` and a backtick still run)."""
     out, q, i, n = [], "", 0, len(text)
     while i < n:
         c = text[i]
@@ -627,7 +653,7 @@ def _route_skeleton(text: str, keep_dq: bool) -> str:
             if c == "'":
                 q = ""
         elif c == "\\":
-            out.append("  ")
+            out.append(esc * 2)
             i += 2
             continue
         elif q == '"':
@@ -698,12 +724,14 @@ def _route_strict(cmd: str, cwd) -> bool:
     bare = _strip_heredoc_bodies(cmd)
     # card 2983b19d (F1 d, e): a program the walk cannot see (substitution, process substitution, function body)
     skel = _route_skeleton(bare, False)
-    if (_ROUTE_EXEC_SYNTAX.search(bare.replace("\\\n", "")) or _ROUTE_FUNC_DEF.search(skel)
-            or _ROUTE_GLOB_QUAL.search(skel)):
+    raw = bare.replace("\\\n", "")
+    if (_ROUTE_EXEC_SYNTAX.search(raw) or _ROUTE_FUNC_DEF.search(skel) or _ROUTE_GLOB_QUAL.search(skel)
+            or _ROUTE_EXPAND_RISK.search(raw) or _ROUTE_GLOB_QUAL.search(_route_skeleton(bare, False, "x"))):
         return False
     for m in _heredoc_matches(cmd):
-        if not _HEREDOC_QUOTED.search(m.group(1)) and re.search(r"\$\(|`", cmd[m.end(1):m.end()].replace("\\\n", "")):
-            return False   # an unquoted heredoc body expands its substitutions
+        body = cmd[m.end(1):m.end()].replace("\\\n", "")
+        if not _HEREDOC_QUOTED.search(m.group(1)) and (re.search(r"\$\(|`", body) or _ROUTE_EXPAND_RISK.search(body)):
+            return False   # an unquoted heredoc body expands its substitutions (and arithmetic)
     cd_line = not _ROUTE_CD_SPLIT.search(skel)
     texts = [bare] + ([flatten_substitutions(bare)] if flatten_substitutions(bare) != bare else [])
     for text in texts:
@@ -717,8 +745,8 @@ def _route_strict(cmd: str, cwd) -> bool:
                     j = 0
                     while j < len(seg) and seg[j] in _ROUTE_OPENERS:
                         j += 1
-                    if j < len(seg) and _ROUTE_ASSIGN.match(seg[j]):
-                        return False
+                    if j < len(seg) and (_ROUTE_ASSIGN.match(seg[j]) or seg[j] in _ROUTE_LOOPS):
+                        return False   # card 9c19cb70 (M-3): a loop variable is an assignment too
                 toks = segs[0]
                 sends = _segment_is_send(toks, 0)
                 for hi, h in enumerate(_command_heads(_fold_subst_values(toks))):
@@ -730,8 +758,12 @@ def _route_strict(cmd: str, cwd) -> bool:
                         return False   # card 2983b19d (F1 c): behind a wrapper (`env BASH_ENV=x bash`, `sudo PATH=x`)
                     prog = _basename(h[0])
                     # card 2983b19d (BE R2): `printf -v NAME` assigns, `set -a` / `-k` / `-o allexport|keyword` export
-                    if (h[0] == "printf" and any(t.startswith("-v") for t in h[1:])) or (h[0] == "set" and any(
-                            t in ("allexport", "keyword") or re.match(r"^[-+][A-Za-z]*[ak]", t) for t in h[1:])):
+                    # card 9c19cb70 (M-1, M-2): printf's first word plain (a `$1`, glob or brace may be `-v`), set by
+                    # allow-list; bash 5 `test -v` / `[ -R` evaluate an array subscript
+                    if (h[0] == "printf" and (any(t.startswith("-v") for t in h[1:])
+                                              or (len(h) > 1 and not _ROUTE_PRINTF_FMT.match(h[1])))) or (
+                            h[0] == "set" and not _route_set_ok(h[1:])) or (
+                            h[0] in ("test", "[") and any(t in ("-v", "-R") for t in h[1:])):
                         return False
                     if prog == "cd":
                         lit = len(h) == 2 and h[1].startswith("/") and not _ROUTE_CD_UNSURE.search(h[1])
