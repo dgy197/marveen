@@ -126,7 +126,7 @@ const ENV_ASSIGN = /^[A-Za-z_][A-Za-z_0-9]*=/
 // Stripped only at the head of a segment, never used as separators -- see the
 // full rationale at _CMD_POSITION_KEYWORDS in outgoing-copy-gate.py (the python
 // twin); the shared send-invocation-cases.json binds the two copies.
-const CMD_POSITION_KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '{', '!', 'always'])
+const CMD_POSITION_KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '{', '}', '!', 'always'])
 const SENDER_PROG = /^(sendmail|msmtp|swaks)$/i
 // MAILGATEAPIB1027: mail / mailx / s-nail send when given an address, a subject, a cc/bcc/from/attach option or
 // any operand (a recipient); with none of these (`mail`, `mail -f mbox`, `mail -u user`) they read mail.
