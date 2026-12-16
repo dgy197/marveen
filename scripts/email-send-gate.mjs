@@ -5020,7 +5020,7 @@ function consumerSegEnd(s, from, aware, ops = '|;&<>') {
 }
 // The logical line before index `at`: the physical lines joined across the backslash-newline continuations bash removes
 // before it reads words (kept inside single quotes), so `sudo -s \<nl><<'EOF'` has its head on one line. Mirrors _logical_head.
-function logicalHead(cmd, at, opsRestart = true, keepEsc = true, tickRestart = false) {
+function logicalHead(cmd, at, opsRestart = true, keepEsc = true, tickRestart = false, tickSwallow = false) {
   let ls = cmd.lastIndexOf('\n', at - 1) + 1
   for (;;) {
     let b = ls - 2
@@ -5056,6 +5056,9 @@ function logicalHead(cmd, at, opsRestart = true, keepEsc = true, tickRestart = f
     // closing one is not); a head of its own, the caller judges it in addition. Twin: _logical_head.
     if (c === '#' && !wasEsc && (out === '' || (opsRestart ? /[ \t;&|()<>]$/ : /[ \t]$/).test(out) ||
         (tickRestart && ticks % 2 === 1 && out.length === tickAt))) {
+      // card 5765f191 (V10): inside an opened backtick bash removes the backslash-newline before it reads the comment, so the
+      // comment runs on to the heredoc opener and swallows it: tickSwallow reports that reading as null. Twin: _logical_head.
+      if (tickSwallow && ticks % 2 === 1) return null
       const k = s.indexOf('\n', i)
       if (k >= 0) { out = ''; q = ''; ticks = 0; tickAt = -1; i = k; continue }
     }
@@ -5468,6 +5471,12 @@ function heredocProgramSends(cmd, depth = 0, names = null) {
     const heads = new Set([logicalHead(cmd, m.index, false, false), logicalHead(cmd, m.index, false), logicalHead(cmd, m.index), physicalHead(cmd, m.index)])
     // card ae8e5d42: the reading where a `#` glued to an opening backtick opens a comment is one more head, in addition
     heads.add(logicalHead(cmd, m.index, true, true, true))
+    // card 5765f191 (V10): a comment inside an opened backtick swallows the opener (`echo `#x \` NL `cat <<'EOF'`), so the
+    // body lines run as commands: judged as a shell body, in addition
+    if (logicalHead(cmd, m.index, true, true, true, true) === null) {
+      const data = shellRunsScriptFile('')
+      if ((!data && heredocBodyUnsure(m, body, names)) || depth >= 3 || bodySends(body, depth, names, data)) return true
+    }
     // card 99a5dd62 (R2): the command after an opening backtick is one more head (`echo `at now <<EOF`), in addition
     for (const h of [...heads]) { const t = openTickTail(h); if (t !== null) heads.add(t) }
     // card 99a5dd62 (BE-A 4a): the command after its opening reserved words is one more head (`! sudo -s <<EOF`), in addition

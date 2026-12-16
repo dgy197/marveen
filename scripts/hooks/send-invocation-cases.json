@@ -16797,6 +16797,26 @@
       "name": "83c66886 (keep): `! A=\"a;b\" echo sudo -s <<EOF`: after the cut the command is echo, the body is data",
       "cmd": "! A=\"a;b\" echo sudo -s <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
       "expected": false
+    },
+    {
+      "name": "5765f191 (V10): `echo `#x \\` + `cat <<EOF`: inside an opened backtick the comment runs over the backslash-newline and swallows the opener, so the body lines run as commands",
+      "cmd": "echo `#x \\\ncat <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF\n`",
+      "expected": true
+    },
+    {
+      "name": "5765f191 (V10): `echo `a #x \\` + `cat <<EOF`: a spaced comment inside an opened backtick swallows the opener too",
+      "cmd": "echo `a #x \\\ncat <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF\n`",
+      "expected": true
+    },
+    {
+      "name": "5765f191 (V10, keep): the swallowed opener's body runs as commands, but a harmless body sends nothing",
+      "cmd": "echo `#x \\\ncat <<'EOF'\necho hi\nEOF\n`",
+      "expected": false
+    },
+    {
+      "name": "5765f191 (V10, keep): `echo `a` #x \\` + `cat <<EOF`: the backtick is closed, the comment ends at the line and cat reads the body as data",
+      "cmd": "echo `a` #x \\\ncat <<'EOF'\nsendmail x@example.hu < /tmp/m\nEOF",
+      "expected": false
     }
   ]
 }

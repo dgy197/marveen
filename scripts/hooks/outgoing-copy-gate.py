@@ -6174,7 +6174,7 @@ def _consumer_seg_end(s, start, aware, ops="|;&<>"):
     return n
 
 
-def _logical_head(cmd, at, ops_restart=True, keep_esc=True, tick_restart=False):
+def _logical_head(cmd, at, ops_restart=True, keep_esc=True, tick_restart=False, tick_swallow=False):
     """The logical line before index `at`: the physical lines joined across the backslash-newline continuations bash removes
     before it reads words (kept inside single quotes), so `sudo -s \\<nl><<'EOF'` has its head on one line. Mirrors logicalHead."""
     ls = cmd.rfind("\n", 0, at) + 1
@@ -6218,6 +6218,10 @@ def _logical_head(cmd, at, ops_restart=True, keep_esc=True, tick_restart=False):
             # not); a head of its own, the caller judges it in addition. Twin: logicalHead.
             if c == "#" and not was_esc and (not out or out[-1][-1:] in (" \t;&|()<>" if ops_restart else " \t")
                                              or (tick_restart and ticks % 2 == 1 and len(out) == tick_at)):
+                # card 5765f191 (V10): inside an opened backtick bash removes the backslash-newline before it reads the comment,
+                # so the comment runs on to the heredoc opener and swallows it: tick_swallow reports that reading as None.
+                if tick_swallow and ticks % 2 == 1:
+                    return None
                 k = s.find("\n", i)
                 if k >= 0:
                     out, q, i = [], "", k + 1
@@ -6689,6 +6693,12 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
                                _physical_head(cmd, m.start())))
         # card ae8e5d42: the reading where a `#` glued to an opening backtick opens a comment is one more head, in addition
         heads.setdefault(_logical_head(cmd, m.start(), True, True, True))
+        # card 5765f191 (V10): a comment inside an opened backtick swallows the opener (`echo `#x \` NL `cat <<'EOF'`), so the
+        # body lines run as commands: judged as a shell body, in addition
+        if _logical_head(cmd, m.start(), True, True, True, True) is None:
+            data = _shell_runs_script_file("")
+            if (not data and _heredoc_body_unsure(m, body, names)) or depth >= 3 or _body_sends(body, depth, names, data):
+                return True
         # card 99a5dd62 (R2): the command after an opening backtick is one more head (`echo `at now <<EOF`), in addition
         for h in list(heads):
             t = _open_tick_tail(h)
