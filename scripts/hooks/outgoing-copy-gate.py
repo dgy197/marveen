@@ -142,7 +142,7 @@ _ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*=")
 # stay false. `for` / `case` are not here either: the word after them is a name
 # or a subject, not a command. Mirrored in email-send-gate.mjs (CMD_POSITION_KEYWORDS);
 # the shared send-invocation-cases.json binds the two.
-_CMD_POSITION_KEYWORDS = frozenset(("if", "then", "else", "elif", "do", "while", "until", "{", "!"))
+_CMD_POSITION_KEYWORDS = frozenset(("if", "then", "else", "elif", "do", "while", "until", "{", "!", "always"))
 _SENDER_PROG = re.compile(r"^(sendmail|msmtp|swaks)$", re.I)
 # MAILGATEAPIB1027 (Samu 50983): mail / mailx / s-nail send when given an address, a subject, a cc/bcc/from/attach
 # option or any operand (a recipient); with none of these (`mail`, `mail -f mbox`, `mail -u user`) they read mail.
@@ -605,7 +605,7 @@ _ROUTE_CLOSED = frozenset((
     "ls", "cat", "mkdir", "wc", "head", "tail", "grep", "shift", "tee", "uniq", "cut", "tr",
     "jq", "stat", "touch", "basename", "dirname", "realpath", "readlink", "which", "type", "mktemp",
     "shasum", "fi", "done", "{", "}", "then", "else", "elif", "do", "if", "while", "until", "in", "!"))
-_ROUTE_LOOPS = frozenset(("for", "select", "foreach", "repeat"))
+_ROUTE_LOOPS = frozenset(("for", "select", "foreach", "repeat", "always"))
 _ROUTE_EXPAND_RISK = re.compile(r"\$\[|\$[\^=~]*~|\(\(|\$\{(?![A-Za-z_][A-Za-z0-9_]*\}|[0-9@*#?$!-]\})")
 _ROUTE_SET_FLAGS = re.compile(r"^[-+](?=[euxvo])[euxv]*o?$")
 _ROUTE_SET_OPTS = frozenset(("pipefail", "errexit", "nounset", "xtrace", "verbose"))
@@ -2403,6 +2403,10 @@ def _segments_tokens(cmd: str, comments: bool = True):
             elif raw is not None:
                 t = _RawTok(t)
                 t.raw = raw
+            if t == "{" and cur and cur[-1] == "]]" and not amp:
+                # card 9c19cb70 (A3): zsh `if [[ c ]] { cmd }`: the `{` after `]]` starts a new command
+                segments.append(_mk_seg(cur, cont, piped, pgrp))
+                piped, cur, cont = False, [], False
             cur.append(t)
     if cur:
         segments.append(_mk_seg(cur, cont, piped, pgrp))
@@ -2517,6 +2521,8 @@ _WRAPPERS = {
     "nocorrect": ("", (), 0),
     # card 9c19cb70 (A2): zsh's `-` modifier runs the next word with a dash-prefixed argv[0], like exec -l
     "-": ("", (), 0),
+    # card 9c19cb70 (A3): zsh's `repeat N cmd` runs cmd N times
+    "repeat": ("", (), 1),
     # EVALXARGSMAIL1126: -J is BSD's replace string (a value, like -I); GNU's --replace takes only an attached value
     # (`--replace=R`), so the word after it is the command
     "xargs": ("ILnPsdEaJ", ("arg-file", "delimiter", "eof", "max-lines", "max-args",

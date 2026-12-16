@@ -126,7 +126,7 @@ const ENV_ASSIGN = /^[A-Za-z_][A-Za-z_0-9]*=/
 // Stripped only at the head of a segment, never used as separators -- see the
 // full rationale at _CMD_POSITION_KEYWORDS in outgoing-copy-gate.py (the python
 // twin); the shared send-invocation-cases.json binds the two copies.
-const CMD_POSITION_KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '{', '!'])
+const CMD_POSITION_KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '{', '!', 'always'])
 const SENDER_PROG = /^(sendmail|msmtp|swaks)$/i
 // MAILGATEAPIB1027: mail / mailx / s-nail send when given an address, a subject, a cc/bcc/from/attach option or
 // any operand (a recipient); with none of these (`mail`, `mail -f mbox`, `mail -u user`) they read mail.
@@ -1761,6 +1761,11 @@ export function segmentsTokens(cmd, comments = true) {
         const t = raw === null ? tok.split('\x03').join('&') : raw.split(INERT).join('$')
         if (!opened && REDIR_HEAD.test(t)) { if (!cur.q) cur.q = []; cur.q[cur.length] = true } // quoted operator: see redirWidth
         else if (raw !== null) { if (!cur.r) cur.r = []; cur.r[cur.length] = raw } // s5b: the word has a single-quoted `$`
+        if (t === '{' && cur.length && cur[cur.length - 1] === ']]' && !amp) {
+          // card 9c19cb70 (A3): zsh `if [[ c ]] { cmd }`: the `{` after `]]` starts a new command
+          if (cont) cur.cont = true; else if (piped) { cur.piped = true; cur.grp = grpPipe }
+          segments.push(cur); piped = false; cur = []; cont = false
+        }
         cur.push(t)
       }
       tok = ''
@@ -1935,6 +1940,8 @@ const WRAPPERS = new Map([
   ['nocorrect', ['', [], 0]],
   // card 9c19cb70 (A2): zsh's `-` modifier runs the next word with a dash-prefixed argv[0], like exec -l
   ['-', ['', [], 0]],
+  // card 9c19cb70 (A3): zsh's `repeat N cmd` runs cmd N times
+  ['repeat', ['', [], 1]],
   // EVALXARGSMAIL1126: -J is BSD's replace string (a value, like -I); GNU's --replace takes only an attached value
   // (`--replace=R`), so the word after it is the command
   ['xargs', ['ILnPsdEaJ', ['arg-file', 'delimiter', 'eof', 'max-lines', 'max-args',
