@@ -1735,8 +1735,42 @@ function fdStep(st, c) {
   return 5
 }
 
+// card 9c19cb70 (A4-fix): a \x05 in front of each unquoted, unescaped, standalone `}` / `]]` word that closes an open
+// `{` / `[[` word, so only such a word cuts a command (a quoted or escaped option value never does). Mirrors _mark_cut_words.
+function markCutWords(s) {
+  const out = []
+  let q = '', i = 0, brace = 0, dbr = 0, start = true
+  const n = s.length
+  while (i < n) {
+    const c = s[i]
+    if (q === "'") { out.push(c); if (c === "'") q = ''; i++; start = false; continue }
+    if (c === '\\') { out.push(s.slice(i, i + 2)); i += 2; start = false; continue }
+    if (q === '"') { out.push(c); if (c === '"') q = ''; i++; start = false; continue }
+    if (c === "'" || c === '"') { q = c; out.push(c); i++; start = false; continue }
+    if (start) {
+      let hit = null
+      for (const w of ['[[', ']]', '{', '}']) {
+        const e = i + w.length
+        if (s.startsWith(w, i) && (e === n || ' \t\n;&|)'.includes(s[e]))) { hit = w; break }
+      }
+      if (hit) {
+        if (hit === '{') brace++
+        else if (hit === '[[') dbr++
+        else if (hit === '}' && brace > 0) { brace--; out.push('\x05') }
+        else if (hit === ']]' && dbr > 0) { dbr--; out.push('\x05') }
+        out.push(hit); i += hit.length; start = false; continue
+      }
+    }
+    out.push(c)
+    start = ' \t\n;&|('.includes(c)
+    i++
+  }
+  return out.join('')
+}
+
 export function segmentsTokens(cmd, comments = true) {
-  const s = maskSubshellMarkers(stripHeredocBodies(cmd), comments)
+  const s = markCutWords(maskSubshellMarkers(stripHeredocBodies(cmd), comments))
+  let afterDbr = false // card 9c19cb70 (A4-fix): the previous word was a marked ]]
   const segments = []
   let cur = []
   let tok = ''
@@ -1758,8 +1792,10 @@ export function segmentsTokens(cmd, comments = true) {
       else if (tok === AMP) amp = true // GLUEDREDIR1108: the separator that follows is also half a redirection
       else {
         const raw = tok.includes(INERT) ? tok.split('\x03').join('&') : null
-        const t = raw === null ? tok.split('\x03').join('&') : raw.split(INERT).join('$')
-        if (cur.length && !amp && (t === '}' || cur[cur.length - 1] === ']]')) {
+        let t = raw === null ? tok.split('\x03').join('&') : raw.split(INERT).join('$')
+        const cutw = t.charCodeAt(0) === 5
+        if (cutw) t = t.slice(1)
+        if (cur.length && !amp && ((cutw && t === '}') || afterDbr)) {
           // card 9c19cb70 (A3, A4): zsh `if [[ c ]] cmd` / `{ cmd }`: any word after `]]` starts a new command
           // (elsewhere `[[ ]] word` is a parse error), and a lone `}` is a reserved word anywhere
           // (`{ true } always { cmd }`, `} else {`): it ends the command before it. Cut before the q/r marks.
@@ -1769,6 +1805,7 @@ export function segmentsTokens(cmd, comments = true) {
         if (!opened && REDIR_HEAD.test(t)) { if (!cur.q) cur.q = []; cur.q[cur.length] = true } // quoted operator: see redirWidth
         else if (raw !== null) { if (!cur.r) cur.r = []; cur.r[cur.length] = raw } // s5b: the word has a single-quoted `$`
         cur.push(t)
+        afterDbr = cutw && t === ']]'
       }
       tok = ''
       fd = 0

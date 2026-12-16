@@ -2331,11 +2331,67 @@ def _strip_heredoc_bodies(cmd: str) -> str:
     return "".join(out)
 
 
+_CUT_MARK = "\x05"
+
+
+def _mark_cut_words(s: str) -> str:
+    """card 9c19cb70 (A4-fix): `s` with a \\x05 in front of each unquoted, unescaped, standalone `}` / `]]` word that
+    closes an open `{` / `[[` word, so only such a word cuts a command (a quoted or escaped `}` / `]]` option value
+    never does). Mirrored in email-send-gate.mjs (markCutWords)."""
+    out, q, i, n, brace, dbr, start = [], "", 0, len(s), 0, 0, True
+    while i < n:
+        c = s[i]
+        if q == "'":
+            out.append(c)
+            q = "" if c == "'" else q
+            i, start = i + 1, False
+            continue
+        if c == "\\":
+            out.append(s[i:i + 2])
+            i, start = i + 2, False
+            continue
+        if q == '"':
+            out.append(c)
+            q = "" if c == '"' else q
+            i, start = i + 1, False
+            continue
+        if c in "'\"":
+            q = c
+            out.append(c)
+            i, start = i + 1, False
+            continue
+        if start:
+            hit = None
+            for w in ("[[", "]]", "{", "}"):
+                e = i + len(w)
+                if s.startswith(w, i) and (e == n or s[e] in " \t\n;&|)"):
+                    hit = w
+                    break
+            if hit:
+                if hit == "{":
+                    brace += 1
+                elif hit == "[[":
+                    dbr += 1
+                elif hit == "}" and brace > 0:
+                    brace -= 1
+                    out.append(_CUT_MARK)
+                elif hit == "]]" and dbr > 0:
+                    dbr -= 1
+                    out.append(_CUT_MARK)
+                out.append(hit)
+                i, start = i + len(hit), False
+                continue
+        out.append(c)
+        start = c in " \t\n;&|("
+        i += 1
+    return "".join(out)
+
+
 def _segments_tokens(cmd: str, comments: bool = True):
     """[[token, ...], ...] szegmensenkent -- quote-tudatosan, poziciot orizve.
     comments: see _mask_subshell_markers (the send classifier reads BOTH ways)."""
     import shlex
-    masked = _mask_subshell_markers(_strip_heredoc_bodies(cmd), comments)
+    masked = _mark_cut_words(_mask_subshell_markers(_strip_heredoc_bodies(cmd), comments))
     lex = shlex.shlex(masked, posix=True, punctuation_chars="();|&")
     lex.whitespace_split = True
     lex.whitespace = " \t\n"   # CR7625: shlex also splits on a carriage return; bash (and the JS twin) keep it inside the word
@@ -2347,6 +2403,7 @@ def _segments_tokens(cmd: str, comments: bool = True):
     piped = False   # the segment being read is the right side of a pipe (MEDIUM-1)
     pgrp = False    # HIGH-2: that pipe's left side was a closed group `( ... )`
     last_close = False   # the previous word was a `)`
+    after_dbr = False    # card 9c19cb70 (A4-fix): the previous word was a marked `]]`
     for tok in lex:
         # SEGSPLIT923: shlex(punctuation_chars) returns a RUN of operator
         # characters as ONE token, so `$(date); sendmail ...` (after the
@@ -2396,6 +2453,9 @@ def _segments_tokens(cmd: str, comments: bool = True):
             last_close = False
             t, k = tok.replace("\x03", "&"), tok.find("\x04")
             t = t.replace("\x04", "")
+            cutw = t.startswith(_CUT_MARK)
+            if cutw:
+                t = t[1:]
             raw = t if _INERT in t else None
             if raw is not None:
                 t = t.replace(_INERT, "$")
@@ -2404,13 +2464,14 @@ def _segments_tokens(cmd: str, comments: bool = True):
             elif raw is not None:
                 t = _RawTok(t)
                 t.raw = raw
-            if cur and not amp and (t == "}" or cur[-1] == "]]"):
+            if cur and not amp and ((cutw and t == "}") or after_dbr):
                 # card 9c19cb70 (A3, A4): zsh `if [[ c ]] cmd` / `{ cmd }`: any word after `]]` starts a new command
                 # (elsewhere `[[ ]] word` is a parse error), and a lone `}` is a reserved word anywhere
                 # (`{ true } always { cmd }`, `} else {`): it ends the command before it
                 segments.append(_mk_seg(cur, cont, piped, pgrp))
                 piped, cur, cont = False, [], False
             cur.append(t)
+            after_dbr = cutw and t == "]]"
     if cur:
         segments.append(_mk_seg(cur, cont, piped, pgrp))
     if chain:

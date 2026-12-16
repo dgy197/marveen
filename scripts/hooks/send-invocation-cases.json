@@ -17817,6 +17817,101 @@
       "name": "9c19cb70 (A4): zsh `if [[ ]] { true } elif [[ ]] S` with sendpy_rel sends",
       "cmd": "if [[ -z x ]] { true } elif [[ -n x ]] python3 scripts/support-mail/send.py --to a@example.invalid --subject s --body b",
       "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4-fix): a quoted or escaped } / ]] value cuts nothing: N1_curl_smtp_A_sq",
+      "cmd": "curl -A '}' --url smtp://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4-fix): a quoted or escaped } / ]] value cuts nothing: N2_curl_smtps_A_dbr",
+      "cmd": "curl -A ']]' --url smtps://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4-fix): a quoted or escaped } / ]] value cuts nothing: N2b_curl_A_esc",
+      "cmd": "curl -A \\} --url smtp://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4-fix): a quoted or escaped } / ]] value cuts nothing: N2c_curl_A_bare_dbr",
+      "cmd": "curl -A ]] --url smtp://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4-fix): a quoted or escaped } / ]] value cuts nothing: N3_curl_resend",
+      "cmd": "curl -A '}' -X POST https://api.resend.com/emails -H 'Authorization: Bearer X' -d '{\"to\":\"a@example.invalid\"}'",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4-fix): a quoted or escaped } / ]] value cuts nothing: N4_curl_sendgrid",
+      "cmd": "curl -A '}' -d @m.json https://api.sendgrid.com/v3/mail/send",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4-fix): a quoted or escaped } / ]] value cuts nothing: N5_py_smtplib",
+      "cmd": "python3 -W '}' -c \"import smtplib; s = smtplib.SMTP('smtp.example.invalid'); s.sendmail('a','b','m')\"",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4-fix): a quoted or escaped } / ]] value cuts nothing: N6_py_sendpy",
+      "cmd": "python3 -W '}' scripts/support-mail/send.py --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4-fix): a quoted or escaped } / ]] value cuts nothing: N6b_py_sendpy_abs",
+      "cmd": "python3 -W '}' /Users/gyorgydecsi/marveen/scripts/support-mail/send.py --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4-fix): a quoted or escaped } / ]] value cuts nothing: N7_node_exec",
+      "cmd": "node --title '}' -e \"require('child_process').execSync('sendmail -t a@example.invalid')\"",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4-fix): a quoted or escaped } / ]] value cuts nothing: N8_gog_select",
+      "cmd": "gog --select '}' gmail send --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4-fix): a quoted or escaped } / ]] value cuts nothing: N9_bash_c",
+      "cmd": "bash -c \"curl -A '}' --url smtp://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null\"",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4-fix): a quoted or escaped } / ]] value cuts nothing: N10_npx_tsx",
+      "cmd": "npx tsx --tsconfig '}' scripts/graph-mail.ts send --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4-fix): a quoted or escaped } / ]] value cuts nothing: N11_docker",
+      "cmd": "docker exec -e '}' ack sh -c 'gog gmail send --to t@example.invalid --subject s --body b'",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4-fix): a quoted or escaped } / ]] value cuts nothing: N12_ifshort_curl",
+      "cmd": "if [[ -n x ]] curl -A '}' --url smtp://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4-fix): a quoted or escaped } / ]] value cuts nothing: C1_sudo_p_curl",
+      "cmd": "sudo -p '}' curl --url smtp://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4-fix): a quoted or escaped } / ]] value cuts nothing: C2_mutt_s",
+      "cmd": "mutt -s '}' a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4-fix): a quoted or escaped } / ]] value cuts nothing: C3_msmtp",
+      "cmd": "msmtp -a '}' a@example.invalid < /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4-fix): a quoted or escaped } / ]] value cuts nothing: C4_curl_tail",
+      "cmd": "curl --url smtp://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null -A '}'",
+      "expected": true
     }
   ]
 }
