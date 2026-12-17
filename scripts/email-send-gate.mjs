@@ -1207,6 +1207,7 @@ const AMP = '\x06'
 // marker while it reads the word, restores the `$` and keeps the marked text in toks.r[i], so the parameter-reference scan
 // (paramUncertain) can tell it from a live one. OURS: input is scrubbed. Mirrors _INERT in hooks/outgoing-copy-gate.py.
 const INERT = '\x05'
+const CUT_MARK = '\x0e' // card 9c19cb70 (A4-fix2): the } / ]] cut mark (markCutWords)
 const CASE_WORD = /\bcase\b/g
 // CCDA9C57-R1 (A2): the first unquoted `)` closes a `$(` only when the inner text holds neither the word `case`
 // (a pattern `)`) nor a comment (`#` at a word start): then the close is not trusted and the substitution runs
@@ -1433,7 +1434,7 @@ function gluedBeforeRedir(out) {
 }
 
 export function maskSubshellMarkers(cmd, comments = true) {
-  cmd = cmd.split(CONT).join('\x02').split('\x03').join('\x02').split(AMP).join('\x02').split(INERT).join('\x02') // the markers are ours alone
+  cmd = cmd.split(CONT).join('\x02').split('\x03').join('\x02').split(AMP).join('\x02').split(INERT).join('\x02').split(CUT_MARK).join('\x02') // the markers are ours alone
   const out = [] // the pieces built so far (a string grown by += is flattened by every backward look in gluedBeforeRedir)
   let q = null
   const stack = [] // open parentheses outside quotes: [kind, index], kind 'P' group or 'S' substitution
@@ -1735,7 +1736,7 @@ function fdStep(st, c) {
   return 5
 }
 
-// card 9c19cb70 (A4-fix): a \x05 in front of each unquoted, unescaped, standalone `}` / `]]` word that closes an open
+// card 9c19cb70 (A4-fix, A4-fix2): a \x0e (its own character; \x05 is INERT) in front of each unquoted, unescaped, standalone `}` / `]]` word that closes an open
 // `{` / `[[` word, so only such a word cuts a command (a quoted or escaped option value never does). Mirrors _mark_cut_words.
 function markCutWords(s) {
   const out = []
@@ -1756,8 +1757,8 @@ function markCutWords(s) {
       if (hit) {
         if (hit === '{') brace++
         else if (hit === '[[') dbr++
-        else if (hit === '}' && brace > 0) { brace--; out.push('\x05') }
-        else if (hit === ']]' && dbr > 0) { dbr--; out.push('\x05') }
+        else if (hit === '}' && brace > 0) { brace--; out.push(CUT_MARK) }
+        else if (hit === ']]' && dbr > 0) { dbr--; out.push(CUT_MARK) }
         out.push(hit); i += hit.length; start = false; continue
       }
     }
@@ -1793,7 +1794,7 @@ export function segmentsTokens(cmd, comments = true) {
       else {
         const raw = tok.includes(INERT) ? tok.split('\x03').join('&') : null
         let t = raw === null ? tok.split('\x03').join('&') : raw.split(INERT).join('$')
-        const cutw = t.charCodeAt(0) === 5
+        const cutw = t[0] === CUT_MARK
         if (cutw) t = t.slice(1)
         if (cur.length && !amp && ((cutw && t === '}') || afterDbr)) {
           // card 9c19cb70 (A3, A4): zsh `if [[ c ]] cmd` / `{ cmd }`: any word after `]]` starts a new command

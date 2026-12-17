@@ -2159,7 +2159,7 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
     MAINGATENLCOMMENT1104 / Bence 69701: a `)` that closes a `$(` / `$((` / `<(` ends no word, so a `#` right after
     it is no comment (`echo $(echo a)#x; sendmail y` runs the sendmail); a `)` that closes a plain `(` still does.
     Mirrored in email-send-gate.mjs (maskSubshellMarkers)."""
-    cmd = cmd.replace(_CONT, "\x02").replace("\x03", "\x02").replace("\x04", "\x02").replace(_AMP, "\x02").replace(_INERT, "\x02")   # the markers are ours alone
+    cmd = cmd.replace(_CONT, "\x02").replace("\x03", "\x02").replace("\x04", "\x02").replace(_AMP, "\x02").replace(_INERT, "\x02").replace(_CUT_MARK, "\x02")   # the markers are ours alone
     out = []
     q = None  # None | "'" | '"'
     i, n = 0, len(cmd)
@@ -2331,11 +2331,11 @@ def _strip_heredoc_bodies(cmd: str) -> str:
     return "".join(out)
 
 
-_CUT_MARK = "\x05"
+_CUT_MARK = "\x0e"   # card 9c19cb70 (A4-fix2): its own character; \x05 is _INERT
 
 
 def _mark_cut_words(s: str) -> str:
-    """card 9c19cb70 (A4-fix): `s` with a \\x05 in front of each unquoted, unescaped, standalone `}` / `]]` word that
+    """card 9c19cb70 (A4-fix): `s` with a \\x0e in front of each unquoted, unescaped, standalone `}` / `]]` word that
     closes an open `{` / `[[` word, so only such a word cuts a command (a quoted or escaped `}` / `]]` option value
     never does). Mirrored in email-send-gate.mjs (markCutWords)."""
     out, q, i, n, brace, dbr, start = [], "", 0, len(s), 0, 0, True
