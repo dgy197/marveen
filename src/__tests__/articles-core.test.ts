@@ -963,6 +963,63 @@ describe('frontmatter', () => {
     const r = fm.parseFrontmatter('---\na: b\n---')
     expect(r).toMatchObject({ ok: true, body: '' })
   })
+
+  describe('Sveltia CMS output: folded scalars and the block list of tags', () => {
+    const sveltia = (f: string): string => readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'articles', f), 'utf8')
+    const read = (head: string): ReturnType<typeof fm.parseFrontmatter> => fm.parseFrontmatter(`---\n${head}\n---\nbody`)
+    const load = (f: string) => {
+      const r = fm.parseFrontmatter(sveltia(f))
+      if (!r.ok) throw new Error(`${f}: ${r.error} (line ${r.line})`)
+      return r.data
+    }
+    const data = (head: string): unknown => { const r = read(head); return r.ok ? r.data : r }
+    const err = (head: string): string => { const r = read(head); return r.ok ? 'ok' : r.error }
+
+    it('reads the three real Sveltia saves, folded values included', () => {
+      const faep = load('sveltia-update-faepulet.md')
+      const adv = load('sveltia-update-advent.md')
+      const create = load('sveltia-create.md')
+      const src = faep['forrasok'] as Array<Record<string, string>>
+      expect(faep['title']).toBe('Faépületek tűzvédelme: fából építeni szabad, a  (próba)biztonságból engedni nem')
+      expect(faep['description']).toBe('Tiltja az OTSZ a fa szerkezetű épületet? Nem kategorikusan: a biztonsági szintet kell tartani. Mit mond az OTSZ 16. § (7), és mikor kell eltérési engedély?')
+      expect(faep['coverCaption']).toBe('PTE Omikai Központ és Orvosi Genetikai Intézet, Pécs, látványterv. Építészet: KÖZTI Zrt. (Tima Zoltán, Tóth Balázs, Bárány Barót Bálint); tűzvédelmi tervező: Fireeng Kft. (Decsi György, Kelem Kitti). Kép: KÖZTI Zrt.')
+      expect(src).toHaveLength(4)
+      expect(src[0]!['cim']).toMatch(/^54\/2014\. \(XII\. 5\.\) BM rendelet .* 2\. melléklet 1\. táblázat$/)
+      expect(src[1]).toEqual({ cim: '1996. évi XXXI. törvény a tűz elleni védekezésről, a műszaki mentésről és a tűzoltóságról, 3/A. § (3)', url: 'https://njt.hu/jogszabaly/1996-31-00-00' })
+      expect(faep['tags']).toHaveLength(8)
+      expect(adv['description']).toBe('Mit szabad az adventi díszítéssel az irodában, üzletben és iskolában? Mit ír elő az OTSZ a menekülési útvonalról, a tűzvédelmi eszközökről és a fényfüzérről?')
+      expect(adv['tags']).toHaveLength(11)
+      expect(create['description']).toBe('Próbacikk a Decap CMS kipróbálásához a test/cms-proba ágon. Nem kerül élesbe, csak a folyamatot méri.')
+    })
+
+    it.each([
+      ['double quoted, 2 lines', 'x: "a b\n  c d"', 'a b c d'],
+      ['double quoted, 3 lines, trailing blanks trimmed', 'x: "a  b  \n    c\n  d"', 'a  b c d'],
+      ['plain, 2 lines, inner spaces kept', 'x: a b\n  c  d', 'a b c  d'],
+      ['single quoted, 2 lines', "x: 'it''s\n  here'", "it's here"],
+      ['escaped quote at the line end', 'x: "say \\"\n  there"', 'say " there'],
+      ['plain: deeper "- " and "k: " lines are text', 'x: a\n  - b\n  k: c', 'a - b k: c'],
+    ])('folds %s', (_n, head, want) => { expect(data(head)).toEqual({ x: want }) })
+
+    it('a line at the key column ends the value; an empty line inside is an error, between keys it is fine', () => {
+      expect(data('forrasok:\n  - cim: a b\n      c\n    url: u\ny: z')).toEqual({ forrasok: [{ cim: 'a b c', url: 'u' }], y: 'z' })
+      expect(data('x: a\n\ny: b')).toEqual({ x: 'a', y: 'b' })
+      for (const head of ['x: "a\n\n  b"', 'x: a\n\n  b']) expect(err(head)).toBe('empty_continuation_line')
+      for (const head of ['x: "a\n  b', 'x: "a\ny: b']) expect(err(head)).toBe('unterminated_quote')
+      expect(err('x: a\n  b # c')).toBe('unsupported_yaml_construct')
+    })
+
+    it('tags as a block list of scalars; everything else about lists stays as it was', () => {
+      expect(data('tags:\n  - a\n  - "b c"\n  - d\n      e\nz: 1')).toEqual({ tags: ['a', 'b c', 'd e'], z: '1' })
+      expect(data('tags: [a, b]')).toEqual({ tags: ['a', 'b'] })
+      expect(data('tags:')).toEqual({ tags: '' })
+      for (const [head, e] of [
+        ['tags:\n  - x: y', 'unsupported_list_syntax'], ['tags:\n  - [a]', 'unsupported_list_syntax'], ['tags:\n  - - a', 'unsupported_yaml_construct'],
+        ['tags:\n  a', 'unexpected_indent'], ['cover:\n  - a', 'unexpected_indent'], ['forrasok:\n  - a', 'unsupported_list_syntax'],
+        ['tags:\n  - a\ntags:\n  - b', 'duplicate_key'],
+      ]) expect(err(head!), head).toBe(e)
+    })
+  })
 })
 
 // --- blocks ---------------------------------------------------------------
@@ -1279,6 +1336,17 @@ describe('fmScalarRanges (the frontmatter scalars that can take a change)', () =
     expect(ranges('---\nauthor: x\n---\ntitle: "Body line"\n')).toEqual([])
     expect(ranges('title: "no frontmatter"\n')).toEqual([])
     expect(ranges(doc('forrasok:', '  - cim: "x"', '    url: https://a.b', 'title: T'))).toEqual([['title', 'T']])
+  })
+
+  it('a multi-line scalar is ranged over all its lines, verbatim (CRLF included); one with a comment or a blank line inside is absent', () => {
+    const md = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'articles', 'sveltia-update-faepulet.md'), 'utf8')
+    const out = fm.fmScalarRanges(md, ['title', 'description'])
+    for (const k of ['title', 'description']) expect(md.slice(out[k]!.start, out[k]!.end)).toBe(out[k]!.raw)
+    expect(out['title']!.raw).toBe('"Faépületek tűzvédelme: fából építeni szabad, a  (próba)biztonságból\n  engedni nem"')
+    expect(out['description']!.raw.endsWith('mikor kell\n  eltérési engedély?"')).toBe(true)
+    expect(ranges(doc('title: "a\r\n  b"', 'description: c\r\n  d'))).toEqual([['title', '"a\r\n  b"'], ['description', 'c\r\n  d']])
+    expect(ranges(doc('title: a\n  b # c', 'description: "a\n  b" # c'))).toEqual([])
+    expect(ranges(doc('title: "a\n\n  b"', 'description: e\n\n  f'))).toEqual([])
   })
 })
 
