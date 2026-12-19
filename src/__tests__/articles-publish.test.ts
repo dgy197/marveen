@@ -241,6 +241,18 @@ describe('article_publish payload', () => {
     expect(parsed.ok && parsed.payload.commit).toBe(GOOD.commit)
   })
 
+  it('binds the cms branch form too, and keeps the old canonical text byte-identical', () => {
+    const o = JSON.parse(pp.buildArticlePublishPayload(GOOD).canonical) as Record<string, unknown>
+    const field = (branch: string) => { const r = pp.parseArticlePublishPayload(JSON.stringify({ ...o, branch })); return r.ok ? 'ok' : r.field }
+    expect(field('cms/blog/2026-12-11-cim')).toBe('ok')
+    expect(field('cms/blog/X')).toBe('branch')
+    expect(field('cms/blog/')).toBe('branch')
+    const legacy = `{"branch":"content/blog-my-post","commit":"${'a'.repeat(40)}","key":"my-post","kind":"article_publish","live_commit":"${'f'.repeat(40)}","v":1,"version_hash":"${'b'.repeat(64)}"}`
+    const parsed = pp.parseArticlePublishPayload(legacy)
+    expect(parsed.ok && parsed.contentHash).toBe(createHash('sha256').update(legacy, 'utf8').digest('hex'))
+    expect(pp.buildArticlePublishPayload(GOOD).canonical).toBe(legacy)
+  })
+
   it('refuses a bad key, branch, commit, version hash, v, kind, extra or missing keys, a non-canonical form and an oversized text', () => {
     const o = JSON.parse(pp.buildArticlePublishPayload(GOOD).canonical) as Record<string, unknown>
     const field = (over: Record<string, unknown>) => { const r = pp.parseArticlePublishPayload(JSON.stringify({ ...o, ...over })); return r.ok ? 'ok' : r.field }

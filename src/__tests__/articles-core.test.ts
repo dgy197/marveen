@@ -199,6 +199,61 @@ describe('article registry', () => {
     for (const a of ['', 'bad agent', '../x', 'a'.repeat(65)]) expect(registry.upsertEntry(valid, a)).toEqual({ ok: false, error: 'bad_agent' })
   })
 
+  describe('cms/blog branches', () => {
+    const cms = { key: 'cms-demo', branch: 'cms/blog/2026-12-11-cim', hu_path: 'src/content/blog/cms.md', pr: 5, base: 'main', author: 'dgy197' }
+    const put = (patch: Record<string, unknown>, from: Record<string, unknown> = cms) => registry.upsertEntry({ ...from, ...patch }, 'lapszabasz')
+    const without = (...names: string[]) => Object.fromEntries(Object.entries(cms).filter(([k]) => !names.includes(k)))
+
+    it('stores the cms branch without base or author', () => {
+      const r = put({})
+      expect(r.ok).toBe(true)
+      if (!r.ok) return
+      expect(r.entry.branch).toBe(cms.branch)
+      expect(Object.keys(r.entry)).not.toContain('base')
+      expect(Object.keys(r.entry)).not.toContain('author')
+      expect(readFileSync(REG, 'utf8')).not.toMatch(/"(base|author)"/)
+    })
+
+    it('refuses a malformed cms branch as bad_cms_entry and a non-cms one as bad_branch', () => {
+      for (const branch of ['cms/blog/', 'cms/blog/A', 'cms/blog/x/y', 'cms/other/x', 'cms/blog/-x', 'cms/blog/x..y', 'cms/blog/' + 'a'.repeat(101)]) {
+        expect(put({ branch }), branch).toEqual({ ok: false, error: 'bad_cms_entry: bad_branch' })
+      }
+      expect(put({ branch: 'feature/x' })).toEqual({ ok: false, error: 'bad_branch' })
+    })
+
+    it('requires pr, base and author when a cms entry is created, and refuses base or author on a content branch', () => {
+      for (const n of ['pr', 'base', 'author']) expect(registry.upsertEntry(without(n), 'lapszabasz'), n).toEqual({ ok: false, error: `bad_cms_entry: missing_${n}` })
+      expect(put({ base: 'main' }, valid)).toEqual({ ok: false, error: 'unknown_field: base' })
+      expect(put({ author: 'dgy197' }, valid)).toEqual({ ok: false, error: 'unknown_field: author' })
+    })
+
+    it('drops a stored row that carries base, and accepts a partial patch on a stored cms row', () => {
+      expect(put({}).ok).toBe(true)
+      const stored = registry.getEntry('cms-demo')!
+      writeFileSync(REG, JSON.stringify({ version: 1, entries: [{ ...stored, base: 'main' }] }))
+      expect(registry.loadRegistry()).toHaveLength(0)
+      writeFileSync(REG, JSON.stringify({ version: 1, entries: [stored] }))
+      const r = registry.upsertEntry({ key: 'cms-demo', status: 'elo' }, 'lapszabasz')
+      expect(r.ok && r.entry.status).toBe('elo')
+    })
+
+    it('moves a key between branches only by the D2 rules', () => {
+      const old = (status: string, branch = valid.branch) => writeFileSync(REG, JSON.stringify({ version: 1, entries: [{ ...valid, key: cms.key, hu_path: cms.hu_path, branch, status, updated_at: '2026-12-11T00:00:00Z', updated_by: 'x' }] }))
+      const toCms = (patch: Record<string, unknown> = {}) => put(patch)
+      old('elo')
+      const ok = toCms()
+      expect(ok.ok && [ok.entry.branch, ok.entry.status]).toEqual([cms.branch, 'vazlat'])
+      old('jovahagyasra_var')
+      expect(toCms()).toEqual({ ok: false, error: 'key_taken' })
+      old('elo')
+      expect(toCms({ hu_path: 'src/content/blog/other.md' })).toEqual({ ok: false, error: 'key_taken' })
+      old('elo', cms.branch)
+      expect(put({ branch: valid.branch }, { key: cms.key, hu_path: cms.hu_path })).toEqual({ ok: false, error: 'key_taken' })
+      old('vazlat')
+      expect(put({ branch: 'content/blog-other' }, { key: cms.key, hu_path: cms.hu_path }).ok).toBe(true)
+    })
+  })
+
   it('accepts social paths under the right agent folder (existing or not yet written)', () => {
     const r = registry.upsertEntry({ ...valid, social: { linkedin: 'agents/kommunikacio/linkedin.md', facebook: 'agents/lapszabasz/fb.md' } }, 'kommunikacio')
     expect(r.ok).toBe(true)

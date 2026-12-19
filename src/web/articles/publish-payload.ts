@@ -8,6 +8,7 @@
 
 import { createHash } from 'node:crypto'
 import { canonicalJson } from '../../approval-envelope.js'
+import { ARTICLE_BRANCH_RE } from './branches.js'
 
 export const ARTICLE_PUBLISH_CATEGORY = 'article_publish'
 export const ARTICLE_PUBLISH_REQUESTER = 'lapszabasz'
@@ -22,7 +23,6 @@ const MAX_PAYLOAD_CHARS = 1024
 const SHA1_HEX_RE = /^[0-9a-f]{40}$/
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/
 const KEY_RE = /^[a-z0-9][a-z0-9-]{0,79}$/
-const BRANCH_RE = /^content\/blog-[a-z0-9-]{1,80}$/
 
 export interface ArticlePublishPayload {
   readonly v: 1
@@ -65,7 +65,7 @@ export function parseArticlePublishPayload(raw: unknown): ArticlePublishPayloadR
   if (o['v'] !== 1) return { ok: false, field: 'v' }
   if (o['kind'] !== ARTICLE_PUBLISH_CATEGORY) return { ok: false, field: 'kind' }
   if (typeof o['key'] !== 'string' || !KEY_RE.test(o['key'])) return { ok: false, field: 'key' }
-  if (typeof o['branch'] !== 'string' || !BRANCH_RE.test(o['branch'])) return { ok: false, field: 'branch' }
+  if (typeof o['branch'] !== 'string' || !ARTICLE_BRANCH_RE.test(o['branch'])) return { ok: false, field: 'branch' }
   if (typeof o['commit'] !== 'string' || !SHA1_HEX_RE.test(o['commit'])) return { ok: false, field: 'commit' }
   if (typeof o['live_commit'] !== 'string' || !SHA1_HEX_RE.test(o['live_commit'])) return { ok: false, field: 'live_commit' }
   if (typeof o['version_hash'] !== 'string' || !SHA256_HEX_RE.test(o['version_hash'])) return { ok: false, field: 'version_hash' }

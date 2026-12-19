@@ -3,6 +3,7 @@ import { join, relative, sep } from 'node:path'
 import { PROJECT_ROOT, STORE_DIR } from '../../config.js'
 import { logger } from '../../logger.js'
 import { atomicWriteFileSync } from '../atomic-write.js'
+import { ARTICLE_BRANCH_RE, isCmsBranch } from './branches.js'
 
 // The article registry: which website branch/files make up one article under
 // review, where its LinkedIn/Facebook drafts live, and its review status. One
@@ -45,14 +46,15 @@ export type UpsertResult = { ok: true; entry: ArticleEntry } | { ok: false; erro
 
 export const MAX_ENTRIES = 500
 const KEY_RE = /^[a-z0-9][a-z0-9-]{0,79}$/
-const BRANCH_RE = /^content\/blog-[a-z0-9-]{1,80}$/
+const BASE_AUTHOR_RE = /^[A-Za-z0-9][A-Za-z0-9._\/-]{0,119}$/
 const HU_PATH_RE = /^src\/content\/blog\/[A-Za-z0-9._-]+\.md$/
 const EN_PATH_RE = /^src\/content\/blog\/en\/[A-Za-z0-9._-]+\.md$/
 const SOCIAL_PATH_RE = /^agents\/(kommunikacio|tuzvedelem|lapszabasz)\/[A-Za-z0-9._\/-]+\.md$/
 const LIVE_URL_RE = /^https:\/\/www\.fireeng\.hu\/[^\s\x00-\x1f"'<>\\]*$/
 const AGENT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
 const CARD_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$|^[0-9a-f]{8}$/
-const INPUT_FIELDS = new Set(['key', 'branch', 'hu_path', 'en_path', 'pr', 'social', 'status', 'live_url', 'card'])
+const INPUT_ONLY = new Set(['base', 'author']) // accepted on input, never stored
+const INPUT_FIELDS = new Set(['key', 'branch', 'hu_path', 'en_path', 'pr', 'social', 'status', 'live_url', 'card', ...INPUT_ONLY])
 const SOCIAL_FIELDS = new Set(['linkedin', 'facebook'])
 const OPTIONAL_FIELDS = ['en_path', 'pr', 'social', 'live_url', 'card'] as const
 
@@ -212,12 +214,12 @@ export function openSocialFile(rel: string, testHookAfterResolve?: () => void): 
   return null
 }
 
-type Fields = Partial<Omit<ArticleEntry, 'updated_at' | 'updated_by'>> & { clear: Set<string> }
+type Fields = Partial<Omit<ArticleEntry, 'updated_at' | 'updated_by'>> & { clear: Set<string>; base?: string; author?: string }
 
-/** Validates a client-supplied patch. `fsChecks` adds the realpath test of the social paths. */
-function parsePatch(input: unknown, fsChecks: boolean): { ok: true; fields: Fields } | { ok: false; error: string } {
+/** Validates a client-supplied patch. `fsChecks` adds the realpath test of the social paths; `stored` refuses the input-only fields. */
+function parsePatch(input: unknown, fsChecks: boolean, stored = false): { ok: true; fields: Fields } | { ok: false; error: string } {
   if (!isPlainObject(input)) return { ok: false, error: 'body_not_object' }
-  for (const k of Object.keys(input)) if (!INPUT_FIELDS.has(k)) return { ok: false, error: `unknown_field: ${k}` }
+  for (const k of Object.keys(input)) if (!INPUT_FIELDS.has(k) || (stored && INPUT_ONLY.has(k))) return { ok: false, error: `unknown_field: ${k}` }
   const fields: Fields = { clear: new Set() }
   const v = input as Record<string, unknown>
 
@@ -226,8 +228,16 @@ function parsePatch(input: unknown, fsChecks: boolean): { ok: true; fields: Fiel
     fields.key = v['key']
   }
   if (v['branch'] !== undefined) {
-    if (typeof v['branch'] !== 'string' || !BRANCH_RE.test(v['branch'])) return { ok: false, error: 'bad_branch' }
+    if (typeof v['branch'] !== 'string' || !ARTICLE_BRANCH_RE.test(v['branch'])) {
+      return { ok: false, error: typeof v['branch'] === 'string' && v['branch'].startsWith('cms/') ? 'bad_cms_entry: bad_branch' : 'bad_branch' }
+    }
     fields.branch = v['branch']
+  }
+  for (const name of ['base', 'author'] as const) {
+    const t = v[name]
+    if (t === undefined) continue
+    if (typeof t !== 'string' || !BASE_AUTHOR_RE.test(t)) return { ok: false, error: `bad_cms_entry: bad_${name}` }
+    fields[name] = t
   }
   if (v['hu_path'] !== undefined) {
     if (typeof v['hu_path'] !== 'string' || !HU_PATH_RE.test(v['hu_path'])) return { ok: false, error: 'bad_hu_path' }
@@ -273,7 +283,7 @@ function parsePatch(input: unknown, fsChecks: boolean): { ok: true; fields: Fiel
 function revalidate(raw: unknown): ArticleEntry | null {
   if (!isPlainObject(raw)) return null
   const { updated_at, updated_by, ...patch } = raw as Record<string, unknown>
-  const p = parsePatch(patch, false)
+  const p = parsePatch(patch, false, true)
   if (!p.ok) return null
   const f = p.fields
   if (!f.key || !f.branch || !f.hu_path || !f.status) return null
@@ -363,6 +373,19 @@ export function upsertEntry(input: unknown, agentId: string): UpsertResult {
   }
   if (!merged.branch) return { ok: false, error: 'bad_branch' }
   if (!merged.hu_path) return { ok: false, error: 'bad_hu_path' }
+  const cms = isCmsBranch(merged.branch)
+  if (!cms && (f.base !== undefined || f.author !== undefined)) return { ok: false, error: `unknown_field: ${f.base !== undefined ? 'base' : 'author'}` }
+  if (old && merged.branch !== old.branch) {
+    // A hand branch may change freely; a cms branch is taken over only from a published or rejected article of the same file, and never back.
+    const toCms = cms && (old.status === 'elo' || old.status === 'elvetve') && merged.hu_path === old.hu_path
+    if (cms ? !toCms : isCmsBranch(old.branch)) return { ok: false, error: 'key_taken' }
+    if (cms) merged.status = 'vazlat'
+  }
+  // PRESENCE only (the base/author values are the route's job): pr, base and author are required when a cms entry is created or its branch, files or pr change.
+  if (cms && (!old || merged.branch !== old.branch || merged.hu_path !== old.hu_path || merged.en_path !== old.en_path || merged.pr !== old.pr)) {
+    if (merged.pr === undefined) return { ok: false, error: 'bad_cms_entry: missing_pr' }
+    for (const n of ['base', 'author'] as const) if (f[n] === undefined) return { ok: false, error: `bad_cms_entry: missing_${n}` }
+  }
   // One file, one article: an entry naming another entry's HU or EN file could get that live text overwritten under
   // its own approval (the publish scope refuses an existing clash too).
   const mine = [merged.hu_path, merged.en_path].filter((p): p is string => typeof p === 'string')
