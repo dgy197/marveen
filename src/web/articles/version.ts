@@ -5,6 +5,7 @@ import type { ArticlesConfig } from './config.js'
 import { fmScalarRanges, fmString, parseFrontmatter, type FmData, type FmScalarRange } from './frontmatter.js'
 import { ArticleReadError, IMAGE_MAX_BYTES, isSafeRepoPath, MD_MAX_BYTES, resolveCommit, showFile } from './git-reader.js'
 import type { ArticleEntry } from './registry.js'
+import { isCmsBranch } from './branches.js'
 
 // One article "version": the HU file, the optional EN file, the cover and every
 // inline image, all read from ONE commit. The hash over their bytes is what a
@@ -183,8 +184,11 @@ function parseLang(path: string, bytes: Buffer): LangVersion | { error: string }
   }
 }
 
-export async function loadArticleVersion(cfg: ArticlesConfig, entry: ArticleEntry): Promise<ArticleVersion> {
-  const commit = await resolveCommit(cfg.repo, entry.branch)
+/** `tip` comes from the caller (resolveArticleTip: local for a content branch, origin for a cms one); omitted = the local ref,
+ *  which a cms branch never has a trustworthy one of: without a tip it is refused, never read from refs/heads. */
+export async function loadArticleVersion(cfg: ArticlesConfig, entry: ArticleEntry, tip?: string): Promise<ArticleVersion> {
+  if (tip === undefined && isCmsBranch(entry.branch)) throw new ArticleReadError('branch_not_found', `branch_not_found: ${entry.branch}`)
+  const commit = tip ?? await resolveCommit(cfg.repo, entry.branch)
   if (!commit) throw new ArticleReadError('branch_not_found', `branch_not_found: ${entry.branch}`)
   const errors: string[] = []
 

@@ -499,3 +499,23 @@ describe('POST /api/articles/registry', () => {
     expect(g.headers.get('allow')).toBe('POST')
   })
 })
+
+describe('a cms article (card 735dd4d8, N2)', () => {
+  it('list: not_fetched without network; the view reads origin only; source is cms or agent', async () => {
+    const b = 'cms/blog/cms-post'
+    expect(registry.upsertEntry({ key: 'cms-post', branch: b, hu_path: 'src/content/blog/cms-post.md', pr: 7, base: 'main', author: 'dgy197' } as any, 'brainy').ok).toBe(true)
+    const row = async () => ((await (await get('/api/articles')).json()).articles as any[]).find((x) => x.key === 'cms-post')
+    expect(await row()).toMatchObject({ source: 'cms', commit: null, error: 'not_fetched' })
+    expect((await get('/api/articles/cms-post')).status).toBe(404)
+    // The cms entry has its own HU file (one file, one article): a side branch adds it, then goes to origin only.
+    const md = git('show', 'content/blog-test:src/content/blog/post.md')
+    git('checkout', '-q', '-b', 'cms-src', 'content/blog-test')
+    commit({ 'src/content/blog/cms-post.md': md + '\n' }, 'cms post')
+    git('checkout', '-q', 'content/blog-test')
+    git('push', '-q', 'origin', `cms-src:refs/heads/${b}`)
+    const a = await (await get('/api/articles/cms-post')).json()
+    expect(a).toMatchObject({ source: 'cms', commit: git('rev-parse', 'cms-src') })
+    expect((await row()).commit).toBe(a.commit.slice(0, 12))
+    expect((await (await get('/api/articles/test-post')).json()).source).toBe('agent')
+  })
+})

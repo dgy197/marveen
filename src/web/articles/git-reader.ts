@@ -4,6 +4,7 @@ import { deflateSync } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { logger } from '../../logger.js'
+import { isCmsBranch } from './branches.js'
 
 // Read-only access to the website repo through the git CLI. execFile only, never
 // a shell: every argument is its own argv entry. Reads go by COMMIT id, so one
@@ -84,13 +85,22 @@ function git(repo: string, args: string[], maxBuffer: number, extraEnv: Record<s
   })
 }
 
-/** The 40-hex commit a local branch points at, or null when the branch does not exist. */
-export async function resolveCommit(repo: string, branch: string): Promise<string | null> {
+async function revParseCommit(repo: string, branch: string, refBase: string): Promise<string | null> {
   if (!isSafeBranch(branch)) throw new ArticleReadError('bad_branch')
-  const out = await git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`], 4096)
+  const out = await git(repo, ['rev-parse', '--verify', '--quiet', `${refBase}${branch}^{commit}`], 4096)
   if (!out.ok) return null
   const sha = out.stdout.toString('utf8').trim()
   return COMMIT_RE.test(sha) ? sha : null
+}
+
+/** The 40-hex commit a local branch points at, or null when the branch does not exist. */
+export function resolveCommit(repo: string, branch: string): Promise<string | null> {
+  return revParseCommit(repo, branch, 'refs/heads/')
+}
+
+/** The commit refs/remotes/origin/<branch> holds after an earlier fetch, or null. No fetch, no network (the list uses it). */
+export function readRemoteRef(repo: string, branch: string): Promise<string | null> {
+  return revParseCommit(repo, branch, 'refs/remotes/origin/')
 }
 
 export interface ChangedFile {
@@ -219,6 +229,7 @@ export type LiveFetchResult =
 
 const liveCache = new Map<string, { at: number; commit: string }>()
 const liveInflight = new Map<string, Promise<LiveFetchResult>>()
+const liveInflightFresh = new Map<string, Promise<LiveFetchResult>>()
 let liveNow: () => number = () => Date.now()
 let liveTestPolicy: { allowFile: boolean } | null = null
 
@@ -226,6 +237,7 @@ let liveTestPolicy: { allowFile: boolean } | null = null
 export function __resetLiveFetchCache(now?: () => number): void {
   liveCache.clear()
   liveInflight.clear()
+  liveInflightFresh.clear()
   liveNow = now ?? (() => Date.now())
 }
 
@@ -358,18 +370,39 @@ async function doLiveFetch(repo: string, branch: string): Promise<LiveFetchResul
 /**
  * The commit the live branch has on `origin`, fetched into refs/remotes/origin/<branch> (the local branch of the same
  * name goes stale). A success is reused for 30 s, concurrent callers share one fetch, a failure is never cached.
+ * `fresh` skips the cache hit and never joins a non-fresh fetch already in flight (it starts, and shares with other
+ * fresh callers, its own); a success still refreshes the cache.
  */
-export function fetchLiveCommit(repo: string, branch: string): Promise<LiveFetchResult> {
+export function fetchLiveCommit(repo: string, branch: string, opts?: { fresh?: boolean }): Promise<LiveFetchResult> {
   if (!isSafeBranch(branch)) throw new ArticleReadError('bad_branch')
   const key = `${repo}\0${branch}`
-  const hit = liveCache.get(key)
+  const fresh = opts?.fresh === true
+  const hit = fresh ? undefined : liveCache.get(key)
   if (hit && liveNow() - hit.at < LIVE_CACHE_MS) return Promise.resolve({ ok: true, commit: hit.commit })
-  const pending = liveInflight.get(key)
+  const flights = fresh ? liveInflightFresh : liveInflight
+  const pending = flights.get(key)
   if (pending) return pending
   const p = doLiveFetch(repo, branch).then((r) => {
     if (r.ok) liveCache.set(key, { at: liveNow(), commit: r.commit })
     return r
-  }).finally(() => { liveInflight.delete(key) })
-  liveInflight.set(key, p)
+  }).finally(() => { flights.delete(key) })
+  flights.set(key, p)
   return p
+}
+
+const LIVE_ERROR_CODE = { live_branch_missing: 'branch_not_found', live_fetch_failed: 'git_failed', unsafe_repo: 'unsafe_repo' } as const
+
+/**
+ * The tip an article is read at, resolved once per request. A content branch is the local ref; a cms branch is what
+ * `origin` has (a local refs/heads of the same name is ignored, it goes stale). Any failure throws: no tip, no version.
+ */
+export async function resolveArticleTip(repo: string, branch: string, opts?: { fresh?: boolean }): Promise<string> {
+  if (!isCmsBranch(branch)) {
+    const commit = await resolveCommit(repo, branch)
+    if (!commit) throw new ArticleReadError('branch_not_found', `branch_not_found: ${branch}`)
+    return commit
+  }
+  const r = await fetchLiveCommit(repo, branch, opts)
+  if (!r.ok) throw new ArticleReadError(LIVE_ERROR_CODE[r.error], `${LIVE_ERROR_CODE[r.error]}: ${branch}`)
+  return r.commit
 }

@@ -952,6 +952,76 @@ describe('fetchLiveCommit', () => {
   // between the two calls, which takes mocking of execFile that the module does not expose. The code path is a plain branch.
 })
 
+// --- a cms article's tip is origin's, one read (card 735dd4d8, N2) ---------------
+
+describe('resolveArticleTip', () => {
+  const CMS = 'cms/blog/x'
+  let clock = 0, seq = 0
+  beforeEach(() => { clock = 1_000_000; reader.__resetLiveFetchCache(() => clock); (reader as any).__setLiveFetchTestPolicy?.({ allowFile: true }) })
+  afterAll(() => { (reader as any).__setLiveFetchTestPolicy?.(null) })
+  // The cms branch exists on a local bare origin only (the Sveltia fixture is its HU file); the checkout sits on `other`.
+  function cmsOnOrigin(): { repo: string; first: string } {
+    const md = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'articles', 'sveltia-update-faepulet.md'))
+    const { repo, commit } = makeRepo(CMS, { 'src/content/blog/x.md': md })
+    const bare = join(base, `cms-bare-${++seq}.git`)
+    git(base, ['init', '--bare', '-q', bare])
+    git(repo, ['remote', 'add', 'origin', bare])
+    git(repo, ['push', '-q', bare, `${CMS}:${CMS}`]) // by URL: a push by remote name would also write refs/remotes/origin
+    git(repo, ['config', '--unset', 'commit.gpgsign'])
+    git(repo, ['checkout', '-q', '-b', 'other'])
+    git(repo, ['branch', '-D', CMS])
+    return { repo, first: commit }
+  }
+  const pushNew = (repo: string, n: number): string => {
+    writeFiles(repo, { 'n.txt': `${n}\n` })
+    const sha = commitAll(repo, `n${n}`)
+    git(repo, ['push', '-q', git(repo, ['remote', 'get-url', 'origin']), `HEAD:refs/heads/${CMS}`])
+    return sha
+  }
+
+  it('origin tip with no local branch; origin beats a stale local branch; the Sveltia file parses', async () => {
+    const fx = cmsOnOrigin()
+    expect(await reader.resolveCommit(fx.repo, CMS)).toBeNull()
+    expect(await reader.readRemoteRef(fx.repo, CMS)).toBeNull()
+    const tip = await reader.resolveArticleTip(fx.repo, CMS)
+    expect(tip).toBe(fx.first)
+    const entry = { key: 'x', branch: CMS, hu_path: 'src/content/blog/x.md', status: 'vazlat' as const, updated_at: '2026-12-19T10:00:00.000Z', updated_by: 'brainy' }
+    const v = await version.loadArticleVersion({ repo: realpathSync(fx.repo) }, entry, tip)
+    expect(v.hu.blocks.length).toBeGreaterThan(0)
+    git(fx.repo, ['checkout', '-q', '-b', CMS])
+    writeFiles(fx.repo, { 'l.txt': 'local\n' })
+    const local = commitAll(fx.repo, 'local only')
+    expect(await reader.resolveCommit(fx.repo, CMS)).toBe(local)
+    expect(await reader.resolveArticleTip(fx.repo, CMS, { fresh: true })).toBe(fx.first)
+  })
+
+  it('fresh sees a push 1 s after a fetch; without fresh the cached tip is returned (documented)', async () => {
+    const fx = cmsOnOrigin()
+    expect(await reader.resolveArticleTip(fx.repo, CMS)).toBe(fx.first)
+    const c2 = pushNew(fx.repo, 2)
+    clock += 1000
+    expect(await reader.resolveArticleTip(fx.repo, CMS)).toBe(fx.first)
+    expect(await reader.resolveArticleTip(fx.repo, CMS, { fresh: true })).toBe(c2)
+  })
+
+  it('a fresh call does not join a non-fresh fetch in flight; fresh callers share their own', async () => {
+    const fx = cmsOnOrigin()
+    const slow = reader.fetchLiveCommit(fx.repo, CMS)
+    const fresh = reader.fetchLiveCommit(fx.repo, CMS, { fresh: true })
+    expect(fresh).not.toBe(slow)
+    expect(reader.fetchLiveCommit(fx.repo, CMS, { fresh: true })).toBe(fresh)
+    expect(await Promise.all([slow, fresh])).toEqual([{ ok: true, commit: fx.first }, { ok: true, commit: fx.first }])
+  })
+
+  it('maps a missing remote branch to branch_not_found, and refuses a non-GitHub origin under the prod policy without fetching', async () => {
+    const fx = cmsOnOrigin()
+    await expect(reader.resolveArticleTip(fx.repo, 'cms/blog/nope')).rejects.toMatchObject({ code: 'branch_not_found' })
+    ;(reader as any).__setLiveFetchTestPolicy?.(null)
+    await expect(reader.resolveArticleTip(fx.repo, CMS, { fresh: true })).rejects.toMatchObject({ code: 'unsafe_repo' })
+    expect(await reader.readRemoteRef(fx.repo, CMS)).toBeNull()
+  })
+})
+
 // --- frontmatter ----------------------------------------------------------
 
 describe('frontmatter', () => {
@@ -1275,6 +1345,12 @@ describe('loadArticleVersion', () => {
     'public/images/pub.png': Buffer.from('PUB1'),
   })
   const cfg = { repo: realpathSync(fx.repo) }
+
+  it('a cms entry without a caller-given tip is refused, never read from the local branch (card 735dd4d8)', async () => {
+    execFileSync('git', ['-C', fx.repo, 'branch', '-f', 'cms/blog/demo', fx.commit], { env: GIT_ENV, stdio: 'ignore' })
+    await expect(version.loadArticleVersion(cfg, { ...entry, branch: 'cms/blog/demo' })).rejects.toMatchObject({ code: 'branch_not_found' })
+    expect((await version.loadArticleVersion(cfg, { ...entry, branch: 'cms/blog/demo' }, fx.commit)).commit).toBe(fx.commit)
+  })
 
   it('loads both languages, blocks and images from one commit', async () => {
     const v = await version.loadArticleVersion(cfg, entry)

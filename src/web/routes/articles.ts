@@ -4,7 +4,8 @@ import { PROJECT_ROOT } from '../../config.js'
 import { addKanbanComment, createAgentMessage } from '../../db.js'
 import { logger } from '../../logger.js'
 import { articlesConfig, articlesLiveBranch, type ArticlesConfig } from '../articles/config.js'
-import { ArticleReadError, fetchLiveCommit, IMAGE_MAX_BYTES, isAncestor, isSafeBranch, MD_MAX_BYTES, mergeChangedFiles, type MergeChanges, resolveCommit, showFile } from '../articles/git-reader.js'
+import { isCmsBranch } from '../articles/branches.js'
+import { ArticleReadError, fetchLiveCommit, IMAGE_MAX_BYTES, isAncestor, isSafeBranch, MD_MAX_BYTES, mergeChangedFiles, type MergeChanges, readRemoteRef, resolveArticleTip, resolveCommit, showFile } from '../articles/git-reader.js'
 import { batchHoldsOpen, batchSummary, BODY_MAX_BYTES as CHANGES_BODY_MAX, BATCH_ID_RE, closeItem, findBatch, loadBatches, submitChanges, viewBatches, type ChangeBatch } from '../articles/changes.js'
 import { fmString, parseFrontmatter, type FmData } from '../articles/frontmatter.js'
 import { renderBlock, type RenderContext, type RenderImage } from '../articles/render.js'
@@ -64,12 +65,12 @@ export function clearArticleCaches(): void {
 
 const versionKey = (commit: string, entry: ArticleEntry): string => `${commit}|${entry.hu_path}|${entry.en_path ?? ''}`
 
-async function loadVersion(cfg: ArticlesConfig, entry: ArticleEntry): Promise<ArticleVersion> {
-  const commit = await resolveCommit(cfg.repo, entry.branch)
-  if (!commit) throw new ArticleReadError('branch_not_found', `branch_not_found: ${entry.branch}`)
+/** The tip is resolved ONCE here (resolveArticleTip) and the very same commit is read: a cms tip comes from origin. */
+async function loadVersion(cfg: ArticlesConfig, entry: ArticleEntry, opts?: { fresh?: boolean }): Promise<ArticleVersion> {
+  const commit = await resolveArticleTip(cfg.repo, entry.branch, opts)
   const hit = versionCache.get(versionKey(commit, entry))
   if (hit) return hit
-  const v = await loadArticleVersion(cfg, entry)
+  const v = await loadArticleVersion(cfg, entry, commit)
   remember(versionCache, versionKey(v.commit, entry), v, CACHE_MAX)
   return v
 }
@@ -93,7 +94,7 @@ function sendJson(ctx: RouteContext, cfg: ArticlesConfig, data: unknown): void {
 function readError(ctx: RouteContext, err: unknown): void {
   if (err instanceof ArticleReadError) {
     const status = err.code === 'branch_not_found' || err.code === 'not_found' ? 404
-      : err.code === 'git_failed' ? 502
+      : err.code === 'git_failed' || err.code === 'unsafe_repo' ? 502
       : err.code === 'frontmatter_invalid' || err.code === 'too_large' || err.code === 'not_a_file' ? 422
       : 400
     json(ctx.res, { error: err.code }, status)
@@ -236,6 +237,7 @@ async function articleJson(cfg: ArticlesConfig, entry: ArticleEntry): Promise<un
   return {
     key: entry.key,
     status: entry.status,
+    source: isCmsBranch(entry.branch) ? 'cms' : 'agent',
     ...(entry.pr !== undefined ? { pr: entry.pr } : {}),
     ...(entry.live_url ? { live_url: entry.live_url } : {}),
     updated_at: entry.updated_at,
@@ -277,9 +279,11 @@ async function listJson(cfg: ArticlesConfig): Promise<unknown> {
     await Promise.all(entries.slice(i, i + LIST_CONCURRENCY).map(async (e, j) => {
       let commit: string | null = null
       let error: string | undefined
+      const cms = isCmsBranch(e.branch)
       try {
-        commit = await resolveCommit(cfg.repo, e.branch)
-        if (!commit) error = 'branch_not_found'
+        // A cms row shows what an earlier view fetched from origin; the list never touches the network.
+        commit = cms ? await readRemoteRef(cfg.repo, e.branch) : await resolveCommit(cfg.repo, e.branch)
+        if (!commit) error = cms ? 'not_fetched' : 'branch_not_found'
       } catch {
         error = 'bad_branch'
       }
@@ -288,6 +292,7 @@ async function listJson(cfg: ArticlesConfig): Promise<unknown> {
         key: e.key,
         title,
         status: e.status,
+        source: cms ? 'cms' : 'agent',
         commit: commit ? commit.slice(0, 12) : null,
         updated_at: e.updated_at,
         ...(e.pr !== undefined ? { pr: e.pr } : {}),
