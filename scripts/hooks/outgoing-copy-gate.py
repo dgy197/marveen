@@ -9725,7 +9725,20 @@ _HTTP_CHANNEL_TARGETS = (
 _HTTP_TEXT_FIELDS = ("title", "content", "text", "caption", "message")
 
 
+def _prefer_prod_segment(r_cut, r_prod):
+    """card 9c19cb70 (A4-fix4): merge of the two readings of a segment finder. The prod reading's segment when it
+    found one (so the gate audits exactly what prod audits), else the cut reading's. A miss is None or (None, None)."""
+    def found(r):
+        return r is not None and r != (None, None)
+    return r_prod if found(r_prod) else r_cut
+
+
 def _http_channel_segment(cmd: str):
+    """card 9c19cb70 (A4-fix4): read both ways (_read_both_ways), merged by _prefer_prod_segment."""
+    return _read_both_ways(lambda: _http_channel_segment_impl(cmd), _prefer_prod_segment)
+
+
+def _http_channel_segment_impl(cmd: str):
     """(label, tokens) of the first curl segment that SENDS to a covered
     human-facing HTTP channel, or (None, None)."""
     try:
@@ -10106,6 +10119,11 @@ _IA_SUBST = re.compile(r"\$\(|`|\$\{?\w")
 
 
 def _ia_segment(cmd: str):
+    """card 9c19cb70 (A4-fix4): read both ways (_read_both_ways), merged by _prefer_prod_segment."""
+    return _read_both_ways(lambda: _ia_segment_impl(cmd), _prefer_prod_segment)
+
+
+def _ia_segment_impl(cmd: str):
     """Tokens of the curl segment that POSTs to /api/messages, or None."""
     try:
         segments = _segments_tokens(cmd)

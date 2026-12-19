@@ -90,6 +90,14 @@ CASES = [
     ("Telegram form body: em dash in parse_mode passes (only prose fields are audited)",
      "curl -s https://api.telegram.org/botXYZ/sendMessage -d chat_id=1 "
      "-d text='Rendes mondat.' -d 'parse_mode=\u2014'", 0),
+    # card 9c19cb70 (A4-fix4): a ]] / } option value the A4-fix2 cut reading takes for a closing word hid the curl
+    # head (prod 0215fb67: exit 2, A4-fix3: exit 0); the segment finder now reads both ways
+    ("a ]] option value does not hide the curl: [[ [[ == x ]]; curl -A ]] ... unreadable body BLOCKS",
+     '[[ [[ == x ]]; curl -A ]] -X POST https://api.marveen.io/feed/posts -d "$X"', 2),
+    ("a } option value does not hide the curl: echo {; curl -A } ... unreadable body BLOCKS",
+     'echo {; curl -A } -X POST https://api.marveen.io/feed/posts -d "$X"', 2),
+    ("a ]] option value does not hide the curl: em dash BLOCKS",
+     f"[[ [[ == x ]]; curl -A ]] -X POST {MIO}/feed/posts -d '{json.dumps({'content': BAD})}'", 2),
     # scope boundary
     ("inter-agent /api/messages stays OUT of the full audit (homoglyph-only gate)",
      "curl -s -X POST http://localhost:3420/api/messages "

@@ -167,6 +167,18 @@ describe('inter-agent message: an UNINTERPRETABLE body PASSES, loudly (fail-open
   })
 })
 
+// card 9c19cb70 (A4-fix4): a ]] / } option value that the A4-fix2 cut reading takes for a closing word hid the curl
+// head from the segment finder (prod 0215fb67: exit 2, A4-fix3: exit 0). The finder now reads both ways.
+describe('inter-agent message: a ]] or } option value does not hide the curl (both readings)', () => {
+  const ARGS = `-s -X POST http://localhost:3420/api/messages -H 'Content-Type: application/json' -d '${msg(HOMO)}'`
+  it('[[ [[ == x ]]; curl -A ]] ...', () => {
+    expect(gate(`[[ [[ == x ]]; curl -A ]] ${ARGS}`).code).toBe(2)
+  })
+  it('echo {; curl -A } ...', () => {
+    expect(gate(`echo {; curl -A } ${ARGS}`).code).toBe(2)
+  })
+})
+
 describe('scope: the email contract is unchanged', () => {
   it('the conformance list keeps inter-agent curls expected:false, and SAYS what changed outside it', () => {
     const cases = JSON.parse(readFileSync(join(ROOT, 'scripts', 'hooks', 'send-invocation-cases.json'), 'utf-8'))
