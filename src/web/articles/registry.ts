@@ -47,8 +47,9 @@ export type UpsertResult = { ok: true; entry: ArticleEntry } | { ok: false; erro
 export const MAX_ENTRIES = 500
 const KEY_RE = /^[a-z0-9][a-z0-9-]{0,79}$/
 const BASE_AUTHOR_RE = /^[A-Za-z0-9][A-Za-z0-9._\/-]{0,119}$/
-const HU_PATH_RE = /^src\/content\/blog\/[A-Za-z0-9._-]+\.md$/
-const EN_PATH_RE = /^src\/content\/blog\/en\/[A-Za-z0-9._-]+\.md$/
+// Total length <= 300, the same cap as git-reader's isSafeRepoPath (17 / 20 prefix chars + name + 3 for ".md").
+const HU_PATH_RE = /^src\/content\/blog\/[A-Za-z0-9._-]{1,280}\.md$/
+const EN_PATH_RE = /^src\/content\/blog\/en\/[A-Za-z0-9._-]{1,277}\.md$/
 const SOCIAL_PATH_RE = /^agents\/(kommunikacio|tuzvedelem|lapszabasz)\/[A-Za-z0-9._\/-]+\.md$/
 const LIVE_URL_RE = /^https:\/\/www\.fireeng\.hu\/[^\s\x00-\x1f"'<>\\]*$/
 const AGENT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
@@ -350,7 +351,7 @@ export function getEntry(key: string): ArticleEntry | null {
 }
 
 /** Create or update an entry; absent fields keep their value, `null` clears an optional field. */
-export function upsertEntry(input: unknown, agentId: string): UpsertResult {
+export function upsertEntry(input: unknown, agentId: string, opts?: { expect: ArticleEntry | null }): UpsertResult {
   if (typeof agentId !== 'string' || !AGENT_RE.test(agentId)) return { ok: false, error: 'bad_agent' }
   const p = parsePatch(input, true)
   if (!p.ok) return p
@@ -361,6 +362,9 @@ export function upsertEntry(input: unknown, agentId: string): UpsertResult {
   const entries = state.entries
   const idx = entries.findIndex((e) => e.key === f.key)
   const old = idx === -1 ? null : entries[idx]!
+  // `expect` is the row a caller measured earlier: if the row is not that snapshot any more, nothing is written.
+  const ex = opts?.expect
+  if (opts && !(ex ? old !== null && (['updated_at', 'branch', 'hu_path', 'en_path', 'pr'] as const).every((k) => old[k] === ex[k]) : old === null)) return { ok: false, error: 'registry_changed' }
   if (!old && entries.length >= MAX_ENTRIES) return { ok: false, error: 'registry_full' }
 
   const merged: Fields = { clear: new Set(), key: f.key }

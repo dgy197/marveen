@@ -174,11 +174,29 @@ describe('article registry', () => {
     }
     for (const key of ['Demo', '-x', '', 'a'.repeat(81), 'a b', 'a/b', 'a_b']) bad({ key }, 'bad_key')
     for (const branch of ['main', 'content/blog-', 'content/blog-A', 'content/blog-x/../y', 'content/blog-x y', 'x/content/blog-x']) bad({ branch }, 'bad_branch')
-    for (const hu_path of ['../x.md', 'src/content/blog/../x.md', 'src/content/blog/en/x.md', 'src/content/blog/x.txt', '/src/content/blog/x.md', 'src/content/blog/x y.md']) bad({ hu_path }, 'bad_hu_path')
-    for (const en_path of ['src/content/blog/x.md', 'src/content/blog/en/../x.md', 'src/content/blog/en/x.txt', 'src/content/blog/en/a/b.md']) bad({ en_path }, 'bad_en_path')
+    for (const hu_path of [`src/content/blog/${'a'.repeat(281)}.md`, '../x.md', 'src/content/blog/../x.md', 'src/content/blog/en/x.md', 'src/content/blog/x.txt', '/src/content/blog/x.md', 'src/content/blog/x y.md']) bad({ hu_path }, 'bad_hu_path')
+    for (const en_path of [`src/content/blog/en/${'a'.repeat(278)}.md`, 'src/content/blog/x.md','src/content/blog/en/../x.md', 'src/content/blog/en/x.txt', 'src/content/blog/en/a/b.md']) bad({ en_path }, 'bad_en_path')
     for (const pr of [0, -1, 1.5, '7', Number.NaN, 2 ** 60]) bad({ pr }, 'bad_pr')
     bad({ status: 'kesz' }, 'bad_status')
     for (const live_url of ['http://www.fireeng.hu/x', 'https://evil.com/', 'https://www.fireeng.hu.evil.com/x', 'https://www.fireeng.hu/a b', 'https://www.fireeng.hu']) bad({ live_url }, 'bad_live_url')
+  })
+
+  it('accepts paths of exactly 300 chars (the isSafeRepoPath cap)', () => {
+    const hu_path = `src/content/blog/${'a'.repeat(280)}.md`
+    const en_path = `src/content/blog/en/${'a'.repeat(277)}.md`
+    expect([hu_path.length, en_path.length]).toEqual([300, 300])
+    expect(registry.upsertEntry({ ...valid, hu_path, en_path }, 'brainy').ok).toBe(true)
+  })
+
+  it('with an expect snapshot, a row that no longer matches is registry_changed and stays as it was; a matching snapshot writes', () => {
+    const first = registry.upsertEntry(valid, 'lapszabasz')
+    if (!first.ok) throw new Error('setup')
+    expect(registry.upsertEntry({ key: 'demo', status: 'elo' }, 'brainy', { expect: null })).toEqual({ ok: false, error: 'registry_changed' })
+    registry.upsertEntry({ key: 'demo', hu_path: 'src/content/blog/moved.md' }, 'brainy')
+    expect(registry.upsertEntry({ key: 'demo', status: 'elo' }, 'brainy', { expect: first.entry })).toEqual({ ok: false, error: 'registry_changed' })
+    expect(registry.getEntry('demo')).toMatchObject({ status: 'vazlat', hu_path: 'src/content/blog/moved.md' })
+    expect(registry.upsertEntry({ key: 'demo', status: 'elo' }, 'brainy', { expect: registry.getEntry('demo') }).ok).toBe(true)
+    expect(registry.upsertEntry({ ...valid, key: 'fresh', hu_path: 'src/content/blog/fresh.md' }, 'brainy', { expect: null }).ok).toBe(true)
   })
 
   it('accepts good optional fields', () => {

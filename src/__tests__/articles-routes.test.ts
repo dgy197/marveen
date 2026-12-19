@@ -571,6 +571,13 @@ describe('cms registry intake (card 735dd4d8, N3)', () => {
     ['i-nohu', [{ [en('i-nohu')]: md('i-nohu', 'en') }], {}, 409, 'hu_missing'],
     ['i-noen', [{ [hu('i-noen')]: md('i-noen') }], {}, 409, 'en_missing'],
     ['i-nobranch', null, {}, 409, 'branch_missing'],
+    // Refused before any fetch (no branch on origin), so a 400 shows the intake did not defer to upsertEntry.
+    ['i-hu301', null, { hu_path: `src/content/blog/${'a'.repeat(281)}.md` }, 400, 'bad_hu_path'],
+    ['i-en301', null, { en_path: `src/content/blog/en/${'a'.repeat(278)}.md` }, 400, 'bad_en_path'],
+    ['i-prstr', null, { pr: '7' }, 400, 'bad_pr'],
+    ['i-nopr', null, { pr: undefined }, 400, 'missing_pr'],
+    ['i-nobase', null, { base: undefined }, 400, 'missing_base'],
+    ['i-noauthor', null, { author: undefined }, 400, 'missing_author'],
   ]
   for (const [n, commits, over, status, reason] of rows) {
     it(`${n}: ${status} ${reason}, nothing stored`, async () => {
@@ -591,6 +598,16 @@ describe('cms registry intake (card 735dd4d8, N3)', () => {
     git('push', 'origin', ':refs/heads/cms/blog/i-ok')
     expect((await post('/api/articles/registry', { key: 'i-ok', status: 'elo' }, hdr)).status).toBe(200)
     expect(registry.getEntry('i-ok')).toMatchObject({ status: 'elo' })
+  })
+
+  it('a row that changed after the route read it is 409 registry_changed and stays as it was (the stale read is simulated: getEntry answers null once)', async () => {
+    cmsBranch('i-race', [good('i-race')])
+    expect((await put('i-race')).status).toBe(200)
+    const spy = vi.spyOn(registry, 'getEntry').mockReturnValueOnce(null)
+    const r = await put('i-race', { pr: 4 })
+    spy.mockRestore()
+    expect([r.status, await r.json()]).toEqual([409, { error: 'bad_cms_entry', reason: 'registry_changed' }])
+    expect(registry.getEntry('i-race')).toMatchObject({ pr: 3 })
   })
 
   it('an unreachable origin is 502 fetch_failed (nothing stored); a signer that is not allowed gets 403 before any fetch', async () => {

@@ -369,21 +369,25 @@ const CMS_READ_REFUSAL: Record<string, CmsRefusal> = {
 }
 
 /**
- * Intake check of a cms entry (card 735dd4d8, N3), run BEFORE upsertEntry writes; null = pass. It runs only when the
- * entry is created or its branch, hu_path, en_path or pr change (the trigger of upsertEntry's presence rule), so a
- * partial patch such as {status:'elo'} costs no fetch. A missing pr/base/author is left to upsertEntry (missing_*);
- * base and author VALUES are checked here, before the fetch. The tip is fetched fresh, then the files, then the publish scope.
+ * Intake check of a cms entry (card 735dd4d8, N3), run BEFORE upsertEntry writes; null = no cms trigger, 'checked' = all
+ * checks ran and passed. It runs only when the entry is created or its branch, hu_path, en_path or pr change (the trigger
+ * of upsertEntry's presence rule), so a partial patch such as {status:'elo'} costs no fetch. Once the trigger is live it
+ * fails closed: a missing or malformed path, pr, base or author is refused here, never deferred. The tip is fetched
+ * fresh, then the files, then the publish scope.
  */
-async function cmsIntake(cfg: ArticlesConfig, body: unknown, before: ArticleEntry | null): Promise<CmsRefusal | null> {
+async function cmsIntake(cfg: ArticlesConfig, body: unknown, before: ArticleEntry | null): Promise<CmsRefusal | 'checked' | null> {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return null
   const b = body as Record<string, unknown>
   const pick = (k: 'branch' | 'hu_path' | 'en_path' | 'pr'): unknown => (b[k] === undefined ? before?.[k] : b[k] === null ? undefined : b[k])
   const [key, branch, hu, en, pr] = [b['key'], pick('branch'), pick('hu_path'), pick('en_path'), pick('pr')]
   if (typeof key !== 'string' || !KEY_RE.test(key) || typeof branch !== 'string' || !isCmsBranch(branch)) return null
   if (before && branch === before.branch && hu === before.hu_path && en === before.en_path && pr === before.pr) return null
-  // Anything malformed or incomplete is upsertEntry's to refuse (nothing is fetched for it).
-  if (!isSafeRepoPath(hu) || (en !== undefined && !isSafeRepoPath(en)) || typeof pr !== 'number') return null
-  if (b['base'] === undefined || b['author'] === undefined) return null
+  if (pr === undefined) return { status: 400, reason: 'missing_pr' }
+  if (b['base'] === undefined) return { status: 400, reason: 'missing_base' }
+  if (b['author'] === undefined) return { status: 400, reason: 'missing_author' }
+  if (typeof pr !== 'number' || !Number.isSafeInteger(pr) || pr < 1) return { status: 400, reason: 'bad_pr' }
+  if (!isSafeRepoPath(hu)) return { status: 400, reason: 'bad_hu_path' }
+  if (en !== undefined && !isSafeRepoPath(en)) return { status: 400, reason: 'bad_en_path' }
   if (b['base'] !== articlesLiveBranch()) return { status: 400, reason: 'base_mismatch' }
   if (b['author'] !== CMS_AUTHOR) return { status: 400, reason: 'author_mismatch' }
   const cand: ArticleEntry = { key, branch, hu_path: hu, ...(en !== undefined ? { en_path: en as string } : {}), pr, status: 'vazlat', updated_at: '', updated_by: '' }
@@ -405,7 +409,7 @@ async function cmsIntake(cfg: ArticlesConfig, body: unknown, before: ArticleEntr
     if (v.en && wrong(v.en, 'en')) return { status: 409, reason: 'lang_mismatch' }
   }
   const scope = await checkPublishScope(cfg, cand, v)
-  if (scope.ok) return null
+  if (scope.ok) return 'checked'
   const files = scope.body['files']
   return { status: scope.status, reason: String(scope.body['error']), ...(Array.isArray(files) ? { files: files.slice(0, FOREIGN_FILES_MAX) } : {}) }
 }
@@ -438,13 +442,15 @@ async function handleRegistryWrite(ctx: RouteContext, cfg: ArticlesConfig): Prom
   const key = typeof body === 'object' && body !== null ? (body as Record<string, unknown>)['key'] : undefined
   const before = typeof key === 'string' ? getEntry(key) : null
   const refusal = await cmsIntake(cfg, body, before)
-  if (refusal) {
+  if (refusal && refusal !== 'checked') {
     logger.warn({ agent: signer.agent, key, reason: refusal.reason }, 'Article registry write refused: cms intake')
     json(res, { error: 'bad_cms_entry', reason: refusal.reason, ...(refusal.files ? { files: refusal.files } : {}) }, refusal.status)
     return
   }
-  const r = upsertEntry(body, signer.agent)
+  // The intake measured `before` (across an await): the write is refused if the row changed since.
+  const r = upsertEntry(body, signer.agent, refusal === 'checked' ? { expect: before } : undefined)
   if (!r.ok) {
+    if (r.error === 'registry_changed') { json(res, { error: 'bad_cms_entry', reason: 'registry_changed' }, 409); return }
     const cmsReason = /^bad_cms_entry: ([a-z_]+)$/.exec(r.error)
     if (cmsReason) { json(res, { error: 'bad_cms_entry', reason: cmsReason[1] }, 400); return }
     const status = r.error === 'registry_full' || r.error === 'path_taken' ? 409 : r.error === 'registry_unreadable' ? 500 : 400
