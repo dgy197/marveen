@@ -1208,6 +1208,27 @@ const AMP = '\x06'
 // (paramUncertain) can tell it from a live one. OURS: input is scrubbed. Mirrors _INERT in hooks/outgoing-copy-gate.py.
 const INERT = '\x05'
 const CUT_MARK = '\x0e' // card 9c19cb70 (A4-fix2): the } / ]] cut mark (markCutWords)
+// card 9c19cb70 (A4-fix3): the reading mode. true = the A4-fix2 cut reading (markCutWords, \x0e scrub); false = the exact prod
+// reading (0215fb67). Every public send detector (isSendInvocation, scriptRunSends) reads a command BOTH ways and reports a
+// send if either does (withBothReadings), so this tree can never be less strict than prod. READING is set while a reading runs:
+// nested and recursive calls inherit the mode and never start a second pair. Mirrors _READ_CUT / _both_readings in the copy gate.
+let READ_CUT = true
+let READING = false
+function withBothReadings(run) {
+  if (READING) return run()
+  const prevMode = READ_CUT
+  READING = true
+  try {
+    READ_CUT = true
+    const r1 = run()
+    READ_CUT = false
+    const r2 = run()
+    return r1 || r2
+  } finally {
+    READ_CUT = prevMode
+    READING = false
+  }
+}
 const CASE_WORD = /\bcase\b/g
 // CCDA9C57-R1 (A2): the first unquoted `)` closes a `$(` only when the inner text holds neither the word `case`
 // (a pattern `)`) nor a comment (`#` at a word start): then the close is not trusted and the substitution runs
@@ -1434,7 +1455,8 @@ function gluedBeforeRedir(out) {
 }
 
 export function maskSubshellMarkers(cmd, comments = true) {
-  cmd = cmd.split(CONT).join('\x02').split('\x03').join('\x02').split(AMP).join('\x02').split(INERT).join('\x02').split(CUT_MARK).join('\x02') // the markers are ours alone
+  cmd = cmd.split(CONT).join('\x02').split('\x03').join('\x02').split(AMP).join('\x02').split(INERT).join('\x02') // the markers are ours alone
+  if (READ_CUT) cmd = cmd.split(CUT_MARK).join('\x02') // card 9c19cb70 (A4-fix2); the prod reading (A4-fix3) has no such mark
   const out = [] // the pieces built so far (a string grown by += is flattened by every backward look in gluedBeforeRedir)
   let q = null
   const stack = [] // open parentheses outside quotes: [kind, index], kind 'P' group or 'S' substitution
@@ -1770,7 +1792,8 @@ function markCutWords(s) {
 }
 
 export function segmentsTokens(cmd, comments = true) {
-  const s = markCutWords(maskSubshellMarkers(stripHeredocBodies(cmd), comments))
+  const masked = maskSubshellMarkers(stripHeredocBodies(cmd), comments)
+  const s = READ_CUT ? markCutWords(masked) : masked // A4-fix3: the prod reading (READ_CUT false) cuts nothing here
   let afterDbr = false // card 9c19cb70 (A4-fix): the previous word was a marked ]]
   const segments = []
   let cur = []
@@ -1794,6 +1817,22 @@ export function segmentsTokens(cmd, comments = true) {
       else {
         const raw = tok.includes(INERT) ? tok.split('\x03').join('&') : null
         let t = raw === null ? tok.split('\x03').join('&') : raw.split(INERT).join('$')
+        if (!READ_CUT) {
+          // card 9c19cb70 (A4-fix3): the prod reading (0215fb67), verbatim: the q/r marks first, then the A3 cut
+          if (!opened && REDIR_HEAD.test(t)) { if (!cur.q) cur.q = []; cur.q[cur.length] = true } // quoted operator: see redirWidth
+          else if (raw !== null) { if (!cur.r) cur.r = []; cur.r[cur.length] = raw } // s5b: the word has a single-quoted `$`
+          if (t === '{' && cur.length && cur[cur.length - 1] === ']]' && !amp) {
+            // card 9c19cb70 (A3): zsh `if [[ c ]] { cmd }`: the `{` after `]]` starts a new command
+            if (cont) cur.cont = true; else if (piped) { cur.piped = true; cur.grp = grpPipe }
+            segments.push(cur); piped = false; cur = []; cont = false
+          }
+          cur.push(t)
+          tok = ''
+          fd = 0
+          hasTok = false
+          opened = false
+          return
+        }
         const cutw = t[0] === CUT_MARK
         if (cutw) t = t.slice(1)
         if (cur.length && !amp && ((cutw && t === '}') || afterDbr)) {
@@ -5664,7 +5703,12 @@ function quotedSubstitutions(cmd) {
   return [...found]
 }
 
+// card 9c19cb70 (A4-fix3): read the command as the A4-fix2 cut and as prod; a send if either reading sees one
 export function isSendInvocation(cmd, depth = 0, inheritedNames = null) {
+  return withBothReadings(() => isSendInvocationImpl(cmd, depth, inheritedNames))
+}
+
+function isSendInvocationImpl(cmd, depth = 0, inheritedNames = null) {
   // CURLRCDEFAULT1116 (card c1a86f44): the variables / cds of the whole line (and of the lines around a nested string)
   const prevCurlrc = curlrcCtx
   curlrcCtx = curlrcCollect(cmd, prevCurlrc)
@@ -6830,7 +6874,21 @@ function chargeWork(n) {
   srsWork += n
   if (srsWork > SRS_WORK_LIMIT) throw SRS_BUDGET
 }
+// card 9c19cb70 (A4-fix3): both readings (see withBothReadings); srsLastWork reports the larger of the two
 export function scriptRunSends(cmdIn, cwd = process.cwd(), readScript = readScriptHead, depth = 0, cdWords = []) {
+  if (READING) return scriptRunSendsImpl(cmdIn, cwd, readScript, depth, cdWords)
+  let work = 0
+  try {
+    return withBothReadings(() => {
+      const r = scriptRunSendsImpl(cmdIn, cwd, readScript, depth, cdWords)
+      work = Math.max(work, srsLastWork)
+      return r
+    })
+  } finally {
+    if (srsActive === 0) srsLastWork = Math.max(work, srsLastWork)
+  }
+}
+function scriptRunSendsImpl(cmdIn, cwd = process.cwd(), readScript = readScriptHead, depth = 0, cdWords = []) {
   if (srsActive === 0) srsWork = 0
   srsActive++
   try {

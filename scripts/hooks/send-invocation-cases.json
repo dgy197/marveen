@@ -17922,6 +17922,26 @@
       "name": "9c19cb70 (A4-fix2): a cut mark character before ]] cannot split a mail sender",
       "cmd": "mail -s \u000e]] a@example.invalid < /dev/null",
       "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4-fix3): a [[ word opened inside [[ ]] then curl -A ]] is no cut: curl smtp sender",
+      "cmd": "[[ [[ == x ]]; curl -A ]] --url smtp://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4-fix3): a [[ word opened inside [[ ]] then python3 -W ]] is no cut: smtplib sender",
+      "cmd": "[[ [[ == x ]]; python3 -W ]] -c \"import smtplib; s = smtplib.SMTP('smtp.example.invalid'); s.sendmail('a','b','m')\"",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4-fix3): a [[ word opened inside [[ ]] then gog --select ]] is no cut: gog send",
+      "cmd": "[[ [[ == x ]]; gog --select ]] gmail send --to a@example.invalid --subject s --body b",
+      "expected": true
+    },
+    {
+      "name": "9c19cb70 (A4-fix3): echo { then curl -A } is no cut: curl smtp sender",
+      "cmd": "echo {; curl -A } --url smtp://127.0.0.1 --mail-rcpt a@example.invalid -T /dev/null",
+      "expected": true
     }
   ]
 }

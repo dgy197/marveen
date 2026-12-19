@@ -476,6 +476,11 @@ _GOG_SEEN = [False]
 
 
 def gog_send_invocation(cmd: str) -> bool:
+    """card 9c19cb70 (A4-fix3): read both ways (_read_both_ways); see _gog_send_invocation_impl."""
+    return bool(_read_both_ways(lambda: _gog_send_invocation_impl(cmd)))
+
+
+def _gog_send_invocation_impl(cmd: str) -> bool:
     """Is a gog send among the reasons this command is a send? The approval gate routes such a command to its strict
     gog reader (email_extract.classify_gog_mail) instead of the general extractor, by the RECOGNISER, not by a text
     mention: a quote-split head (g''og, "g"og) is a gog send here too.
@@ -617,6 +622,8 @@ _ROUTE_CD_UNSURE = re.compile(r"[$`*?\\[{~]")
 _ROUTE_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
 _ROUTE_OPENERS = frozenset(("!", "{", "}", "(", "then", "do", "else", "elif", "if", "while", "until", "time",
                             "always"))   # card 9c19cb70 (A4): `} always { repeat 3 S; }` reaches the loop check
+# card 9c19cb70 (A4-fix3): the prod set (0215fb67), used while the prod reading runs (_READ_CUT false)
+_ROUTE_OPENERS_PROD = frozenset(("!", "{", "(", "then", "do", "else", "elif", "if", "while", "until", "time"))
 # card 2983b19d (BE R1-R3): searched in the raw text with the backslash-newlines removed (inside single quotes too, a
 # `[[ 'x[$(...)]' ]]` or `printf -v 'x[$(...)]'` runs it); `=(` is zsh's process substitution; a `(` glued to a word is a
 # zsh glob qualifier (`./x(e:'...':)`).
@@ -744,7 +751,7 @@ def _route_strict(cmd: str, cwd) -> bool:
                     continue
                 for seg in segs:   # card 2983b19d (F1 c): an assignment at a command word sets PATH, BASH_ENV, ...
                     j = 0
-                    while j < len(seg) and seg[j] in _ROUTE_OPENERS:
+                    while j < len(seg) and seg[j] in (_ROUTE_OPENERS if _READ_CUT else _ROUTE_OPENERS_PROD):
                         j += 1
                     if j < len(seg) and (_ROUTE_ASSIGN.match(seg[j]) or seg[j] in _ROUTE_LOOPS or seg[j] == "-"):
                         return False   # card 9c19cb70 (M-3): a loop variable is an assignment too
@@ -785,7 +792,23 @@ def _route_strict(cmd: str, cwd) -> bool:
     return True
 
 
+def _merge_routes(a: str, b: str) -> str:
+    """card 9c19cb70 (A4-fix3): the two readings' routes: equal -> that route; one "none" -> the other; else "unreadable"."""
+    if a == b:
+        return a
+    if a == "none":
+        return b
+    if b == "none":
+        return a
+    return "unreadable"
+
+
 def send_route(cmd: str, cwd=None) -> str:
+    """card 9c19cb70 (A4-fix3): read both ways (_read_both_ways), the routes merged by _merge_routes."""
+    return _read_both_ways(lambda: _send_route_impl(cmd, cwd), _merge_routes)
+
+
+def _send_route_impl(cmd: str, cwd=None) -> str:
     """"none" (no send), "general" (the general extractor may anchor), "gog" (the strict gog reader) or "unreadable"
     (refused). See the block above; any error is "unreadable" (fail-closed). Python only: the JS twin never anchors."""
     try:
@@ -2159,7 +2182,9 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
     MAINGATENLCOMMENT1104 / Bence 69701: a `)` that closes a `$(` / `$((` / `<(` ends no word, so a `#` right after
     it is no comment (`echo $(echo a)#x; sendmail y` runs the sendmail); a `)` that closes a plain `(` still does.
     Mirrored in email-send-gate.mjs (maskSubshellMarkers)."""
-    cmd = cmd.replace(_CONT, "\x02").replace("\x03", "\x02").replace("\x04", "\x02").replace(_AMP, "\x02").replace(_INERT, "\x02").replace(_CUT_MARK, "\x02")   # the markers are ours alone
+    cmd = cmd.replace(_CONT, "\x02").replace("\x03", "\x02").replace("\x04", "\x02").replace(_AMP, "\x02").replace(_INERT, "\x02")   # the markers are ours alone
+    if _READ_CUT:   # card 9c19cb70 (A4-fix2); the prod reading (A4-fix3) has no such mark
+        cmd = cmd.replace(_CUT_MARK, "\x02")
     out = []
     q = None  # None | "'" | '"'
     i, n = 0, len(cmd)
@@ -2333,6 +2358,33 @@ def _strip_heredoc_bodies(cmd: str) -> str:
 
 _CUT_MARK = "\x0e"   # card 9c19cb70 (A4-fix2): its own character; \x05 is _INERT
 
+# card 9c19cb70 (A4-fix3): the reading mode. True = the A4-fix2 cut reading (_mark_cut_words, \x0e scrub, the wider
+# _ROUTE_OPENERS); False = the exact prod reading (0215fb67). Every public send detector (is_send_invocation,
+# script_run_sends, gog_send_invocation, send_route) reads a command BOTH ways and reports a send if either does, so this
+# tree can never be less strict than prod. _READING is set while a reading runs: nested and recursive calls inherit the
+# mode and never start a second pair. Mirrored in email-send-gate.mjs (READ_CUT, withBothReadings).
+_READ_CUT = True
+_READING = False
+
+
+def _read_both_ways(run, merge=None):
+    """run() once per reading (cut first, then prod); merge(r_cut, r_prod), default `or`. No except: an exception from
+    either reading propagates exactly as before, the mode is restored in the finally."""
+    global _READ_CUT, _READING
+    if _READING:
+        return run()
+    prev = _READ_CUT
+    _READING = True
+    try:
+        _READ_CUT = True
+        r1 = run()
+        _READ_CUT = False
+        r2 = run()
+    finally:
+        _READ_CUT = prev
+        _READING = False
+    return merge(r1, r2) if merge else (r1 or r2)
+
 
 def _mark_cut_words(s: str) -> str:
     """card 9c19cb70 (A4-fix): `s` with a \\x0e in front of each unquoted, unescaped, standalone `}` / `]]` word that
@@ -2391,7 +2443,9 @@ def _segments_tokens(cmd: str, comments: bool = True):
     """[[token, ...], ...] szegmensenkent -- quote-tudatosan, poziciot orizve.
     comments: see _mask_subshell_markers (the send classifier reads BOTH ways)."""
     import shlex
-    masked = _mark_cut_words(_mask_subshell_markers(_strip_heredoc_bodies(cmd), comments))
+    masked = _mask_subshell_markers(_strip_heredoc_bodies(cmd), comments)
+    if _READ_CUT:   # card 9c19cb70 (A4-fix3): the prod reading (_READ_CUT false) cuts nothing here
+        masked = _mark_cut_words(masked)
     lex = shlex.shlex(masked, posix=True, punctuation_chars="();|&")
     lex.whitespace_split = True
     lex.whitespace = " \t\n"   # CR7625: shlex also splits on a carriage return; bash (and the JS twin) keep it inside the word
@@ -2453,7 +2507,7 @@ def _segments_tokens(cmd: str, comments: bool = True):
             last_close = False
             t, k = tok.replace("\x03", "&"), tok.find("\x04")
             t = t.replace("\x04", "")
-            cutw = t.startswith(_CUT_MARK)
+            cutw = _READ_CUT and t.startswith(_CUT_MARK)
             if cutw:
                 t = t[1:]
             raw = t if _INERT in t else None
@@ -2464,7 +2518,12 @@ def _segments_tokens(cmd: str, comments: bool = True):
             elif raw is not None:
                 t = _RawTok(t)
                 t.raw = raw
-            if cur and not amp and ((cutw and t == "}") or after_dbr):
+            if not _READ_CUT:
+                # card 9c19cb70 (A4-fix3): the prod reading (0215fb67), verbatim: only the A3 `{` after `]]` cuts
+                if t == "{" and cur and cur[-1] == "]]" and not amp:
+                    segments.append(_mk_seg(cur, cont, piped, pgrp))
+                    piped, cur, cont = False, [], False
+            elif cur and not amp and ((cutw and t == "}") or after_dbr):
                 # card 9c19cb70 (A3, A4): zsh `if [[ c ]] cmd` / `{ cmd }`: any word after `]]` starts a new command
                 # (elsewhere `[[ ]] word` is a parse error), and a lone `}` is a reserved word anywhere
                 # (`{ true } always { cmd }`, `} else {`): it ends the command before it
@@ -7027,6 +7086,11 @@ def _quoted_substitutions(cmd: str) -> list:
 
 
 def is_send_invocation(cmd: str, _depth: int = 0, _names=None) -> bool:
+    """card 9c19cb70 (A4-fix3): read both ways (_read_both_ways): a send if either reading sees one."""
+    return _read_both_ways(lambda: _is_send_invocation_impl(cmd, _depth, _names))
+
+
+def _is_send_invocation_impl(cmd: str, _depth: int = 0, _names=None) -> bool:
     # CURLRCDEFAULT1116 (card c1a86f44): the variables / cds of the whole line (and of the lines around a nested string)
     prev = _curlrc_ctx[0]
     _curlrc_ctx[0] = _curlrc_collect(cmd, prev)
@@ -8629,6 +8693,24 @@ def last_script_run_work() -> int:
 
 
 def script_run_sends(cmd: str, cwd, read_script=None, depth: int = 0, _cd_words=()) -> bool:
+    """card 9c19cb70 (A4-fix3): read both ways (_read_both_ways); _SRS["last"] reports the larger of the two."""
+    if _READING:
+        return _script_run_sends_impl(cmd, cwd, read_script, depth, _cd_words)
+    work = [0]
+
+    def run():
+        r = _script_run_sends_impl(cmd, cwd, read_script, depth, _cd_words)
+        work[0] = max(work[0], _SRS["last"])
+        return r
+
+    try:
+        return _read_both_ways(run)
+    finally:
+        if _SRS["active"] == 0:
+            _SRS["last"] = max(work[0], _SRS["last"])
+
+
+def _script_run_sends_impl(cmd: str, cwd, read_script=None, depth: int = 0, _cd_words=()) -> bool:
     if _SRS["active"] == 0:
         _SRS["work"] = 0
     _SRS["active"] += 1
