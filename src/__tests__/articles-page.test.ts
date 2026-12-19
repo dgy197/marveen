@@ -112,6 +112,24 @@ describe('web/articles.html and the page contract', () => {
     expect(fn![0] + render).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML/)
   })
 
+  it('a cms article hides the send button and the note editor and shows the Sveltia link', () => {
+    const tag = /<a\b[^>]*id="ar-sveltia"[^>]*>/.exec(html)
+    expect(tag).not.toBeNull()
+    expect(tag![0]).toMatch(/\bhidden\b/)
+    expect(tag![0]).toContain('target="_blank"')
+    expect(tag![0]).toContain('rel="noopener noreferrer"')
+    expect(html).toContain('Szerkesztés a Sveltiában')
+    expect(html).toMatch(/id="ar-approve"/)
+    const render = /function renderCms\(\) \{[\s\S]*?\n  \}\n/.exec(js)![0]
+    expect(render).toMatch(/state\.art\.source === 'cms'/)
+    expect(render).toMatch(/\$\('ar-send'\)\.hidden = cms/)
+    expect(render).toMatch(/link\.href = safeHref\(url\)/)
+    expect(render).not.toMatch(/innerHTML/)
+    expect(js).toMatch(/renderPublish\(\)\n\s+renderCms\(\)/)
+    expect(js).toMatch(/function openEditor\(target, existing\) \{\n\s+if \(state\.art && state\.art\.source === 'cms'\) return/)
+    expect(code.match(/\binnerHTML\b/g)?.length).toBe(1)
+  })
+
   it('keeps the drafts per article key and version hash, in sessionStorage', () => {
     expect(js).toMatch(/NOTES_KEY \+ state\.art\.key \+ ':' \+ state\.art\.hash/)
     expect(js).toContain('sessionStorage.setItem(storeKey()')

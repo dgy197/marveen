@@ -312,6 +312,7 @@
   }
 
   function openEditor(target, existing) {
+    if (state.art && state.art.source === 'cms') return
     state.editing = { type: target.type, id: target.id, label: target.label, noteId: existing ? existing.id : null }
     var isImage = target.type === 'image'
     $('ar-ed-title').textContent = isImage ? 'Képmegjegyzés' : 'Megjegyzés a részhez'
@@ -434,6 +435,19 @@
     btn.title = 'Gyuri jóváhagyását kéri a most látott verzió élesítéséhez'
     btn.disabled = asking || p.can_request !== true
     span.textContent = publishText(p)
+  }
+
+  // A cms article is edited in Sveltia, not through change batches (the server refuses
+  // them with 409 cms_entry_edit_in_sveltia): no send button, no note editor, a link instead.
+  function renderCms() {
+    var cms = state.art.source === 'cms'
+    var link = $('ar-sveltia')
+    var url = cms ? safeHref(state.art.cms_url) : ''
+    $('ar-send').hidden = cms
+    $('ar-notes').parentNode.hidden = cms
+    link.hidden = !url
+    if (url) link.href = safeHref(url)
+    else link.removeAttribute('href')
   }
 
   async function requestPublish() {
@@ -729,6 +743,7 @@
       renderNotes()
       renderBatches()
       renderPublish()
+      renderCms()
       $('ar-view').hidden = false
       var errs = Array.isArray(art.errors) ? art.errors : []
       msg(errs.length ? 'Figyelem, a betöltés közben hibák voltak: ' + errs.slice(0, 5).join(', ') : '', errs.length > 0)
