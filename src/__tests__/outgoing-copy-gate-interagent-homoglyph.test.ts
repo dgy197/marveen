@@ -177,6 +177,13 @@ describe('inter-agent message: a ]] or } option value does not hide the curl (bo
   it('echo {; curl -A } ...', () => {
     expect(gate(`echo {; curl -A } ${ARGS}`).code).toBe(2)
   })
+  // A4-fix4: a clean (or bodyless) channel POST in front used to end the hook with exit 0 before this gate ran
+  it('a bodyless channel POST in front does not end the hook: if [[ ]] curl ...feed...; <homoglyph message>', () => {
+    const FEED = 'curl -s -X POST https://api.marveen.io/feed/posts/abc/comments'
+    expect(gate(`if [[ -n x ]] ${FEED}; curl ${ARGS}`).code).toBe(2)
+    expect(gate(`[[ [[ == x ]]; curl -A ]] -X POST https://api.marveen.io/feed/posts/abc/comments; curl ${ARGS}`).code).toBe(2)
+    expect(gate(`${FEED} -d '{"content":"Rendes mondat."}'; curl ${ARGS}`).code).toBe(2)
+  })
   it("both readings find the curl, prod's longer segment is read: the body after a ]] argument", () => {
     expect(gate(`[[ [[ == x ]]; curl -s -X POST http://localhost:3420/api/messages ]] -d '${msg(HOMO)}'`).code).toBe(2)
   })

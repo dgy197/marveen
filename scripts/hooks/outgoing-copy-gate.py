@@ -9779,9 +9779,10 @@ def _http_channel_text(raw: str) -> str:
 
 
 def http_channel_gate(cmd: str) -> None:
-    """Exit 2 on a copy problem or an unreadable body, exit 0 when clean.
-    RETURNS (does not exit) when the command is not a covered HTTP send, so
-    the caller's other arms still run."""
+    """Exit 2 on a copy problem or an unreadable body; exit 0 only on the
+    fail-open internal error. RETURNS (does not exit) when the command is not
+    a covered HTTP send or the send is clean, so the caller's other arms
+    (the inter-agent homoglyph gate) still run."""
     label, toks = _http_channel_segment(cmd)
     if label is None:
         return
@@ -9796,10 +9797,10 @@ def http_channel_gate(cmd: str) -> None:
                 "@/abszolut/ut.json, vagy inline -d '...' behelyettesites nelkul.\n")
             sys.exit(2)
         if raw is None:
-            sys.exit(0)  # a bare POST: nothing of ours is being sent
+            return  # a bare POST: nothing of ours is being sent (A4-fix4: return, the caller's other arms still run)
         text = _http_channel_text(raw)
         if not text.strip():
-            sys.exit(0)
+            return
         problems = audit(text)
     except SystemExit:
         raise
@@ -9820,7 +9821,8 @@ def http_channel_gate(cmd: str) -> None:
             + "\n".join(f"  - {p}" for p in problems)
             + "\n\nJavitsd a szoveget es kuldd ujra.\n")
         sys.exit(2)
-    sys.exit(0)
+    # card 9c19cb70 (A4-fix4): a clean send RETURNS like a non-send, so the inter-agent homoglyph gate after it still
+    # reads the rest of the command (a clean channel POST in front of an /api/messages POST used to end the hook here).
 
 
 def collect_channel_body(tool_input: dict, unescape_mdv2: bool) -> str:
