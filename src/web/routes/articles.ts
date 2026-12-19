@@ -5,7 +5,7 @@ import { addKanbanComment, createAgentMessage } from '../../db.js'
 import { logger } from '../../logger.js'
 import { articlesCmsUrl, articlesConfig, articlesLiveBranch, type ArticlesConfig } from '../articles/config.js'
 import { isCmsBranch } from '../articles/branches.js'
-import { ArticleReadError, fetchLiveCommit, IMAGE_MAX_BYTES, isAncestor, isSafeBranch, isSafeRepoPath, MD_MAX_BYTES, mergeChangedFiles, type MergeChanges, readRemoteRef, resolveArticleTip, resolveCommit, showFile } from '../articles/git-reader.js'
+import { ArticleReadError, fetchLiveCommit, filesWithTranslationKey, IMAGE_MAX_BYTES, isAncestor, isSafeBranch, isSafeRepoPath, MD_MAX_BYTES, mergeChangedFiles, type MergeChanges, readRemoteRef, resolveArticleTip, resolveCommit, showFile } from '../articles/git-reader.js'
 import { batchHoldsOpen, batchSummary, BODY_MAX_BYTES as CHANGES_BODY_MAX, BATCH_ID_RE, closeItem, findBatch, loadBatches, submitChanges, viewBatches, type ChangeBatch } from '../articles/changes.js'
 import { fmString, parseFrontmatter, type FmData } from '../articles/frontmatter.js'
 import { renderBlock, type RenderContext, type RenderImage } from '../articles/render.js'
@@ -597,6 +597,18 @@ async function checkPublishScope(cfg: ArticlesConfig, entry: ArticleEntry, v: Ar
     return { ok: false, status: 502, body: { error: 'diff_unreadable' } }
   }
   if (merge.kind === 'conflict') return { ok: false, status: 409, body: { error: 'merge_conflict' } }
+  // One translationKey, one article (card 40251e20): a cms article may not land next to another live md file that
+  // carries its key. The scope below lets only this entry's own files change, so the live tree is the merged tree.
+  if (isCmsBranch(entry.branch)) {
+    let dup: string[]
+    try {
+      dup = (await filesWithTranslationKey(cfg.repo, live, entry.key)).filter((p) => p !== entry.hu_path && p !== entry.en_path)
+    } catch (err) {
+      if (!(err instanceof ArticleReadError)) throw err
+      return { ok: false, status: 502, body: { error: 'diff_unreadable' } }
+    }
+    if (dup.length > 0) return { ok: false, status: 409, body: { error: 'duplicate_translation_key', files: dup.sort().slice(0, FOREIGN_FILES_MAX) } }
+  }
   const changed = merge.files
   if (entry.en_path) {
     const enChange = changed.find((f) => f.path === entry.en_path)

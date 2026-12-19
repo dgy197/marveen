@@ -589,6 +589,29 @@ describe('cms registry intake (card 735dd4d8, N3)', () => {
     })
   }
 
+  // Card 40251e20: one translationKey, one article. A live md file under another name with the same key refuses the
+  // intake (quoted value, EN folder); the entry's own live file does not count.
+  const onLive = (files: Record<string, string>): void => {
+    git('checkout', '-q', 'main')
+    commit(files, 'live')
+    git('push', '-q', 'origin', 'HEAD:refs/heads/main')
+    git('checkout', '-q', 'content/blog-test')
+    liveReader.__resetLiveFetchCache()
+  }
+  it('i-dup: another live file with the same translationKey -> 409 duplicate_translation_key, nothing stored', async () => {
+    onLive({ 'src/content/blog/en/regi-cikk.md': '---\ntitle: "R"\ntranslationKey: "i-dup"\n---\n\nOld\n' })
+    cmsBranch('i-dup', [good('i-dup')])
+    const r = await put('i-dup')
+    expect(r.status).toBe(409)
+    expect(await r.json()).toMatchObject({ error: 'bad_cms_entry', reason: 'duplicate_translation_key', files: ['src/content/blog/en/regi-cikk.md'] })
+    expect(registry.getEntry('i-dup')).toBeNull()
+  })
+  it('i-own: the entry own live HU/EN files carrying the key are not duplicates', async () => {
+    onLive(good('i-own'))
+    cmsBranch('i-own', [{ [hu('i-own')]: md('i-own') + 'more\n' }])
+    expect((await put('i-own')).status).toBe(200)
+  })
+
   it('a good PR is stored (HU + EN under different names), the same upsert twice leaves one entry, a partial patch needs no fetch', async () => {
     cmsBranch('i-ok', [good('i-ok')])
     for (let i = 0; i < 2; i++) expect((await put('i-ok')).status).toBe(200)
