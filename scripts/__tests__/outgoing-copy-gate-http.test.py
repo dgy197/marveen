@@ -98,6 +98,8 @@ CASES = [
      'echo {; curl -A } -X POST https://api.marveen.io/feed/posts -d "$X"', 2),
     ("a ]] option value does not hide the curl: em dash BLOCKS",
      f"[[ [[ == x ]]; curl -A ]] -X POST {MIO}/feed/posts -d '{json.dumps({'content': BAD})}'", 2),
+    ("both readings find the curl, prod's longer segment is audited: em dash after a ]] argument BLOCKS",
+     f"[[ [[ == x ]]; curl -X POST {MIO}/feed/posts -d chat_id=1 ]] -d 'text={BAD}'", 2),
     # scope boundary
     ("inter-agent /api/messages stays OUT of the full audit (homoglyph-only gate)",
      "curl -s -X POST http://localhost:3420/api/messages "

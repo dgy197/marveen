@@ -177,6 +177,9 @@ describe('inter-agent message: a ]] or } option value does not hide the curl (bo
   it('echo {; curl -A } ...', () => {
     expect(gate(`echo {; curl -A } ${ARGS}`).code).toBe(2)
   })
+  it("both readings find the curl, prod's longer segment is read: the body after a ]] argument", () => {
+    expect(gate(`[[ [[ == x ]]; curl -s -X POST http://localhost:3420/api/messages ]] -d '${msg(HOMO)}'`).code).toBe(2)
+  })
 })
 
 describe('scope: the email contract is unchanged', () => {
