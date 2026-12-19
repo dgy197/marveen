@@ -5,7 +5,7 @@ import { addKanbanComment, createAgentMessage } from '../../db.js'
 import { logger } from '../../logger.js'
 import { articlesConfig, articlesLiveBranch, type ArticlesConfig } from '../articles/config.js'
 import { isCmsBranch } from '../articles/branches.js'
-import { ArticleReadError, fetchLiveCommit, IMAGE_MAX_BYTES, isAncestor, isSafeBranch, MD_MAX_BYTES, mergeChangedFiles, type MergeChanges, readRemoteRef, resolveArticleTip, resolveCommit, showFile } from '../articles/git-reader.js'
+import { ArticleReadError, fetchLiveCommit, IMAGE_MAX_BYTES, isAncestor, isSafeBranch, isSafeRepoPath, MD_MAX_BYTES, mergeChangedFiles, type MergeChanges, readRemoteRef, resolveArticleTip, resolveCommit, showFile } from '../articles/git-reader.js'
 import { batchHoldsOpen, batchSummary, BODY_MAX_BYTES as CHANGES_BODY_MAX, BATCH_ID_RE, closeItem, findBatch, loadBatches, submitChanges, viewBatches, type ChangeBatch } from '../articles/changes.js'
 import { fmString, parseFrontmatter, type FmData } from '../articles/frontmatter.js'
 import { renderBlock, type RenderContext, type RenderImage } from '../articles/render.js'
@@ -353,7 +353,60 @@ function changedFields(before: ArticleEntry | null, after: ArticleEntry): string
     .sort()
 }
 
-async function handleRegistryWrite(ctx: RouteContext): Promise<void> {
+const CMS_AUTHOR = 'dgy197'
+type CmsRefusal = { status: number; reason: string; files?: string[] }
+/** Read failures of a cms intake: the tip fetch and the HU file. Any other code fails closed as a fetch fault (502 fetch_failed). */
+const CMS_READ_REFUSAL: Record<string, CmsRefusal> = {
+  branch_not_found: { status: 409, reason: 'branch_missing' },
+  not_found: { status: 409, reason: 'hu_missing' },
+  frontmatter_invalid: { status: 409, reason: 'frontmatter_error' },
+  too_large: { status: 409, reason: 'hu_unreadable' },
+  not_a_file: { status: 409, reason: 'hu_unreadable' },
+}
+
+/**
+ * Intake check of a cms entry (card 735dd4d8, N3), run BEFORE upsertEntry writes; null = pass. It runs only when the
+ * entry is created or its branch, hu_path, en_path or pr change (the trigger of upsertEntry's presence rule), so a
+ * partial patch such as {status:'elo'} costs no fetch. A missing pr/base/author is left to upsertEntry (missing_*);
+ * base and author VALUES are checked here, before the fetch. The tip is fetched fresh, then the files, then the publish scope.
+ */
+async function cmsIntake(cfg: ArticlesConfig, body: unknown, before: ArticleEntry | null): Promise<CmsRefusal | null> {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return null
+  const b = body as Record<string, unknown>
+  const pick = (k: 'branch' | 'hu_path' | 'en_path' | 'pr'): unknown => (b[k] === undefined ? before?.[k] : b[k] === null ? undefined : b[k])
+  const [key, branch, hu, en, pr] = [b['key'], pick('branch'), pick('hu_path'), pick('en_path'), pick('pr')]
+  if (typeof key !== 'string' || !KEY_RE.test(key) || typeof branch !== 'string' || !isCmsBranch(branch)) return null
+  if (before && branch === before.branch && hu === before.hu_path && en === before.en_path && pr === before.pr) return null
+  // Anything malformed or incomplete is upsertEntry's to refuse (nothing is fetched for it).
+  if (!isSafeRepoPath(hu) || (en !== undefined && !isSafeRepoPath(en)) || typeof pr !== 'number') return null
+  if (b['base'] === undefined || b['author'] === undefined) return null
+  if (b['base'] !== articlesLiveBranch()) return { status: 400, reason: 'base_mismatch' }
+  if (b['author'] !== CMS_AUTHOR) return { status: 400, reason: 'author_mismatch' }
+  const cand: ArticleEntry = { key, branch, hu_path: hu, ...(en !== undefined ? { en_path: en as string } : {}), pr, status: 'vazlat', updated_at: '', updated_by: '' }
+  let v: ArticleVersion
+  try {
+    v = await loadVersion(cfg, cand, { fresh: true })
+  } catch (err) {
+    if (!(err instanceof ArticleReadError)) throw err
+    return CMS_READ_REFUSAL[err.code] ?? { status: 502, reason: 'fetch_failed' }
+  }
+  const wrong = (l: LangVersion, lang: string): boolean => { const x = fmString(l.data, 'lang'); return x !== undefined && x !== lang }
+  if (fmString(v.hu.data, 'translationKey') !== key) return { status: 409, reason: 'translation_key_mismatch' }
+  if (wrong(v.hu, 'hu')) return { status: 409, reason: 'lang_mismatch' }
+  if (cand.en_path) {
+    if (v.enMissing) return { status: 409, reason: 'en_missing' }
+    // An EN file that exists but could not be read is reported by the scope below (en_unbound); a parse failure is ours.
+    if (!v.en && !v.unbound.includes(cand.en_path)) return { status: 409, reason: 'frontmatter_error' }
+    if (v.en && fmString(v.en.data, 'translationKey') !== key) return { status: 409, reason: 'translation_key_mismatch' }
+    if (v.en && wrong(v.en, 'en')) return { status: 409, reason: 'lang_mismatch' }
+  }
+  const scope = await checkPublishScope(cfg, cand, v)
+  if (scope.ok) return null
+  const files = scope.body['files']
+  return { status: scope.status, reason: String(scope.body['error']), ...(Array.isArray(files) ? { files: files.slice(0, FOREIGN_FILES_MAX) } : {}) }
+}
+
+async function handleRegistryWrite(ctx: RouteContext, cfg: ArticlesConfig): Promise<void> {
   const { res } = ctx
   const signer = registrySigner(ctx)
   if (!signer.ok) {
@@ -380,13 +433,21 @@ async function handleRegistryWrite(ctx: RouteContext): Promise<void> {
   }
   const key = typeof body === 'object' && body !== null ? (body as Record<string, unknown>)['key'] : undefined
   const before = typeof key === 'string' ? getEntry(key) : null
+  const refusal = await cmsIntake(cfg, body, before)
+  if (refusal) {
+    logger.warn({ agent: signer.agent, key, reason: refusal.reason }, 'Article registry write refused: cms intake')
+    json(res, { error: 'bad_cms_entry', reason: refusal.reason, ...(refusal.files ? { files: refusal.files } : {}) }, refusal.status)
+    return
+  }
   const r = upsertEntry(body, signer.agent)
   if (!r.ok) {
+    const cmsReason = /^bad_cms_entry: ([a-z_]+)$/.exec(r.error)
+    if (cmsReason) { json(res, { error: 'bad_cms_entry', reason: cmsReason[1] }, 400); return }
     const status = r.error === 'registry_full' || r.error === 'path_taken' ? 409 : r.error === 'registry_unreadable' ? 500 : 400
     json(res, { error: r.error }, status)
     return
   }
-  logger.info({ agent: signer.agent, key: r.entry.key, created: before === null, fields: changedFields(before, r.entry) }, 'Article registry write')
+  logger.info({ agent: signer.agent, key: r.entry.key, created: before === null, fields: changedFields(before, r.entry), ...(isCmsBranch(r.entry.branch) ? { cms: true } : {}) }, 'Article registry write')
   json(res, { ok: true, entry: r.entry })
 }
 
@@ -674,7 +735,7 @@ export async function tryHandleArticles(ctx: RouteContext, webDir?: string): Pro
 
   try {
     if (path === '/api/articles/registry' && method === 'POST') {
-      await handleRegistryWrite(ctx)
+      await handleRegistryWrite(ctx, cfg)
       return true
     }
     if (path === '/api/articles/registry') { methodNotAllowed(res, method, ['POST']); return true }

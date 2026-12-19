@@ -519,3 +519,73 @@ describe('a cms article (card 735dd4d8, N2)', () => {
     expect((await (await get('/api/articles/test-post')).json()).source).toBe('agent')
   })
 })
+
+describe('cms registry intake (card 735dd4d8, N3)', () => {
+  const hdr = { 'X-Agent-Key': 'key-brainy' }
+  const md = (key: string, lang = 'hu'): string => `---\ntitle: "T"\ndescription: "D"\nlang: ${lang}\ntranslationKey: ${key}\n---\n\nText\n`
+  const hu = (n: string): string => `src/content/blog/${n}.md`
+  const en = (n: string): string => `src/content/blog/en/${n}.md`
+  const good = (n: string): Record<string, string> => ({ [hu(n)]: md(n), [en(n)]: md(n, 'en') })
+  // The cms branch goes to origin only and forks from main (the live branch), like a CMS pull request does.
+  const cmsBranch = (n: string, commits: Array<Record<string, string>>): void => {
+    git('checkout', '-q', '-b', `side-${n}`, 'main')
+    commits.forEach((files, i) => commit(files, `${n} ${i}`))
+    git('push', '-q', 'origin', `HEAD:refs/heads/cms/blog/${n}`)
+    git('checkout', '-q', 'content/blog-test')
+  }
+  const put = (n: string, over: Record<string, unknown> = {}, headers = hdr) =>
+    post('/api/articles/registry', { key: n, branch: `cms/blog/${n}`, hu_path: hu(n), en_path: en(n), pr: 3, base: 'main', author: 'dgy197', ...over }, headers)
+  const rows: Array<[string, Array<Record<string, string>> | null, Record<string, unknown>, number, string]> = [
+    ['i-base', [good('i-base')], { base: 'develop' }, 400, 'base_mismatch'],
+    ['i-author', [good('i-author')], { author: 'someone' }, 400, 'author_mismatch'],
+    ['i-pkg', [{ ...good('i-pkg'), 'package.json': '{}' }], {}, 409, 'foreign_files'],
+    ['i-anc', [{ 'foreign.txt': 'x' }, good('i-anc')], {}, 409, 'foreign_files'],
+    ['i-hukey', [{ [hu('i-hukey')]: md('other'), [en('i-hukey')]: md('i-hukey', 'en') }], {}, 409, 'translation_key_mismatch'],
+    ['i-enkey', [{ [hu('i-enkey')]: md('i-enkey'), [en('i-enkey')]: md('other', 'en') }], {}, 409, 'translation_key_mismatch'],
+    ['i-enlang', [{ [hu('i-enlang')]: md('i-enlang'), [en('i-enlang')]: md('i-enlang', 'hu') }], {}, 409, 'lang_mismatch'],
+    ['i-nohu', [{ [en('i-nohu')]: md('i-nohu', 'en') }], {}, 409, 'hu_missing'],
+    ['i-noen', [{ [hu('i-noen')]: md('i-noen') }], {}, 409, 'en_missing'],
+    ['i-nobranch', null, {}, 409, 'branch_missing'],
+  ]
+  for (const [n, commits, over, status, reason] of rows) {
+    it(`${n}: ${status} ${reason}, nothing stored`, async () => {
+      if (commits) cmsBranch(n, commits)
+      const r = await put(n, over)
+      expect(r.status).toBe(status)
+      expect(await r.json()).toMatchObject({ error: 'bad_cms_entry', reason })
+      expect(registry.getEntry(n)).toBeNull()
+    })
+  }
+
+  it('a good PR is stored (HU + EN under different names), the same upsert twice leaves one entry, a partial patch needs no fetch', async () => {
+    cmsBranch('i-ok', [good('i-ok')])
+    for (let i = 0; i < 2; i++) expect((await put('i-ok')).status).toBe(200)
+    expect(registry.loadRegistry().filter((e) => e.key === 'i-ok')).toHaveLength(1)
+    expect(h.log.info.mock.calls.some((c) => c[1] === 'Article registry write' && c[0].key === 'i-ok' && c[0].cms === true)).toBe(true)
+    // The remote branch is gone: a fetch would answer 409 branch_missing, so a 200 shows none ran.
+    git('push', 'origin', ':refs/heads/cms/blog/i-ok')
+    expect((await post('/api/articles/registry', { key: 'i-ok', status: 'elo' }, hdr)).status).toBe(200)
+    expect(registry.getEntry('i-ok')).toMatchObject({ status: 'elo' })
+  })
+
+  it('an unreachable origin is 502 fetch_failed (nothing stored); a signer that is not allowed gets 403 before any fetch', async () => {
+    cmsBranch('i-net', [good('i-net')])
+    try {
+      git('remote', 'set-url', 'origin', join(base, 'no-such-origin.git'))
+      const r = await put('i-net')
+      expect(r.status).toBe(502)
+      expect(await r.json()).toEqual({ error: 'bad_cms_entry', reason: 'fetch_failed' })
+      // With the origin unreachable a fetch would have answered 502: the 403 comes first.
+      expect((await put('i-net', {}, { 'X-Agent-Key': 'key-iroda' })).status).toBe(403)
+    } finally { git('remote', 'set-url', 'origin', BARE) }
+    expect(registry.getEntry('i-net')).toBeNull()
+  })
+
+  it('a Sveltia fixture file passes with its own translationKey (its three images are on the branch)', async () => {
+    const fx = readFileSync(new URL('./fixtures/articles/sveltia-update-faepulet.md', import.meta.url), 'utf8')
+    const jpgs = ['pte-omikai-foldszint-cover', 'pte-omikai-kulso-kozti', 'faepuletek-fa-sportcsarnok'].map((f) => [`src/assets/blog/${f}.jpg`, 'jpg-bytes'])
+    cmsBranch('i-sveltia', [{ [hu('i-sveltia')]: fx, ...Object.fromEntries(jpgs) }])
+    expect((await put('i-sveltia', { key: 'faepuletek-tuzvedelme', en_path: undefined })).status).toBe(200)
+    expect(registry.getEntry('faepuletek-tuzvedelme')).toMatchObject({ branch: 'cms/blog/i-sveltia' })
+  })
+})
