@@ -20,6 +20,14 @@ export function articlesLiveBranch(): string {
   return isSafeBranch(raw) ? raw : ''
 }
 
+/** The Sveltia admin page the review page links a cms entry to (ARTICLES_CMS_URL). Only a plain https URL (no whitespace,
+ *  control character, quote, backtick, < > or backslash) passes; anything else is '' = no link. */
+export function articlesCmsUrl(): string {
+  const raw = (readEnvFile(['ARTICLES_CMS_URL'])['ARTICLES_CMS_URL'] ?? '').trim()
+  // eslint-disable-next-line no-control-regex
+  return /^https?:\/\/[^\s\u0000-\u001f\u007f"'`<>\\]+$/.test(raw) ? raw : ''
+}
+
 /** Read per request: the .env is the source (launchd does not pass it in env).
  *  null = feature off (the routes answer 503). */
 export function articlesConfig(): ArticlesConfig | null {

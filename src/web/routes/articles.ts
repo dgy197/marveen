@@ -3,7 +3,7 @@ import { extname, join } from 'node:path'
 import { PROJECT_ROOT } from '../../config.js'
 import { addKanbanComment, createAgentMessage } from '../../db.js'
 import { logger } from '../../logger.js'
-import { articlesConfig, articlesLiveBranch, type ArticlesConfig } from '../articles/config.js'
+import { articlesCmsUrl, articlesConfig, articlesLiveBranch, type ArticlesConfig } from '../articles/config.js'
 import { isCmsBranch } from '../articles/branches.js'
 import { ArticleReadError, fetchLiveCommit, IMAGE_MAX_BYTES, isAncestor, isSafeBranch, isSafeRepoPath, MD_MAX_BYTES, mergeChangedFiles, type MergeChanges, readRemoteRef, resolveArticleTip, resolveCommit, showFile } from '../articles/git-reader.js'
 import { batchHoldsOpen, batchSummary, BODY_MAX_BYTES as CHANGES_BODY_MAX, BATCH_ID_RE, closeItem, findBatch, loadBatches, submitChanges, viewBatches, type ChangeBatch } from '../articles/changes.js'
@@ -74,6 +74,9 @@ async function loadVersion(cfg: ArticlesConfig, entry: ArticleEntry, opts?: { fr
   remember(versionCache, versionKey(v.commit, entry), v, CACHE_MAX)
   return v
 }
+
+/** Approve and consume read a cms tip from origin with a fresh fetch (never the 30 s reuse); a content branch is a local ref. */
+const freshTip = (entry: ArticleEntry): { fresh: true } | undefined => (isCmsBranch(entry.branch) ? { fresh: true } : undefined)
 
 // --- responses ------------------------------------------------------------------
 
@@ -238,6 +241,7 @@ async function articleJson(cfg: ArticlesConfig, entry: ArticleEntry): Promise<un
     key: entry.key,
     status: entry.status,
     source: isCmsBranch(entry.branch) ? 'cms' : 'agent',
+    ...(isCmsBranch(entry.branch) && articlesCmsUrl() ? { cms_url: articlesCmsUrl() } : {}),
     ...(entry.pr !== undefined ? { pr: entry.pr } : {}),
     ...(entry.live_url ? { live_url: entry.live_url } : {}),
     updated_at: entry.updated_at,
@@ -491,6 +495,8 @@ async function handleChangesPost(ctx: RouteContext, cfg: ArticlesConfig, key: st
   const { res } = ctx
   const entry = KEY_RE.test(key) ? getEntry(key) : null
   if (!entry) { json(res, { error: 'not_found' }, 404); return }
+  // A cms entry is edited in Sveltia, not by a change batch: refused before any read, store write or agent message.
+  if (isCmsBranch(entry.branch)) { json(res, { error: 'cms_entry_edit_in_sveltia' }, 409); return }
   if (!isJsonRequest(ctx)) { json(res, { error: 'content_type_must_be_json' }, 415); return }
   const declared = Number(ctx.req.headers['content-length'])
   if (Number.isFinite(declared) && declared > CHANGES_BODY_MAX) { json(res, { error: 'body_too_large' }, 413); return }
@@ -625,7 +631,7 @@ async function handleApprove(ctx: RouteContext, cfg: ArticlesConfig, key: string
   if (!body) return
   const asked = body['version_hash']
   if (typeof asked !== 'string' || !HASH_RE.test(asked)) { json(res, { error: 'bad_version_hash' }, 400); return }
-  const v = await loadVersion(cfg, entry)
+  const v = await loadVersion(cfg, entry, freshTip(entry))
   // The one extra await comes BEFORE the synchronous section below, which stays await-free.
   const scope = COMMIT_RE.test(v.commit) ? await checkPublishScope(cfg, entry, v) : null
   // Nothing below awaits: the checks and the filing see one state, so two requests cannot both file.
@@ -673,7 +679,7 @@ async function handlePublishConsume(ctx: RouteContext, cfg: ArticlesConfig, key:
   const ownerId = telegramOwnerUserId()
   if (ownerId === null) { json(res, { error: 'owner_unresolved' }, 503); return }
   // The branch tip NOW, then one synchronous transaction that re-checks everything and spends the row.
-  const v = await loadVersion(cfg, entry)
+  const v = await loadVersion(cfg, entry, freshTip(entry))
   // Files outside the article: refused BEFORE the row is touched, so nothing is consumed.
   let liveVerified: string | null = null
   if (COMMIT_RE.test(v.commit)) {
@@ -700,7 +706,8 @@ async function handlePublishConsume(ctx: RouteContext, cfg: ArticlesConfig, key:
   })
   if (!r.ok) {
     logger.warn({ key: entry.key, reason: r.reason }, 'Article publish approval not consumed')
-    json(res, { error: r.reason }, CONSUME_STATUS[r.reason] ?? 409)
+    // A cms tip comes from origin (fetched fresh above): a different one is tip_moved. A content branch keeps `moved`.
+    json(res, { error: r.reason === 'moved' && isCmsBranch(entry.branch) ? 'tip_moved' : r.reason }, CONSUME_STATUS[r.reason] ?? 409)
     return
   }
   logger.info({ key: entry.key, approval: id, commit: r.payload.commit.slice(0, 12) }, 'Article publish approval consumed')

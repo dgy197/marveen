@@ -43,6 +43,7 @@ const { tryHandleArticles, clearArticleCaches } = await import('../web/routes/ar
 const registry = await import('../web/articles/registry.js')
 const { requiresAuth } = await import('../web/auth-gate.js')
 const liveReader = await import('../web/articles/git-reader.js')
+const { loadBatches } = await import('../web/articles/changes.js')
 
 // --- the temp website repo --------------------------------------------------------
 
@@ -517,6 +518,30 @@ describe('a cms article (card 735dd4d8, N2)', () => {
     expect(a).toMatchObject({ source: 'cms', commit: git('rev-parse', 'cms-src') })
     expect((await row()).commit).toBe(a.commit.slice(0, 12))
     expect((await (await get('/api/articles/test-post')).json()).source).toBe('agent')
+  })
+})
+
+describe('a cms entry: no change batches, cms_url (card 735dd4d8, N4)', () => {
+  it('changes POST on a cms entry is 409 cms_entry_edit_in_sveltia before any read: no batch, no message', async () => {
+    // Its branch is not on origin: a read first would answer 404, so the 409 shows none ran.
+    expect(registry.upsertEntry({ key: 'cms-chg', branch: 'cms/blog/cms-chg', hu_path: 'src/content/blog/cms-chg.md', pr: 8, base: 'main', author: 'dgy197' } as any, 'brainy').ok).toBe(true)
+    const msgs = (): unknown => db.getDb().prepare('SELECT COUNT(*) AS n FROM agent_messages').get()
+    const before = msgs()
+    const r = await post('/api/articles/cms-chg/changes', { version_hash: '0'.repeat(64), items: [] }, { 'x-test-auth-kind': 'session' })
+    expect([r.status, await r.json()]).toEqual([409, { error: 'cms_entry_edit_in_sveltia' }])
+    expect([msgs(), loadBatches('cms-chg')]).toEqual([before, []])
+  })
+
+  it('cms_url: absent when unset; an https value is on a cms entry only; javascript:, http: and quoted values are dropped', async () => {
+    const url = async (key: string): Promise<unknown> => (await (await get(`/api/articles/${key}`)).json()).cms_url
+    expect(await url('cms-post')).toBeUndefined()
+    h.env['ARTICLES_CMS_URL'] = 'https://cms.example.test/admin/'
+    expect([await url('cms-post'), await url('test-post')]).toEqual(['https://cms.example.test/admin/', undefined])
+    for (const bad of ['javascript:alert(1)', 'http://cms.example.test/', '"https://cms.example.test/"', 'https://a.test/x y', 'https://a.test/<b>']) {
+      h.env['ARTICLES_CMS_URL'] = bad
+      expect(await url('cms-post'), bad).toBeUndefined()
+    }
+    delete h.env['ARTICLES_CMS_URL']
   })
 })
 

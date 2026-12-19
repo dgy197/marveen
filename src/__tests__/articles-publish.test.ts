@@ -1281,3 +1281,63 @@ describe('publish scope: the live branch comes from origin (card 3bbe3588)', () 
     expect((await consume('lo-uns', id)).status).toBe(200)
   })
 })
+
+// --- a cms entry: approve and consume read origin's tip fresh (card 735dd4d8, N4) ---
+describe('a cms entry: the publish approval follows the fresh origin tip', () => {
+  // origin is this repo here: a local cms/blog/<key> branch is what origin has.
+  function mkCms(key: string, extra: Record<string, string> = {}): { branch: string; tip: string } {
+    const branch = `cms/blog/${key}`
+    git('checkout', '-q', '-b', branch, 'main')
+    const tip = commit({ [mdPath(key)]: md(key, 'Cms teszt'), ...extra }, `${key} cms`)
+    expect(registry.upsertEntry({ key, branch, hu_path: mdPath(key), pr: 5, base: 'main', author: 'dgy197' } as any, 'brainy').ok).toBe(true)
+    git('checkout', '-q', 'main')
+    return { branch, tip }
+  }
+  async function approvedCms(key: string): Promise<{ id: string; branch: string; tip: string }> {
+    const a = mkCms(key), f = await approve(key)
+    expect([f.status, press(f.body.approval_id).ok]).toEqual([200, true])
+    return { id: f.body.approval_id, ...a }
+  }
+
+  it('happy path: 200 with the approved commit and the cms branch; the payload and the button text name the cms branch', async () => {
+    const { id, branch, tip } = await approvedCms('cm-ok')
+    const row = db.getDb().prepare('SELECT action_payload, action_description FROM approvals WHERE id = ?').get(id) as any
+    const vh = await hashOf('cm-ok')
+    const want = pp.buildArticlePublishPayload({ key: 'cm-ok', branch, commit: tip, liveCommit: git('rev-parse', 'main'), versionHash: vh }).canonical
+    expect([row.action_payload, row.action_description.endsWith(`(cm-ok), ág ${branch} @ ${tip.slice(0, 7)}`)]).toEqual([want, true])
+    expect(await consume('cm-ok', id)).toEqual({ status: 200, body: { ok: true, branch, commit: tip, version_hash: vh } })
+  })
+
+  it('a push after the approve is 409 tip_moved and nothing is spent; forced back to the approved commit the same row passes', async () => {
+    const { id, branch, tip } = await approvedCms('cm-moved')
+    advance(branch, 'cm-moved')
+    expect([await consume('cm-moved', id), consumedAt(id)]).toEqual([{ status: 409, body: { error: 'tip_moved' } }, null])
+    git('update-ref', `refs/heads/${branch}`, tip)
+    expect((await consume('cm-moved', id)).status).toBe(200)
+  })
+
+  it('a push inside the 30 s reuse window of the approve-time fetch is still tip_moved: consume fetches fresh', async () => {
+    liveReader.__resetLiveFetchCache(() => 1000) // frozen clock: a non-fresh read would reuse the cached tip
+    const { id, branch } = await approvedCms('cm-fresh')
+    advance(branch, 'cm-fresh')
+    const r = await consume('cm-fresh', id)
+    setSteppingClock()
+    expect([r.status, r.body.error, consumedAt(id)]).toEqual([409, 'tip_moved', null])
+  })
+
+  it('a failed fetch at consume is refused (502) and spends nothing; with origin back the same row passes', async () => {
+    const { id } = await approvedCms('cm-net')
+    git('remote', 'set-url', 'origin', join(base, 'no-such-origin.git'))
+    const down = await consume('cm-net', id)
+    git('remote', 'set-url', 'origin', repo)
+    expect([down.status, consumedAt(id)]).toEqual([502, null])
+    expect((await consume('cm-net', id)).status).toBe(200)
+  })
+
+  it('a cms branch that also changes package.json is 409 foreign_files at approve; nothing is filed', async () => {
+    mkCms('cm-foreign', { 'package.json': '{}\n' })
+    const f = await approve('cm-foreign')
+    expect([f.status, f.body.error, f.body.files]).toEqual([409, 'foreign_files', ['package.json']])
+    expect(rowsOf('cm-foreign')).toHaveLength(0)
+  })
+})
