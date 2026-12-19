@@ -183,6 +183,7 @@ describe('inter-agent message: a ]] or } option value does not hide the curl (bo
     expect(gate(`if [[ -n x ]] ${FEED}; curl ${ARGS}`).code).toBe(2)
     expect(gate(`[[ [[ == x ]]; curl -A ]] -X POST https://api.marveen.io/feed/posts/abc/comments; curl ${ARGS}`).code).toBe(2)
     expect(gate(`${FEED} -d '{"content":"Rendes mondat."}'; curl ${ARGS}`).code).toBe(2)
+    expect(gate(`${FEED} -d '{"content":""}'; curl ${ARGS}`).code).toBe(2)
   })
   it("both readings find the curl, prod's longer segment is read: the body after a ]] argument", () => {
     expect(gate(`[[ [[ == x ]]; curl -s -X POST http://localhost:3420/api/messages ]] -d '${msg(HOMO)}'`).code).toBe(2)
