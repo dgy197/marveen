@@ -25,7 +25,7 @@ export function articlesLiveBranch(): string {
 export function articlesCmsUrl(): string {
   const raw = (readEnvFile(['ARTICLES_CMS_URL'])['ARTICLES_CMS_URL'] ?? '').trim()
   // eslint-disable-next-line no-control-regex
-  return /^https?:\/\/[^\s\u0000-\u001f\u007f"'`<>\\]+$/.test(raw) ? raw : ''
+  return /^https:\/\/[^\s\u0000-\u001f\u007f"'`<>\\]+$/.test(raw) ? raw : ''
 }
 
 /** Read per request: the .env is the source (launchd does not pass it in env).
