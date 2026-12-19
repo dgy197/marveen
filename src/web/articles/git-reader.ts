@@ -193,12 +193,13 @@ export async function mergeChangedFiles(repo: string, liveCommit: string, tipCom
 
 /**
  * The article md files under src/content/blog (HU and EN) at `commit` whose frontmatter names translationKey `key`
- * (a line `translationKey: key`, bare or quoted). `key` must be a registry key (lowercase, digits, hyphens), so it is
+ * (a line `translationKey: key`, bare or quoted, a space before the colon or a trailing # comment allowed; a
+ * folded or block scalar is not matched, Sveltia writes such a key on one line). `key` must be a registry key (lowercase, digits, hyphens), so it is
  * a literal in the pattern. -z keeps odd file names unquoted. Throws git_failed when git fails.
  */
 export async function filesWithTranslationKey(repo: string, commit: string, key: string): Promise<string[]> {
   if (!COMMIT_RE.test(commit) || !/^[a-z0-9][a-z0-9-]{0,79}$/.test(key)) throw new ArticleReadError('bad_commit')
-  const out = await git(repo, ['grep', '-l', '-z', '-I', '-E', '-e', `^translationKey:[[:space:]]*["']?${key}["']?[[:space:]]*$`, commit, '--', 'src/content/blog'], 1 << 20)
+  const out = await git(repo, ['grep', '-l', '-z', '-I', '-E', '-e', `^translationKey[[:space:]]*:[[:space:]]*["']?${key}["']?[[:space:]]*(#.*)?$`, commit, '--', 'src/content/blog'], 1 << 20)
   if (out.code === 1) return []
   if (!out.ok) throw new ArticleReadError('git_failed')
   const pre = `${commit}:`

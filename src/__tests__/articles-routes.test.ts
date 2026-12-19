@@ -606,6 +606,13 @@ describe('cms registry intake (card 735dd4d8, N3)', () => {
     expect(await r.json()).toMatchObject({ error: 'bad_cms_entry', reason: 'duplicate_translation_key', files: ['src/content/blog/en/regi-cikk.md'] })
     expect(registry.getEntry('i-dup')).toBeNull()
   })
+  it('i-dup2: the YAML forms Sveltia or a hand edit may write (space before the colon, comment, CRLF, single quotes) still count', async () => {
+    onLive({ 'src/content/blog/kezi.md': "---\r\ntitle: 'K'\r\ntranslationKey : 'i-dup2' # old\r\n---\r\n\r\nOld\r\n" })
+    cmsBranch('i-dup2', [good('i-dup2')])
+    const r = await put('i-dup2')
+    expect(r.status).toBe(409)
+    expect(await r.json()).toMatchObject({ reason: 'duplicate_translation_key', files: ['src/content/blog/kezi.md'] })
+  })
   it('i-own: the entry own live HU/EN files carrying the key are not duplicates', async () => {
     onLive(good('i-own'))
     cmsBranch('i-own', [{ [hu('i-own')]: md('i-own') + 'more\n' }])
