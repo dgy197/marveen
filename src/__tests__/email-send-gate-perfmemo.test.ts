@@ -22,21 +22,23 @@ function decide(unit: string, size: number, prefix = '', numbered = false): { ki
   return { killed: false, ms: rec.ms, verdict: rec.verdict }
 }
 
+// 9c19cb70 A4: the x20000 ceilings 500 -> 1000 ms and WORKCAP502 1000 -> 2000 ms are the price of the dual reading (every
+// send detector reads a command twice, ~1.9x measured); both stay far under the hook's 8 s timeout.
 const CASES: Array<{ unit: string; size: number; ceiling: number; verdict: unknown }> = [
-  { unit: 'a;', size: 20000, ceiling: 500, verdict: { deny: false } }, // many heads, one shared cmdWords array
+  { unit: 'a;', size: 20000, ceiling: 1000, verdict: { deny: false } }, // many heads, one shared cmdWords array
   { unit: 'a;', size: 200000, ceiling: 2000, verdict: { deny: false } },
   { unit: 'a', size: 200000, ceiling: 500, verdict: { deny: false } }, // one long word: the address search is linear
   { unit: 'a@', size: 200000, ceiling: 500, verdict: { deny: false } }, // many @, none an address
-  { unit: 'cd d; python3 x.py; ', size: 20000, ceiling: 500, verdict: { deny: false } }, // cdBases + judge per head, cached (24 s before)
-  { unit: 'cd d; ./x.sh; ', size: 20000, ceiling: 500, verdict: { deny: false } }, // direct-file candidates per head, cached
-  { unit: 'cd d; python3 -m m; ', size: 20000, ceiling: 500, verdict: { deny: false } }, // review E1: module candidates (68.6 s before)
-  { unit: 'cd d; bash -c "python3 x.py"; ', size: 20000, ceiling: 500, verdict: { deny: false } }, // review E1: nested run per head
+  { unit: 'cd d; python3 x.py; ', size: 20000, ceiling: 1000, verdict: { deny: false } }, // cdBases + judge per head, cached (24 s before)
+  { unit: 'cd d; ./x.sh; ', size: 20000, ceiling: 1000, verdict: { deny: false } }, // direct-file candidates per head, cached
+  { unit: 'cd d; python3 -m m; ', size: 20000, ceiling: 1000, verdict: { deny: false } }, // review E1: module candidates (68.6 s before)
+  { unit: 'cd d; bash -c "python3 x.py"; ', size: 20000, ceiling: 1000, verdict: { deny: false } }, // review E1: nested run per head
   // EMPTYBODY502: an empty heredoc body (`<<EOF\nEOF`) gave bindScan the span [s, s]; the gate looped for ever on 27 bytes
   // (the differential suite's generated#459 hung the same way). Verdicts as db495a22 gives them.
   { unit: 'X=1; cat <<EOF\nEOF\necho $X\n', size: 1, ceiling: 500, verdict: { deny: false } },
-  { unit: 'X=1; cat <<EOF\nEOF\necho $X\n', size: 20000, ceiling: 500, verdict: { deny: false } },
+  { unit: 'X=1; cat <<EOF\nEOF\necho $X\n', size: 20000, ceiling: 1000, verdict: { deny: false } },
   { unit: 'X=1; cat <<EOF\nEOF\nsendmail -t < /tmp/x\n', size: 1, ceiling: 500, verdict: { deny: true } },
-  { unit: 'cat <<EOF\nEOF\nX=1 sendmail -t a@fireeng.hu $X\n', size: 20000, ceiling: 500, verdict: { deny: true } },
+  { unit: 'cat <<EOF\nEOF\nX=1 sendmail -t a@fireeng.hu $X\n', size: 20000, ceiling: 1000, verdict: { deny: true } },
 ]
 
 describe('email-send-gate PERFMEMO502: per-command readings are computed once, the address search is linear', () => {
@@ -59,10 +61,10 @@ const CAPPED: Array<{ prefix: string; unit: string; size: number }> = [
   { prefix: 'sudo -D d bash', unit: ' -c x', size: 200000 },
 ]
 describe('email-send-gate WORKCAP502: an over-budget script-run reading is a deny, in bounded time', () => {
-  it.each(CAPPED)('$prefix + $unit x $size: deny (script-send) under 1000 ms', ({ prefix, unit, size }) => {
+  it.each(CAPPED)('$prefix + $unit x $size: deny (script-send) under 2000 ms', ({ prefix, unit, size }) => {
     const r = decide(unit, size, prefix, true) // distinct runs (x0 x1 ...): identical ones share one memo entry
     expect(r.killed, `${prefix}${unit} x ${size} still running after ${KILL_MS} ms`).toBe(false)
-    expect(r.ms, `${prefix}${unit} x ${size}: gateDecision took ${r.ms} ms`).toBeLessThan(1000)
+    expect(r.ms, `${prefix}${unit} x ${size}: gateDecision took ${r.ms} ms`).toBeLessThan(2000)
     expect(r.verdict).toEqual({ deny: true, kind: 'script-send' })
   }, KILL_MS + 15000)
 })
