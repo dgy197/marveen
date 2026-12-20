@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process'
 // 3e9f6c28 c): the six-field episode step in the context-guard handoff request
 // and in the PreCompact agent-hook prompt.
 import { describe, it, expect } from 'vitest'
@@ -32,13 +31,10 @@ describe('episodeHandoffStep', () => {
     }
   })
 
-  it('saves a cold episodic memory with the episode keywords and the given agent id', () => {
-    expect(s).toContain('"category":"cold"')
-    expect(s).toContain('"sector":"episodic"')
-    expect(s).toContain('"agent_id":"ezermester"')
-    expect(s).toContain('epizod, episodic, ugynok:ezermester')
-    expect(s).toContain('http://localhost:3420/api/memories')
-    expect(s).toContain('/opt/marveen/store/.dashboard-token')
+  it('saves a cold episodic memory through the helper, with the episode keywords and the given agent id', () => {
+    expect(s).toContain('bash /opt/marveen/scripts/marveen-api.sh memory-save ezermester cold "epizod, episodic, ugynok:ezermester, ÉÉÉÉ-HH-NN" api-epizod.txt --sector episodic')
+    expect(s).toContain('Write eszközzel')
+    expect(s).toContain('api-epizod.txt fájlba, EGYETLEN sorban: [Epizód ÉÉÉÉ-HH-NN] Cél: ... | Mi történt: ...')
   })
 
   it('puts the episode before HANDOFF.md, which is written last', () => {
@@ -46,16 +42,27 @@ describe('episodeHandoffStep', () => {
     expect(s.indexOf('epizód-emléket')).toBeLessThan(s.indexOf('Hat mező'))
   })
 
-  it('sends the JSON on stdin from a quoted heredoc in one call: no temp file, never inline in -d', () => {
-    expect(s).toContain("<<'EPIZOD_JSON_3E9F'")
-    expect(s).toContain('--data-binary @-')
-    expect(s).toContain('Egyetlen Bash-hívásban')
-    expect(s).not.toContain('/tmp/')
-    expect(s).not.toContain(' -d ')
+  it('905d96c5: no raw curl, no token read, no heredoc, no temp file (a sub-agent gate denies the token read)', () => {
+    for (const out of [s, episodeHandoffStep({ ...OPTS, refresh: true })]) {
+      expect(out).not.toContain('curl')
+      expect(out).not.toContain('$(')
+      expect(out).not.toContain('.dashboard-token')
+      expect(out).not.toContain('Authorization')
+      expect(out).not.toContain('<<')
+      expect(out).not.toContain('EPIZOD_JSON_3E9F')
+      expect(out).not.toContain('/tmp/')
+      expect(out).not.toContain(' -d ')
+    }
   })
 
-  it('the curl call has a time limit (a hung dashboard must not stall the handoff)', () => {
-    expect(s).toContain('curl -s --max-time 10 -X POST')
+  it('stays one line: the delivery turns a newline into a space', () => {
+    expect(s).not.toContain('\n')
+  })
+
+  it('uses the same helper line as the PreCompact step', () => {
+    const line = 'bash /opt/marveen/scripts/marveen-api.sh memory-save ezermester cold "epizod, episodic, ugynok:ezermester, ÉÉÉÉ-HH-NN" api-epizod.txt --sector episodic'
+    expect(episodePrecompactStep(OPTS)).toContain(line)
+    expect(s).toContain(line)
   })
 
   it('tells the agent to skip a failed save silently and keep writing the handoff', () => {
@@ -70,7 +77,7 @@ describe('episodeHandoffStep', () => {
   })
 
   it('without an agent name it falls back to the placeholder the PreCompact prompt uses', () => {
-    expect(episodeHandoffStep({ webPort: 3420, projectRoot: '/x' })).toContain('"agent_id":"SAJAT_NEVED"')
+    expect(episodeHandoffStep({ webPort: 3420, projectRoot: '/x' })).toContain('marveen-api.sh memory-save SAJAT_NEVED cold')
   })
 
   it('never throws on odd input', () => {
@@ -170,25 +177,5 @@ describe('runner wiring', () => {
     // v1.45.0: the runner reads promptReason (decision.reason, or the stored reason on a resend);
     // the assertion is the same prefix check on the field the runner really uses.
     expect(block).toMatch(/refresh: promptReason\.startsWith\(STALE_REFRESH_REASON_PREFIX\)/)
-  })
-})
-
-describe('B8: the heredoc delimiter cannot be closed by episode text', () => {
-  it('uses the unique delimiter and asks for single-line JSON, never the bare JSON delimiter', () => {
-    // the PreCompact step no longer has a heredoc (helper + file); only the context-guard handoff step still does
-    for (const out of [
-      episodeHandoffStep({ webPort: 3420, projectRoot: '/x', agentName: 'brainy' }),
-    ]) {
-      expect(out).toContain("<<'EPIZOD_JSON_3E9F'")
-      expect(out).toContain('EGYETLEN sorban')
-      expect(out).not.toContain("<<'JSON'")
-    }
-    expect(episodePrecompactStep({ webPort: 3420, projectRoot: '/x' })).toContain('EGYETLEN sorban')
-  })
-  it('a body line that is only JSON does not end the heredoc', () => {
-    const body = '{"content":"cél: x"}\nJSON\necho B8_PWNED'
-    const r = spawnSync('bash', ['-c', `cat <<'EPIZOD_JSON_3E9F'\n${body}\nEPIZOD_JSON_3E9F`], { encoding: 'utf8' })
-    expect(r.status).toBe(0)
-    expect(r.stdout).toBe(body + '\n')
   })
 })

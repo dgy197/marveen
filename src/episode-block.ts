@@ -29,24 +29,21 @@ export interface EpisodeStepOpts {
   refresh?: boolean
 }
 
-// The JSON reaches curl on stdin from a quoted heredoc in the SAME Bash call: no
-// temp file exists, so there is no shared /tmp name to collide on or to clean up.
-// --max-time keeps a hung dashboard from stalling the handoff or the compaction.
-function curlLine(opts: EpisodeStepOpts): string {
-  return (
-    `curl -s --max-time 10 -X POST http://localhost:${opts.webPort}/api/memories ` +
-    `-H 'Content-Type: application/json' ` +
-    `-H "Authorization: Bearer $(cat ${opts.projectRoot}/store/.dashboard-token)" ` +
-    `--data-binary @-`
-  )
+// Both steps save through the dashboard helper from a Write-tool file: no raw
+// curl, no token read, no heredoc. A sub-agent's ENVRELAXGATE1104 gate denies a
+// Bash call that reads the token itself (card 905d96c5, Hazmester msg 19712), so
+// the old curl recipe made the handoff episode fail silently there. The helper
+// reads the token on its own and has its own 30 s HTTP timeout.
+const EPISODE_FILE = 'api-epizod.txt'
+
+function episodeLine(): string {
+  return `[Epizód ÉÉÉÉ-HH-NN] ${EPISODE_FIELDS.map((f) => `${f}: ...`).join(' | ')}`
 }
 
-function payloadShape(who: string): string {
-  const fields = EPISODE_FIELDS.map((f) => `${f}: ...`).join(' | ')
+function helperLine(projectRoot: string, who: string): string {
   return (
-    `{"agent_id":"${who}","category":"cold","sector":"episodic",` +
-    `"keywords":"epizod, episodic, ugynok:${who}, ÉÉÉÉ-HH-NN",` +
-    `"content":"[Epizód ÉÉÉÉ-HH-NN] ${fields}"}`
+    `bash ${projectRoot}/scripts/marveen-api.sh memory-save ${who} cold ` +
+    `"epizod, episodic, ugynok:${who}, ÉÉÉÉ-HH-NN" ${EPISODE_FILE} --sector episodic`
   )
 }
 
@@ -69,8 +66,8 @@ export function episodeHandoffStep(opts: EpisodeStepOpts): string {
       ` KIEGÉSZÍTÉS az előző utasításhoz (az ÁLLJ MEG ennek a lépésnek a végére szól): a HANDOFF.md-t csak UTOLSÓ lépésként írd, mert annak megjelenése indítja az újraindítást. ` +
       `Előtte: ${scope}` +
       `Hat mező, ebben a sorrendben: ${EPISODE_FIELDS.join(' / ')}. ${FIELD_RULES} ` +
-      `Egyetlen Bash-hívásban küldd el, a JSON-t idézett heredoc-kal (<<'EPIZOD_JSON_3E9F'; a JSON EGYETLEN sorban álljon, utána egy külön sorban csak ez: EPIZOD_JSON_3E9F) adva a curl-nek, ideiglenes fájl nélkül: ${curlLine(opts)} ` +
-      `A JSON alakja: ${payloadShape(who)} ` +
+      `Előbb a Write eszközzel írd a munkamappádba az ${EPISODE_FILE} fájlba, EGYETLEN sorban: ${episodeLine()} ` +
+      `Utána küldd el a segéddel (kategória cold, szektor episodic): ${helperLine(opts.projectRoot, who)} ` +
       `Ha a mentés hibázik (nem jön vissza id), hagyd ki szó nélkül, és írd tovább a HANDOFF.md-t.`
     )
   } catch {
@@ -89,9 +86,9 @@ export function episodePrecompactStep(opts: EpisodeStepOpts): string {
     return (
       `## 4. Epizód-emlék (hat mező)\n` +
       `A tömörítés előtt ments EGY epizód-emléket az eddigi munkamenetről, mindig ugyanazzal a hat mezővel: ${EPISODE_FIELDS.join(' / ')}. ${FIELD_RULES}\n\n` +
-      `Előbb a Write eszközzel írd a munkamappádba az api-epizod.txt fájlba, EGYETLEN sorban: [Epizód ÉÉÉÉ-HH-NN] ${EPISODE_FIELDS.map((f) => `${f}: ...`).join(' | ')}\n` +
+      `Előbb a Write eszközzel írd a munkamappádba az ${EPISODE_FILE} fájlba, EGYETLEN sorban: ${episodeLine()}\n` +
       `Utána küldd el a segéddel (kategória cold, szektor episodic):\n` +
-      `bash ${opts.projectRoot}/scripts/marveen-api.sh memory-save ${who} cold "epizod, episodic, ugynok:${who}, ÉÉÉÉ-HH-NN" api-epizod.txt --sector episodic\n\n` +
+      `${helperLine(opts.projectRoot, who)}\n\n` +
       `Ha csak beszélgetés volt, és nincs mit rögzíteni, hagyd ki. Ha a mentés hibázik (nem jön vissza id), hagyd ki szó nélkül.`
     )
   } catch {
