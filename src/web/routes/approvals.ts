@@ -1144,8 +1144,15 @@ function handleCategoryConsume(ctx: RouteContext, id: string, body: Record<strin
   // row lookup, so the shared bearer, an owner session and every other token get the same 403, even naming fejleszto.
   const tvmi = category === TVMI_CANDIDATE_CATEGORY
   const tokenAgent = ctx.auth?.kind === 'token' ? ctx.auth.tokenAgent : undefined
-  const tvmiDenied = (): void => json(res, identityDenialBody(tokenAgent ?? ctx.auth?.agent ?? '', MAIN_AGENT_ID, approvalNotGrantedReason(tokenAgent ?? ctx.auth?.agent ?? '')), 403)
-  if (tvmi && tokenAgent !== TVMI_CANDIDATE_GRANTEE) return tvmiDenied()
+  const identityDenied = (): void => json(res, identityDenialBody(tokenAgent ?? ctx.auth?.agent ?? '', MAIN_AGENT_ID, approvalNotGrantedReason(tokenAgent ?? ctx.auth?.agent ?? '')), 403)
+  if (tvmi && tokenAgent !== TVMI_CANDIDATE_GRANTEE) return identityDenied()
+  // Card a7369207: a payment row is spent only by a per-agent token (agent-tokens.ts), as itself: consumer must equal
+  // tokenAgent. Otherwise the shared bearer or an owner session could spend it under any consumer name, and consumed_by
+  // would only echo the body. Checked before any row lookup, like tvmi, so every caller without a per-agent token gets
+  // the same 403. Which row the token may spend is the auth gate's rowGrantee binding (its own request or a for_agent
+  // grant). A payment row named with another category is refused wrong_category by the consume itself.
+  const payment = category === 'payment'
+  if (payment && !tokenAgent) return identityDenied()
   if (!isCategoryKey(category)) {
     json(res, { error: 'category must be a category key (lower-case letters, digits, underscore; max 64)' }, 400)
     return
@@ -1162,7 +1169,7 @@ function handleCategoryConsume(ctx: RouteContext, id: string, body: Record<strin
     json(res, { error: 'ref, if given, must be 1-250 printable characters' }, 400)
     return
   }
-  if (tvmi && consumer.trim() !== tokenAgent) return tvmiDenied()
+  if ((tvmi || payment) && consumer.trim() !== tokenAgent) return identityDenied()
   // The tvmi window is fixed; max_age_seconds cannot widen it (and is not even validated).
   const windowSeconds = tvmi ? TVMI_MAX_EXPIRY_S : categoryWindowSeconds(max_age_seconds)
   if (windowSeconds === null) {

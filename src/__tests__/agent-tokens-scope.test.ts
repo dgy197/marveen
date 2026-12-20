@@ -10,6 +10,7 @@
 
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import http from 'node:http'
+import { createHash } from 'node:crypto'
 import type { AddressInfo } from 'node:net'
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -803,6 +804,23 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
     expect((await call('POST', `/api/approvals/${mine.id}/consume`, agentTok, body)).status).toBe(409)
     // the main token consumes anyone's row, as before
     expect((await call('POST', `/api/approvals/${theirs.id}/consume`, MAIN_TOKEN, body)).status).toBe(200)
+  })
+
+  it('card a7369207: a payment row is consumed only by the agent\'s own token naming itself; the shared bearer gets 403 under any name', async () => {
+    const payload = JSON.stringify({ amount: '10000', currency: 'HUF', to: 'Minta Kft.' })
+    const h = createHash('sha256').update(payload, 'utf8').digest('hex')
+    const row = createApproval({ id: 'agtok-payment', agent_id: AGENT, category: 'payment', action_description: 'Kifizetés', action_payload: payload, content_hash: h })
+    resolveApproval(row.id, 'approved', 'tulajdonos', null)
+    const body = { category: 'payment', content_hash: h, consumer: AGENT }
+    const shared = await call('POST', `/api/approvals/${row.id}/consume`, MAIN_TOKEN, body)
+    expect(shared.status, JSON.stringify(shared.json)).toBe(403)
+    expect(getApproval(row.id)!.consumed_at).toBeNull()
+    const foreignName = await call('POST', `/api/approvals/${row.id}/consume`, agentTok, { ...body, consumer: MAIN_AGENT_ID })
+    expect(foreignName.status, JSON.stringify(foreignName.json)).toBe(403)
+    expect(getApproval(row.id)!.consumed_at).toBeNull()
+    const ok = await call('POST', `/api/approvals/${row.id}/consume`, agentTok, body)
+    expect(ok.status, JSON.stringify(ok.json)).toBe(200)
+    expect(getApproval(row.id)!.consumed_by).toBe(AGENT)
   })
 
   it('messages POST: from must be the calling agent; the main token unchanged', async () => {

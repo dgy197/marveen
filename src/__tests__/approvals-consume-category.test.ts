@@ -32,7 +32,7 @@ function approval(id: string, opts: { category?: string; hash?: string | null; s
   return getApproval(id)!
 }
 
-function consumeCtx(id: string, body: unknown, raw?: string): { ctx: RouteContext; out: { status: number; body: any } } {
+function consumeCtx(id: string, body: unknown, raw?: string, auth?: RouteContext['auth']): { ctx: RouteContext; out: { status: number; body: any } } {
   const out: { status: number; body: any } = { status: 0, body: null }
   const res: any = {
     writeHead(status: number) { out.status = status; return res },
@@ -47,11 +47,11 @@ function consumeCtx(id: string, body: unknown, raw?: string): { ctx: RouteContex
       if (event === 'end') cb()
     },
   }
-  return { ctx: { req, res, path, method: 'POST', url } as RouteContext, out }
+  return { ctx: { req, res, path, method: 'POST', url, auth } as RouteContext, out }
 }
 
-async function post(id: string, body: unknown, raw?: string) {
-  const c = consumeCtx(id, body, raw)
+async function post(id: string, body: unknown, raw?: string, auth?: RouteContext['auth']) {
+  const c = consumeCtx(id, body, raw, auth)
   expect(await tryHandleApprovals(c.ctx)).toBe(true)
   return c.out
 }
@@ -286,7 +286,7 @@ describe('payment consume is bound to the payload', () => {
   function payment(id: string, opts: { payload?: string | null; hash?: string | null; status?: 'approved' | 'pending' } = {}) {
     const payload = opts.payload === undefined ? PAYLOAD : opts.payload
     createApproval({
-      id, agent_id: 'brainy', category: 'payment', action_description: 'Kifizetés: 10 000 Ft',
+      id, agent_id: 'shadow-builder', category: 'payment', action_description: 'Kifizetés: 10 000 Ft',
       action_payload: payload, content_hash: opts.hash === undefined ? sha(PAYLOAD) : opts.hash,
     })
     if ((opts.status ?? 'approved') === 'approved') resolveApproval(id, 'approved', 'dashboard_owner')
@@ -342,13 +342,48 @@ describe('payment consume is bound to the payload', () => {
     expect(consumeCategoryApproval({ id: 'p8', category: 'routine_trivial_fix', contentHash: HASH, consumer: 't', windowSeconds: W }).ok).toBe(true)
   })
 
+  // Card a7369207: the route spends a payment row only for a per-agent token naming itself as the consumer.
+  const asBuilder: RouteContext['auth'] = { kind: 'token', agent: 'shadow-builder', tokenAgent: 'shadow-builder' }
   it('the route answers 409 unbound for a legacy row and 200 for a bound one', async () => {
     payment('p9', { payload: null })
-    const o = await post('p9', { category: 'payment', content_hash: sha(PAYLOAD), consumer: 'shadow-builder' })
+    const o = await post('p9', { category: 'payment', content_hash: sha(PAYLOAD), consumer: 'shadow-builder' }, undefined, asBuilder)
     expect(o.status).toBe(409)
     expect(o.body).toMatchObject({ ok: false, reason: 'unbound' })
     payment('p10')
-    expect((await post('p10', { category: 'payment', content_hash: sha(PAYLOAD), consumer: 'shadow-builder' })).status).toBe(200)
+    expect((await post('p10', { category: 'payment', content_hash: sha(PAYLOAD), consumer: 'shadow-builder' }, undefined, asBuilder)).status).toBe(200)
+  })
+
+  it('card a7369207: without a per-agent token, or under another consumer name, the route answers 403 and spends nothing', async () => {
+    payment('p11')
+    const body = { category: 'payment', content_hash: sha(PAYLOAD), consumer: 'shadow-builder' }
+    const callers: Array<[string, RouteContext['auth']]> = [
+      ['no auth', undefined],
+      ['shared bearer', { kind: 'token' }],
+      ['shared bearer claiming the agent (X-Agent-Id)', { kind: 'token', agent: 'shadow-builder' }],
+      ['owner session', { kind: 'session', user: 'owner' }],
+      ['another agent token', { kind: 'token', agent: 'masik', tokenAgent: 'masik' }],
+    ]
+    for (const [what, auth] of callers) {
+      const o = await post('p11', body, undefined, auth)
+      expect(o.status, what).toBe(403)
+      expect(getApproval('p11')!.consumed_at, what).toBeNull()
+    }
+    // the own token under a foreign consumer name is refused too; under its own name it spends the row once
+    expect((await post('p11', { ...body, consumer: 'payment-tool' }, undefined, asBuilder)).status).toBe(403)
+    expect(getApproval('p11')!.consumed_at).toBeNull()
+    expect((await post('p11', body, undefined, asBuilder)).status).toBe(200)
+    expect(getApproval('p11')!.consumed_by).toBe('shadow-builder')
+  })
+
+  it('card a7369207: the shared bearer cannot dodge the binding by naming another category or no category', async () => {
+    payment('p12')
+    const shared: RouteContext['auth'] = { kind: 'token' }
+    const other = await post('p12', { category: 'routine_trivial_fix', content_hash: sha(PAYLOAD), consumer: 'shadow-builder' }, undefined, shared)
+    expect(other.status).toBe(409)
+    expect(other.body).toMatchObject({ ok: false, reason: 'wrong_category' })
+    const letter = await post('p12', { content_hash: sha(PAYLOAD), consumer: 'shadow-builder' }, undefined, shared)
+    expect(letter.status).not.toBe(200)
+    expect(getApproval('p12')!.consumed_at).toBeNull()
   })
 })
 

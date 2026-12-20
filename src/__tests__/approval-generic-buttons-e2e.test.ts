@@ -123,10 +123,10 @@ function fakeRes(out: Out) {
   return res
 }
 
-async function route(method: string, path: string, raw: string): Promise<Out> {
+async function route(method: string, path: string, raw: string, auth?: RouteContext['auth']): Promise<Out> {
   const out: Out = { status: 0, raw: '', body: null }
   const url = new URL(`http://localhost:3420${path}`)
-  expect(await tryHandleApprovals({ req: fakeReq(raw), res: fakeRes(out), path, method, url } as unknown as RouteContext)).toBe(true)
+  expect(await tryHandleApprovals({ req: fakeReq(raw), res: fakeRes(out), path, method, url, auth } as unknown as RouteContext)).toBe(true)
   return out
 }
 
@@ -403,15 +403,18 @@ describe('generic approval buttons end to end (card 5f6677b1, N3)', () => {
     expect(isOwnerVerified(id)).toBe(false)
 
     // A different hash or category does not consume it; the right pair does, once.
-    const consume = { category: 'payment', content_hash: contentHash, consumer: 'payment-tool' }
-    expect((await route('POST', `/api/approvals/${id}/consume`, JSON.stringify({ ...consume, content_hash: sha('mas') }))).status).toBe(409)
-    expect((await route('POST', `/api/approvals/${id}/consume`, JSON.stringify({ ...consume, category: 'skill_patch' }))).status).toBe(409)
+    // Card a7369207: a payment row is spent only by a per-agent token naming itself as the consumer.
+    const consume = { category: 'payment', content_hash: contentHash, consumer: 'marveen' }
+    const tool: RouteContext['auth'] = { kind: 'token', agent: 'marveen', tokenAgent: 'marveen' }
+    expect((await route('POST', `/api/approvals/${id}/consume`, JSON.stringify({ ...consume, content_hash: sha('mas') }), tool)).status).toBe(409)
+    expect((await route('POST', `/api/approvals/${id}/consume`, JSON.stringify({ ...consume, category: 'skill_patch' }), tool)).status).toBe(409)
+    expect((await route('POST', `/api/approvals/${id}/consume`, JSON.stringify(consume))).status).toBe(403)
     expect(getApproval(id)!.consumed_at).toBeNull()
-    expect((await route('POST', `/api/approvals/${id}/consume`, JSON.stringify(consume))).status).toBe(200)
-    const second = await route('POST', `/api/approvals/${id}/consume`, JSON.stringify(consume))
+    expect((await route('POST', `/api/approvals/${id}/consume`, JSON.stringify(consume), tool)).status).toBe(200)
+    const second = await route('POST', `/api/approvals/${id}/consume`, JSON.stringify(consume), tool)
     expect(second.status).toBe(409)
     expect(second.body.ok).toBe(false)
-    expect(getApproval(id)!.consumed_by).toBe('payment-tool')
+    expect(getApproval(id)!.consumed_by).toBe('marveen')
   })
 
   it('4. skill_patch with a content_hash: approve, then a stale second press is already_resolved (the plugin\'s settle branch)', async () => {
