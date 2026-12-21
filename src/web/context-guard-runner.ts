@@ -2,12 +2,13 @@ import { contextGuardSupportsEngine } from '../context-guard.js'
 import { readAgentEngineConfigSafe } from './agent-config.js'
 import { statSync, readFileSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, relative } from 'node:path'
+import { homedir } from 'node:os'
 import { logger } from '../logger.js'
 import { BOT_NAME, MAIN_AGENT_ID, PROJECT_ROOT, WEB_PORT } from '../config.js'
 import { episodeHandoffStep } from '../episode-block.js'
 import { hardRestartMarveenChannels, lastMainRespawnAt, MARVEEN_POST_RESPAWN_GRACE_MS, markAgentRestartPending, readConfiguredMainModel } from './channel-monitor.js'
 import { shouldDeferForRecentRespawn } from './stuck-tool-call-watcher.js'
-import { listAgentNames, listAllAgentNames, agentDir, readAgentModel, readAgentRemoteHost, readAgentWorksourceChannel } from './agent-config.js'
+import { listAgentNames, listAllAgentNames, agentDir, readAgentModel, readAgentRemoteHost, readAgentWorksourceChannel, readAgentCustomProvider, readAgentCustomProviderContextTokens } from './agent-config.js'
 import { configDirFor } from './main-transcript-root.js'
 import {
   agentRunState,
@@ -25,7 +26,7 @@ import { deliverWhenReady, RESUME_DELIVERY_OPTIONS } from './resume-delivery.js'
 import { notifyChannel } from '../notify.js'
 import { MAIN_CHANNELS_SESSION } from './main-agent.js'
 import { detectPaneState, hasBackgroundWork, paneShowsContextSaturation, paneShowsContextSaturationHardError } from '../pane-state.js'
-import { readContextTokensFromProjectDir, readActiveModelFromProjectDir, readTranscriptMtimeFromProjectDir, readTranscriptTailFromProjectDir, readLastTurnActivityMs } from './active-model.js'
+import { readContextTokensFromProjectDir, readAutoCompactPointFromProjectDir, readActiveModelFromProjectDir, readTranscriptMtimeFromProjectDir, readTranscriptTailFromProjectDir, readLastTurnActivityMs } from './active-model.js'
 import { readContextGuardConfig } from './context-guard-store.js'
 import { expireDeepProfiles } from './context-profile-expiry.js'
 import { agentHeavyJobs, gateAlive, heavyJobPaths, liveHeavyJobDeps, sessionPanePids, type GatedJob } from './heavy-job-owner.js'
@@ -66,6 +67,10 @@ import {
   withLaunchWindowMarker,
   isKnownContextModel,
   calibrateLimit,
+  capAtCompaction,
+  defaultCompactPoint,
+  parseAutoCompactWindow,
+  compactPointForWindow,
   handoffStaleMinutes,
   applyDailyHandoffSkipSweep,
   applyPeriodicHandoffSkipSweep,
@@ -822,7 +827,46 @@ function guardModelFor(name: string): string {
 /** CTXUNKNOWNMODEL1122: true when the pct is measured against the 200k fallback of a model id the guard does not know
  *  (no limitTokens pinned). The dashboard badge says so. */
 export function contextWindowAssumed(name: string, cfgLimit: number | null): boolean {
-  return !cfgLimit && !isKnownContextModel(guardModelFor(name))
+  return !cfgLimit && customProviderWindow(name) === null && !isKnownContextModel(guardModelFor(name))
+}
+
+/**
+ * SPLASHCTX1206: the window a custom-provider agent's launch tells Claude Code (customProviderContextTokens, exported
+ * as CLAUDE_CODE_MAX_CONTEXT_TOKENS by agent-process.ts customProviderContextExport and the main agent's helper): the
+ * guard measures against the same number, so the tiers fire for the window the session really has. Null when the
+ * agent has no custom provider or no window set. A pinned limitTokens still wins.
+ */
+export function customProviderWindow(name: string): number | null {
+  return readAgentCustomProvider(name) !== null ? readAgentCustomProviderContextTokens(name) : null
+}
+
+/**
+ * CGCOMPACT1212: where Claude Code auto-compacts this agent's session, in tokens, or null when nothing says. The
+ * smallest of: CLAUDE_CODE_AUTO_COMPACT_WINDOW, an `autoCompactWindow` in the settings files the session reads (the
+ * project root's, the agent's working dir's, and its config root's), and the measured point, the session's own last
+ * automatic compaction (the largest of its last three, see readAutoCompactPointFromProjectDir). The smallest, because a
+ * too-small window makes a handoff early and loud, while a too-large one leaves the guard blind (the calibrateLimit
+ * rule). Per-model `modelSettings` windows are not read; the measured point covers them once the session has
+ * compacted once. The env is the DASHBOARD process's, not the session's launch environment: a value set only where an
+ * agent is launched is seen through its settings files or its measured point, not here.
+ */
+export function compactionPoint(name: string): number | null {
+  const found: number[] = []
+  const add = (v: number | null): void => { if (v !== null) found.push(v) }
+  // A configured value is a WINDOW, not the point: the CLI compacts below it (compactPointForWindow).
+  const addWindow = (w: number | null): void => add(w === null ? null : compactPointForWindow(w))
+  addWindow(parseAutoCompactWindow(process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW))
+  const configRoot = configDirFor(name) ?? join(homedir(), '.claude')
+  const files = new Set([
+    join(PROJECT_ROOT, '.claude', 'settings.json'), join(PROJECT_ROOT, '.claude', 'settings.local.json'),
+    join(workingDirFor(name), '.claude', 'settings.json'), join(workingDirFor(name), '.claude', 'settings.local.json'),
+    join(configRoot, 'settings.json'),
+  ])
+  for (const f of files) {
+    try { addWindow(parseAutoCompactWindow(JSON.parse(readFileSync(f, 'utf-8'))?.autoCompactWindow)) } catch { /* absent or unreadable */ }
+  }
+  add(readAutoCompactPointFromProjectDir(workingDirFor(name), configDirFor(name)))
+  return found.length > 0 ? Math.min(...found) : null
 }
 
 /** Agent -> model already warned about, so the unknown-model WARN is logged once per agent and model. */
@@ -835,8 +879,12 @@ export function measurePct(name: string, cfgLimit: number | null, opts: { learn?
   const tokens = readContextTokensFromProjectDir(workingDir, configDir)
   if (tokens === null || tokens <= 0) return null
   let limit: number
+  const declared = cfgLimit ? null : customProviderWindow(name)
   if (cfgLimit) {
     limit = cfgLimit
+  } else if (declared !== null) {
+    // The window the launch declared: a stated number, so no calibration and no unknown-model warning.
+    limit = declared
   } else {
     const model = guardModelFor(name)
     if (!isKnownContextModel(model) && unknownModelWarned.get(name) !== model) {
@@ -851,6 +899,9 @@ export function measurePct(name: string, cfgLimit: number | null, opts: { learn?
     // window the previous session already proved (see HighwaterMap above).
     limit = calibrateLimit(observedHighwater(name, model, tokens, opts.learn !== false), contextLimitForModel(model))
   }
+  // CGCOMPACT1212: a declared or inferred window is capped where the CLI compacts; a pinned limitTokens is not. With
+  // nothing set or measured, an Anthropic 1M model takes the documented default point (an inferred window only).
+  if (!cfgLimit) limit = capAtCompaction(limit, compactionPoint(name) ?? (declared === null ? defaultCompactPoint(guardModelFor(name)) : null))
   return tokens / limit
 }
 
@@ -992,7 +1043,7 @@ async function performRestart(name: string): Promise<void> {
     // (and warns + falls back to a pane respawn if the plist is absent), uses
     // respawn-pane-FRESH on Linux -- fresh is exactly what the guard wants --
     // and writes the shared respawn stamp so the other respawners defer to us.
-    const res = hardRestartMarveenChannels()
+    const res = await hardRestartMarveenChannels()
     if (!res.ok) throw new Error(res.error ?? 'main channels hard restart failed')
   } else {
     // DANICTXHUROK906: claim the reconcile grace window BEFORE the stop, so

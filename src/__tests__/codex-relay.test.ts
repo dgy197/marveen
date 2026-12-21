@@ -9,6 +9,9 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { codexRelayDir, codexRelayFilesystemEntries, renderCodexConfig, renderCodexOverrides, scaffoldCodexHome } from '../web/agent-engine.js'
 import { readAgentEngineConfig, AGENTS_BASE_DIR } from '../web/agent-config.js'
+import { seedAgentConfig } from './helpers/engine-boundary-seed.js'
+import { engineBoundaryPath, writeEngineBoundaryRecord } from '../web/agent-engine-boundary.js'
+import { STORE_DIR } from '../config.js'
 
 const RELAY_MJS = fileURLToPath(new URL('../../scripts/codex-relay/relay.mjs', import.meta.url))
 const MCP_SHIM_MJS = fileURLToPath(new URL('../../scripts/codex-relay/mcp-shim.mjs', import.meta.url))
@@ -44,7 +47,9 @@ describe('renderCodexConfig relay profile', () => {
     const out = renderCodexConfig(WORKSPACE, { 'marveen-dashboard': dashboardServerSeat }, { profile: 'relay', codexHome: CODEX_HOME, agentName: 'relay-agent' })
     expect(out.startsWith([
       'sandbox_mode = "workspace-write"',
-      'approval_policy = "on-request"',
+      'approval_policy = "never"',
+      'project_doc_max_bytes = 262144',
+      'project_doc_fallback_filenames = ["CLAUDE.md"]',
       'default_permissions = "marveen-relay"',
       'web_search = "disabled"',
       'check_for_update_on_startup = false',
@@ -54,10 +59,13 @@ describe('renderCodexConfig relay profile', () => {
       'exclude_slash_tmp = true',
       'exclude_tmpdir_env_var = true',
       '',
+      '[shell_environment_policy]',
+      'inherit = "core"',
+      '',
       '[permissions.marveen-relay.filesystem]',
       ...codexRelayFilesystemEntries(WORKSPACE, CODEX_HOME).map(([path, access]) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`),
       '',
-      '[features]', 'apps = false', '',
+      '[features]', 'apps = false', 'daemon_auto_start = false', '',
       `[projects.${JSON.stringify(WORKSPACE)}]`,
       'trust_level = "trusted"',
       '',
@@ -106,17 +114,19 @@ describe('renderCodexOverrides relay profile', () => {
     // existing validator in full-access mode; under relay it is replaced first,
     // so the rendering succeeds and no credential reaches argv.
     const overrides = renderCodexOverrides(WORKSPACE, { 'marveen-dashboard': dashboardServerSeat }, { profile: 'relay', codexHome: CODEX_HOME, agentName: 'relay-agent' })
-    expect(overrides.slice(0, 11)).toEqual([
+    expect(overrides.slice(0, 13)).toEqual([
       'sandbox_mode="workspace-write"',
-      'approval_policy="on-request"',
+      'approval_policy="never"',
       'default_permissions="marveen-relay"',
       'web_search="disabled"',
       'check_for_update_on_startup=false',
       'sandbox_workspace_write.network_access=false',
       'sandbox_workspace_write.exclude_slash_tmp=true',
       'sandbox_workspace_write.exclude_tmpdir_env_var=true',
+      'shell_environment_policy.inherit="core"',
       `permissions.marveen-relay.filesystem={${codexRelayFilesystemEntries(WORKSPACE, CODEX_HOME).map(([path, access]) => `${JSON.stringify(path)}=${JSON.stringify(access)}`).join(',')}}`,
       'features.apps=false',
+      'features.daemon_auto_start=false',
       `projects.${WORKSPACE}.trust_level="trusted"`,
     ])
     expect(overrides.some(line => line.startsWith('notice.'))).toBe(false)
@@ -131,12 +141,13 @@ describe('renderCodexOverrides relay profile', () => {
   })
 })
 
-describe('default rendering unchanged', () => {
-  it('keeps full-access output byte-identical to f8893083 for both renderers', () => {
-    // Golden strings from the full-access branches at f8893083.
+describe('default full-access rendering', () => {
+  it('keeps exact full-access output for both renderers', () => {
+    // Golden strings from f8893083, plus the project-doc settings.
     const servers = { 'marveen-dashboard': dashboardServerOverrides }
     const config = [
       'sandbox_mode = "danger-full-access"', 'approval_policy = "never"',
+      'project_doc_max_bytes = 262144', 'project_doc_fallback_filenames = ["CLAUDE.md"]',
       'check_for_update_on_startup = false',
       '', '[notice]', 'hide_full_access_warning = true', '',
       '[projects."/tmp/marveen-relay-ws"]', 'trust_level = "trusted"', '', '[mcp_servers]',
@@ -148,6 +159,7 @@ describe('default rendering unchanged', () => {
       'sandbox_mode="danger-full-access"', 'approval_policy="never"',
       'check_for_update_on_startup=false',
       'notice.hide_full_access_warning=true', 'projects./tmp/marveen-relay-ws.trust_level="trusted"',
+      'project_doc_max_bytes=262144', 'project_doc_fallback_filenames=["CLAUDE.md"]',
       'mcp_servers.marveen-dashboard.command="node"',
       'mcp_servers.marveen-dashboard.args=["dist/dashboard-mcp.js"]',
       'mcp_servers.marveen-dashboard.env_vars=["MARVEEN_DASHBOARD_TOKEN","MARVEEN_DASHBOARD_URL"]',
@@ -601,7 +613,7 @@ describe('mcp-shim.mjs integration', () => {
     })
   }, 30_000)
 
-  it('lists the 8 tools and bridges a call through the relay files', async () => {
+  it('lists the 13 tools and bridges a call through the relay files', async () => {
     const work = mkdtempSync(join(tmpdir(), 'marveen-shim-test-'))
     const relayDir = join(work, 'relay')
     const requestsDir = join(relayDir, 'requests')
@@ -651,6 +663,8 @@ describe('mcp-shim.mjs integration', () => {
       const tools = (listed as { result: { tools: Array<{ name: string }> } }).result.tools
       expect(tools.map(tool => tool.name).sort()).toEqual([
         'marveen_daily_log_append',
+        'marveen_gromzo_reply',
+        'marveen_gromzo_typing',
         'marveen_inter_agent_message',
         'marveen_kanban_comment_post',
         'marveen_kanban_move',
@@ -658,6 +672,9 @@ describe('mcp-shim.mjs integration', () => {
         'marveen_memory_retract',
         'marveen_memory_save',
         'marveen_memory_search',
+        'marveen_promise_add',
+        'marveen_promise_close',
+        'marveen_promise_list',
       ])
 
       // Unknown tool -> -32601.
@@ -794,10 +811,9 @@ describe('readAgentEngineConfig codexSandbox', () => {
   const dir = join(AGENTS_BASE_DIR, name)
   const homes: string[] = []
 
-  const writeConfig = (config: Record<string, unknown>) => {
-    mkdirSync(dir, { recursive: true })
-    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify(config))
-  }
+  // CODEXCONFHATAR1212: the reader takes the boundary from the store record, so the fixture writes both.
+  const storeHadFile = existsSync(engineBoundaryPath())
+  const writeConfig = (config: Record<string, unknown>) => seedAgentConfig(dir, name, STORE_DIR, config)
   const newCodexHome = () => {
     const home = mkdtempSync(join(tmpdir(), 'marveen-codex-home-'))
     homes.push(home)
@@ -807,6 +823,8 @@ describe('readAgentEngineConfig codexSandbox', () => {
   afterAll(() => {
     rmSync(dir, { recursive: true, force: true })
     for (const home of homes) rmSync(home, { recursive: true, force: true })
+    if (storeHadFile) writeEngineBoundaryRecord(name, null)
+    else rmSync(engineBoundaryPath(), { force: true })
     // Drop the agents/ root too when this run created it (ENOTEMPTY = a real
     // install already had agents; leave those alone).
     try { rmdirSync(AGENTS_BASE_DIR) } catch { /* not empty or absent */ }

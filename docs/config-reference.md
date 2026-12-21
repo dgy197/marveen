@@ -206,6 +206,16 @@ Minden dashboard-szerkeszthető beállítás egy bejegyzésként szerepel a regi
 | `DISCORD_OWNER_USER_ID` | string | üres | mind | igen (csatorna-indítás) |
 | `DISCORD_BACKFILL` | boolean | `1` (be) | mind | igen (csatorna-indítás) |
 | `DISCORD_CHANNEL_POLICY` | string (JSON) | üres | mind | igen (csatorna-indítás) |
+| `DISCORD_VOICE` | boolean | `0` (ki) | mind | igen (csatorna-indítás) |
+| `DISCORD_VOICE_CHANNELS` | csatorna-ID lista | üres | mind | igen (csatorna-indítás) |
+| `DISCORD_VOICE_WAKE_WORD` | szó vagy `off` | a `BOT_NAME` első szava | mind | igen (csatorna-indítás) |
+| `DISCORD_VOICE_TTS_VOICE` | Piper hangnév | `hu_HU-anna-medium` | mind | igen (csatorna-indítás) |
+| `DISCORD_VOICE_END_SILENCE_MS` | int (min 500, max 5000) | `800` | mind | igen (csatorna-indítás) |
+| `DISCORD_VOICE_CONVERSATION_IDLE_S` | int (min 15, max 1800) | `120` | mind | igen (csatorna-indítás) |
+| `DISCORD_VOICE_MERGE_MS` | int (min 0, max 10000) | `2200` | mind | igen (csatorna-indítás) |
+| `DISCORD_VOICE_BARGE_IN` | boolean | `1` (be) | mind | igen (csatorna-indítás) |
+| `DISCORD_VOICE_BARGE_DUCK_PCT` | int (min 0, max 100) | `25` | mind | igen (csatorna-indítás) |
+| `DISCORD_VOICE_JOIN_NOTICE` | egy sor, max 300 karakter, `{name}` | üres (beépített szöveg) | mind | igen (csatorna-indítás) |
 
 #### `MAIN_AGENT_ISOLATED_CONFIG` -- a fő agent config-izolációja (macOS)
 
@@ -422,8 +432,38 @@ szóló üzenet szálat nyit magán, és a válasz abba megy (csak olyan csatorn
 Ha a szál nem nyitható meg, egy sor megy a csatornába, és az üzenet nem jut el a sessionig. Alapból ki van kapcsolva.
 A `history`-hoz hasonlóan csak idézőjel nélküli `true` vagy `false` lehet.
 
+**Másik bot üzenete.** Egy másik bot üzenete csak akkor jut el az ágenshez, ha a szövegében név szerint
+megszólítja a botot (`<@bot-ID>`), egy engedélyezett szerver-csatornában, és az a bot az ID-jával szerepel a csatorna
+engedélyezett felhasználói (`allowFrom`) között (üres lista mellett bot nem írhat). A `DISCORD_CHANNEL_POLICY` szerepe
+botot nem enged be, csak embert. Ha az `allowFrom`-ban megnevezett bot mások szövegét teszi közzé (továbbító, idéző,
+fordító bot), azok az emberek is elérik rajta át az ágenst. DM-ben soha. Hurokvédelem csatornánként: két bot-üzenet között legalább 30 mp,
+10 percenként legfeljebb 3; ami fölötte jön, eldobódik, egy naplósorral.
+
 **Kitűzés.** `DISCORD_ADMIN_ACTIONS=pin` (csak a gazda, felülírás-kulcs): az ágens kitűzhet és levehet egy üzenetet
 az engedélyezett csatornákban. Üresen ezek az eszközök nem is látszanak. Üzenet törlése és szerep-módosítás nincs.
+
+**Hangcsatorna.** `DISCORD_VOICE=1` (csak a gazda, felülírás-kulcs, alapból ki): a bot beszédet fogad és válaszol a
+Discord hangcsatornáiban. Előfeltétel: `DISCORD_VOICE_DEPS=1 scripts/install-voice.sh` (a beszédfelismerő, a
+felolvasó hang és a hangcsatorna-könyvtárak a `MARVEEN_VOICE_DIR` alá, alapból `~/.local/share/marveen-voice`).
+- Automatikus belépés csak a `DISCORD_VOICE_CHANNELS`-ben felsorolt (vesszővel elválasztott ID-k) és az
+  `access.json`-ban engedélyezett csatornákba, és csak akkor, ha párosított tag van bent. Szerverenként egy
+  csatorna. Az utolsó párosított tag távozása után 30 mp-cel kilép. Üres lista: nincs automatikus belépés, csak a
+  `voice_join` eszköz (a gazdának bent kell lennie).
+- Csak a párosított felhasználók (`allowFrom`, és ha a csatornának saját listája van, az is) hangja jut el a
+  felismerőig; másé nem is fogadódik.
+- Névkapu: csak az a mondat jut el az ágensig, amelyben elhangzik a neve (`DISCORD_VOICE_WAKE_WORD`, alapból a
+  `BOT_NAME` első szava). A név beszélgetést nyit az illetővel: amíg nyitva van, a mondatai név nélkül is
+  átmennek, és ha a bot felolvasása közben belebeszél, a felolvasás elhalkul (`DISCORD_VOICE_BARGE_DUCK_PCT`, alapból
+  25%), és csak akkor áll le, ha a leirat szót talál a beszédében; rövid hang (pl. „aha”) vagy szöveg nélküli zaj
+  (forgalom, ventilátor) után visszahangosodik. `DISCORD_VOICE_BARGE_IN=0`: a felolvasás alatti beszéd nem hat rá. A beszélgetést az ágens zárja, ha a
+  beszélő a nevével elköszön (a megfogalmazást az ágens ítéli meg, nincs szólista), vagy magától zárul
+  `DISCORD_VOICE_CONVERSATION_IDLE_S` másodperc csend után. Egy mondat `DISCORD_VOICE_END_SILENCE_MS` csendnél
+  zárul, de ha a beszélő `DISCORD_VOICE_MERGE_MS` ezredmásodpercen belül folytatja, a darabok egy üzenetként mennek
+  tovább (a 15 mp-nél hosszabb beszéd is, darabolva leírva). Az eldobott mondat szövege nem kerül naplóba. `off`:
+  minden mondat átmegy (kifejezett beállítás kell hozzá).
+- A hangcsatorna szöveges csevegője a csatorna minden tagjának látszik: oda a leirat helyett csak a válasz megy,
+  sima szövegként (fájl, gomb, embed nem), és ugyanezt fel is olvassa (`DISCORD_VOICE_TTS_VOICE`). Belépéskor egy
+  sorban jelzi, hogy hallgat, és mire figyel (`DISCORD_VOICE_JOIN_NOTICE`, `{name}` a bot neve; üresen beépített szöveg).
 
 **Kész-jel.** A megválaszolt üzenet a válasz kimenetele után ✅-t kap (sikertelen válasz után nem). Ha az
 `access.json`-ban érkezés-jelző reakció is be van állítva (`/discord:access set ackReaction 👀`), az ugyanúgy megmarad.
@@ -803,7 +843,7 @@ Nincs hozzá beállítás: mindkettő mindig be van kapcsolva. Részletek: [memo
 
 | Mi | Viselkedés |
 |----|------------|
-| Napló-tükör | Minden `POST /api/daily-log` bejegyzés egy `cold` tier-ű, `episodic` szektorú `memories` sort is létrehoz (`[Napló ÉÉÉÉ-HH-NN ÓÓ:PP] <szöveg>`, kulcsszó `napi-naplo, ÉÉÉÉ-HH-NN`), a kapcsolatot a `daily_log_memory` tábla tartja. A memória-tartalomszűrőn elbukó szöveg a naplóba ettől még bekerül, tükör nélkül (`memory_mirror: "skipped:content-filter"`). |
+| Napló-tükör | Minden `POST /api/daily-log` bejegyzés egy `cold` tier-ű, `episodic` szektorú `memories` sort is létrehoz (`[Napló ÉÉÉÉ-HH-NN ÓÓ:PP] <szöveg>`, kulcsszó `napi-naplo, ÉÉÉÉ-HH-NN`), a kapcsolatot a `daily_log_memory` tábla tartja. A memória-tartalomszűrőn elbukó szöveg a naplóba ettől még bekerül, tükör nélkül (`memory_mirror: "skipped:content-filter"`). Az opcionális `date` (`ÉÉÉÉ-HH-NN`, a mai vagy korábbi nap) egy pótolt bejegyzést és a tükrét arra a napra teszi; hibás, nem létező vagy jövőbeli dátum 400, soha nem csendes visszaesés a mai napra. Egy korábbi napra pótolt bejegyzés tükrének címkéje óraidő nélküli (`[Napló ÉÉÉÉ-HH-NN] <szöveg>`), mert az írás ideje egy másik napé. A címke és a kulcsszó a pótolt napot viszi, a tükör `created_at`-je viszont az írás ideje, ezért a memória-keresés dátumszűrője (`date=`, `since`/`until`) a pótolt bejegyzést az írás napján találja meg; a pótolt napra a `napi-naplo, ÉÉÉÉ-HH-NN` kulcsszó vagy a `GET /api/daily-log?date=` keres. A válasz `date` mezője a ténylegesen tárolt nap. |
 | Backfill | `npx tsx scripts/daily-log-backfill-memories.ts [--db <út>] [--apply]`. Alapból szárazon fut és nem ír semmit (csak olvasásra nyitja az adatbázist, migráció nélkül); `--apply` ír, idempotens. |
 | Dátumszűrő | `GET /api/memories?...&date=<kifejezés>` vagy `&since=ÉÉÉÉ-HH-NN&until=ÉÉÉÉ-HH-NN`, telepítési időzóna (`APP_TZ`) szerinti naptári napokra. SQL-ben, a LIMIT előtt, minden keresési ágban. Érvénytelen érték 400. A `X-Memory-Search` fejléc `date=<tól>..<ig>` mezője mutatja a használt tartományt. |
 | Relevancia | A hasonlósági küszöb (`MEMORY_VECTOR_MIN_MARGIN`, `MEMORY_VECTOR_BASELINE_MIN_ROWS`, `MEMORY_VECTOR_SMALL_CORPUS_MIN_SIMILARITY`) a dátumablakba eső jelöltekből számolódik; egy szűk ablak a kis-korpusz padlóra eshet. |
@@ -875,6 +915,8 @@ A főbb konfigurációs változók a launchd plist-ben (`~/Library/LaunchAgents/
 | `OWNER_NAME` | A tulajdonos neve (pl. "Jónás Gergő") |
 | `BOT_NAME` | A főágens neve (pl. "Jarvis") |
 | `VOICE_TRANSCRIBE_INBOUND` | `1` = a text módú ügynököknél is átirat készül a bejövő hangüzenetről (alapból ki; az ügynökönkénti `voice.transcribeInbound` felülírja). Lásd `voice.md` |
+| `MARVEEN_WHISPER_DEVICE` | A hangüzenet-átirat (faster-whisper) eszköze: `cpu` (alapból), `cuda` vagy `auto`. Ismeretlen értékre `cpu`. Lásd `voice.md` |
+| `MARVEEN_WHISPER_COMPUTE_TYPE` | A hangüzenet-átirat számítási típusa: `int8` (alapból) vagy a CTranslate2 egy másik neve (pl. GPU-n `int8_float16`). Ismeretlen értékre `int8`. Lásd `voice.md` |
 | `USAGE_LIMIT_NOTICE_ROUTE` | Hová menjen az ütemező usage-limit jelzése: `both` (alapból) = a gazda privát chatje (a képernyő-sorral) ÉS a fő ágens üzenetsora (képernyő-szöveg nélkül), `owner` = csak a gazda chatje, `main` = csak a fő ágens (ha az üzenet nem írható be, a gazda chatje). Ha maga a fő ágens fogyott ki, a gazda chatjébe megy. Azonnal hat. A `main` értéket csak a gazda állíthatja be (felülírás-kulcs); a `.env`-ben álló `main` nem hat, az `owner` igen. |
 | `PERMISSION_ALERT_MARKS` | Mikor szóljon a figyelő egy megválaszolatlan engedélykérő dialógusról: vesszővel elválasztott időpontok a dialógus megjelenésétől (alapból `15m,30m,1h,2h,8h,24h`; egy al-ügynök kérdéséről a fő ügynök azonnal üzenetet kap, a gazda az első időponttól; `s`/`m`/`h`/`d`, a puszta szám perc). Az utolsó érték egyben az ismétlési idő; a `0` első értékként azonnali jelzés. Értelmezhetetlen értéknél az alapértelmezés marad, naplózva |
 | `MEMORY_ABSTAIN_MIN_COS` | Csak a `store/config-overrides.json`-ből és a `.env`-ből olvassa (ebben a sorrendben); a folyamat környezete, így a launchd plist kulcsa is, NEM számít. A hibrid memóriakeresés relevancia-címkéjének küszöbe (0-1). Csak az `abstain=1`-gyel hívott `GET /api/memories?mode=hybrid` használja: az `X-Memory-Search` fejléc végére `; top-cos=<x.xx>; overlap=<n>; relevance=<low\|ok\|unknown>` kerül. Címke, nem szűrő: a találatok ugyanazok. Pontszám = topCos + `W_GAP` * (topCos - második cos) + `W_OVERLAP` * min(átfedés, 2) + `W_FTS` * (szigorú kulcsszavas találat); `low`, ha a pontszám a küszöb alatt van. Üres (alap) vagy hibás érték = kikapcsolva: `relevance=unknown`. A vektoros ág kiesésekor (embedding-hiba) mindig `unknown`, soha `low`. Kalibrálva (2026-10-17, v2-mérce, bge-m3): 0.53, minden súly 0; Brainy hold-out mérése előtt NE állítsd be (6 negatív kérdésre illesztve, a felső margó 0.011) |
@@ -900,8 +942,9 @@ A főbb konfigurációs változók a launchd plist-ben (`~/Library/LaunchAgents/
 | `MEMORY_GATE_MAX_CONTRADICT_PER_DAY` | Csak a `.env`-ből olvassa (a `store/config-overrides.json`, a folyamat környezete és a Beállítások oldal NEM számít); változtatás dashboard-újraindítást kér. Ld. [memory-write-gate.md](memory-write-gate.md). Napi legfeljebb ennyi `CONTRADICT` kaphat `would_apply` jelölést, 0-1000, alap 20 |
 | `WEB_ONLY` | `true` = minden háttér-szolgáltatás ki (ütemező, router, monitorok, worker-előindítás). **Csak a folyamat környezetéből hat** (`WEB_ONLY=true node dist/index.js`); a `.env`-be írva hatástalan, mert nincs dotenv |
 | `MARVEEN_ALLOW_SECOND_INSTANCE_SERVICES` | Egy második példány (git worktree, ideiglenes mappában álló klón) WEB_ONLY nélkül sem futtat háttér-szolgáltatást, mert az ütemezője a globális ütemezett feladatokat az élő sessionökbe lőné. `1` = mégis fusson (szándékos teszt-példány), és ezt indításkor figyelmeztetésként naplózza. **Csak a folyamat környezetéből hat**, mint a `WEB_ONLY`. Második példánynak a git worktree és az ideiglenes mappában (`/tmp`, `/private/tmp`, `/var/folders`, az OS tmpdir) álló klón számít: egy ezeken KÍVÜLI sima `git clone` telepítésnek számít, ott a szolgáltatások futnak, tehát ott a `WEB_ONLY=true` a védelem |
-| `MARVEEN_CODEX_SANDBOX` | A dashboard a Codex-motoros ágens indításakor adja át az indítónak (`scripts/codex-agent.sh`), amely ebből állítja össze a codex CLI sandbox-profilját. Értéke az ágens `agent-config.json`-jének `engine` beállításához tartozó `codexSandbox` mező: `full-access` (alapértelmezés) vagy `relay` (a dashboard-hívások ilyenkor a sandboxon kívüli relay-démonon át mennek). **Nem kézzel állítandó**: a start mindig a beállított profilt írja bele (a folyamatörökölt értéket felülírja), ismeretlen értéknél az indítás hibával megáll |
-| `MARVEEN_RELAY_DIR` | A `relay` sandbox-profilú Codex-ágens dashboard-shimje (`scripts/codex-relay/mcp-shim.mjs`) ebből a könyvtárból dolgozik: minden dashboard-hívás kérése fájlba íródik ide (`store/codex-relay/<ágensnév>/requests/`), és a sandboxon kívül futó relay-démon válaszol rájuk, így a sandboxban nem landol dashboard-token. A dashboard a generált codex-konfig `mcp_servers.marveen-dashboard.env` blokkjában állítja be, kézzel nem kell |
+| `MARVEEN_CODEX_SANDBOX` | A dashboard a Codex-motoros ágens indításakor adja át az indítónak (`scripts/codex-agent.sh`), amely ebből állítja össze a codex CLI sandbox-profilját. Értéke az ágens `codexSandbox` beállítása a `store/agent-engine-boundary.json`-ból (ezt csak a dashboard írja; az ágens saját `agent-config.json`-ja nem dönti el): `full-access` vagy `relay` (a dashboard-hívások ilyenkor a sandboxon kívüli relay-démonon át mennek). Egy új Codex-ügynök a gazda-belépéssel létrehozva `full-access`, hacsak nem `relay`-t kér; gazda-belépés nélkül (az első futás tokenjével) létrehozva `relay`. A meglévő ügynök a tárolt profilját tartja (CODEXOPEN1214). **Nem kézzel állítandó**: a start mindig a beállított profilt írja bele (a folyamatörökölt értéket felülírja), ismeretlen értéknél az indítás hibával megáll |
+| `MARVEEN_CODEX_BIN` | A Codex-motoros ágens indítója (`scripts/codex-agent.sh`) és a Codex-belépés ezt a codex binárist használja. Ha nincs beállítva, a dashboard a saját telepítését adja át (`.codex-cli/` a telepítés gyökerében), ha az megvan, különben a PATH-on talált `codex`-et (CODEXINSTALL1214). A saját telepítést az ágens-űrlap Codex-motor választásakor teszi fel vagy frissíti: `npm ci --ignore-scripts` a `scripts/codex-cli/` rögzített package.json-jából és package-lock.json-jából (verzió és integrity-hash), rendszergazdai jog nélkül, csak dashboard-belépéssel. Ha a gazda beállítja, az ő értéke érvényes, és a dashboard nem telepít |
+| `MARVEEN_RELAY_DIR` | A `relay` sandbox-profilú Codex-ágens dashboard-shimje (`scripts/codex-relay/mcp-shim.mjs`) ebből a könyvtárból dolgozik: minden dashboard-hívás kérése fájlba íródik ide (`store/codex-relay/<ágensnév>/requests/`), és a sandboxon kívül futó relay-démon válaszol rájuk, így a sandboxban nem landol dashboard-token. A dashboard a generált codex-konfig `mcp_servers.marveen-dashboard.env` blokkjában állítja be, kézzel nem kell. A shim-bejegyzés akkor kerül a konfigba, ha az ágens `.mcp.json`-ja megnevezi a `marveen-dashboard` szervert, vagy ha az ágensnek `gromzo: true` van: a Gromzo-válasz (`marveen_gromzo_reply`) csak a shimen át megy ki. Egy korábban shim nélkül generált seat-konfigba a következő induláskor kerül be (CODEXGROMZOREPLY1214). A shim-bejegyzésben a `default_tools_approval_mode = "approve"` sor is ott áll: nélküle a Codex (0.177.4-en mérve) az `approval_policy = "never"` miatt minden shim-hívást megtagad. Egy e sor nélkül generált régebbi shim-bejegyzés a következő induláskor kapja meg, ha a fájlban pontosan a régebbi generált alak áll. Egy `full-access` ágens `gromzo: true` mellett ugyanezt a shim-bejegyzést kapja `marveen-dashboard` szerverként, a többi örökölt szervere mellé (az azonos nevű örökölt bejegyzés helyére), és neki is elindul a relay-démon és a Gromzo-bridge (CODEXOPEN1214). Full-access módban a shim nem véd tokent: az ágens a dashboard felhasználójaként maga is olvashatja. Ott a shim csak a válasz útja, ugyanazokkal a válasz-ellenőrzésekkel |
 | `MARVEEN_SPAWN_BROKER` | A dashboard a négy központi tmux-segédhívását egy kis spawn broker folyamaton keresztül végzi, így nem a dashboard főfolyamata indítja el az egyes tmux-gyerekfolyamatokat. `off` = a broker nem indul el, minden ilyen hívás közvetlenül a dashboard folyamatából fut, ahogy a broker bevezetése előtt (hibaelhárításhoz vagy visszalépéshez hasznos). Bármely más értéknél vagy beállítás nélkül a brokert használja. **Csak a folyamat környezetéből hat**, mint a `WEB_ONLY`; a `.env`-be írva hatástalan, mert nincs dotenv. A broker indulásakor olvasódik be, ezért a módosításához újra kell indítani a dashboardot |
 | `MXD_DASH_SOCK` | A marveen-mxd dash.sock útja. **Fordítva: csak a `.env` fájlból olvasódik** (hívásonként), a folyamat környezetéből nem; nélküle a platform-alapértelmezett, éles socket. Teszt-példánynál a saját `.env`-jébe írd |
 
