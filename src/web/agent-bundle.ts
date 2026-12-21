@@ -13,6 +13,7 @@ import {
   realpathSync,
   unlinkSync,
 } from 'node:fs'
+import { exportBoundaryConfig, importBoundary, readEngineBoundaryStore, writeEngineBoundaryRecord, type BoundaryRecord, type PendingField } from './agent-engine-boundary.js'
 import { join, basename, dirname, relative, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
@@ -176,7 +177,32 @@ export function stageAgentForExport(
   stageAgentDir: string,
   includeSecrets: boolean,
 ): string[] {
-  return stageAgentDirForExport(agentDir(name), stageAgentDir, includeSecrets)
+  const staged = stageAgentDirForExport(agentDir(name), stageAgentDir, includeSecrets)
+  // CODEXCONFHATAR1212 (C5): the bundle carries the store's boundary record, never the agent's own file values.
+  const cfgPath = join(stageAgentDir, 'agent-config.json')
+  if (existsSync(cfgPath)) {
+    let cfg: unknown = {}
+    try { cfg = JSON.parse(readFileSync(cfgPath, 'utf-8')) } catch { /* malformed: exported without boundary keys */ }
+    const store = readEngineBoundaryStore()
+    if (!store.ok) throw new Error('engine boundary store is unreadable; not exporting the agent boundary from its own file')
+    const record = Object.hasOwn(store.agents, name) ? store.agents[name] : undefined
+    const fileConfig = cfg && typeof cfg === 'object' && !Array.isArray(cfg) ? cfg as Record<string, unknown> : {}
+    atomicWriteFileSync(cfgPath, JSON.stringify(exportBoundaryConfig(fileConfig, record), null, 2))
+  }
+  return staged
+}
+
+// CODEXCONFHATAR1212: an imported agent's boundary keys leave the staged file and become its store record (written
+// once the agent dir is in place). A package is no owner decision: full-access and an unvalidated engine stay pending.
+function splitStagedBoundary(stagedAgentDir: string): BoundaryRecord | null {
+  const cfgPath = join(stagedAgentDir, 'agent-config.json')
+  if (!existsSync(cfgPath)) return null
+  let cfg: unknown
+  try { cfg = JSON.parse(readFileSync(cfgPath, 'utf-8')) } catch { return null }
+  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return null
+  const split = importBoundary(cfg as Record<string, unknown>)
+  atomicWriteFileSync(cfgPath, JSON.stringify(split.fileConfig, null, 2))
+  return split.record
 }
 
 /**
@@ -441,6 +467,8 @@ export interface ImportResult {
   // were discarded for a NEW agent (the route generates the settings from the
   // default profile). Key names only, never values. Empty on overwrite.
   droppedSettings: string[]
+  /** CODEXCONFHATAR1212: the engine boundary fields that wait for the owner (absent when none). */
+  boundaryPending?: PendingField[]
   /** ISSUE3056: what happened to the bundle's file-memory/ (absent when the bundle had none). */
   fileMemory?: { state: 'imported' | 'skipped_shared_target' | 'over_cap'; written: number; renamed: number; indexAppended: boolean }
 }
@@ -623,6 +651,8 @@ export function importAgentBundle(
   bundle: Buffer,
   opts: {
     overrideName?: string; overwrite?: boolean; resolveDest?: (name: string) => string; admit?: BundleImportAdmit
+    /** CODEXCONFHATAR1212: the engine boundary store to write (the live store by default; tests use their own). */
+    boundaryPath?: string
     /** ISSUE3056: the imported agent's memory folder and whether it is shared (the live install's by default). */
     memoryTarget?: (name: string, dest: string) => { dir: string; shared: boolean }
     now?: () => Date
@@ -665,6 +695,7 @@ export function importAgentBundle(
     sanitizeImportedConfig(stagedAgentDir)
     // MIOAGENTINSTALL1114 (plan 4.2, M27): a package record from an archive must not make an agent a "package agent".
     dropPackageRecord(stagedAgentDir)
+    const boundary = splitStagedBoundary(stagedAgentDir)
 
     const dest = resolveDest(name) // agentDir: safeJoin rejects traversal
     const exists = existsSync(dest)
@@ -674,6 +705,8 @@ export function importAgentBundle(
     applyKeptSecurityProfile(stagedAgentDir, exists ? dest : null)
     const droppedSettings = exists ? [] : dropStagedSettings(stagedAgentDir)
     const droppedEntries = [...installStagedAgent(stagedAgentDir, dest, exists), ...strippedLinksUnder(strippedLinks, 'agent')].sort()
+    // Null removes an overwritten agent's old record too.
+    writeEngineBoundaryRecord(name, boundary, opts.boundaryPath)
 
     // ISSUE3056: the file memory, read as untrusted (lstat, plain *.md only, the cap), into the target's own folder,
     // never over an existing file, and never into a folder the main agent or another agent shares.
@@ -694,7 +727,7 @@ export function importAgentBundle(
       }
     }
 
-    return { name, manifest, overwritten: exists, droppedEntries, droppedSettings, ...(fileMemory ? { fileMemory } : {}) }
+    return { name, manifest, overwritten: exists, droppedEntries, droppedSettings, ...(fileMemory ? { fileMemory } : {}), ...(boundary?.pending?.length ? { boundaryPending: boundary.pending } : {}) }
   } finally {
     rmSync(work, { recursive: true, force: true })
   }
@@ -850,7 +883,7 @@ export function peekBundleKind(bundle: Buffer): 'agent' | 'fleet' {
 }
 
 export interface FleetImportResult {
-  imported: { name: string; overwritten: boolean; droppedEntries: string[]; droppedSettings: string[] }[]
+  imported: { name: string; overwritten: boolean; droppedEntries: string[]; droppedSettings: string[]; boundaryPending?: PendingField[] }[]
   skipped: { name: string; reason: string }[]
   includesSecrets: boolean
 }
@@ -862,7 +895,7 @@ export interface FleetImportResult {
 // A malformed bundle (bad archive / wrong kind) throws as a whole.
 export function importAllAgentsBundle(
   bundle: Buffer,
-  opts: { overwrite?: boolean; resolveDest?: (name: string) => string; admit?: BundleImportAdmit } = {},
+  opts: { overwrite?: boolean; resolveDest?: (name: string) => string; admit?: BundleImportAdmit; boundaryPath?: string } = {},
 ): FleetImportResult {
   const resolveDest = opts.resolveDest ?? agentDir
   const work = makeTempDir('marveen-fleet-import-')
@@ -917,13 +950,15 @@ export function importAllAgentsBundle(
       assertInsideExtractRoot(extractRoot, stagedAgentDir)
       sanitizeImportedConfig(stagedAgentDir)
       dropPackageRecord(stagedAgentDir)
+      const boundary = splitStagedBoundary(stagedAgentDir)
       const dest = resolveDest(name) // agentDir: safeJoin rejects traversal
       const exists = existsSync(dest)
       if (exists && !opts.overwrite) { skipped.push({ name, reason: 'already exists' }); continue }
       applyKeptSecurityProfile(stagedAgentDir, exists ? dest : null)
       const droppedSettings = exists ? [] : dropStagedSettings(stagedAgentDir)
       const droppedEntries = [...installStagedAgent(stagedAgentDir, dest, exists), ...strippedLinksUnder(strippedLinks, join('agents', entry))].sort()
-      imported.push({ name, overwritten: exists, droppedEntries, droppedSettings })
+      writeEngineBoundaryRecord(name, boundary, opts.boundaryPath)
+      imported.push({ name, overwritten: exists, droppedEntries, droppedSettings, ...(boundary?.pending?.length ? { boundaryPending: boundary.pending } : {}) })
     }
 
     return { imported, skipped, includesSecrets: manifest.includesSecrets }

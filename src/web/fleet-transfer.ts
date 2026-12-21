@@ -7,6 +7,7 @@
 // Source code, build artefacts, OAuth tokens, and machine-specific paths are
 // NOT included -- those come from a normal `npm ci && npm run build` install.
 
+import { exportBoundaryConfig, importBoundary, readEngineBoundaryStore, withoutBoundaryKeys, writeEngineBoundaryRecord, type BoundaryRecord } from './agent-engine-boundary.js'
 import {
   existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync,
 } from 'node:fs'
@@ -26,6 +27,7 @@ import { applyKeptConfigKeys, readExistingConfigForKeep } from './package-config
 import { isPackageAgentDir } from './agent-package/marker.js'
 import { safeJoin, sanitizeAgentName, isServicePrincipalId, SERVICE_PREFIX_RESERVED_MESSAGE } from './sanitize.js'
 import { importedLabelColor } from '../css-color.js'
+import { hasControlOrBidiChar, stripControlOrBidiChars, validateKanbanWaitReason, firstDisallowedBoardTextChar, stripDisallowedBoardTextChars } from '../board-text.js'
 import { SCHEDULED_TASKS_DIR, type ScheduledTaskWritten } from './scheduled-tasks-io.js'
 import { registerScheduledTask } from './schedule-registry.js'
 import { getBindings } from './vault-bindings.js'
@@ -696,7 +698,7 @@ function exportMainAgent(
     },
     claudeMd: safeReadText(join(PROJECT_ROOT, 'CLAUDE.md')),
     soulMd: safeReadText(join(PROJECT_ROOT, 'SOUL.md')),
-    config: safeReadJson(join(PROJECT_ROOT, 'agent-config.json')),
+    config: withoutBoundaryKeys(safeReadJson(join(PROJECT_ROOT, 'agent-config.json'))),
     mcp,
     settings,
     channelsAccess,
@@ -750,7 +752,8 @@ function exportAgent(
 
   return {
     name,
-    config: safeReadJson(join(dir, 'agent-config.json')),
+    // CODEXCONFHATAR1212 (C5): the boundary comes from the store record, never from the agent's own file.
+    config: exportBoundaryConfig(safeReadJson(join(dir, 'agent-config.json')), boundaryRecordFor(name)),
     claudeMd: safeReadText(join(dir, 'CLAUDE.md')),
     soulMd: safeReadText(join(dir, 'SOUL.md')),
     mcp,
@@ -1045,6 +1048,119 @@ function validateNames(fleet: FleetJson): string[] {
   return errors
 }
 
+// FLEETIMPORTBIDI1203: a label name and a wait-reason note reach the owner's board. The routes refuse a control or
+// bidi character there (KANBANWAITBIDI1203); the import has nobody to give the error back to (the owner restores
+// their own export), so it CLEANS instead, and says how many it cleaned. After cleaning, the wait reason goes
+// through the routes' own validator, so the import never stores one a route would refuse (an "external" reason
+// whose note is gone, a note over 200 characters, a "date" without a timestamp): such a reason is dropped and
+// counted. A label whose name is empty after cleaning is left out, like a label without a name, and a card link
+// to a label that will not exist is left out too, so no link points at nothing. Label names are not unique
+// (labels.id is the key), so two names that become equal both stay, each with its own links.
+// The dry run and the apply both read this one plan, so they report the same numbers.
+type BoardTextPlan = {
+  labelNames: Map<string, string>
+  skippedLabelIds: Set<string>
+  waitReasons: Map<string, { kind: string | null; note: string | null; until: number | null }>
+  keepCardLabel: (labelId: unknown) => boolean
+  // KANBANTEXTBIDI1203: a card's title, description and test steps, and a comment, cleaned the multi-line way
+  // (newline, tab and carriage return kept). A title left empty falls back to the card's id, so the card and
+  // everything that hangs on it (comments, links, events) still arrives.
+  cardText: Map<string, { title: string; description: string | null; test_steps: string | null }>
+  cleanComment: (content: unknown) => unknown
+  droppedReasonCardIds: string[]
+  counts: {
+    labelsCleaned: number; labelsSkipped: number; notesCleaned: number; reasonsDropped: number; linksDropped: number
+    cardsCleaned: number; commentsCleaned: number
+  }
+}
+
+export function planImportedBoardText(fleet: FleetJson, labelExists: (id: string) => boolean): BoardTextPlan {
+  const counts = { labelsCleaned: 0, labelsSkipped: 0, notesCleaned: 0, reasonsDropped: 0, linksDropped: 0, cardsCleaned: 0, commentsCleaned: 0 }
+  const droppedReasonCardIds: string[] = []
+  const cardText = new Map<string, { title: string; description: string | null; test_steps: string | null }>()
+  const labelNames = new Map<string, string>()
+  const skippedLabelIds = new Set<string>()
+  const importable = new Set<string>()
+  for (const label of fleet.kanban?.labels ?? []) {
+    const l = label as any
+    if (!l.id || !l.name) continue
+    if (typeof l.name === 'string' && hasControlOrBidiChar(l.name)) {
+      const cleaned = stripControlOrBidiChars(l.name).trim()
+      if (!cleaned) { skippedLabelIds.add(String(l.id)); counts.labelsSkipped++; continue }
+      labelNames.set(String(l.id), cleaned)
+      counts.labelsCleaned++
+    }
+    importable.add(String(l.id))
+  }
+  const waitReasons = new Map<string, { kind: string | null; note: string | null; until: number | null }>()
+  for (const card of fleet.kanban?.cards ?? []) {
+    const c = card as any
+    if (!c.id) continue
+    const texts = [c.title, c.description, c.test_steps]
+    if (texts.some((t) => typeof t === 'string' && firstDisallowedBoardTextChar(t) !== null)) {
+      const clean = (t: unknown) => (typeof t === 'string' ? stripDisallowedBoardTextChars(t) : (t ?? null))
+      const title = clean(c.title)
+      cardText.set(String(c.id), {
+        title: typeof title === 'string' && title.trim() ? title : String(c.id),
+        description: clean(c.description) as string | null,
+        test_steps: clean(c.test_steps) as string | null,
+      })
+      counts.cardsCleaned++
+    }
+    const raw = { kind: c.wait_kind ?? null, note: c.wait_note ?? null, until: c.wait_until ?? null }
+    if (raw.kind === null) {
+      // no reason: nothing to store; stray note/until fields cannot come from a route
+      if (raw.note !== null || raw.until !== null) { counts.reasonsDropped++; droppedReasonCardIds.push(String(c.id)) }
+      waitReasons.set(String(c.id), { kind: null, note: null, until: null })
+      continue
+    }
+    let note = raw.note
+    if (typeof note === 'string' && hasControlOrBidiChar(note)) { note = stripControlOrBidiChars(note); counts.notesCleaned++ }
+    // the blocker of a "card" reason travels in kanban_card_blockers; only the reason's shape is checked here
+    const parsed = validateKanbanWaitReason({
+      kind: raw.kind,
+      ...(note !== null ? { note } : {}),
+      ...(raw.kind === 'date' ? { until: raw.until } : {}),
+      ...(raw.kind === 'card' ? { blockerId: 'import' } : {}),
+    })
+    if (!parsed.ok || parsed.reason === null) {
+      counts.reasonsDropped++
+      droppedReasonCardIds.push(String(c.id))
+      waitReasons.set(String(c.id), { kind: null, note: null, until: null })
+      continue
+    }
+    waitReasons.set(String(c.id), {
+      kind: parsed.reason.kind,
+      note: parsed.reason.note ?? null,
+      until: parsed.reason.kind === 'date' ? (parsed.reason.until ?? null) : null,
+    })
+  }
+  const keepCardLabel = (labelId: unknown) => importable.has(String(labelId)) || labelExists(String(labelId))
+  for (const cl of fleet.kanban?.cardLabels ?? []) {
+    const c = cl as any
+    if (c.card_id && c.label_id && !keepCardLabel(c.label_id)) counts.linksDropped++
+  }
+  const cleanComment = (content: unknown) => (typeof content === 'string' ? stripDisallowedBoardTextChars(content) : content)
+  for (const comment of fleet.kanban?.comments ?? []) {
+    const c = comment as any
+    if (c.card_id && typeof c.content === 'string' && firstDisallowedBoardTextChar(c.content) !== null) counts.commentsCleaned++
+  }
+  return { labelNames, skippedLabelIds, waitReasons, keepCardLabel, cardText, cleanComment, droppedReasonCardIds, counts }
+}
+
+/** The owner's one line about the cleaning, counts only (never the text itself); null when nothing was touched. */
+export function boardTextWarning(counts: BoardTextPlan['counts']): string | null {
+  const parts: string[] = []
+  if (counts.labelsCleaned) parts.push(`${counts.labelsCleaned} címkenévből vezérlő- vagy irányváltó karakter került ki`)
+  if (counts.labelsSkipped) parts.push(`${counts.labelsSkipped} címke kimaradt, mert a neve csak ilyen karakterekből állt`)
+  if (counts.linksDropped) parts.push(`${counts.linksDropped} kártya-címke kapcsolat kimaradt, mert a címkéje nem kerül be`)
+  if (counts.notesCleaned) parts.push(`${counts.notesCleaned} várakozási megjegyzésből vezérlő- vagy irányváltó karakter került ki`)
+  if (counts.reasonsDropped) parts.push(`${counts.reasonsDropped} kártya várakozási oka kimaradt, mert a tisztítás után nem érvényes`)
+  if (counts.cardsCleaned) parts.push(`${counts.cardsCleaned} kártya címéből, leírásából vagy teszt-lépéseiből vezérlő- vagy irányváltó karakter került ki`)
+  if (counts.commentsCleaned) parts.push(`${counts.commentsCleaned} kommentből vezérlő- vagy irányváltó karakter került ki`)
+  return parts.length ? `Kanban: ${parts.join('; ')}.` : null
+}
+
 function buildDiffReport(fleet: FleetJson): DiffReport {
   const db = getDb()
   const warnings: string[] = []
@@ -1100,6 +1216,8 @@ function buildDiffReport(fleet: FleetJson): DiffReport {
   // Identity takeover preview
   const dryPlan = planIdentityTakeover(fleet)
   warnings.push(...dryPlan.warnings)
+  const boardWarning = boardTextWarning(planImportedBoardText(fleet, (id) => !!db.prepare('SELECT 1 FROM labels WHERE id = ?').get(id)).counts)
+  if (boardWarning) warnings.push(boardWarning)
   const drySourceId = dryPlan.sourceAgentId
   if (drySourceId) {
     warnings.push(
@@ -1178,12 +1296,13 @@ function writeMainAgentFiles(ma: MainAgentExport, tracker: WriteTracker): void {
 
   if (ma.claudeMd) trackedWrite(join(PROJECT_ROOT, 'CLAUDE.md'), ma.claudeMd, tracker)
   if (ma.soulMd) trackedWrite(join(PROJECT_ROOT, 'SOUL.md'), ma.soulMd, tracker)
+  // CODEXCONFHATAR1212: the boundary keys of the package never land in the main agent's file.
   // Card 51538ebc BD2: same rule as for sub-agents: the package never sets
   // PACKAGE_UNTRUSTED_CONFIG_KEYS; the existing main config keeps its values.
   if (ma.config && Object.keys(ma.config).length) {
     const mainCfgPath = join(PROJECT_ROOT, 'agent-config.json')
     const mainConfig = applyKeptConfigKeys(
-      { ...(ma.config as Record<string, unknown>) },
+      { ...withoutBoundaryKeys(ma.config as Record<string, unknown>) },
       existsSync(mainCfgPath) ? readExistingConfigForKeep(mainCfgPath) : null,
     )
     trackedWrite(mainCfgPath, JSON.stringify(mainConfig, null, 2), tracker)
@@ -1249,7 +1368,13 @@ function mergeMainAccess(path: string, imported: unknown): unknown {
  * written (card 24e137ef D4): the route generates a new agent's settings from the
  * default profile, never from the package.
  */
-function writeAgentFiles(agent: AgentExport, tracker: WriteTracker): string[] | null {
+function boundaryRecordFor(name: string): BoundaryRecord | undefined {
+  const store = readEngineBoundaryStore()
+  if (!store.ok) throw new Error('engine boundary store is unreadable; not exporting agent boundaries from the agents\' own files')
+  return Object.hasOwn(store.agents, name) ? store.agents[name] : undefined
+}
+
+function writeAgentFiles(agent: AgentExport, tracker: WriteTracker, boundary: Map<string, BoundaryRecord | null>): string[] | null {
   // B1: names already validated by validateNames() before this is called
   const dir = safeJoin(AGENTS_BASE_DIR, agent.name)
   const claudeDir = safeJoin(dir, '.claude')
@@ -1260,8 +1385,11 @@ function writeAgentFiles(agent: AgentExport, tracker: WriteTracker): string[] | 
   // agent keeps its own values and settings.json; a new agent gets none of them
   // (defaults).
   const existingAgent = existsSync(join(dir, 'agent-config.json'))
+  // CODEXCONFHATAR1212: the boundary keys never land in the file; the record goes to the store after the import.
+  const split = importBoundary(agent.config && typeof agent.config === 'object' && !Array.isArray(agent.config) ? agent.config : {})
+  boundary.set(agent.name, split.record)
   const importedConfig = applyKeptConfigKeys(
-    { ...(agent.config as Record<string, unknown>) },
+    { ...split.fileConfig },
     existingAgent ? readExistingConfigForKeep(join(dir, 'agent-config.json')) : null,
   )
   trackedWrite(join(dir, 'agent-config.json'), JSON.stringify(importedConfig, null, 2), tracker)
@@ -1394,8 +1522,9 @@ export function importFleet(
 
     // 1. Sub-agent files
     const newAgents: { name: string; droppedSettings: string[] }[] = []
+    const boundary = new Map<string, BoundaryRecord | null>()
     for (const agent of fleet.agents ?? []) {
-      const dropped = writeAgentFiles(agent, tracker)
+      const dropped = writeAgentFiles(agent, tracker, boundary)
       if (dropped) newAgents.push({ name: agent.name, droppedSettings: dropped })
     }
 
@@ -1432,6 +1561,9 @@ export function importFleet(
     if (s.norbertPersonal && Object.keys(s.norbertPersonal).length)
       trackedWrite(join(STORE_DIR, 'norbert-personal.json'), JSON.stringify(s.norbertPersonal, null, 2), tracker)
 
+    // FLEETIMPORTBIDI1203: read BEFORE any label is written, so the link rule matches the dry run's.
+    const boardPlan = planImportedBoardText(fleet, (id) => !!db.prepare('SELECT 1 FROM labels WHERE id = ?').get(id))
+
     // 5. DB -- single transaction (H3: before vault so vault is last and cleanup is cleaner)
     const importTx = db.transaction(() => {
       // labels first (FK dep for kanban_card_labels)
@@ -1439,13 +1571,14 @@ export function importFleet(
       for (const label of fleet.kanban?.labels ?? []) {
         const l = label as any
         if (!l.id || !l.name) { logger.warn({ id: l.id }, 'Fleet import: skipping label with missing required fields'); continue }
+        if (boardPlan.skippedLabelIds.has(String(l.id))) { logger.warn({ id: l.id }, 'Fleet import: skipping label whose name is only control or bidi characters'); continue }
         // the colour reaches CSS backgrounds on the dashboard: hex is kept as
         // written, a colour name / numeric rgb() / hsl() becomes hex, a bare
         // var(--token) is kept, anything else is replaced with the default
         const imported = importedLabelColor(l.color)
         if (imported.replaced) logger.warn({ id: l.id }, 'Fleet import: label colour is not a colour, replaced with the default')
         db.prepare('INSERT OR IGNORE INTO labels (id, name, color, created_at) VALUES (?, ?, ?, ?)')
-          .run(l.id, l.name, imported.color, l.created_at)
+          .run(l.id, boardPlan.labelNames.get(String(l.id)) ?? l.name, imported.color, l.created_at)
       }
 
       for (const card of fleet.kanban?.cards ?? []) {
@@ -1457,9 +1590,14 @@ export function importFleet(
           `INSERT OR IGNORE INTO kanban_cards
            (id, title, description, test_steps, status, assignee, priority, project,
             due_date, start_date, sort_order, created_at, updated_at, archived_at, parent_id, dispatched_at,
-            claimed_by, claimed_at, claim_expires_at, version, done_evidence)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        ).run(c.id, c.title, c.description ?? null, c.test_steps ?? null, c.status, c.assignee ?? null,
+            claimed_by, claimed_at, claim_expires_at, version, done_evidence,
+            wait_kind, wait_note, wait_until)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).run(c.id, ...(() => {
+          // KANBANTEXTBIDI1203: the cleaned text, when the plan had to clean it
+          const t = boardPlan.cardText.get(String(c.id))
+          return t ? [t.title, t.description, t.test_steps] : [c.title, c.description ?? null, c.test_steps ?? null]
+        })(), c.status, c.assignee ?? null,
           c.priority, c.project ?? null, c.due_date ?? null, c.start_date ?? null, c.sort_order,
           c.created_at, c.updated_at, c.archived_at ?? null, c.parent_id ?? null, c.dispatched_at ?? null,
           // The claim lock rides along: a card someone was working on stays
@@ -1470,16 +1608,21 @@ export function importFleet(
           // checked against the same number after it. An export from an install
           // without the column has none: the NOT NULL column starts at 0.
           Number.isSafeInteger(c.version) && c.version >= 0 ? c.version : 0,
-          c.done_evidence ?? null)
+          c.done_evidence ?? null,
+          // Why a waiting card waits: the export is SELECT *, so without these the reason is dropped on the new host.
+          // FLEETIMPORTBIDI1203: cleaned and validated like the routes do (planImportedBoardText).
+          ...(() => { const w = boardPlan.waitReasons.get(String(c.id)); return [w?.kind ?? null, w?.note ?? null, w?.until ?? null] })())
       }
 
       // kanban comments (idempotent: card_id + content)
       for (const comment of fleet.kanban?.comments ?? []) {
         const c = comment as any
-        if (!c.card_id || !c.content) continue
-        if (!db.prepare('SELECT 1 FROM kanban_comments WHERE card_id = ? AND content = ?').get(c.card_id, c.content)) {
+        // KANBANTEXTBIDI1203: cleaned the multi-line way; one left empty is skipped like an empty one
+        const content = boardPlan.cleanComment(c.content)
+        if (!c.card_id || !content) continue
+        if (!db.prepare('SELECT 1 FROM kanban_comments WHERE card_id = ? AND content = ?').get(c.card_id, content)) {
           db.prepare('INSERT INTO kanban_comments (card_id, author, content, created_at) VALUES (?, ?, ?, ?)')
-            .run(c.card_id, c.author, c.content, c.created_at)
+            .run(c.card_id, c.author, content, c.created_at)
         }
       }
 
@@ -1497,6 +1640,7 @@ export function importFleet(
       for (const cl of fleet.kanban?.cardLabels ?? []) {
         const c = cl as any
         if (!c.card_id || !c.label_id) continue
+        if (!boardPlan.keepCardLabel(c.label_id)) continue
         db.prepare('INSERT OR IGNORE INTO kanban_card_labels (card_id, label_id, created_at) VALUES (?, ?, ?)')
           .run(c.card_id, c.label_id, c.created_at)
       }
@@ -1592,6 +1736,12 @@ export function importFleet(
     const applyWarnings: string[] = []
     const { identity: takeover, sourceAgentId, warnings: identityWarnings } = planIdentityTakeover(fleet)
     applyWarnings.push(...identityWarnings)
+    const boardWarning = boardTextWarning(boardPlan.counts)
+    if (boardWarning) applyWarnings.push(boardWarning)
+    // KANBANTEXTBIDI1203 (Samu, on #3292): which cards lost their wait reason, for the log only; never the text
+    if (boardPlan.droppedReasonCardIds.length > 0) {
+      logger.warn({ cardIds: boardPlan.droppedReasonCardIds }, 'Fleet import: wait reasons dropped (not valid after cleaning)')
+    }
     if (sourceAgentId) {
       const overridesPath = join(STORE_DIR, 'config-overrides.json')
       // JSONCLOBBER926B: a corrupt config-overrides.json is refused, not
@@ -1634,6 +1784,18 @@ export function importFleet(
       } catch (err) {
         logger.warn({ err, task: task.dirName }, 'Fleet import: scheduled task not registered (runner will skip it)')
       }
+    }
+
+    // CODEXCONFHATAR1212: the imported agents' boundary records, once every file is written. A record that waits for
+    // the owner is named in the answer: such an agent does not start until the owner confirms it.
+    const boundaryPending: string[] = []
+    for (const [name, record] of boundary) {
+      writeEngineBoundaryRecord(name, record)
+      if (record?.pending?.length) boundaryPending.push(name)
+    }
+    if (boundaryPending.length) {
+      applyWarnings.push(`Engine boundary waits for the owner's confirmation: ${boundaryPending.join(', ')}`)
+      logger.warn({ agents: boundaryPending }, 'Fleet import: engine boundary waits for the owner')
     }
 
     logger.info({ agents: (fleet.agents ?? []).map(a => a.name) }, 'Fleet import completed')

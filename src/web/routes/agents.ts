@@ -4,14 +4,16 @@ import { callerLabel } from '../admin-switch.js'
 import { execGateApplies, admitCodeExecAdmin, recordCodeExecAdmin, codeExecAuditTrail } from '../code-exec-admin.js'
 import { admitBearerCredentialAdmin, type CredentialAdminAction } from '../credential-admin.js'
 import { readPlanTokenStatus, type PlanTokenLaunchStatus } from '../plan-token-launch.js'
-import { validateAgentEngine, preflightCodexHome, syncCodexInstructions, omitDefaultCodexIdentity, type AgentEngine } from '../agent-engine.js'
-import { readAgentEngineConfigSafe, validateAgentEngineConfig } from '../agent-config.js'
+import { validateAgentEngine, preflightCodexHome, syncCodexInstructions, omitDefaultCodexIdentity, codexHomeFor, type AgentEngine } from '../agent-engine.js'
+import { readAgentEngineConfig, readAgentEngineConfigSafe, readAgentGromzo, validateAgentEngineConfig } from '../agent-config.js'
+import { boundaryConfigInput, engineBoundaryReview, readEngineBoundaryStore, recordFromEngineConfig, withoutBoundaryKeys, writeEngineBoundaryRecord } from '../agent-engine-boundary.js'
 import { isSingleLineEnvValue } from '../../env.js'
 import { join, extname, dirname } from 'node:path'
 import { homedir, platform, tmpdir } from 'node:os'
 import type { ServerResponse } from 'node:http'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { createHash } from 'node:crypto'
 import { logger } from '../../logger.js'
 import { beginRestart, endRestart } from '../restart-lock.js'
 import { restartOptsFromBody, scheduleMainRestartWake, wantsMainRestartWake } from '../restart-wake.js'
@@ -38,6 +40,8 @@ import { readUpdatingTrace } from '../agent-package/update.js'
 import { claudeSupportForCli, CLAUDE_MODEL_MIN_CLI } from '../../claude-cli-support.js'
 import { CHANNEL_PLUGIN_IDS } from '../plugin-ids.js'
 import { getSecret, setSecret, deleteSecret, listSecrets } from '../vault.js'
+import { codexLoginStatus, startCodexDeviceLogin, cancelCodexDeviceLogin, codexApiKeyLogin, codexLogout } from '../codex-login.js'
+import { codexModelList, installCodexHome } from '../codex-models.js'
 import { loadOpenRouterCatalog, fetchAllOpenRouterModels, loadCuratedManual, addCuratedManual, removeCuratedManual, resolveOpenRouterModel } from '../openrouter-models.js'
 import { listCustomProviders, loadCustomProvider } from '../custom-providers.js'
 import { interactiveKeyPolicy, decideInteractiveLaunch, type InteractiveRefusal } from '../interactive-key-guard.js'
@@ -144,6 +148,7 @@ import {
 } from '../agent-scaffold.js'
 
 import {
+  type StartOpts,
   isAgentRunning,
   agentRunState,
   startAgentProcess,
@@ -154,6 +159,7 @@ import {
   agentSessionName,
   sendPromptToSession,
   capturePane,
+  captureParkedInputView,
   withTmuxBatch,
   prefetchPaneCaptures,
   paneCurrentCommand,
@@ -203,7 +209,7 @@ import {
   resolveProfileTemplate,
   resolveProfilePlaceholders,
 } from '../profiles.js'
-import { safeJoin } from '../sanitize.js'
+import { safeJoin, sanitizeAgentName } from '../sanitize.js'
 import { AGENT_NAME_RE } from '../../config-registry.js'
 import { refuseIfCliCannotLaunch, createAgentFromSpec } from '../agent-create.js'
 import { parseMultipart } from '../multipart.js'
@@ -236,6 +242,7 @@ import {
 import { getTokenSummary } from '../token-usage.js'
 import { readAgentTranscript, isTranscriptAllowed } from '../agent-transcript.js'
 import { configDirFor } from '../main-transcript-root.js'
+import { managedSettingsPath } from '../org-managed-settings.js'
 import { kindAllowed, FORBIDDEN_KIND, mayActAsOwner, mayActAsOwnerOrFirstRun, refuseOwner, OWNER_SESSION_REQUIRED } from './auth.js'
 import { liveFleetTokenField } from '../fleet-token-drift-live.js'
 import { RESTART_STALE_PATH, handleFleetTokenRestartStale } from '../fleet-token-restart.js'
@@ -410,16 +417,6 @@ function matchChannelRoute(path: string, suffix: string): [string, ChannelProvid
   return null
 }
 
-function managedSettingsPath(): string {
-  switch (platform()) {
-    case 'darwin':
-      return '/Library/Application Support/ClaudeCode/managed-settings.json'
-    case 'win32':
-      return join(process.env.ProgramData || 'C:\\ProgramData', 'ClaudeCode', 'managed-settings.json')
-    default:
-      return '/etc/claude-code/managed-settings.json'
-  }
-}
 const MANAGED_SETTINGS_PATH = managedSettingsPath()
 const SLACK_ALLOWLIST_ENTRY = { plugin: 'slack-channel', marketplace: 'marveen-marketplace' }
 
@@ -834,7 +831,10 @@ function getAgentSummary(name: string): AgentSummary {
     planTokenLaunch: name === MAIN_AGENT_ID ? null : readPlanTokenStatus(name),
     team: readAgentTeam(name),
     hasTelegram: tg.hasTelegram,
-    telegramBotUsername: tg.botUsername,
+    // INVITELINKLIST1201: a sub-agent's config carries no username; the looked-up one, shown as "@name" like the main's.
+    telegramBotUsername: tg.botUsername ?? (tg.hasTelegram && name !== MAIN_AGENT_ID
+      ? (() => { const b = peekTelegramBotName(name); return b ? `@${b.replace(/^@+/, '')}` : undefined })()
+      : undefined),
     hasDiscord: dc.hasDiscord,
     hasSlack: sc.hasSlack,
     hasGooglechat: gc.hasGooglechat,
@@ -935,8 +935,12 @@ const INBOX_DRAIN_CAP = 10
 // paneCommand is read for LOCAL sessions only. A remote agent would need a
 // second ssh round-trip per poll; omitting it keeps the previous behaviour
 // (paneCommand null => never 'dead') rather than paying that on every tick.
-function paneActivityLabel(running: boolean, pane: string | null, paneCommand: string | null = null): ActivityState {
-  return activityState({ running, pane, paneCommand })
+//
+// session (#3490) is given for a LOCAL agent only: it lets a Codex composer that
+// reads 'typing' be re-read dim-stripped, at most one extra capture for such a
+// pane. A remote agent would pay that re-read over ssh on every poll.
+function paneActivityLabel(running: boolean, pane: string | null, paneCommand: string | null = null, session: string | null = null): ActivityState {
+  return activityState({ running, pane, paneCommand, readDimStripped: session ? () => captureParkedInputView(session) : undefined })
 }
 
 // PICKERCLIKAPU923: the CLI launch gate of the model writers. It lives in agent-create.ts since the create
@@ -983,23 +987,127 @@ export function applyAgentTeam(name: string, data: any): { ok: true; team: TeamC
   return { ok: true, team: next, tagline: readAgentTagline(name), warnings, cycleRejected }
 }
 
+/** POST /api/agents/:name/start's start, lifted out (HOSTINGERAUTOSTART1208): the approved create starts its new agent
+ *  through it, so there is one start path. Never the main agent. A start that ran (or found the agent running) records the operator's
+ *  intent, so the monitor keeps the agent up across shared tmux-server restarts and reboots (agent-desired-state.ts). */
+export async function startAgentAndKeepUp(name: string, opts: StartOpts = {}): Promise<{ ok: boolean; pid?: number; error?: string }> {
+  // The main agent's lifecycle is service-managed. The route refuses it before this call; the guard is here too, so no
+  // caller of the shared start can start it.
+  if (isMainChannelsAgent(name)) return { ok: false, error: 'Main agent lifecycle is service-managed' }
+  const result = await startAgentProcess(name, opts)
+  if (result.ok || result.error === 'Agent is already running') addDesiredAgent(name)
+  return result
+}
+
+// INVITELINKLIST1201: the bot @username an invite link needs. The config readers carry no username for a sub-agent
+// (readAgentTelegramConfig never sets it), so it is asked from Telegram with the channel token. The invite LIST used
+// only the config reader, so a sub-agent's invites came back without a link: the owner saw "no username" and no copy
+// button, and on a plain-http dashboard (a Tailscale address is no secure context, the clipboard API is missing) the
+// one copy of the link, the clipboard write after creating it, silently failed. Create and list now share this.
+// The same name fills the "@bot" placeholder of the agent's channel tab (telegramBotUsername in the agent summary),
+// which for a sub-agent was always empty for the same reason. A found name is kept per agent and token for the life
+// of the process (only a hash of the token is kept, a new token is a new key); a failed lookup is not kept.
+const botNameCache = new Map<string, string>()
+// The agent summary is polled; on a miss it starts one background lookup, and after a failed one waits this long.
+const BOT_NAME_WARM_RETRY_MS = 5 * 60 * 1000
+const botNameWarm = new Map<string, number>()
+// One getMe per agent + token at a time: the list, the summary and a create share the lookup that is already running.
+const botNameInflight = new Map<string, Promise<string | undefined>>()
+// How long the invite LIST waits for an uncached name. The getMe fetch has no timeout of its own, so on a host where
+// api.telegram.org is slow or blocked an unbounded wait would hold every opening of the list until the fetch fails.
+// Past this the list answers without a link; the lookup runs on and fills the cache for the next opening.
+export const INVITE_LIST_BOT_NAME_WAIT_MS = 1500
+
+export function clearInviteBotNameCache(): void {
+  botNameCache.clear()
+  botNameWarm.clear()
+  botNameInflight.clear()
+}
+
+function telegramBotNameKey(name: string, token: string): string {
+  return `${name}:${createHash('sha256').update(token, 'utf8').digest('hex').slice(0, 16)}`
+}
+
+function readTelegramChannelToken(name: string): string | null {
+  const stateDir = name === MAIN_AGENT_ID ? channelStateDir('telegram') : channelStateDir('telegram', agentDir(name))
+  return readChannelToken('telegram', join(stateDir, '.env'))
+}
+
+/** Remembers the name getMe gave for a token just saved (setupAgentChannel), so the tab shows it at once. */
+export function primeTelegramBotName(name: string, token: string, botName: string | undefined): void {
+  if (botName) botNameCache.set(telegramBotNameKey(name, token), botName)
+}
+
+// The getMe lookup itself, shared while it runs. A found name is cached; a failure is not (the next call asks again).
+// The log line carries no error text: a fetch error could carry the request URL, and the token is in that URL.
+function lookupTelegramBotName(name: string, key: string, token: string): Promise<string | undefined> {
+  const running = botNameInflight.get(key)
+  if (running) return running
+  const p = (async (): Promise<string | undefined> => {
+    try {
+      const r = await getProvider('telegram').validateToken(token)
+      if (r.ok && r.botName) {
+        botNameCache.set(key, r.botName)
+        return r.botName
+      }
+    } catch (err) {
+      logger.warn({ agent: name, errName: err instanceof Error ? err.name : typeof err }, 'invite: the bot username lookup failed')
+    }
+    return undefined
+  })()
+  botNameInflight.set(key, p)
+  void p.finally(() => { if (botNameInflight.get(key) === p) botNameInflight.delete(key) })
+  return p
+}
+
+/** The bot name for an invite link. With `waitMs`, an uncached lookup is awaited at most that long: past it the answer
+ *  is undefined, and the lookup goes on in the background (it fills the cache when Telegram answers). */
+export async function resolveTelegramBotName(name: string, opts: { waitMs?: number } = {}): Promise<string | undefined> {
+  const configured = name === MAIN_AGENT_ID
+    ? readMarveenTelegramConfig().botUsername
+    : readAgentTelegramConfig(name).botUsername
+  if (configured) return configured
+  const token = readTelegramChannelToken(name)
+  if (!token) return undefined
+  const key = telegramBotNameKey(name, token)
+  const hit = botNameCache.get(key)
+  if (hit) return hit
+  const pending = lookupTelegramBotName(name, key, token)
+  if (opts.waitMs === undefined) return pending
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), opts.waitMs)
+    timer.unref?.()
+  })
+  try {
+    return await Promise.race([pending, late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** For the polled agent summary: the known name at once, no network; on a miss one background lookup. */
+export function peekTelegramBotName(name: string): string | undefined {
+  const token = readTelegramChannelToken(name)
+  if (!token) return undefined
+  const key = telegramBotNameKey(name, token)
+  const hit = botNameCache.get(key)
+  if (hit) return hit
+  const last = botNameWarm.get(key)
+  if (last === undefined || Date.now() - last >= BOT_NAME_WARM_RETRY_MS) {
+    botNameWarm.set(key, Date.now())
+    void resolveTelegramBotName(name).catch(() => undefined)
+  }
+  return undefined
+}
+
 /** AGENTCREATEPR2B-1119: the invite issue of POST .../channels/:provider/invites after its owner gate, lifted out
  *  unchanged (the agent-create consumer issues the invite of an approved spec through it). The token is in the
  *  returned body; the caller decides who sees it. */
 export async function issueAgentChannelInvite(name: string, provider: ChannelProviderType): Promise<{ status: number; body: Record<string, unknown> }> {
   let botName: string | undefined
   if (provider === 'telegram') {
-    botName = name === MAIN_AGENT_ID
-      ? readMarveenTelegramConfig().botUsername
-      : readAgentTelegramConfig(name).botUsername
-    if (!botName) {
-      const stateDir = name === MAIN_AGENT_ID ? channelStateDir(provider) : channelStateDir(provider, agentDir(name))
-      const token = readChannelToken(provider, join(stateDir, '.env'))
-      if (token) {
-        const r = await getProvider(provider).validateToken(token)
-        if (r.ok) botName = r.botName
-      }
-    }
+    botName = await resolveTelegramBotName(name)
   }
   const accessPath = resolveAccessPath(name, provider)
   try {
@@ -1057,7 +1165,7 @@ export async function setupAgentChannel(name: string, provider: ChannelProviderT
     let gcWasRunning = false
     let gcRestartError: string | undefined
     if (isMain) {
-      const gcOutcome = mainChannelsRestartOutcome(hardRestartMarveenChannels())
+      const gcOutcome = mainChannelsRestartOutcome(await hardRestartMarveenChannels())
       gcRestarted = gcOutcome.restarted
       gcRestartError = gcOutcome.restartError
       if (gcRestartError) logger.error({ error: gcRestartError }, 'Channel save (googlechat): channels restart FAILED')
@@ -1145,6 +1253,8 @@ export async function setupAgentChannel(name: string, provider: ChannelProviderT
   if (dupeOwner) {
     return { status: 409, body: { error: `This bot token is already used by agent "${dupeOwner}". Each agent needs its own bot token to avoid getUpdates conflicts.` } }
   }
+  // INVITELINKLIST1201: the name getMe just gave is kept for the invite link and the channel tab.
+  if (provider === 'telegram') primeTelegramBotName(name, botToken.trim(), validation.botName)
 
   // MCPTOKEN807: a token reused from a PREVIOUS install (webhook bound, or a
   // poller still running elsewhere) passes getMe and the local dupe check,
@@ -1204,7 +1314,7 @@ export async function setupAgentChannel(name: string, provider: ChannelProviderT
   let wasRunning = false
   let restartError: string | undefined
   if (isMain) {
-    const outcome = mainChannelsRestartOutcome(hardRestartMarveenChannels())
+    const outcome = mainChannelsRestartOutcome(await hardRestartMarveenChannels())
     restarted = outcome.restarted
     restartError = outcome.restartError
     if (restartError) logger.error({ error: restartError }, 'Channel save: channels restart FAILED')
@@ -1266,6 +1376,42 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
   // generic /api/agents/:name routes.
   if (path === RESTART_STALE_PATH && method === 'POST') {
     await handleFleetTokenRestartStale(ctx, liveRestartStaleDeps)
+    return true
+  }
+
+  // CODEXCONFHATAR1212: the owner's review of the engine boundary store: the agents whose boundary waits for
+  // confirmation, and the values the one-time move carried over from the agents' old files. Names and values only.
+  if (path === '/api/engine-boundary/review' && method === 'GET') {
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'The engine boundary review needs the dashboard login (an owner session).')
+      return true
+    }
+    const store = readEngineBoundaryStore()
+    if (!store.ok) { json(res, { error: 'The engine boundary store is unreadable' }, 500); return true }
+    json(res, engineBoundaryReview(store))
+    return true
+  }
+
+  // CODEXMODELPICK1214: the Codex models and efforts the agent forms offer as drop-downs. GET /api/codex/models, with
+  // ?agent=<name> from the editor: that agent's own Codex home first, else the dashboard's own (CODEX_HOME or ~/.codex).
+  // No path comes from the request; only the listed models' slug, name and efforts, the source kind and fetched_at
+  // leave the server (codex-models.ts). Owner-only: the install home is the owner's signed-in Codex folder.
+  if (path === '/api/codex/models' && method === 'GET') {
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'The Codex model list needs the dashboard login (an owner session).')
+      return true
+    }
+    let agentHome: string | null = null
+    const agent = url.searchParams.get('agent')
+    if (agent !== null && agent !== '') {
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(agent) || isMainChannelsAgent(agent) || !existsSync(agentDir(agent))) {
+        json(res, { error: 'Agent not found' }, 404)
+        return true
+      }
+      const engineConfig = readAgentEngineConfigSafe(agent)
+      if (engineConfig.engine === 'codex' && engineConfig.codexConfigDir) agentHome = engineConfig.codexConfigDir
+    }
+    json(res, codexModelList(agentHome, installCodexHome()))
     return true
   }
 
@@ -1479,7 +1625,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
             : capturePane(agentSessionName(name))
         }
         const paneCommand = running && !host ? paneCurrentCommand(agentSessionName(name)) : null
-        const state = runState === 'unreachable' ? 'unreachable' : paneActivityLabel(running, pane, paneCommand)
+        const state = runState === 'unreachable' ? 'unreachable' : paneActivityLabel(running, pane, paneCommand, host ? null : agentSessionName(name))
         entries.push({ name, isMain: false, running, state, mode: modeOf(running, pane), bgAgents: bgAgentsOf(running, pane), tail: tailOf(pane) })
       }
     })
@@ -1509,8 +1655,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     }
     const tools = getAgentToolActivity(AGENT_STATUS_THRESHOLDS.TOOL_DATA_WINDOW_SEC, workStart)
 
-    const signalsFor = (name: string, isMain: boolean, running: boolean, pane: string | null, runState: string, paneCommand: string | null = null): AgentStatusSignals => {
-      const paneLabel = runState === 'unreachable' ? 'unreachable' : paneActivityLabel(running, pane, paneCommand)
+    const signalsFor = (name: string, isMain: boolean, running: boolean, pane: string | null, runState: string, paneCommand: string | null = null, session: string | null = null): AgentStatusSignals => {
+      const paneLabel = runState === 'unreachable' ? 'unreachable' : paneActivityLabel(running, pane, paneCommand, session)
       const tool = tools[name]
       const msg = messages[name]
       return {
@@ -1556,7 +1702,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
             : capturePane(agentSessionName(name))
         }
         const paneCommand = running && !host ? paneCurrentCommand(agentSessionName(name)) : null
-        rows.push(deriveAgentStatus(signalsFor(name, false, running, pane, runState, paneCommand)))
+        rows.push(deriveAgentStatus(signalsFor(name, false, running, pane, runState, paneCommand, host ? null : agentSessionName(name))))
       }
     })
 
@@ -1679,11 +1825,23 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       return true
     }
     const data = JSON.parse((await readBody(req)).toString())
+    // CODEXUI1213: the form never sends a Codex home path; without one, the server gives the agent its own
+    // (codexHomeFor, by the sanitized id createAgentFromSpec uses). An API caller's codexConfigDir still applies.
+    if (data && data.engine === 'codex' && data.codexConfigDir === undefined) {
+      const id = sanitizeAgentName(typeof data.name === 'string' ? data.name.trim() : '')
+      if (id) data.codexConfigDir = codexHomeFor(id)
+    }
+    // CODEXOPEN1214 (owner decision 12-14): a new Codex agent is open by default. A create that names no codexSandbox
+    // gets 'full-access' with the owner's session, and 'relay' without it (the first-run token), so the owner-only rule
+    // below is unchanged. The record written is explicit, so an existing agent keeps its stored profile.
+    if (data && data.engine === 'codex' && (data.codexSandbox === undefined || data.codexSandbox === null)) {
+      data.codexSandbox = mayActAsOwner(ctx.auth, req) ? 'full-access' : 'relay'
+    }
     let engineConfig
     try { engineConfig = validateAgentEngine(data) }
     catch (err) { json(res, { error: (err as Error).message }, 400); return true }
-    // A Codex agent runs under the relay profile unless codexSandbox asks for 'full-access', and that request is the
-    // owner's alone: the first-run token that may create an agent above may not create one without a sandbox.
+    // 'full-access' is the owner's alone: the first-run token that may create an agent above may not create one
+    // without a sandbox, whether it asks for it or not.
     if (engineConfig.engine === 'codex' && engineConfig.codexSandbox === 'full-access' && !mayActAsOwner(ctx.auth, req)) {
       json(res, { ...OWNER_SESSION_REQUIRED, error: CODEX_FULL_ACCESS_OWNER_ONLY, fields: ['codexSandbox'] }, 403)
       return true
@@ -1744,10 +1902,10 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
 
   if (avatarUploadMatch && method === 'GET') {
     const name = decodeURIComponent(avatarUploadMatch[1])
-    // Public route: a traversal name gets the plain 404 below, not a thrown 500 from agentDir().
+    // A traversal name gets the plain 404 below, not a thrown 500 from agentDir().
     const avatarPath = AGENT_NAME_RE.test(name) ? findAvatarForAgent(name) : null
     // 1h client cache: see /api/marveen/avatar for the staleness trade-off.
-    // AVATARSROUTE1203: a public route, and the agent writes its own folder: only a real image file under agents/ goes
+    // AVATARSROUTE1203: behind the login, and the agent writes its own folder: only a real image file under agents/ goes
     // out (the base is the agents directory, so a symlinked agents/<name> is refused too)
     if (avatarPath) { serveContainedFile(req, res, AGENTS_BASE_DIR, avatarPath, 'image', { cacheSeconds: 3600 }); return true }
     res.writeHead(404); res.end()
@@ -2379,9 +2537,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const accessPath = resolveAccessPath(name, provider)
     let botName: string | undefined
     if (provider === 'telegram') {
-      botName = name === MAIN_AGENT_ID
-        ? readMarveenTelegramConfig().botUsername
-        : readAgentTelegramConfig(name).botUsername
+      // INVITELINKLIST1201: bounded, so a slow or blocked api.telegram.org cannot hold the list (after the owner gate).
+      botName = await resolveTelegramBotName(name, { waitMs: INVITE_LIST_BOT_NAME_WAIT_MS })
     }
     const cleanBotName = botName?.replace(/^@/, '')
     const items = listInvites(accessPath).map((inv) => ({
@@ -2555,6 +2712,74 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     return true
   }
 
+  // CODEXLOGIN1213 (CODEXCHGATE1213 D): the Codex login of a Codex agent, in its own Codex home.
+  //   GET    /api/agents/:name/codex-login            -> { loggedIn, device }   (never a key, never auth.json content)
+  //   POST   /api/agents/:name/codex-login/device     -> starts device auth, { url, code } for the owner's browser
+  //   DELETE /api/agents/:name/codex-login/device     -> stops a waiting device login
+  //   POST   /api/agents/:name/codex-login/api-key    -> { apiKey }: the typed key goes to codex's stdin, never stored
+  //   DELETE /api/agents/:name/codex-login            -> `codex logout` in the home (CODEXLOGOUT1213); a stopped agent only
+  // Owner-only, before any lookup: the device code and the API key are sign-in material, and the login binds the agent
+  // to an account of the caller's choosing.
+  const CODEX_API_KEY_MAX = 1024
+  const codexLoginMatch = path.match(/^\/api\/agents\/([^/]+)\/codex-login(?:\/(device|api-key))?$/)
+  if (codexLoginMatch) {
+    const name = decodeURIComponent(codexLoginMatch[1])
+    const sub = codexLoginMatch[2] ?? ''
+    const allowed = (sub === '' && (method === 'GET' || method === 'DELETE')) || (sub === 'device' && (method === 'POST' || method === 'DELETE')) || (sub === 'api-key' && method === 'POST')
+    if (!allowed) { json(res, { error: 'Method not allowed' }, 405); return true }
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'The Codex login of an agent needs the dashboard login (an owner session).')
+      return true
+    }
+    if (isMainChannelsAgent(name) || !existsSync(agentDir(name))) { json(res, { error: 'Agent not found' }, 404); return true }
+    const engineConfig = readAgentEngineConfigSafe(name)
+    if (engineConfig.engine !== 'codex' || !engineConfig.codexConfigDir) {
+      json(res, { error: 'This agent does not run on Codex.' }, 400)
+      return true
+    }
+    // A shared seat (codexIdentity=overrides) is one home for several agents: a login there would sign them all in.
+    if (engineConfig.codexIdentity === 'overrides') {
+      json(res, { error: 'This agent uses a shared Codex home; its login is not changed from here.' }, 400)
+      return true
+    }
+    const home = engineConfig.codexConfigDir
+    try {
+      if (sub === '' && method === 'DELETE') {
+        // CODEXLOGOUT1213: a running Codex may keep its sign-in in memory, so "signed out" would not be true until it
+        // stops; the sign-out waits for a stopped agent.
+        if (isAgentRunning(name)) { json(res, { error: 'Stop the agent first: a running agent may keep its Codex login until it stops.' }, 409); return true }
+        const r = await codexLogout(home)
+        json(res, r.ok ? { ok: true, loggedIn: false } : { ok: false, error: r.error }, r.ok ? 200 : 502)
+        return true
+      }
+      // CODEXLOGOUT1213 (Samu 97176): running tells the page BEFORE the click that the sign-out needs a stopped agent
+      if (sub === '') { json(res, { ...codexLoginStatus(home), running: isAgentRunning(name) }); return true }
+      if (sub === 'device' && method === 'DELETE') { json(res, { ok: true, cancelled: cancelCodexDeviceLogin(home) }); return true }
+      if (sub === 'device') {
+        const device = await startCodexDeviceLogin(home)
+        json(res, { ok: device.status === 'pending', device }, device.status === 'pending' ? 200 : 502)
+        return true
+      }
+      const raw = await readBodyOrRefuse(req, res)
+      if (raw === null) return true
+      let data: unknown
+      try { data = JSON.parse(raw.toString() || '{}') } catch { json(res, { error: 'invalid JSON' }, 400); return true }
+      const fields = checkConfigPutFields(data, ['apiKey'])
+      if (!fields.ok) { json(res, { error: fields.message, rejected: fields.rejected, known: ['apiKey'] }, 400); return true }
+      // the key typed on the owner's page (Marveen 96823: as a Claude Code agent's key); no answer or log line names it
+      const given = (data as { apiKey?: unknown }).apiKey
+      const apiKey = typeof given === 'string' ? given.trim() : ''
+      if (!apiKey) { json(res, { error: 'apiKey is required: the Codex API key.' }, 400); return true }
+      if (apiKey.length > CODEX_API_KEY_MAX) { json(res, { error: `The API key is longer than ${CODEX_API_KEY_MAX} characters.` }, 400); return true }
+      const r = await codexApiKeyLogin(home, apiKey)
+      json(res, r.ok ? { ok: true, loggedIn: true } : { ok: false, error: r.error }, r.ok ? 200 : 502)
+    } catch (err) {
+      logger.error({ name, err: (err as Error).message }, 'codex login failed')
+      json(res, { error: (err as Error).message }, 500)
+    }
+    return true
+  }
+
   // POST /api/agents/:name/auth/init -- trigger /login in the agent's tmux,
   // wait a few seconds for the auth URL to appear, then scrape it back.
   const authInitMatch = path.match(/^\/api\/agents\/([^/]+)\/auth\/init$/)
@@ -2614,10 +2839,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const startBody = await readBodyOrRefuse(req, res)
     if (!startBody) return true
     try { startFresh = JSON.parse(startBody.toString() || '{}').fresh === true } catch {}
-    const result = await startAgentProcess(name, { fresh: startFresh })
-    // Record operator intent so the monitor keeps this agent up across shared
-    // tmux-server restarts / reboots (see agent-desired-state.ts).
-    if (result.ok || result.error === 'Agent is already running') addDesiredAgent(name)
+    const result = await startAgentAndKeepUp(name, { fresh: startFresh })
     if (result.ok) { json(res, { ok: true }); return true }
     json(res, { error: result.error }, 400)
     return true
@@ -2730,7 +2952,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
         unseen.push(msg.id)
         continue
       }
-      // Freshness/supersession signal (mirror the router path): flag a claimed
+      // Freshness/supersession signal (mirror the router path): flag a reserved
       // message that is old and/or superseded by newer messages from the same
       // sender, so a main-agent inbox drain after a busy gap cannot silently act
       // on stale instructions.
@@ -2799,7 +3021,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
         const gate = await gateManualRestart(MAIN_CHANNELS_SESSION)
         if (!gate.allow) { json(res, { error: 'restart-blocked', reason: gate.reason, hint: MANUAL_RESTART_FORCE_HINT }, 409); return true }
       }
-      const r = hardRestartMarveenChannels()
+      const r = await hardRestartMarveenChannels()
       if (r.ok) {
         // MAINRESTARTWAKE1115: same wake as POST /api/marveen/restart -- the same restart must not
         // wake or stay silent depending on which of the two URLs asked for it. See restart-wake.ts.
@@ -3184,7 +3406,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const body = await readBody(req)
     const configRoot = agentConfigRoot(name)
     const data = JSON.parse(body.toString()) as {
-      engine?: AgentEngine; codexConfigDir?: string
+      engine?: AgentEngine; codexConfigDir?: string; codexSandbox?: unknown; codexIdentity?: unknown
+      codexModel?: unknown; codexEffort?: unknown
       claudeMd?: string; soulMd?: string; mcpJson?: string; model?: string
       authMode?: AuthMode; apiKey?: string; claudePlan?: string; memoryIsolation?: boolean; codeMode?: boolean
       skillOverrides?: Record<string, string> | null
@@ -3248,11 +3471,20 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     }
     const enginePath = join(configRoot, 'agent-config.json')
     const currentEngineConfig = readJsonObjectForWrite(enginePath)
+    // CODEXCONFHATAR1212: the current boundary is the store's (readAgentEngineConfig), never the file's own value.
+    let currentBoundary
+    try { currentBoundary = readAgentEngineConfig(name) } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
+    const engineUpdate = data.engine !== undefined || data.codexConfigDir !== undefined ||
+      data.codexSandbox !== undefined || data.codexIdentity !== undefined
     let nextEngineConfig
     try {
-      nextEngineConfig = validateAgentEngineConfig(name, { ...currentEngineConfig, ...data })
+      nextEngineConfig = validateAgentEngineConfig(name, {
+        ...withoutBoundaryKeys(currentEngineConfig),
+        ...boundaryConfigInput(recordFromEngineConfig(currentBoundary, 'api')),
+        ...data,
+      })
     } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
-    if (data.engine !== undefined || data.codexConfigDir !== undefined) {
+    if (engineUpdate) {
       if (isAgentRunning(name)) { json(res, { error: 'Stop the agent before changing its engine configuration' }, 409); return true }
       if (nextEngineConfig.engine === 'codex') {
         try {
@@ -3260,11 +3492,26 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
           const inherited = existsSync(mcpJson) ? undefined : inheritedMcpConfigForNewAgent(name, { log: false }).mcpServers
           const servers = existsSync(mcpJson) ? JSON.parse(readFileSync(mcpJson, 'utf-8')).mcpServers ?? {}
             : inherited && typeof inherited === 'object' && !Array.isArray(inherited) ? inherited as Record<string, unknown> : {}
-          preflightCodexHome(nextEngineConfig.codexConfigDir!, agentDir(name), servers, nextEngineConfig.codexIdentity, { profile: nextEngineConfig.codexSandbox, agentName: name })
+          preflightCodexHome(nextEngineConfig.codexConfigDir!, agentDir(name), servers, nextEngineConfig.codexIdentity, { profile: nextEngineConfig.codexSandbox, agentName: name, gromzo: readAgentGromzo(name) })
         } catch (err) { json(res, { error: (err as Error).message }, 400); return true }
       }
+      // The store first: it is what the start reads. A pending field is cleared only by this PUT setting that very
+      // field (the owner's explicit confirmation); a PUT of another engine field leaves it pending.
+      const stillPending = (currentBoundary.pending ?? []).filter(field => data[field] === undefined)
+      // The record keeps its origin unless this PUT sets one of the values a move or an import carried (engine, home,
+      // identity): confirming only the sandbox leaves those values the move's, and the review list keeps showing them.
+      const before = readEngineBoundaryStore()
+      const previous = before.ok && Object.hasOwn(before.agents, name) ? before.agents[name].origin : undefined
+      const ownerSet = data.engine !== undefined || data.codexConfigDir !== undefined || data.codexIdentity !== undefined
+      writeEngineBoundaryRecord(name, recordFromEngineConfig(nextEngineConfig, ownerSet ? 'api' : previous ?? 'api', stillPending))
       atomicWriteFileSync(enginePath, JSON.stringify(omitDefaultCodexIdentity({ ...currentEngineConfig, ...nextEngineConfig }), null, 2))
       if (nextEngineConfig.engine === 'codex') scaffoldAgentDir(name)
+    } else if (data.codexModel !== undefined || data.codexEffort !== undefined) {
+      // CODEXUI1213: the model and the effort are launch-only. They change no home, sandbox or identity, so no stop and
+      // no preflight: the store record takes them and the next start uses them. Pending and origin stay as they were.
+      const before = readEngineBoundaryStore()
+      const previous = before.ok && Object.hasOwn(before.agents, name) ? before.agents[name].origin : undefined
+      writeEngineBoundaryRecord(name, recordFromEngineConfig(nextEngineConfig, previous ?? 'api', currentBoundary.pending ?? []))
     }
 
     // Card dccc28b7: a closed list, checked before the first write; null or '' clears it. (The main agent never gets
@@ -3500,6 +3747,8 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       if (isAgentRunning(name)) await stopAgentProcess(name)
       rmSync(dir, { recursive: true, force: true })
     })
+    // CODEXCONFHATAR1212: a later agent of the same name must not inherit this one's boundary record.
+    try { writeEngineBoundaryRecord(name, null) } catch (err) { logger.error({ err, name }, 'engine boundary record not removed with the agent') }
     cleanupTeamReferences(name)
     json(res, { ok: true })
     return true
