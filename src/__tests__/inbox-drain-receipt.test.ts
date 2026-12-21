@@ -206,7 +206,7 @@ describe('a signed owner-voice row reserved again after its lease lapsed', () =>
     it(`${from}: the first reservation is unmarked owner voice, the second is owner voice marked as a redelivery`, async () => {
       mkdirSync(join(TMP, 'store'), { recursive: true })
       const m = dbm.createAgentMessage(from, 'main-fixture', 'send the offer to the customer once')
-      expect(m.inbound_sig).toMatch(HEX64)
+      expect(m.inbound_sig).toMatch(/^v2:[0-9a-f]{64}$/)
 
       const first = await reserve()
       reserveOk(first.body)
