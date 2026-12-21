@@ -87,9 +87,9 @@ vi.mock('../web/telegram-inbox-wake.js', () => ({ maybeWakeSubAgentsForTelegram:
 // category and freshness each call site hands it, and that only that row's envelope carries the addendum.
 const relayedGoMock = vi.hoisted(() => {
   const granted = new Set<number>()
-  return { granted, fn: vi.fn((row: { id: number }) => granted.has(row.id)) }
+  return { granted, fn: vi.fn((row: { id: number }, ..._rest: unknown[]) => granted.has(row.id)) }
 })
-vi.mock('../web/relayed-go.js', () => ({ relayedGoFor: (...a: unknown[]) => relayedGoMock.fn(...(a as [{ id: number }])) }))
+vi.mock('../web/relayed-go.js', () => ({ relayedGoFor: (...a: unknown[]) => relayedGoMock.fn(...(a as [{ id: number }, ...unknown[]])) }))
 
 import { runMessageRouterTick } from '../web/message-router.js'
 
