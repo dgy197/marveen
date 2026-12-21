@@ -41,13 +41,15 @@ describe('FORLITERAL: a loop over literal values is judged by its values', () =>
       `cd ${root}; for n in 1 2 3; do echo "$n"; done`,
     ]) expect(pace(c).deny, c).toBe(true)
   })
-  it('P4 two loops over a few values each pass', () => {
+  // card ff8723f2 (A2b): P4 and P5 are the same relaxation as P1-P3 (upstream 6b2ba440 not taken): upstream passes them,
+  // the fork keeps them denied
+  it('P4 two loops over a few values each are still denied (6b2ba440 not taken)', () => {
     const c = `cd ${root} && for a in 1 2; do for b in 3 4; do bash ${root}/scripts/x.sh verify $a $b; done; done`
-    expect(pace(c).deny, c).toBe(false)
+    expect(pace(c).deny, c).toBe(true)
   })
-  it('P5 the same use outside quotes takes the loop values, which spell no protected name', () => {
+  it('P5 the same use outside quotes is still denied (6b2ba440 not taken)', () => {
     const c = `cd ${root}; for m in x y; do cp /tmp/k.txt local-\${m}hooks/; done`
-    expect(pace(c).deny, c).toBe(false)
+    expect(pace(c).deny, c).toBe(true)
   })
   it('N1-N10 a named target, a set variable, a non-literal header or a glued expansion: still denied', () => {
     const cases: [string, string][] = [

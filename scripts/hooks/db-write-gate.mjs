@@ -2178,10 +2178,12 @@ function withoutHeredocs(text) {
   return out.join('\n')
 }
 // Returns segment index -> the segment text with the literal in place (`cd '<dir>'`); the other segments are read as written.
-function literalCdSegments(cmd, segs) {
+// Card ff8723f2 A2b: the literal-cd reading runs ONLY as the second, additive reading of installFileDeny (active true), and
+// that reading can only add a deny. Brainy 16010: it is never the only reading (a definite-var cd let a git fetch to an
+// external host through when it replaced the cwd of the first one).
+function literalCdSegments(cmd, segs, active = false) {
   const out = new Map()
-  // Brainy 16010: UNKCWDEXTRACT1121 not taken (definite-var cd let a git fetch to an external host through)
-  return out
+  if (!active) return out
   if (!cmd.includes('$') || !cmd.includes('=')) return out
   const bare = withoutHeredocs(cmd)
   if (bare === null) return out
@@ -3797,7 +3799,20 @@ function literalPrinter(sg) {
 // xargs (a quote, a backslash in the name hides it from a plain text test), or an awk (its input files are names too): the segments judge those.
 const STDIN_PIPE_RX = /[|<]|x['"\\]*a['"\\]*r['"\\]*g['"\\]*s|p['"\\]*a['"\\]*r['"\\]*a['"\\]*l['"\\]*l['"\\]*e['"\\]*l|a['"\\]*w['"\\]*k/
 
+// ESCAPEDCD1210 (card ff8723f2 A2b, upstream): the reading of a cd to a definite literal variable
+// (`d=<protected dir>; cd "$d" && echo x > SKILL.md`, also `c\d`, `\cd`, `'cd'`). It is ADDITIVE: the fork's reading runs
+// first and unchanged; the literal-cd reading runs next to it only when the command has a cd or pushd (any spelling) AND
+// an assignment with an expansion, and the command is denied when EITHER reading denies. The second reading never allows.
+const LITERAL_CD_TRIGGER_RX = /c['"\\]*d|p['"\\]*u['"\\]*s['"\\]*h['"\\]*d/
 export function installFileDeny(command, opts = {}) {
+  const first = installFileDenyReading(command, opts, false)
+  if (first) return first
+  const cmd = String(command ?? '')
+  if (!cmd.includes('$') || !cmd.includes('=') || !LITERAL_CD_TRIGGER_RX.test(cmd)) return first
+  return installFileDenyReading(command, opts, true)
+}
+
+function installFileDenyReading(command, opts = {}, literalCd = false) {
   scriptDetail = null
   const cmd = String(command ?? '')
   // The fast path below is judged with the STRICT re-shell reading (reShell true: no literal reading, the wider dotglob
@@ -4170,7 +4185,7 @@ export function installFileDeny(command, opts = {}) {
   // A subshell's cd ends with it: the cwd before its "(" comes back after its ")".
   const cwdStack = []
   let closing = 0
-  const literalCds = literalCdSegments(cmdForSegs, segs)
+  const literalCds = literalCdSegments(cmdForSegs, segs, literalCd)
   // Pipe consumers: the segments whose stdin is a pipe; a group or subshell inherits the pipe that feeds its first stage, so
   // a later command in it (after a `;` or `&&`) reads that pipe too
   const pipeIn = segs.map(() => false)

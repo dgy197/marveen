@@ -218,6 +218,14 @@ Upstream relaxations the fork does not take (the gate stays stricter; the matchi
 
 - 2681724b (SENDERSTDIN): text piped into curl, gh or glab is not read as a request body; a sender stage does not count
   as a reader, so the pipe after it stays judged.
-- 4050570b (ESCAPEDCD1210): a literal-variable `cd` is not followed (literalCdSegments is off, Brainy 16010).
+- 4050570b (ESCAPEDCD1210): a literal-variable `cd` is never the ONLY reading (Brainy 16010: when it replaced the cwd of the
+  first reading, a git fetch to an external host went through). Card ff8723f2 A2b: it runs as a second, additive reading
+  (installFileDeny, then literalCdSegments active) only when the command holds a cd or pushd in any spelling (`cd`, `c\d`,
+  `\cd`, `'cd'`, `c"d"`) and a `$` with an `=`; the command is denied when EITHER reading denies, so the second one can
+  never allow.
+- 6b2ba440 (FORLITERAL): a loop over literal values is not judged by its values; the self-pace gate keeps denying it
+  (self-pace-for-literal P1-P5 expect a deny).
+- The `strictStdin` option of shellCodeStrings (a shell with a script operand reads a heredoc as data) is not taken: the
+  fork keeps the wider reading (the heredoc is code). The `ssh` option is taken (ssh's remote command is shell code).
 - 1d8fc91f (QUOTEDBAREGLOB): a quoted bare `*` read from the install root is not the literal name (no quotedGlobFree
   on the sub-agent `plugins` and `local-hooks` entries).

@@ -1405,7 +1405,8 @@ export function protectedMention(text, ctx) {
 // source's name, an archive's or a patch's content). Pointed at the project root or the
 // store dir itself, the name they create is not in the command, so the command is read
 // as a mention.
-const DIR_WRITERS = new Set(['cp', 'mv', 'ln', 'install', 'rsync', 'tar', 'bsdtar', 'gtar', 'unzip', 'cpio', 'patch', 'ditto', '7z', '7za'])
+const DIR_WRITERS = new Set(['cp', 'mv', 'ln', 'install', 'rsync', 'tar', 'bsdtar', 'gtar', 'unzip', 'cpio', 'patch', 'ditto', '7z', '7za',
+  'jar', 'pax', 'ar', 'xar', 'unar']) // DBGATEEXTRACT1209 (card ff8723f2 A2b, upstream 52707779)
 
 // A curl header argument, `-H "Name: value"`, is a header, never a path, so what its
 // value expands to cannot name a protected file. The fleet's documented dashboard call,
@@ -4036,6 +4037,7 @@ function readWord(s, i) {
   let dollar = false // an UNQUOTED expansion: word splitting can turn it into several words
   let star = false // an unquoted * or [ glob
   let ansi = false // a $'...' part: its \r \n escapes become real control characters
+  let dqDollar = false // a `$` inside "...": expanded at run time, but no word splitting (dollar stays false)
   while (i < s.length && !/\s/.test(s[i])) {
     const c = s[i]
     if (c === "'") {
@@ -4059,6 +4061,7 @@ function readWord(s, i) {
           value += '$`"\\\n'.includes(s[j + 1]) ? s[j + 1] : s.slice(j, j + 2)
           j += 2; continue
         }
+        if (s[j] === '$' || s[j] === '\u0000') dqDollar = true // a $ or a NUL substitution marker ("$(cat f)")
         value += s[j]; j++
       }
       if (j >= s.length) return null
@@ -4078,7 +4081,7 @@ function readWord(s, i) {
     if (c === '*' || c === '[') star = true
     value += c; i++
   }
-  return { word: { value, dollar, star, ansi }, i }
+  return { word: { value, dollar, star, ansi, dqDollar }, i }
 }
 
 export function shellWords(text) {
@@ -4449,7 +4452,10 @@ function isGitSourceCommand(words, name) {
 // The database file: a FILE-level write. Reads by any program pass; an SQL
 // write on a schedule table is caught separately (SCHEDULE_SQL_WRITE_RX), and
 // an SQL write through a script file is a stated limit.
-const DB_FILE_WRITERS = new Set(['cp', 'mv', 'tee', 'dd', 'rm', 'ln', 'truncate', 'install', 'rsync', 'shred', 'unlink', 'touch', 'scp', 'tar', 'unzip', 'patch'])
+// DBGATEEXTRACT1209 (card ff8723f2 A2b, upstream 52707779): ditto copies like cp; jar, pax, ar, xar and unar extract a
+// named member like tar and unzip
+const DB_FILE_WRITERS = new Set(['cp', 'mv', 'tee', 'dd', 'rm', 'ln', 'truncate', 'install', 'rsync', 'shred', 'unlink', 'touch', 'scp', 'tar', 'unzip', 'patch',
+  'ditto', 'jar', 'pax', 'ar', 'xar', 'unar'])
 const SQLITE_FILE_DOT_RX = /(?:^|[\s'"])\.(?:read|restore|import|load|shell|system|clone|backup|save)\b|(?:^|\s)-init\b/
 function dbSegmentWrites(words, name, text) {
   if (DB_FILE_WRITERS.has(name)) return true
@@ -5175,6 +5181,59 @@ function shellWordRuns(words, i) {
   return { codes, stdin: fish ? !mainGiven : !cGiven }
 }
 
+// SELFPACEQUOTE1127 (card ff8723f2 A2b, upstream 52707779 + its base): the command line ssh runs on the remote host (and
+// `ssh localhost` is this host): the words after the host, joined by spaces, as the remote shell gets them. Option
+// letters from OpenSSH ssh(1); a letter in SSH_VALUE_OPTS takes a value, attached or as the next word. false: an option
+// this parser does not know, so the host position is not certain (the caller fails closed).
+const SSH_FLAG_OPTS = '46AaCfGgKkMNnqsTtVvXxYy'
+const SSH_VALUE_OPTS = 'BbcDEeFIiJLlmOoPpQRSWw'
+// The -o options whose value is a command line: ProxyCommand, LocalCommand and KnownHostsCommand run on THIS host,
+// RemoteCommand on the remote one, and a Match exec runs its command here too. `Key=value` and `Key value`, any
+// case. A config file (-F) is not read: its content is not in the command.
+const SSH_OPTION_COMMAND_RX = /^\s*(?:proxycommand|localcommand|remotecommand|knownhostscommand)\s*(?:=\s*|\s+)([\s\S]*)$/i
+const SSH_MATCH_EXEC_RX = /^\s*match\b[\s\S]*?\bexec\s*(?:=\s*|\s+)([\s\S]*)$/i
+function sshOptionCommand(value, ansi) {
+  const m = SSH_OPTION_COMMAND_RX.exec(value) ?? SSH_MATCH_EXEC_RX.exec(value)
+  if (!m) return null
+  const code = m[1].trim().replace(/^(["'])([\s\S]*)\1$/, '$2')
+  return code ? { value: code, ansi } : null
+}
+// What ssh runs: { codes } the remote command (the words after the host, joined by spaces, as the remote shell gets
+// them) and the command-valued -o options. Options may also stand after the host, before the command (OpenSSH
+// parses them there too). false: an option this parser does not know, so the host position is not certain.
+function sshRemoteCommand(words, i) {
+  const codes = []
+  let host = -1
+  let j = i + 1
+  for (; j < words.length; j++) {
+    const v = words[j].value
+    if (v === '--') {
+      if (host >= 0) { j++; break }
+      continue
+    }
+    if (!/^-./.test(v)) {
+      if (host >= 0) break
+      host = j
+      continue
+    }
+    for (let k = 1; k < v.length; k++) {
+      if (SSH_FLAG_OPTS.includes(v[k])) continue
+      if (!SSH_VALUE_OPTS.includes(v[k])) return false
+      const attached = k < v.length - 1
+      const val = attached ? { value: v.slice(k + 1), ansi: words[j].ansi } : words[j + 1]
+      if (!attached) j++ // the value is the next word
+      if (v[k] === 'o' && val) {
+        const c = sshOptionCommand(val.value, val.ansi)
+        if (c) codes.push(c)
+      }
+      break
+    }
+  }
+  const rest = host >= 0 ? words.slice(j) : []
+  if (rest.length) codes.push({ value: rest.map((w) => w.value).join(' '), ansi: rest.some((w) => w.ansi) })
+  return { codes }
+}
+
 // shellSegments cuts at an escaped `\;` (tmux's own command separator); glue
 // such pieces back together so `tmux a \; send-keys` stays one segment.
 function codeSegments(command) {
@@ -5747,7 +5806,9 @@ function pipedIntoMessageHelper(own) {
   return tokens[0] === 'bash' && STDIN_DATA_HELPERS().includes(tokens[1] ?? '') && tokens.slice(2).includes('-')
 }
 
-function scanShellCode(command) {
+// ssh (SELFPACEQUOTE1127, card ff8723f2 A2b): also return what ssh runs (its remote command and command-valued -o
+// options). The db-write-gate asks for it; the self-pace decision keeps its earlier reading (ssh false).
+function scanShellCode(command, ssh = false) {
   const segs = codeSegments(command)
   const codes = []
   const seen = new Set()
@@ -5841,6 +5902,13 @@ function scanShellCode(command) {
         }
       }
       if (base === 'tmux') for (const c of tmuxGlobalOptions(args, i + 1).codes) push(c)
+      // SELFPACEQUOTE1127: ssh hands the words after the host to the remote shell, which parses them again
+      if (ssh && base === 'ssh' && !(cmdWord && EVAL_QUOTING_COMMANDS.has(cmdWord.value))) {
+        const remote = sshRemoteCommand(args, i)
+        // an unknown option fails closed where ssh is the command; elsewhere `ssh` may be an argument (journalctl -u ssh)
+        if (remote === false) { if (i === cmdIndex) bad = true }
+        else for (const c of remote.codes) push(c)
+      }
       if (!SHELL_NAMES.has(base)) continue
       const runs = shellWordRuns(args, i)
       for (const c of runs.codes) push(c)
@@ -5907,8 +5975,10 @@ function scanShellCode(command) {
   return { codes, bad }
 }
 
-export function shellCodeStrings(command) {
-  return scanShellCode(command).codes.map((c) => c.value)
+// opts.ssh: also the code ssh runs (card ff8723f2 A2b). opts.strictStdin (upstream: a shell with a script operand reads a
+// heredoc as data) is NOT taken over: it is the more lenient reading, which stays closed here (card ff8723f2).
+export function shellCodeStrings(command, opts = {}) {
+  return scanShellCode(command, opts.ssh === true).codes.map((c) => c.value)
 }
 
 // ---- Argument-runners, shell stdin and read loops (card ff8723f2 A1, ported from upstream 7d03a5e2) ----
