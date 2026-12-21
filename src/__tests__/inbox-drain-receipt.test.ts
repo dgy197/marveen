@@ -19,7 +19,7 @@ vi.mock('../config.js', async (importOriginal) => ({
 
 const dbm = await import('../db.js')
 const { tryHandleAgents } = await import('../web/routes/agents.js')
-const { OWNER_REDELIVERY_NOTE } = await import('../web/agent-message-wrap.js')
+const { OWNER_REDELIVERY_NOTE, REDELIVERY_NOTE } = await import('../web/agent-message-wrap.js')
 
 const HEX64 = /^[0-9a-f]{64}$/
 let server: http.Server
@@ -226,4 +226,77 @@ describe('a signed owner-voice row reserved again after its lease lapsed', () =>
       expect(row(m.id).status).toBe('delivered')
     })
   }
+})
+
+// Card ff8723f2 (B2): the hook saves the receipt of a printed batch and sends it again on its next run when the ACK
+// was lost. The server honours a lapsed lease while the lease's hash is still the receipt's (our deviation from
+// upstream #3355); a re-reserved, closed or foreign receipt closes nothing.
+describe('late ACK and the cases around it (card ff8723f2 B2)', () => {
+  const counted = (id: number) => db().prepare('SELECT delivered FROM inbound_sig_log WHERE msg_id = ?').get(id) as { delivered: number } | undefined
+
+  // (i) printed, ACK lost: the next run's saved-receipt ACK closes the row, and the reserve after it finds nothing.
+  it('(i) printed, ACK lost: the saved receipt delivers the row after the lease lapsed and the next reserve is empty', async () => {
+    const m = create('printed once, ack lost')
+    const first = await reserve()
+    reserveOk(first.body)
+    vi.setSystemTime(T0.getTime() + 600_000)
+    const late = await ack(first.body.receipt)
+    expect([late.status, late.body]).toEqual([200, { protocol: 2, acknowledged: 1 }])
+    expect(row(m.id).status).toBe('delivered')
+    const next = await reserve()
+    expect([next.body.count, next.body.text, next.body.receipt]).toEqual([0, '', null])
+  })
+
+  // (ii) not printed (the reserve reply never arrived), no receipt saved: the message comes again, marked as a redelivery.
+  it('(ii) not printed: after the lease the message is offered again, with the redelivery note', async () => {
+    const m = create('never printed')
+    const first = await reserve()
+    expect(first.body.text).not.toContain(REDELIVERY_NOTE)
+    vi.setSystemTime(T0.getTime() + 31_000)
+    const second = await reserve()
+    expect(second.body.count).toBe(1)
+    expect(second.body.text).toContain('never printed')
+    expect(second.body.text).toContain(REDELIVERY_NOTE)
+    expect(row(m.id).status).toBe('pending')
+  })
+
+  // (iii) foreign, malformed or re-reserved receipts close nothing.
+  it('(iii) an unknown, malformed or superseded receipt closes 0 rows', async () => {
+    const m = create('must stay pending')
+    const first = await reserve()
+    for (const bad of ['0'.repeat(64), 'f'.repeat(64)]) {
+      expect((await ack(bad)).body.acknowledged).toBe(0)
+    }
+    expect((await ack('not-a-receipt')).status).toBe(400)
+    vi.setSystemTime(T0.getTime() + 31_000)
+    const second = await reserve()
+    reserveOk(second.body)
+    expect((await ack(first.body.receipt)).body.acknowledged).toBe(0)
+    expectPending(m.id)
+    expect((await ack(second.body.receipt)).body.acknowledged).toBe(1)
+  })
+
+  // (iv) a signed row is counted once, however often its receipt is sent.
+  it('(iv) a signed row is counted once at the ACK, not at the reserve, not at a repeated or late ACK', async () => {
+    const m = create('counted once')
+    expect(counted(m.id)).toEqual({ delivered: 0 })
+    const r = await reserve()
+    reserveOk(r.body)
+    expect(counted(m.id)).toEqual({ delivered: 0 })
+    vi.setSystemTime(T0.getTime() + 120_000)
+    expect((await ack(r.body.receipt)).body.acknowledged).toBe(1)
+    expect((await ack(r.body.receipt)).body.acknowledged).toBe(0)
+    expect(counted(m.id)).toEqual({ delivered: 1 })
+  })
+
+  // (v) an old hook (empty POST) against this server consumes nothing; the new protocol then still gets the row.
+  it('(v) the legacy empty POST is refused and loses no row', async () => {
+    const m = create('survives an old hook')
+    const legacy = await call('POST', 'main-fixture', '{}')
+    expect(legacy.status).toBe(400)
+    expectPending(m.id)
+    const r = await reserve()
+    expect(r.body.count).toBe(1)
+    expect(r.body.text).toContain('survives an old hook')
+  })
 })

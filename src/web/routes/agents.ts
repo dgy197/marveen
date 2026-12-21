@@ -17,7 +17,7 @@ import { beginRestart, endRestart } from '../restart-lock.js'
 import { restartOptsFromBody, scheduleMainRestartWake, wantsMainRestartWake } from '../restart-wake.js'
 import { isModelProfileId, MODEL_PROFILE_IDS, resolveAgentModelFromConfig, type AgentModelConfig } from '../../model-profiles.js'
 import { MAIN_AGENT_ID, currentBotName, PROJECT_ROOT } from '../../config.js'
-import { listPendingChannelRequests, updateChannelRequestStatus, getDb, claimPendingForAgent, recordSignedDelivery, markMessageFailed, countNewerMessagesFromSameSender,
+import { listPendingChannelRequests, updateChannelRequestStatus, getDb, reserveInboxForAgent, acknowledgeInboxForAgent, releaseInboxLeases, markMessageFailed, countNewerMessagesFromSameSender,
   getAgentToolActivity, getAgentMessageActivity, getAgentCurrentCards, requeueDeliveredOpenForAgent, deliveryVerdict } from '../../db.js'
 import { readInboundSigKey } from '../../inbound-sig.js'
 import { nicknameFor } from '../team-nicknames.js'
@@ -2645,47 +2645,89 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     return true
   }
 
-  // Main-agent inbox PULL (drain-inbox): atomically CLAIM the main agent's
-  // pending inter-agent messages and return them already WRAPPED (single-source
-  // security framing via agent-message-wrap), for the UserPromptSubmit hook to
-  // print into the agent's context. The router skips main-agent tmux delivery,
-  // so this is the SOLE delivery path for the main agent -- which is why it is
-  // restricted to the main agent (serving a sub-agent here would double-deliver
-  // alongside the router's still-active tmux push). Auth is the global /api
-  // bearer gate. One quick claim+wrap per turn (NOT a hot loop -> not the #498
-  // self-HTTP event-loop hazard).
+  // Main-agent inbox PULL (drain-inbox): a RESERVE / ACK receipt boundary (upstream #3355, card ff8723f2 B2). The
+  // main agent's pending inter-agent messages are RESERVED (leased for INBOX_DELIVERY_LEASE_SECONDS, status
+  // unchanged) and returned already WRAPPED (single-source security framing via agent-message-wrap), for the
+  // UserPromptSubmit hook to print into the agent's context. Only after the hook has printed them (text, then the
+  // mod blocks, both flushed) does it ACK the receipt, and only the ACK moves the rows to delivered and counts the
+  // signed delivery. A hook that times out or dies before the ACK leaves the rows pending: the next hook run sends
+  // the saved receipt again (acknowledgeInboxForAgent honours a lapsed lease while the hash is still the row's),
+  // and if even that file is missing the rows come back on the next reserve, marked as a redelivery.
+  // Delivery is therefore AT-LEAST-ONCE.
+  // The router skips main-agent tmux delivery, so this is the SOLE delivery path for the main agent -- which is why
+  // it is restricted to the main agent (serving a sub-agent here would double-deliver alongside the router's
+  // still-active tmux push). Auth is the global /api bearer gate. One quick reserve+wrap per turn (NOT a hot loop
+  // -> not the #498 self-HTTP event-loop hazard). No query parameters; the body is never logged.
   const drainMatch = path.match(/^\/api\/agents\/([^/]+)\/drain-inbox$/)
-  if (drainMatch && method === 'POST') {
+  if (drainMatch && (method === 'POST' || method === 'GET')) {
     const name = decodeURIComponent(drainMatch[1])
+    if (url.search !== '') {
+      json(res, { error: 'drain-inbox takes no query parameters' }, 400)
+      return true
+    }
     if (name !== MAIN_AGENT_ID) {
       json(res, { error: 'drain-inbox is main-agent only (sub-agents use the router push path)' }, 400)
       return true
     }
-    // Card aa93af76 (N1a): with no key to check rows against, claim nothing: a claim marks the rows delivered, and a row
-    // that cannot be verified must wait pending, not be spent unseen.
-    if (!readInboundSigKey()) {
-      logger.error({ agent: name }, 'drain-inbox: no inbound signature key, nothing claimed, rows wait pending (card aa93af76)')
-      json(res, { count: 0, text: '' })
+    if (method === 'GET') {
+      // Protocol probe only: reads no body and touches no rows (no lease either).
+      json(res, { protocol: 2 })
       return true
     }
-    const claimed = claimPendingForAgent(name, INBOX_DRAIN_CAP)
+    const raw = await readBodyOrRefuse(req, res, { maxBytes: 1024 })
+    if (raw === null) return true
+    let body: unknown
+    try {
+      body = JSON.parse(raw.toString('utf8'))
+    } catch {
+      json(res, { error: 'invalid drain-inbox request' }, 400)
+      return true
+    }
+    // Exactly two shapes, no extra keys: everything else (the legacy empty `{}` of an old hook included) is refused
+    // BEFORE any message state is touched, so an old hook against this server consumes nothing.
+    const isReserve = (b: Record<string, unknown>) => Object.keys(b).length === 2 && b.protocol === 2 && b.action === 'reserve'
+    const isAck = (b: Record<string, unknown>) => Object.keys(b).length === 3 && b.protocol === 2 && b.action === 'ack'
+      && typeof b.receipt === 'string' && /^[0-9a-f]{64}$/.test(b.receipt)
+    if (typeof body !== 'object' || body === null || Array.isArray(body)
+      || !(isReserve(body as Record<string, unknown>) || isAck(body as Record<string, unknown>))) {
+      json(res, { error: 'invalid drain-inbox request' }, 400)
+      return true
+    }
+    if ((body as Record<string, unknown>).action === 'ack') {
+      // No key check here: an ACK only closes out rows the hook already printed.
+      const acknowledged = acknowledgeInboxForAgent(name, (body as { receipt: string }).receipt)
+      json(res, { protocol: 2, acknowledged })
+      return true
+    }
+    // Card aa93af76 (N1a): with no key to check rows against, reserve nothing: a row that cannot be verified must
+    // wait pending, not be handed out unseen. The reply is a valid empty reserve, so the hook stays quiet.
+    if (!readInboundSigKey()) {
+      logger.error({ agent: name }, 'drain-inbox: no inbound signature key, nothing reserved, rows wait pending (card aa93af76)')
+      json(res, { protocol: 2, count: 0, text: '', receipt: null })
+      return true
+    }
+    const { messages, receipt } = reserveInboxForAgent(name, INBOX_DRAIN_CAP)
     const blocks: string[] = []
-    for (const msg of claimed) {
-      // The claim already made the row delivered, so a refusal here fails that row: it is never shown.
+    // Reserved rows that did NOT make it into the text. The ACK delivers every row its receipt holds, so each of
+    // these gives its lease back below, or an ACK would mark a row delivered that the agent never saw.
+    const unseen: number[] = []
+    for (const msg of messages) {
+      // A refusal fails the row (no_key leaves it pending): either way it is not shown.
       const verdict = deliveryVerdict(msg)
       if (!verdict.ok) {
         refuseUndeliverableRow(msg, verdict)
+        unseen.push(msg.id)
         continue
       }
       const cls = classifyAgentMessage(msg)
       if (!cls) {
-        // The claim already flipped the row to 'delivered'; a silent skip
-        // here is invisible message loss (delivered in the DB, never shown
-        // to the agent, no log, no retry). Surface it like the router does.
+        // A silent skip here is invisible message loss (never shown to the agent, no log, no retry). Surface it
+        // like the router does: the row is failed outright, and leaves the receipt.
         logger.warn({ id: msg.id, rawFrom: msg.from_agent }, 'drain-inbox: message rejected, from_agent cannot be framed safely')
         if (!markMessageFailed(msg.id, 'Invalid or empty from_agent')) {
           logger.warn({ id: msg.id }, 'markMessageFailed affected 0 rows (deleted concurrently?)')
         }
+        unseen.push(msg.id)
         continue
       }
       // Freshness/supersession signal (mirror the router path): flag a claimed
@@ -2699,11 +2741,11 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       }
       const { prefix, wrapped } = wrapAgentMessageForDelivery(cls.category, cls.safeFrom, msg.from_agent, msg.content, msg.id, verdict.version === 'v2' ? msg.origin_note : null, freshness, { relayedGo: relayedGoFor(msg, verdict, cls.category, freshness) })
       blocks.push(prefix + wrapped)
-      // HMACINBOUND1125: the claim marked the row delivered without counting it; count it now, after the
-      // classification read the delivery log.
-      recordSignedDelivery(msg.id)
     }
-    json(res, { count: blocks.length, text: blocks.join('\n\n') })
+    // The rows are still pending: HMACINBOUND1125's signed delivery is counted by the ACK (acknowledgeInboxForAgent),
+    // never here, so the classification above (deliveryVerdict, relayedGoFor) reads an uncounted row.
+    if (unseen.length > 0 && receipt !== null) releaseInboxLeases(name, receipt, unseen)
+    json(res, { protocol: 2, count: blocks.length, text: blocks.join('\n\n'), receipt: blocks.length > 0 ? receipt : null })
     return true
   }
 

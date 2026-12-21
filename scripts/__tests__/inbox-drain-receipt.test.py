@@ -151,7 +151,10 @@ class DrainTest(unittest.TestCase):
         # run stays free of ResourceWarnings.
         for exc in opener.raised:
             if isinstance(exc, urllib.error.HTTPError):
-                exc.close()
+                try:
+                    exc.close()
+                except Exception:
+                    pass  # python 3.9: an HTTPError built without a body has nothing to close, or the hook closed it
 
     @staticmethod
     def reserve(count=1, text=TEXT, receipt=RECEIPT):
@@ -357,6 +360,143 @@ class DrainTest(unittest.TestCase):
             [("GET", self.HELLO), ("POST", self.reserve()), ("POST", self.ACKED)], prompt=prompt)
         self.assertEqual(out, TEXT + "\n")
         self.assertEqual([c[0] for c in calls], ["GET", "POST", "POST"])
+
+    # --- saved receipt (card ff8723f2, B2) --------------------------------
+    def ack_file(self):
+        return os.path.join(self.tmp, "store", self.mod.ACK_FILE_NAME)
+
+    def write_ack_file(self, payload, mode=0o600):
+        path = self.ack_file()
+        with open(path, "w") as f:
+            f.write(payload if isinstance(payload, str) else json.dumps(payload))
+        os.chmod(path, mode)
+
+    ACK_BODY = '{"protocol":2,"action":"ack","receipt":"%s"}' % RECEIPT
+
+    def test_acked_run_leaves_no_file(self):
+        self.run_main([("GET", self.HELLO), ("POST", self.reserve()), ("POST", self.ACKED)])
+        self.assertFalse(os.path.exists(self.ack_file()))
+
+    def test_lost_ack_leaves_a_0600_file_with_receipt_and_time_only(self):
+        self.run_main([("GET", self.HELLO), ("POST", self.reserve()), ("POST", socket.timeout("t"))])
+        path = self.ack_file()
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        with open(path) as f:
+            data = json.load(f)
+        self.assertEqual(sorted(data.keys()), ["receipt", "ts"])
+        self.assertEqual(data["receipt"], RECEIPT)
+        self.assertEqual([n for n in os.listdir(os.path.join(self.tmp, "store")) if n.endswith(".tmp")], [])
+
+    def test_next_run_sends_the_saved_receipt_before_reserving(self):
+        self.run_main([("GET", self.HELLO), ("POST", self.reserve()), ("POST", http_error(500))])
+        self.assertTrue(os.path.exists(self.ack_file()))
+        out, _err, calls = self.run_main(
+            [("GET", self.HELLO), ("POST", self.ACKED), ("POST", self.reserve(count=0, text="", receipt=None))])
+        self.assertEqual(out, "")
+        self.assertEqual([(m, b) for m, _u, b, _h, _t in calls], [
+            ("GET", None), ("POST", self.ACK_BODY), ("POST", '{"protocol":2,"action":"reserve"}')])
+        self.assertFalse(os.path.exists(self.ack_file()))
+
+    def test_saved_receipt_acked_with_zero_is_still_cleared(self):
+        self.write_ack_file({"receipt": RECEIPT, "ts": 1700000000})
+        self.run_main([("GET", self.HELLO), ("POST", {"protocol": 2, "acknowledged": 0}),
+                       ("POST", self.reserve(count=0, text="", receipt=None))])
+        self.assertFalse(os.path.exists(self.ack_file()))
+
+    def test_unknown_outcome_of_the_saved_ack_stops_before_reserve_and_keeps_the_file(self):
+        for failure in (socket.timeout("t"), http_error(500), urllib.error.URLError("refused"), {"text": "x"}):
+            self.write_ack_file({"receipt": RECEIPT, "ts": 1700000000})
+            out, _err, calls = self.run_main([("GET", self.HELLO), ("POST", failure)])
+            self.assertEqual(out, "")
+            self.assertEqual([c[0] for c in calls], ["GET", "POST"])
+            self.assertTrue(os.path.exists(self.ack_file()))
+
+    def test_saved_ack_refused_with_400_is_dropped_and_the_run_goes_on(self):
+        self.write_ack_file({"receipt": RECEIPT, "ts": 1700000000})
+        out, _err, calls = self.run_main(
+            [("GET", self.HELLO), ("POST", http_error(400)), ("POST", self.reserve()), ("POST", self.ACKED)])
+        self.assertEqual(out, TEXT + "\n")
+        self.assertEqual(len(calls), 4)
+        self.assertFalse(os.path.exists(self.ack_file()))
+
+    def test_old_server_keeps_the_saved_receipt_and_posts_nothing(self):
+        self.write_ack_file({"receipt": RECEIPT, "ts": 1700000000})
+        out, _err, calls = self.run_main([("GET", http_error(404))])
+        self.assertEqual([c[0] for c in calls], ["GET"])
+        self.assertTrue(os.path.exists(self.ack_file()))
+
+    def test_bad_files_are_ignored_and_overwritten(self):
+        bad = [
+            ("garbage", "not json", 0o600),
+            ("extra key", {"receipt": RECEIPT, "ts": 1700000000, "x": 1}, 0o600),
+            ("upper hex", {"receipt": RECEIPT.upper(), "ts": 1700000000}, 0o600),
+            ("short", {"receipt": RECEIPT[:63], "ts": 1700000000}, 0o600),
+            ("bool ts", {"receipt": RECEIPT, "ts": True}, 0o600),
+            ("future ts", {"receipt": RECEIPT, "ts": 4102444800}, 0o600),
+            ("loose mode", {"receipt": RECEIPT, "ts": 1700000000}, 0o644),
+            ("oversize", {"receipt": RECEIPT, "ts": 1700000000, "pad": "x" * 600}, 0o600),
+        ]
+        for label, payload, mode in bad:
+            self.write_ack_file(payload, mode)
+            # an ignored file: no saved-receipt ACK, straight to reserve; the new receipt then replaces it
+            out, _err, calls = self.run_main(
+                [("GET", self.HELLO), ("POST", self.reserve(receipt="b" * 64)), ("POST", http_error(500))])
+            self.assertEqual([c[0] for c in calls], ["GET", "POST", "POST"], label)
+            self.assertNotIn(RECEIPT, calls[1][2] or "", label)
+            with open(self.ack_file()) as f:
+                self.assertEqual(json.load(f)["receipt"], "b" * 64, label)
+            self.assertEqual(os.stat(self.ack_file()).st_mode & 0o777, 0o600, label)
+            os.unlink(self.ack_file())
+
+    def test_symlinked_file_is_not_followed_and_is_replaced(self):
+        target = os.path.join(self.tmp, "elsewhere.json")
+        with open(target, "w") as f:
+            json.dump({"receipt": RECEIPT, "ts": 1700000000}, f)
+        os.chmod(target, 0o600)
+        os.symlink(target, self.ack_file())
+        out, _err, calls = self.run_main(
+            [("GET", self.HELLO), ("POST", self.reserve(receipt="c" * 64)), ("POST", http_error(500))])
+        self.assertEqual(len(calls), 3)  # the link was not read as a saved receipt
+        self.assertFalse(os.path.islink(self.ack_file()))
+        with open(self.ack_file()) as f:
+            self.assertEqual(json.load(f)["receipt"], "c" * 64)
+        with open(target) as f:
+            self.assertEqual(json.load(f)["receipt"], RECEIPT)  # the target was not written through
+
+    def test_flush_failure_saves_nothing(self):
+        opener = StubOpener([("GET", self.HELLO), ("POST", self.reserve())])
+        self.mod._build_opener = lambda: opener
+        sys.stdin = io.StringIO(json.dumps({"prompt": CMD % "hi", "cwd": self.tmp}))
+        with contextlib.redirect_stdout(FailingFlushStream()), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                self.mod.main()
+        self.assertFalse(os.path.exists(self.ack_file()))
+
+    def test_mod_blocks_are_flushed_before_the_receipt_is_saved_and_acked(self):
+        events = []
+        order = []
+
+        class Out(io.StringIO):
+            def flush(inner):
+                order.append("flush")
+
+        opener = StubOpener([("GET", self.HELLO), ("POST", self.reserve()), ("POST", self.ACKED)])
+        real_open = opener.open
+
+        def open_(request, timeout=None):
+            order.append("ack" if request.data and b'"ack"' in request.data else "http")
+            return real_open(request, timeout)
+        opener.open = open_
+        self.mod._build_opener = lambda: opener
+        self.mod._drained_blocks = lambda sid, text: (order.append("mod") or "<blocks>")
+        sys.stdin = io.StringIO(json.dumps({"prompt": CMD % "hi", "session_id": "s", "cwd": self.tmp}))
+        out = Out()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                self.mod.main()
+        self.assertEqual(out.getvalue(), TEXT + "\n<blocks>")
+        self.assertEqual(order, ["http", "http", "flush", "mod", "flush", "ack"])
+        self.assertEqual(events, [])
 
 
 if __name__ == "__main__":

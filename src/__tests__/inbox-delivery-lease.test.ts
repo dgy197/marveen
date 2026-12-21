@@ -22,6 +22,11 @@ const row = (id: number) => db().prepare('SELECT * FROM agent_messages WHERE id 
 const lease = (id: number) => db().prepare('SELECT * FROM inbox_delivery_leases WHERE message_id = ?').get(id) as
   { message_id: number; recipient: string; receipt_hash: string; expires_at: number; attempt: number } | undefined
 const sigLog = (id: number) => db().prepare('SELECT delivered FROM inbound_sig_log WHERE msg_id = ?').get(id) as { delivered: number } | undefined
+// Card ff8723f2: OUR signed-delivery log is born with the signed row (createAgentMessage writes (delivered 0, allowed 1),
+// card ff5c4e91), where upstream writes the row at the first delivery. So "not counted" reads {delivered: 0} here, not
+// undefined; the log is not weakened to fit the upstream expectation. A signed row closed while pending is used up at
+// the close (closeCountingPending), which upstream's log does not do at all.
+const UNCOUNTED = { delivered: 0 }
 const leaseCount = () => Number((db().prepare('SELECT count(*) AS n FROM inbox_delivery_leases').get() as { n: number }).n)
 // The test's own stand-in for "a signed row": only the column being non-null decides whether a delivery counts.
 const T0 = Date.UTC(2026, 0, 1, 0, 0, 0)
@@ -64,7 +69,7 @@ describe('reserveInboxForAgent', () => {
       expect(row(m.id).status).toBe('pending')
       expect(row(m.id).seen_at).toBeNull()
       expect(row(m.id).delivered_at).toBeNull()
-      expect(sigLog(m.id)).toBeUndefined()
+      expect(sigLog(m.id)).toEqual(UNCOUNTED)
     }
     expect(leaseCount()).toBe(2)
     expect(lease(high.id)).toMatchObject({ recipient: 'main', expires_at: T0 / 1000 + 30, attempt: 1 })
@@ -83,7 +88,7 @@ describe('reserveInboxForAgent', () => {
     const second = dbm.reserveInboxForAgent('main', 10)
     expect(second.messages.map((m) => m.id)).toEqual([later.id])
     expect(lease(first.id)!.attempt).toBe(1)
-    expect(sigLog(first.id)).toBeUndefined()
+    expect(sigLog(first.id)).toEqual(UNCOUNTED)
   })
 
   it('after the lease expires the same rows come back with the freshness marker and attempt 2', () => {
@@ -165,7 +170,7 @@ describe('acknowledgeInboxForAgent', () => {
     expect(dbm.acknowledgeInboxForAgent('main', r.receipt!)).toBe(1)
     expect(dbm.acknowledgeInboxForAgent('main', r.receipt!)).toBe(0)
     expect(row(m.id).delivered_at).toBe(T0 / 1000)
-    expect(sigLog(m.id)).toBeUndefined()
+    expect(sigLog(m.id)).toEqual(UNCOUNTED)
   })
 
   it('the first receipt is stale after a re-reservation', () => {
@@ -183,13 +188,46 @@ describe('acknowledgeInboxForAgent', () => {
     expect(row(m.id).status).toBe('delivered')
   })
 
-  it('an expired receipt returns 0', () => {
-    const m = dbm.createAgentMessage('peer-a', 'main', 'too late')
+  // Card ff8723f2 (B2), our deviation from upstream (whose test here expected 0): the hook sends a saved receipt again on
+  // its next run, so a lapsed lease is still honoured while the row is pending and the lease's hash is the receipt's.
+  it('a receipt whose lease lapsed is still honoured while nobody reserved the row again', () => {
+    const m = dbm.createAgentMessage('peer-a', 'main', 'late ack')
     const r = dbm.reserveInboxForAgent('main', 10)
-    vi.setSystemTime(T0 + 30_000)
+    vi.setSystemTime(T0 + 600_000)
+    expect(dbm.acknowledgeInboxForAgent('main', r.receipt!)).toBe(1)
+    expect(row(m.id)).toMatchObject({ status: 'delivered', delivered_at: (T0 + 600_000) / 1000 })
+    expect(lease(m.id)).toBeUndefined()
+    expect(sigLog(m.id)).toEqual({ delivered: 1 })
     expect(dbm.acknowledgeInboxForAgent('main', r.receipt!)).toBe(0)
-    expect(row(m.id).status).toBe('pending')
-    expect(lease(m.id)).toBeDefined()
+    expect(sigLog(m.id)).toEqual({ delivered: 1 })
+  })
+
+  it('a lapsed receipt of a row that was reserved again, or closed meanwhile, returns 0', () => {
+    const again = dbm.createAgentMessage('peer-a', 'main', 'reserved again')
+    const closed = dbm.createAgentMessage('peer-b', 'main', 'closed meanwhile')
+    const r = dbm.reserveInboxForAgent('main', 10)
+    vi.setSystemTime(T0 + 31_000)
+    dbm.markMessageDone(closed.id, 'handled')
+    const second = dbm.reserveInboxForAgent('main', 10)
+    expect(second.messages.map((x) => x.id)).toEqual([again.id])
+    expect(dbm.acknowledgeInboxForAgent('main', r.receipt!)).toBe(0)
+    expect(row(again.id).status).toBe('pending')
+    expect(row(closed.id)).toMatchObject({ status: 'done', result: 'handled' })
+    expect(dbm.acknowledgeInboxForAgent('main', second.receipt!)).toBe(1)
+  })
+
+  it('releaseInboxLeases hands a reserved row back, so that its receipt no longer delivers it unseen', () => {
+    const shown = dbm.createAgentMessage('peer-a', 'main', 'in the text')
+    const skipped = dbm.createAgentMessage('peer-b', 'main', 'left out of the text')
+    const r = dbm.reserveInboxForAgent('main', 10)
+    expect(dbm.releaseInboxLeases('main', r.receipt!, [skipped.id])).toBe(1)
+    expect(dbm.releaseInboxLeases('other', r.receipt!, [shown.id])).toBe(0)
+    expect(dbm.releaseInboxLeases('main', 'f'.repeat(64), [shown.id])).toBe(0)
+    expect(dbm.releaseInboxLeases('main', r.receipt!, [])).toBe(0)
+    expect(dbm.acknowledgeInboxForAgent('main', r.receipt!)).toBe(1)
+    expect(row(shown.id).status).toBe('delivered')
+    expect(row(skipped.id)).toMatchObject({ status: 'pending', seen_at: null })
+    expect(dbm.reserveInboxForAgent('main', 10).messages.map((x) => x.id)).toEqual([skipped.id])
   })
 
   it('wrong recipient, malformed and unknown receipts return 0 and change nothing', () => {
@@ -204,7 +242,7 @@ describe('acknowledgeInboxForAgent', () => {
     }
     expect(row(m.id)).toMatchObject({ status: 'pending', delivered_at: null, seen_at: null })
     expect(lease(m.id)!.attempt).toBe(1)
-    expect(sigLog(m.id)).toBeUndefined()
+    expect(sigLog(m.id)).toEqual(UNCOUNTED)
   })
 
   it('a row closed (done / failed) during its lease stays closed after the ACK', () => {
@@ -220,8 +258,8 @@ describe('acknowledgeInboxForAgent', () => {
     expect(row(done.id)).toMatchObject({ status: 'done', result: 'already handled', seen_at: null })
     expect(row(failed.id)).toMatchObject({ status: 'failed', result: 'boom', seen_at: null, delivered_at: null })
     expect(row(open.id).status).toBe('delivered')
-    expect(sigLog(done.id)).toBeUndefined()
-    expect(sigLog(failed.id)).toBeUndefined()
+    expect(sigLog(done.id)).toEqual({ delivered: 1 })
+    expect(sigLog(failed.id)).toEqual({ delivered: 1 })
   })
 })
 
@@ -236,21 +274,21 @@ describe('signed-delivery counting', () => {
 
     const r = dbm.reserveInboxForAgent('main', 10)
     expect(r.messages.length).toBe(2)
-    expect(sigLog(signed.id)).toBeUndefined()
-    expect(sigLog(unsigned.id)).toBeUndefined()
+    expect(sigLog(signed.id)).toEqual(UNCOUNTED)
+    expect(sigLog(unsigned.id)).toEqual(UNCOUNTED)
 
     // reserved again after a lapse: still not counted
     vi.setSystemTime(T0 + 31_000)
     const again = dbm.reserveInboxForAgent('main', 10)
-    expect(sigLog(signed.id)).toBeUndefined()
+    expect(sigLog(signed.id)).toEqual(UNCOUNTED)
 
     expect(dbm.acknowledgeInboxForAgent('main', again.receipt!)).toBe(2)
     expect(sigLog(signed.id)).toEqual({ delivered: 1 })
-    expect(sigLog(unsigned.id)).toBeUndefined()
+    expect(sigLog(unsigned.id)).toEqual(UNCOUNTED)
 
     expect(dbm.acknowledgeInboxForAgent('main', again.receipt!)).toBe(0)
     expect(sigLog(signed.id)).toEqual({ delivered: 1 })
-    expect(sigLog(unsigned.id)).toBeUndefined()
+    expect(sigLog(unsigned.id)).toEqual(UNCOUNTED)
   })
 })
 

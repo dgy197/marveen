@@ -6732,11 +6732,17 @@ export function reserveInboxForAgent(toAgent: string, limit: number): InboxReser
   })()
 }
 
-// Acknowledge a reservation: every row of this recipient that the receipt currently holds (live lease, row still
-// 'pending') is delivered exactly as the legacy claim delivered it -- status 'delivered', delivered_at and
-// seen_at, one signed-delivery count -- and its lease is removed. Returns how many rows that was. An unknown,
-// repeated, superseded or expired receipt, or one that belongs to another recipient, returns 0 and writes
-// nothing. The receipt is an opaque secret: it is never logged, here or by the hash.
+// Acknowledge a reservation: every row of this recipient that the receipt currently holds (a lease row with this
+// receipt's hash, row still 'pending') is delivered exactly as the legacy claim delivered it -- status 'delivered',
+// delivered_at and seen_at, one signed-delivery count -- and its lease is removed. Returns how many rows that was. An
+// unknown, repeated or superseded receipt, or one that belongs to another recipient, returns 0 and writes nothing.
+// The receipt is an opaque secret: it is never logged, here or by the hash.
+// Card ff8723f2 (B2), our deviation from upstream #3355: a LAPSED lease is still honoured. The hook writes the receipt
+// to a store file once the text and the mod blocks are out and acknowledges from there, so an ACK that was lost (or
+// that ran out of its time budget) is sent again by the NEXT hook run, possibly minutes later. The lease's hash is
+// what proves nobody reserved the row again meanwhile: a re-reservation replaces the hash (upsert in
+// reserveInboxForAgent), so the old receipt then matches nothing and returns 0. A row that is no longer pending
+// (closed, or acknowledged already) is never touched.
 export function acknowledgeInboxForAgent(toAgent: string, receipt: string): number {
   if (!RECEIPT_HASH_RE.test(receipt)) return 0
   return db.transaction(() => {
@@ -6744,10 +6750,10 @@ export function acknowledgeInboxForAgent(toAgent: string, receipt: string): numb
     const ids = db.prepare(
       `SELECT l.message_id FROM inbox_delivery_leases l
          JOIN agent_messages m ON m.id = l.message_id
-        WHERE l.recipient = ? AND l.receipt_hash = ? AND l.expires_at > ?
+        WHERE l.recipient = ? AND l.receipt_hash = ?
           AND m.status = 'pending' AND m.to_agent = ?
         ORDER BY m.id ASC`,
-    ).all(toAgent, inboxReceiptHash(receipt), nowSeconds, toAgent) as { message_id: number }[]
+    ).all(toAgent, inboxReceiptHash(receipt), toAgent) as { message_id: number }[]
     let delivered = 0
     for (const { message_id } of ids) {
       // The pending guard keeps a row closed meanwhile (done / failed) as it was closed.
@@ -6760,6 +6766,22 @@ export function acknowledgeInboxForAgent(toAgent: string, receipt: string): numb
       delivered++
     }
     return delivered
+  })()
+}
+
+// Card ff8723f2 (B2): give a reserved row back. The ACK delivers EVERY row its receipt holds, so a row the route
+// reserved but did not put into the text it returns (its delivery verdict said no_key and left it pending) must not
+// stay under that receipt: acknowledged, it would be marked delivered without the agent having seen it. Only the
+// lease of THIS recipient under THIS receipt is dropped; a later reservation by another receipt is left alone.
+// Returns how many leases went. The row itself is not touched: it stays pending and comes round on the next reserve.
+export function releaseInboxLeases(toAgent: string, receipt: string, messageIds: number[]): number {
+  if (!RECEIPT_HASH_RE.test(receipt) || messageIds.length === 0) return 0
+  const hash = inboxReceiptHash(receipt)
+  const del = db.prepare('DELETE FROM inbox_delivery_leases WHERE message_id = ? AND recipient = ? AND receipt_hash = ?')
+  return db.transaction(() => {
+    let n = 0
+    for (const id of messageIds) n += del.run(id, toAgent, hash).changes
+    return n
   })()
 }
 

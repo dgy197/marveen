@@ -21,13 +21,30 @@ let install = ''
 let outside = ''
 let drainText = DRAIN_TEXT
 let drains = 0
+let acks = 0
 let n = 0
 
 beforeAll(async () => {
+  // Stub dashboard speaking the reserve + acknowledge protocol (protocol 2, card ff8723f2 B2): `drains` counts the
+  // reserves, `acks` the acknowledgements (which must come after the text AND the mod blocks).
+  const RECEIPT = 'fedcba9876543210'.repeat(4)
   server = http.createServer((req, res) => {
-    if (req.url?.endsWith('/drain-inbox')) drains++
     res.writeHead(200, { 'Content-Type': 'application/json' })
-    res.end(JSON.stringify({ text: drainText }))
+    if (req.method === 'GET') { res.end(JSON.stringify({ protocol: 2 })); return }
+    let body = ''
+    req.on('data', d => { body += d })
+    req.on('end', () => {
+      const action = JSON.parse(body || '{}').action
+      if (action === 'reserve') {
+        drains++
+        res.end(JSON.stringify(drainText
+          ? { protocol: 2, count: 1, text: drainText, receipt: RECEIPT }
+          : { protocol: 2, count: 0, text: '', receipt: null }))
+      } else if (action === 'ack' && JSON.parse(body).receipt === RECEIPT) {
+        acks++
+        res.end(JSON.stringify({ protocol: 2, acknowledged: 1 }))
+      } else { res.writeHead(400); res.end('{}') }
+    })
   })
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
   port = (server.address() as AddressInfo).port
@@ -43,7 +60,7 @@ afterAll(() => {
   rmSync(install, { recursive: true, force: true })
   rmSync(outside, { recursive: true, force: true })
 })
-beforeEach(() => { drains = 0; drainText = DRAIN_TEXT })
+beforeEach(() => { drains = 0; acks = 0; drainText = DRAIN_TEXT })
 
 // A fresh 12-hex mod dir name per case (12 lowercase hex chars).
 function modName(): string { return (0xabc000000000 + ++n).toString(16) }
@@ -101,6 +118,8 @@ describe('inbox-drain.py and the elohivas mod', () => {
     expect(r.stdout).toBe(BASELINE)
     expect(r.ms).toBeGreaterThanOrEqual(3500)
     expect(r.ms).toBeLessThan(13000)
+    // the hung mod does not cost the acknowledgement: it comes after the kill, inside the 8 s HTTP budget
+    expect(acks).toBe(1)
   }, 20000)
 
   it('(d) a mod that exits 1 with output: identical', async () => {
@@ -176,6 +195,7 @@ describe('inbox-drain.py and the elohivas mod', () => {
     expect(r.code).toBe(0)
     expect(drains).toBe(1)
     expect(r.stdout).toBe(BASELINE + blocks)
+    expect(acks).toBe(1)
     const rec = readFileSync(marker, 'utf8')
     const nl = rec.indexOf('\n')
     expect(rec.slice(0, nl)).toBe('--event drained-blocks')
@@ -196,6 +216,7 @@ describe('inbox-drain.py and the elohivas mod', () => {
     const r = await run(dir)
     expect(r.code).toBe(0)
     expect(drains).toBe(1)
+    expect(acks).toBe(0)
     expect(existsSync(marker)).toBe(false)
     expect(r.stdout).toBe('')
   })
