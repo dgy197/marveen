@@ -36,6 +36,9 @@ vi.mock('../logger.js', () => ({
 }))
 
 vi.mock('../config.js', () => ({ MAIN_AGENT_ID: 'main-agent' }))
+// Card 7a219f7e L3: which row, verdict, category and freshness the drain hands relayedGoFor, per row.
+const relayedGoMock = vi.hoisted(() => ({ granted: new Set<number>(), fn: vi.fn() }))
+vi.mock('../web/relayed-go.js', () => ({ relayedGoFor: (...a: unknown[]) => relayedGoMock.fn(...a) }))
 
 import { sendResumeWithDrain } from '../web/resume-queue-drain.js'
 
@@ -103,5 +106,31 @@ describe('sendResumeWithDrain caller opts (08fff6ba)', () => {
     // A 'sent' outcome marks exactly the drained row delivered.
     expect(dbMock.markMessageDelivered).toHaveBeenCalledTimes(1)
     expect(dbMock.markMessageDelivered).toHaveBeenCalledWith(4101)
+  })
+})
+
+describe('sendResumeWithDrain: relayed owner GO per row (card 7a219f7e L3)', () => {
+  it('each drained row passes its own row, verdict and the same freshness the envelope gets; only the granted row is marked', async () => {
+    relayedGoMock.fn.mockImplementation((r: { id: number }) => relayedGoMock.granted.has(r.id))
+    relayedGoMock.granted.clear(); relayedGoMock.granted.add(4301)
+    dbMock.getPendingMessages.mockReturnValue([
+      row({ id: 4301, from_agent: 'main-agent', content: '[GO tg:1] go' }),
+      row({ id: 4302, from_agent: 'vega', redelivered_at: 5 }),
+    ])
+    dbMock.deliveryVerdict.mockImplementation(((r: { id: number }) => (r.id === 4301 ? { ok: true, version: 'v2' } : { ok: true, version: 'v1' })) as never)
+    dbMock.countNewerMessagesFromSameSender.mockImplementation(((_f: string, _t: string, id: number) => (id === 4302 ? 3 : 0)) as never)
+    sysdirMock.sendSystemDirective.mockResolvedValue('sent')
+    await sendResumeWithDrain('orion', 'agent-orion', 'RESUME TEXT', null, {})
+    const calls = relayedGoMock.fn.mock.calls
+    expect(calls.map((c) => (c[0] as { id: number }).id)).toEqual([4301, 4302])
+    expect(calls[0][1]).toEqual({ ok: true, version: 'v2' })
+    expect(calls[1][1]).toEqual({ ok: true, version: 'v1' })
+    expect(calls[0][2]).toBe('trusted-peer')
+    expect(calls[1][3]).toMatchObject({ newerFromSameSender: 3, redelivered: true })
+    const wraps = wrapMock.wrapAgentMessageForDelivery.mock.calls
+    expect(wraps.map((c) => (c[7] as { relayedGo?: boolean }).relayedGo)).toEqual([true, false])
+    expect(wraps[0][6]).toBe(calls[0][3])
+    expect(wraps[1][6]).toBe(calls[1][3])
+    dbMock.deliveryVerdict.mockImplementation(() => ({ ok: true, version: 'v2' }))
   })
 })

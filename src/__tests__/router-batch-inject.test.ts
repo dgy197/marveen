@@ -83,6 +83,13 @@ vi.mock('../web/agent-message-wrap.js', async (importOriginal) => {
   }
 })
 vi.mock('../web/telegram-inbox-wake.js', () => ({ maybeWakeSubAgentsForTelegram: vi.fn() }))
+// Card 7a219f7e L3: the grant decision itself is tested in relayed-go-notice.test.ts; here only WHICH row, verdict,
+// category and freshness each call site hands it, and that only that row's envelope carries the addendum.
+const relayedGoMock = vi.hoisted(() => {
+  const granted = new Set<number>()
+  return { granted, fn: vi.fn((row: { id: number }) => granted.has(row.id)) }
+})
+vi.mock('../web/relayed-go.js', () => ({ relayedGoFor: (...a: unknown[]) => relayedGoMock.fn(...(a as [{ id: number }])) }))
 
 import { runMessageRouterTick } from '../web/message-router.js'
 
@@ -221,5 +228,55 @@ describe('message router: multi-envelope injection (B1F38C8C)', () => {
     mockSendPrompt.mockImplementation(async () => { throw new Error('pane vanished') })
     await runMessageRouterTick()
     expect(mockMarkDelivered).not.toHaveBeenCalled()
+  })
+})
+
+describe('message router: relayed owner GO per row (card 7a219f7e L3)', () => {
+  const env = { ...process.env }
+  const MARK = ', relayed owner GO: signed row, sender key verified'
+  const callFor = (id: number) => relayedGoMock.fn.mock.calls.find((c) => (c[0] as { id: number }).id === id)
+  beforeEach(() => {
+    vi.clearAllMocks(); liveStatus.clear(); newerCounts.clear(); extraPendingForAgent.clear(); relayedGoMock.granted.clear()
+    mockMarkDelivered.mockReturnValue(true)
+    mockSendPrompt.mockImplementation(async () => 'sent' as const)
+    delete process.env.ROUTER_BATCH_INJECT_MAX
+  })
+  afterEach(() => { process.env = { ...env } })
+
+  it('SERIAL head: the granted row gets the addendum and the sender-line mark, with its own verdict and freshness', async () => {
+    delete process.env.ROUTER_BATCH_INJECT_AGENTS
+    snapshot([{ id: 841, from: 'orin' }])
+    relayedGoMock.granted.add(841)
+    await runMessageRouterTick()
+    const c = callFor(841)!
+    expect(c[1]).toEqual({ ok: true, version: 'v2' })
+    expect(c[2]).toBe('trusted-peer')
+    expect(c[3]).toMatchObject({ newerFromSameSender: 0, redelivered: false })
+    const text = sentTexts()[0]
+    expect(text).toContain('RELAYED OWNER GO --')
+    expect(text).toContain(`msg_id:841${MARK}`)
+  })
+
+  it('MIXED BATCH: head and mates each pass their own row and freshness; only the granted envelopes carry it', async () => {
+    process.env.ROUTER_BATCH_INJECT_AGENTS = 'dex'
+    snapshot([{ id: 851, from: 'orin' }, { id: 852, from: 'geri' }, { id: 853, from: 'orin' }, { id: 854, from: 'stranger' }])
+    newerCounts.set(851, 1)
+    relayedGoMock.granted.add(851); relayedGoMock.granted.add(853); relayedGoMock.granted.add(854)
+    await runMessageRouterTick()
+    expect(mockSendPrompt).toHaveBeenCalledTimes(1)
+    const text = sentTexts()[0]
+    expect(callFor(851)![3]).toMatchObject({ newerFromSameSender: 1, redelivered: false })
+    expect(callFor(852)![3]).toMatchObject({ newerFromSameSender: 0, redelivered: false })
+    expect(callFor(853)![2]).toBe('trusted-peer')
+    expect(callFor(854)![2]).toBe('untrusted')
+    expect(text).toContain(`msg_id:851${MARK}`)
+    expect(text).toContain(`msg_id:853${MARK}`)
+    expect(text).not.toContain(`msg_id:852${MARK}`)
+    expect(text).not.toContain(`msg_id:854${MARK}`)
+    expect((text.match(/RELAYED OWNER GO --/g) ?? []).length).toBe(2)
+    // The 852 envelope (geri, not granted) has no addendum between its notice and its sender line.
+    const at852 = text.indexOf('msg_id:852')
+    const notice852 = text.lastIndexOf('TEAM MEMBER NOTICE', at852)
+    expect(text.slice(notice852, at852)).not.toContain('RELAYED OWNER GO')
   })
 })
