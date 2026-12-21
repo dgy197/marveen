@@ -943,7 +943,8 @@ NEW_VERSION_FULL=$(git rev-parse HEAD 2>/dev/null || echo "unknown")
 # The updater hop, from this release on (scripts/lib/updater-hop.sh): when the pull changed update.sh, the rest of
 # this update runs in the pulled one, so a fix in update.sh or in its finalizer works on the update that brings it.
 # Never twice: a run that came in by a hop does not hop again.
-if [ -z "$UPDATE_HOPPED_FROM" ] && [ "$OLD_VERSION_FULL" != "$NEW_VERSION_FULL" ] && [ -f "$INSTALL_DIR/scripts/lib/updater-hop.sh" ] \
+# Fork switch (card ff8723f2): MARVEEN_UPDATE_HOP=0 in the environment turns the hop off; unset or any other value = on.
+if [ -z "$UPDATE_HOPPED_FROM" ] && [ "${MARVEEN_UPDATE_HOP:-1}" != "0" ] && [ "$OLD_VERSION_FULL" != "$NEW_VERSION_FULL" ] && [ -f "$INSTALL_DIR/scripts/lib/updater-hop.sh" ] \
    && ! git diff --quiet "$OLD_VERSION_FULL" "$NEW_VERSION_FULL" -- update.sh 2>/dev/null; then
   # shellcheck source=scripts/lib/updater-hop.sh
   . "$INSTALL_DIR/scripts/lib/updater-hop.sh"
