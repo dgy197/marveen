@@ -260,13 +260,13 @@ describe('message router: relayed owner GO per row (card 7a219f7e L3)', () => {
   it('MIXED BATCH: head and mates each pass their own row and freshness; only the granted envelopes carry it', async () => {
     process.env.ROUTER_BATCH_INJECT_AGENTS = 'dex'
     snapshot([{ id: 851, from: 'orin' }, { id: 852, from: 'geri' }, { id: 853, from: 'orin' }, { id: 854, from: 'stranger' }])
-    newerCounts.set(851, 1)
+    newerCounts.set(851, 1); newerCounts.set(852, 2)
     relayedGoMock.granted.add(851); relayedGoMock.granted.add(853); relayedGoMock.granted.add(854)
     await runMessageRouterTick()
     expect(mockSendPrompt).toHaveBeenCalledTimes(1)
     const text = sentTexts()[0]
     expect(callFor(851)![3]).toMatchObject({ newerFromSameSender: 1, redelivered: false })
-    expect(callFor(852)![3]).toMatchObject({ newerFromSameSender: 0, redelivered: false })
+    expect(callFor(852)![3]).toMatchObject({ newerFromSameSender: 2, redelivered: false })
     expect(callFor(853)![2]).toBe('trusted-peer')
     expect(callFor(854)![2]).toBe('untrusted')
     expect(text).toContain(`msg_id:851${MARK}`)
