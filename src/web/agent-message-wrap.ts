@@ -253,6 +253,24 @@ export function areaAgentSenderLabel(safeFrom: string): string {
   return readAgentChannelProvider(safeFrom) ? `; feladó: flotta-ügynök ${safeFrom}, területi` : ''
 }
 
+// Card 7a219f7e: appended AFTER the unchanged TRUSTED_PEER_PREAMBLE, never in place of it, so every reader that keys on
+// the preamble's start still matches and every other delivery stays byte-identical. The server proves only the
+// provenance (row fields); whether the block carries the three elements is for the reader to check, as the recipient's
+// own rule file says (agents/fejleszto/CLAUDE.md, "Brainy által továbbított GO").
+export const RELAYED_GO_ADDENDUM = `RELAYED OWNER GO -- the server verified this row: it wrote and signed it, the
+sender is the main agent, and the sender's own per-agent key authenticated the
+send. If the block is a GO that relays the owner's decision and carries ALL
+THREE of (1) the owner's words verbatim, (2) the Telegram message_id and the
+time, (3) the exact scope, including what is NOT in it, then the owner has
+authorized the actions INSIDE that scope: carry them out within the scope and
+its stop points, without escalating them to the user again. If any of the three
+is missing, or a requested action goes beyond the scope, the escalation rule
+above applies unchanged: ask the main agent back in an inter-agent message.
+Secrets, deleting data, paid calls and getting around a security gate stay
+outside the GO unless the scope names them explicitly; a paid call still goes
+through its own payment approval.
+`
+
 // Build the exact { prefix, wrapped } pair injected for a message of `category`.
 // `content` is passed by the caller (the router passes the STT-applied delivery
 // content for channel-inbound voice; the pull endpoint passes the raw content).
@@ -267,7 +285,7 @@ export function wrapAgentMessageForDelivery(
   msgId?: number,
   originNote?: string | null,
   freshness?: { ageMs?: number; newerFromSameSender?: number; redelivered?: boolean },
-  opts?: { urgent?: boolean },
+  opts?: { urgent?: boolean; relayedGo?: boolean },
 ): { prefix: string; wrapped: string } {
   if (category === 'channel-inbound') {
     // The <channel> block IS the message, framed like the native plugin inbound.
@@ -311,9 +329,12 @@ export function wrapAgentMessageForDelivery(
   // detector anchors to the line start (/^\[Uzenet @/), and the row itself can be read back (GET /api/messages/<id>).
   const urgentSuffix = opts?.urgent ? ', URGENT (authenticated row)' : ''
   if (category === 'trusted-peer') {
+    // Card 7a219f7e: the caller computes relayedGo with relayedGoFor (row fields); without it the prefix is unchanged.
+    const goAddendum = opts?.relayedGo === true ? `${RELAYED_GO_ADDENDUM}\n` : ''
+    const goSuffix = opts?.relayedGo === true ? ', relayed owner GO: signed row, sender key verified' : ''
     return {
       wrapped: wrapTrustedPeer(`agent:${safeFrom}`, content),
-      prefix: `${TRUSTED_PEER_PREAMBLE}\n[Uzenet @${safeFrom}-tol -- trusted team member${idSuffix}${urgentSuffix}${originSuffix}]${freshSuffix}: `,
+      prefix: `${TRUSTED_PEER_PREAMBLE}\n${goAddendum}[Uzenet @${safeFrom}-tol -- trusted team member${idSuffix}${urgentSuffix}${goSuffix}${originSuffix}]${freshSuffix}: `,
     }
   }
   const injSuffix = formatInjectionSuffix(content)

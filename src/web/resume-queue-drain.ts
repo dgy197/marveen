@@ -26,6 +26,7 @@
 import { MAIN_AGENT_ID } from '../config.js'
 import { getPendingMessages, markMessageDelivered, countNewerMessagesFromSameSender, deliveryVerdict, type AgentMessage } from '../db.js'
 import { classifyAgentMessage, wrapAgentMessageForDelivery } from './agent-message-wrap.js'
+import { relayedGoFor } from './relayed-go.js'
 import { isUrgentDelivery } from './message-router-window.js'
 import { batchInjectCapFor, composeBatchInjection, type BatchInjectItem } from './batch-inject.js'
 import { sendSystemDirective } from './system-directive.js'
@@ -124,7 +125,7 @@ export async function sendResumeWithDrain(
         newerFromSameSender: countNewerMessagesFromSameSender(row.from_agent, row.to_agent, row.id),
         redelivered: row.redelivered_at != null,
       },
-      { urgent: row.urgent === 1 },
+      { urgent: row.urgent === 1, relayedGo: relayedGoFor(row, verdict, cls.category) },
     )
     items.push({ prefix, wrapped })
   }

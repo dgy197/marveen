@@ -24,6 +24,7 @@ import { nicknameFor } from '../team-nicknames.js'
 import { deriveAgentStatus, AGENT_STATUS_THRESHOLDS } from '../agent-status.js'
 import type { AgentStatusSignals, AgentStatusRow } from '../agent-status.js'
 import { classifyAgentMessage, wrapAgentMessageForDelivery } from '../agent-message-wrap.js'
+import { relayedGoFor } from '../relayed-go.js'
 import { refuseUndeliverableRow } from '../delivery-refusal.js'
 import { ensureFederationClaudeMdSection } from '../federation/onboarding.js'
 import { atomicWriteFileSync, writeMcpJsonFile } from '../atomic-write.js'
@@ -2696,7 +2697,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
         newerFromSameSender: countNewerMessagesFromSameSender(msg.from_agent, msg.to_agent, msg.id),
         redelivered: msg.redelivered_at != null,
       }
-      const { prefix, wrapped } = wrapAgentMessageForDelivery(cls.category, cls.safeFrom, msg.from_agent, msg.content, msg.id, verdict.version === 'v2' ? msg.origin_note : null, freshness)
+      const { prefix, wrapped } = wrapAgentMessageForDelivery(cls.category, cls.safeFrom, msg.from_agent, msg.content, msg.id, verdict.version === 'v2' ? msg.origin_note : null, freshness, { relayedGo: relayedGoFor(msg, verdict, cls.category) })
       blocks.push(prefix + wrapped)
       // HMACINBOUND1125: the claim marked the row delivered without counting it; count it now, after the
       // classification read the delivery log.
