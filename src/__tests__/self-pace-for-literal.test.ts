@@ -33,12 +33,13 @@ const pace = (c: string) => selfPaceDecision('Bash', { command: c }, { allowlist
 const db = (c: string) => gateDecision('Bash', { command: c }, { root, cwd: agentDir, subAgent: true, projectDir: agentDir, configDir: null })
 
 describe('FORLITERAL: a loop over literal values is judged by its values', () => {
-  it('P1-P3 the self-pace gate lets the literal loops through', () => {
+  // card ff8723f2: the fork does not take 6b2ba440 (FORLITERAL), so the literal loops stay denied (ours stricter than upstream)
+  it('P1-P3 the self-pace gate still denies the literal loops', () => {
     for (const c of [
       `cd ${root} && for m in 101 102; do bash ${root}/scripts/x.sh verify $m 2>&1 | head -c 2500; echo; echo ----; done`,
       `cd ${root} && for t in AA BB; do git log -1 --grep "$t"; done`,
       `cd ${root}; for n in 1 2 3; do echo "$n"; done`,
-    ]) expect(pace(c).deny, c).toBe(false)
+    ]) expect(pace(c).deny, c).toBe(true)
   })
   it('P4 two loops over a few values each pass', () => {
     const c = `cd ${root} && for a in 1 2; do for b in 3 4; do bash ${root}/scripts/x.sh verify $a $b; done; done`

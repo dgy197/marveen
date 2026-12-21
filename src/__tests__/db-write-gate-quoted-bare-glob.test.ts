@@ -49,11 +49,12 @@ const N: [string, (r: string) => string][] = [
 ]
 
 describe('QUOTEDBAREGLOB: a quoted bare * is the literal name', () => {
-  it('P1-P3 the write gate lets a sub-agent read the database from the root', () => {
-    for (const f of P) expect(dbSub(f(root)), f(root)).toEqual({ deny: false })
+  // card ff8723f2: the fork does not take QUOTEDBAREGLOB (upstream 1d8fc91f): P1-P3 stay denied in both gates
+  it('P1-P3 the write gate still denies a sub-agent reading the database from the root (ours stricter than upstream)', () => {
+    for (const f of P) expect(dbSub(f(root)), f(root)).toMatchObject({ deny: true })
   })
-  it('P1-P3 the self-pace gate lets it too', () => {
-    for (const f of P) expect(pace(f(root)).deny, f(root)).toBe(false)
+  it('P1-P3 the self-pace gate denies them too (ours stricter than upstream)', () => {
+    for (const f of P) expect(pace(f(root)).deny, f(root)).toBe(true)
   })
   it('N1-N11 what globs after all, or names the place, is still denied (the write gate or the self-pace gate)', () => {
     for (const [label, f] of N) {

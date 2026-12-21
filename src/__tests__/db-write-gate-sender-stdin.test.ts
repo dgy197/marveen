@@ -35,14 +35,15 @@ const both = (c: string) => [decide(c, false), decide(c, true)]
 const PASS = { deny: false }
 
 describe('SENDERSTDIN: prose piped into curl / gh / glab is a request body', () => {
-  it('P1-P4 prose with a "(1)." piped into a sender passes', () => {
+  // card ff8723f2: the fork does not take SENDERSTDIN (a sender stage is no reader), so P1-P4 are denied, not passed
+  it('P1-P4 prose with a "(1)." piped into a sender stays denied (ours stricter than upstream)', () => {
     const cases = [
       `printf '%s\\n' 'x (1). y' | curl -s -d @- http://127.0.0.1:9/x`,
       `printf '%s\\n' 'see the log (1). then retry' | gh issue comment 1 --body-file -`,
       `echo 'step (2). done' | glab mr note 1 --message -`,
       `printf '%s\\n' 'x (1). y' | curl -s --data-binary @- -H 'Content-Type: text/plain' http://127.0.0.1:9/x`,
     ]
-    for (const c of cases) for (const v of both(c)) expect(v, c).toEqual(PASS)
+    for (const c of cases) for (const v of both(c)) expect(v, c).toMatchObject({ deny: true })
   })
 
   it('K1-K2 controls that already pass stay passing', () => {

@@ -58,7 +58,8 @@ describe('DEFINITEGUARD1209: a name set another way has no definite literal', ()
 })
 
 describe('DEFINITEGUARD1209: a literal that nothing else sets still resolves', () => {
-  it('P1-P5 a plain, chained or braced literal assignment before the use passes', () => {
+  // card ff8723f2: the fork does not take the definite-variable reading (99f144ce), so P1-P5 stay denied (ours stricter than upstream)
+  it('P1-P5 a plain, chained or braced literal assignment before the use is still denied', () => {
     for (const cmd of [
       'F=/tmp/x; cp /tmp/y $F/a.py',
       'F=/tmp/x && cp /tmp/y ${F}/a.py',
@@ -66,8 +67,8 @@ describe('DEFINITEGUARD1209: a literal that nothing else sets still resolves', (
       'F=/tmp/x; git status; cp /tmp/y $F/a.py',
       'F=/tmp/x; echo read; cp /tmp/y $F/a.py',
     ]) {
-      expect(decide(cmd, false), cmd).toEqual({ deny: false })
-      expect(decide(cmd, true), cmd).toEqual({ deny: false })
+      expect(decide(cmd, false), cmd).toEqual({ deny: true, reason: 'egress-allowlist' })
+      expect(decide(cmd, true), cmd).toEqual({ deny: true, reason: 'egress-allowlist' })
     }
   })
   it('P6 the literal itself is still judged: a variable holding local-hooks stays denied', () => {

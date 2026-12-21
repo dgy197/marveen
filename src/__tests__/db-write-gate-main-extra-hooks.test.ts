@@ -70,8 +70,8 @@ describe('the lists: the pair left the common list and is on the sub-agent list'
   })
   it('both are on the sub-agent list, local-hooks as a directory', () => {
     expect(SUBAGENT_PROTECTED_INSTALL_PATHS).toContainEqual({ rel: 'store/extra-hooks.json' })
-    // QUOTEDBAREGLOB: the sub-agent entry frees a QUOTED bare glob too (the main agent's MAIN_EXTRA_HOOKS_ENTRIES form)
-    expect(SUBAGENT_PROTECTED_INSTALL_PATHS).toContainEqual({ rel: 'local-hooks', dir: true, quotedGlobFree: true })
+    // card ff8723f2: QUOTEDBAREGLOB (upstream 1d8fc91f) is not taken: the sub-agent entry does not free a quoted bare glob
+    expect(SUBAGENT_PROTECTED_INSTALL_PATHS).toContainEqual({ rel: 'local-hooks', dir: true })
     expect(EXTRA_HOOKS_PAIR).toEqual([{ rel: 'store/extra-hooks.json' }, { rel: 'local-hooks', dir: true }])
     expect(EXTRA_HOOKS_SWITCH).toBe('EXTRA_HOOKS_MAIN_AGENT_WRITE')
   })
