@@ -46,7 +46,7 @@ const SEQUENCE = [
   'ensureApiHelperSection(name)',
   'ensureBackgroundCheckpointSection(name)',
   'ensurePaneAtEscapeSection(name)',
-  'ensureSoulSection(name)',
+  // ensureSoulSection is not wired here (card ff8723f2): no generated SOUL.md copy at a start
 ]
 
 describe('the start-time writers of an agent CLAUDE.md', () => {

@@ -274,11 +274,12 @@ describe('ensureSoulSection: the SOUL.md text as a generated block', () => {
   })
 })
 
-describe('wiring: both start surfaces call it', () => {
+// Card ff8723f2: our root CLAUDE.md imports SOUL.md, so a generated copy would load it twice; the writer stays unwired.
+describe('wiring: no start surface calls it on this fork', () => {
   const WEB = join(dirname(fileURLToPath(import.meta.url)), '..')
   const stripComments = (s: string) => s.replace(/^\s*\/\/.*$/gm, '')
   it('agent-process.ts (every sub-agent start) and web.ts (the main agent)', () => {
-    expect(stripComments(readFileSync(join(WEB, 'web', 'agent-process.ts'), 'utf-8'))).toMatch(/\bensureSoulSection\(name\)/)
-    expect(stripComments(readFileSync(join(WEB, 'web.ts'), 'utf-8'))).toMatch(/\bensureSoulSection\(MAIN_AGENT_ID\)/)
+    expect(stripComments(readFileSync(join(WEB, 'web', 'agent-process.ts'), 'utf-8'))).not.toMatch(/\bensureSoulSection\(/)
+    expect(stripComments(readFileSync(join(WEB, 'web.ts'), 'utf-8'))).not.toMatch(/\bensureSoulSection\(/)
   })
 })
