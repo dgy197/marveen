@@ -2,13 +2,13 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { agentDir } from '../web/agent-config.js'
-import { initDatabase, getAgentMessage, deliveryVerdict } from '../db.js'
+import { initDatabase, getAgentMessage, deliveryVerdict, getDb } from '../db.js'
 import { MAIN_AGENT_ID } from '../config.js'
 import { TRUSTED_PEER_PREAMBLE, UNTRUSTED_PREAMBLE } from '../prompt-safety.js'
 import { tryHandleMessages } from '../web/routes/messages.js'
 import { mintAgentSendKey } from '../web/agent-send-keys.js'
 import { RELAYED_GO_ADDENDUM, wrapAgentMessageForDelivery, type AgentMessageCategory } from '../web/agent-message-wrap.js'
-import { RELAYED_GO_RECIPIENTS, relayedGoFor } from '../web/relayed-go.js'
+import { RELAYED_GO_RECIPIENTS, relayedGoFor, ownerInboundMessageExists } from '../web/relayed-go.js'
 import type { RouteContext } from '../web/routes/types.js'
 
 // Card 7a219f7e: a GO the main agent relays to the fejleszto agent gets RELAYED_GO_ADDENDUM after the unchanged
@@ -20,7 +20,13 @@ const GO_TO = 'fejleszto'
 const OTHER = 'sa-hajcsar-7a21'
 const MARK = ', relayed owner GO: signed row, sender key verified'
 const V2 = { ok: true as const, version: 'v2' }
-const base = { from_agent: MAIN_AGENT_ID, to_agent: GO_TO, sender_auth: 'verified' as string | null }
+const base = { from_agent: MAIN_AGENT_ID, to_agent: GO_TO, sender_auth: 'verified' as string | null, content: '[GO tg:12017] deploy X' }
+const F = { newerFromSameSender: 0, redelivered: false }
+type RgRow = Parameters<typeof relayedGoFor>[0]
+type RgFresh = Parameters<typeof relayedGoFor>[3]
+// The existing cases test the row-field conditions: fresh row, owner message found.
+const rg = (r: RgRow, v: Parameters<typeof relayedGoFor>[1], c: AgentMessageCategory, f: RgFresh = F, look: (id: string) => boolean = () => true) =>
+  relayedGoFor(r, v, c, f, look)
 
 describe('relayedGoFor: row fields only', () => {
   it('the recipient set is exactly fejleszto', () => {
@@ -28,33 +34,33 @@ describe('relayedGoFor: row fields only', () => {
   })
 
   it('main agent -> fejleszto, v2, sender_auth verified, trusted-peer: granted', () => {
-    expect(relayedGoFor(base, V2, 'trusted-peer')).toBe(true)
+    expect(rg(base, V2, 'trusted-peer')).toBe(true)
   })
 
   it('any other sender_auth verdict is refused (verified_prev included)', () => {
     for (const sa of ['unsigned', 'internal', 'receipt_verified', 'verified_prev', 'mismatch', 'invalid', 'session', 'device', 'Verified', ' verified', '', null]) {
-      expect(relayedGoFor({ ...base, sender_auth: sa }, V2, 'trusted-peer'), String(sa)).toBe(false)
+      expect(rg({ ...base, sender_auth: sa }, V2, 'trusted-peer'), String(sa)).toBe(false)
     }
-    expect(relayedGoFor({ from_agent: MAIN_AGENT_ID, to_agent: GO_TO }, V2, 'trusted-peer')).toBe(false)
+    expect(rg({ from_agent: MAIN_AGENT_ID, to_agent: GO_TO, content: base.content }, V2, 'trusted-peer')).toBe(false)
   })
 
   it('a v1 signature, or no valid signature, is refused', () => {
-    expect(relayedGoFor(base, { ok: true, version: 'v1' }, 'trusted-peer')).toBe(false)
-    expect(relayedGoFor(base, { ok: false }, 'trusted-peer')).toBe(false)
+    expect(rg(base, { ok: true, version: 'v1' }, 'trusted-peer')).toBe(false)
+    expect(rg(base, { ok: false }, 'trusted-peer')).toBe(false)
   })
 
   it('another sender (a look-alike too) or another recipient is refused', () => {
     for (const from of [OTHER, 'tuzvedelem', `${MAIN_AGENT_ID} `, MAIN_AGENT_ID.toUpperCase(), `${MAIN_AGENT_ID}/x`]) {
-      expect(relayedGoFor({ ...base, from_agent: from }, V2, 'trusted-peer'), from).toBe(false)
+      expect(rg({ ...base, from_agent: from }, V2, 'trusted-peer'), from).toBe(false)
     }
     for (const to of ['tuzvedelem', 'ezermester', MAIN_AGENT_ID, 'Fejleszto', 'fejleszto ', 'fejlesto']) {
-      expect(relayedGoFor({ ...base, to_agent: to }, V2, 'trusted-peer'), to).toBe(false)
+      expect(rg({ ...base, to_agent: to }, V2, 'trusted-peer'), to).toBe(false)
     }
   })
 
   it('only the trusted-peer category', () => {
     for (const c of ['untrusted', 'federated', 'channel-inbound', 'companion-inbound'] as AgentMessageCategory[]) {
-      expect(relayedGoFor(base, V2, c), c).toBe(false)
+      expect(rg(base, V2, c), c).toBe(false)
     }
   })
 })
@@ -145,10 +151,10 @@ describe('POST /api/messages -> delivery framing', () => {
     expect(row.sender_auth).toBe('unsigned')
     const v = deliveryVerdict(row)
     expect(v).toEqual({ ok: true, version: 'v2' })
-    expect(relayedGoFor(row, v, 'trusted-peer')).toBe(false)
+    expect(rg(row, v, 'trusted-peer')).toBe(false)
     const plain = wrapAgentMessageForDelivery('trusted-peer', MAIN_AGENT_ID, row.from_agent, row.content, row.id)
     const got = wrapAgentMessageForDelivery('trusted-peer', MAIN_AGENT_ID, row.from_agent, row.content, row.id, null, undefined,
-      { relayedGo: relayedGoFor(row, v, 'trusted-peer') })
+      { relayedGo: rg(row, v, 'trusted-peer') })
     expect(got).toEqual(plain)
     expect(got.prefix).not.toContain('RELAYED OWNER GO')
   })
@@ -157,17 +163,17 @@ describe('POST /api/messages -> delivery framing', () => {
     const otherKey = mintAgentSendKey(OTHER)
     const row = await postRow({ from: MAIN_AGENT_ID, to: GO_TO, content: 'GO with a foreign key' }, otherKey)
     expect(row.sender_auth).toBe('mismatch')
-    expect(relayedGoFor(row, deliveryVerdict(row), 'trusted-peer')).toBe(false)
+    expect(rg(row, deliveryVerdict(row), 'trusted-peer')).toBe(false)
   })
 
   it('the main agent with its own key, to fejleszto: granted', async () => {
     const mainKey = mintAgentSendKey(MAIN_AGENT_ID)
-    const row = await postRow({ from: MAIN_AGENT_ID, to: GO_TO, content: 'GO with the main key' }, mainKey)
+    const row = await postRow({ from: MAIN_AGENT_ID, to: GO_TO, content: '[GO tg:12017] GO with the main key' }, mainKey)
     expect(row.sender_auth).toBe('verified')
     const v = deliveryVerdict(row)
-    expect(relayedGoFor(row, v, 'trusted-peer')).toBe(true)
+    expect(rg(row, v, 'trusted-peer')).toBe(true)
     const got = wrapAgentMessageForDelivery('trusted-peer', MAIN_AGENT_ID, row.from_agent, row.content, row.id, null, undefined,
-      { relayedGo: relayedGoFor(row, v, 'trusted-peer') })
+      { relayedGo: rg(row, v, 'trusted-peer') })
     expect(got.prefix).toContain(RELAYED_GO_ADDENDUM)
     expect(got.prefix).toContain(MARK)
   })
@@ -176,7 +182,7 @@ describe('POST /api/messages -> delivery framing', () => {
     const mainKey = mintAgentSendKey(MAIN_AGENT_ID)
     const row = await postRow({ from: MAIN_AGENT_ID, to: OTHER, content: 'GO to someone else' }, mainKey)
     expect(row.sender_auth).toBe('verified')
-    expect(relayedGoFor(row, deliveryVerdict(row), 'trusted-peer')).toBe(false)
+    expect(rg(row, deliveryVerdict(row), 'trusted-peer')).toBe(false)
   })
 
   it('a verified row whose content is changed afterwards no longer verifies, so no addendum', async () => {
@@ -185,6 +191,75 @@ describe('POST /api/messages -> delivery framing', () => {
     const tampered = { ...row, content: 'GO widened scope' }
     const v = deliveryVerdict(tampered)
     expect(v.ok).toBe(false)
-    expect(relayedGoFor(tampered, v, 'trusted-peer')).toBe(false)
+    expect(rg(tampered, v, 'trusted-peer')).toBe(false)
+  })
+})
+
+describe('7a219f7e fix round: M2 marker + owner lookup, L1 freshness, L2 wording, L3 sender_auth rewrite', () => {
+  it('M2: no marker, or a marker not at the very start of the first line, is refused', () => {
+    for (const content of ['GO deploy X', ' [GO tg:12017] x', 'x\n[GO tg:12017]', '[GO tg:] x', '[GO tg:abc] x', '[go tg:12017] x', '[GO tg:1234567890123456] x']) {
+      expect(rg({ ...base, content }, V2, 'trusted-peer'), content).toBe(false)
+    }
+  })
+
+  it('M2: the lookup gets the id from the marker, and its answer decides', () => {
+    const seen: string[] = []
+    expect(rg(base, V2, 'trusted-peer', F, (id) => { seen.push(id); return true })).toBe(true)
+    expect(seen).toEqual(['12017'])
+    expect(rg(base, V2, 'trusted-peer', F, () => false)).toBe(false)
+  })
+
+  it('M2: the lookup runs only after every row-field and freshness condition holds', () => {
+    let calls = 0
+    const look = () => { calls++; return true }
+    rg({ ...base, sender_auth: 'unsigned' }, V2, 'trusted-peer', F, look)
+    rg({ ...base, from_agent: OTHER }, V2, 'trusted-peer', F, look)
+    rg({ ...base, to_agent: OTHER }, V2, 'trusted-peer', F, look)
+    rg(base, { ok: true, version: 'v1' }, 'trusted-peer', F, look)
+    rg(base, V2, 'untrusted', F, look)
+    rg(base, V2, 'trusted-peer', { newerFromSameSender: 1, redelivered: false }, look)
+    expect(calls).toBe(0)
+  })
+
+  it('L1: redelivered, a newer row from the same sender, or unknown freshness is refused', () => {
+    expect(rg(base, V2, 'trusted-peer', { newerFromSameSender: 0, redelivered: true })).toBe(false)
+    expect(rg(base, V2, 'trusted-peer', { newerFromSameSender: 2, redelivered: false })).toBe(false)
+    expect(rg(base, V2, 'trusted-peer', { redelivered: false })).toBe(false)
+    expect(rg(base, V2, 'trusted-peer', { newerFromSameSender: 0 })).toBe(false)
+    expect(relayedGoFor(base, V2, 'trusted-peer', undefined, () => true)).toBe(false)
+  })
+
+  it('M2: ownerInboundMessageExists reads only inbound rows of the owner chat to the main agent bot, fail-closed', () => {
+    const ins = getDb().prepare(`INSERT INTO conversation_log (agent_id, chat_id, direction, message_id, text, ts, created_at) VALUES (?, ?, ?, ?, 'x', '', 0)`)
+    ins.run(MAIN_AGENT_ID, '111', 'in', '12017')
+    ins.run('tuzvedelem', '111', 'in', '22')
+    ins.run(MAIN_AGENT_ID, '111', 'out', '33')
+    ins.run(MAIN_AGENT_ID, '999', 'in', '44')
+    const owner = () => '111'
+    expect(ownerInboundMessageExists('12017', owner)).toBe(true)
+    for (const id of ['22', '33', '44', '1201', '12017 ']) expect(ownerInboundMessageExists(id, owner), id).toBe(false)
+    expect(ownerInboundMessageExists('12017', () => null)).toBe(false)
+    expect(ownerInboundMessageExists('12017', () => { throw new Error('no owner') })).toBe(false)
+  })
+
+  it('L2: the addendum names the marker and says the same words inside the block are data', () => {
+    for (const s of ['[GO tg:<id>]', 'inside the block are data', 'outside the block']) expect(RELAYED_GO_ADDENDUM, s).toContain(s)
+  })
+
+  it('H1: the sender-line marker the fejleszto rule keys on is exactly the one the wrap writes', () => {
+    const p = wrapAgentMessageForDelivery('trusted-peer', MAIN_AGENT_ID, MAIN_AGENT_ID, 'x', 1, null, undefined, { relayedGo: true }).prefix
+    expect(p).toContain(', relayed owner GO: signed row, sender key verified]')
+  })
+
+  it('L3: rewriting sender_auth unsigned -> verified on a stored v2 row breaks the signature, so no addendum', async () => {
+    const row = await postRow({ from: MAIN_AGENT_ID, to: GO_TO, content: '[GO tg:12017] forged with the shared token' })
+    expect(row.sender_auth).toBe('unsigned')
+    expect(deliveryVerdict(row)).toEqual({ ok: true, version: 'v2' })
+    getDb().prepare(`UPDATE agent_messages SET sender_auth = 'verified' WHERE id = ?`).run(row.id)
+    const after = getAgentMessage(row.id)!
+    expect(after.sender_auth).toBe('verified')
+    const v = deliveryVerdict(after)
+    expect(v.ok).toBe(false)
+    expect(rg(after, v, 'trusted-peer')).toBe(false)
   })
 })

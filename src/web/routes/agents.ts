@@ -2697,7 +2697,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
         newerFromSameSender: countNewerMessagesFromSameSender(msg.from_agent, msg.to_agent, msg.id),
         redelivered: msg.redelivered_at != null,
       }
-      const { prefix, wrapped } = wrapAgentMessageForDelivery(cls.category, cls.safeFrom, msg.from_agent, msg.content, msg.id, verdict.version === 'v2' ? msg.origin_note : null, freshness, { relayedGo: relayedGoFor(msg, verdict, cls.category) })
+      const { prefix, wrapped } = wrapAgentMessageForDelivery(cls.category, cls.safeFrom, msg.from_agent, msg.content, msg.id, verdict.version === 'v2' ? msg.origin_note : null, freshness, { relayedGo: relayedGoFor(msg, verdict, cls.category, freshness) })
       blocks.push(prefix + wrapped)
       // HMACINBOUND1125: the claim marked the row delivered without counting it; count it now, after the
       // classification read the delivery log.

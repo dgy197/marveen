@@ -112,6 +112,11 @@ export async function sendResumeWithDrain(
     if (!cls || !verdict.ok) continue
     // Exactly the router's serial-path envelope (message-router.ts): own
     // prefix + wrapped block per row, freshness computed at injection time.
+    const freshness = {
+      ageMs: Date.now() - row.created_at * 1000,
+      newerFromSameSender: countNewerMessagesFromSameSender(row.from_agent, row.to_agent, row.id),
+      redelivered: row.redelivered_at != null,
+    }
     const { prefix, wrapped } = wrapAgentMessageForDelivery(
       cls.category,
       cls.safeFrom,
@@ -120,12 +125,8 @@ export async function sendResumeWithDrain(
       row.id,
       // E6: a v1 signature does not cover origin_note, so the note is not shown.
       verdict.version === 'v2' ? row.origin_note : null,
-      {
-        ageMs: Date.now() - row.created_at * 1000,
-        newerFromSameSender: countNewerMessagesFromSameSender(row.from_agent, row.to_agent, row.id),
-        redelivered: row.redelivered_at != null,
-      },
-      { urgent: row.urgent === 1, relayedGo: relayedGoFor(row, verdict, cls.category) },
+      freshness,
+      { urgent: row.urgent === 1, relayedGo: relayedGoFor(row, verdict, cls.category, freshness) },
     )
     items.push({ prefix, wrapped })
   }
