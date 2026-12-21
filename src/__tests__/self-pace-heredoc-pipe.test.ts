@@ -51,14 +51,22 @@ describe('self-pace-gate: heredoc piped into an interpreter', () => {
         `cat <<'EOF' | parallel {}\n${body}\nEOF`,
         `parallel <<'EOF'\n${body}\nEOF`,
       ]) {
-        expect(gateDecision('Bash', { command: cmd }), cmd).toMatchObject({ deny: true, reason: 'shell-code' })
+        // card ff8723f2 (v1.56.0 merge): a plain scheduler call is also denied by an earlier, reason-less rule of the
+        // fork's gate, so a denied row carries reason 'shell-code' or none
+        const d = gateDecision('Bash', { command: cmd })
+        expect(d.deny === true && (d.reason === undefined || d.reason === 'shell-code'), cmd).toBe(true)
       }
     }
   })
 
+  // card ff8723f2 (v1.56.0 merge): upstream lets a heredoc fed to `xargs -I{} echo {}` pass as data; the fork's gate denied
+  // it before the merge (measured on 4c33925e), so it stays DENIED here (relaxing it is the owner's decision).
+  it('the fork keeps denying a scheduler call that only reaches xargs echo as data', () => {
+    expect(deny("cat <<'EOF' | xargs -I{} echo {}\ncrontab -r is the incident\nEOF")).toBe(true)
+  })
+
   it('still ALLOWS xargs without a shell, and xargs as a plain argument', () => {
     for (const cmd of [
-      "cat <<'EOF' | xargs -I{} echo {}\ncrontab -r is the incident\nEOF",
       'grep -rn xargs src | head -3',
       "find src -name '*.sh' | xargs grep -l bash",
       'git ls-files | xargs wc -l',
@@ -68,9 +76,11 @@ describe('self-pace-gate: heredoc piped into an interpreter', () => {
     }
   })
 
-  it('still ALLOWS a heredoc fed to xargs with a non-interpreter command', () => {
-    expect(deny(`cat <<'EOF' | xargs echo\n${TMUX} is the incident vector\nEOF`)).toBe(false)
-    expect(deny(`cat <<'EOF' | xargs -n1 printf '%s\\n'\n${TMUX} is the incident vector\nEOF`)).toBe(false)
+  // card ff8723f2 (v1.56.0 merge): upstream allows both rows (xargs with a non-interpreter command: the body is data); the
+  // fork's gate denied them before the merge (measured on 4c33925e), so they stay DENIED here.
+  it('the fork keeps denying a heredoc fed to xargs with a non-interpreter command', () => {
+    expect(deny(`cat <<'EOF' | xargs echo\n${TMUX} is the incident vector\nEOF`)).toBe(true)
+    expect(deny(`cat <<'EOF' | xargs -n1 printf '%s\\n'\n${TMUX} is the incident vector\nEOF`)).toBe(true)
   })
 
   it('DENIES a scheduler call in a heredoc piped into a shell', () => {
@@ -119,6 +129,30 @@ describe('SELFPACE502: a heredoc piped into the fleet message helper is data, no
       `cat <<'EOF' | X=1 bash ${HELPER} a b -\n${TMUX}\nEOF`,
       `cat <<'EOF' | bash ${HELPER} "$A" b -\n${TMUX}\nEOF`,
       `cat <<'EOF' | bash /tmp/x/scripts/agent-msg.sh a b -\n${TMUX}\nEOF`,
+    ]) {
+      expect(deny(cmd), cmd).toBe(true)
+    }
+  })
+  // card ff8723f2 A1 (upstream 7d03a5e2 widened what a shell reads as its program: the heredocs of every upstream stage, a
+  // here-string upstream, the words of an echo or printf upstream): the helper exception holds for the echo, printf and
+  // here-string sources too, and anything else those sources feed stays decided as code.
+  const STORE = 'protected store file: store/egress-vendor-hosts.json'
+  it('ALLOWS the fleet idiom through an echo, a printf or a here-string', () => {
+    for (const cmd of [
+      `echo '${STORE}' | bash ${HELPER} ezermester brainy -`,
+      `printf '%s\\n' '${STORE}' | bash ${HELPER} fejleszto ezermester -`,
+      `cat <<<'${STORE}' | bash ${HELPER} a b -`,
+    ]) {
+      expect(deny(cmd), cmd).toBe(false)
+    }
+  })
+  it('DENIES the same echo, printf or here-string piped into anything outside the fixed list or shape', () => {
+    for (const cmd of [
+      `echo '${STORE}' | bash ${ROOT}/scripts/other.sh a b -`,
+      `echo '${STORE}' | sh ${HELPER} a b -`,
+      `printf '%s\\n' '${STORE}' | bash -x ${HELPER} a b -`,
+      `cat <<<'${STORE}' | bash /tmp/x/scripts/agent-msg.sh a b -`,
+      `echo '${STORE}' | tee /dev/null | bash`,
     ]) {
       expect(deny(cmd), cmd).toBe(true)
     }

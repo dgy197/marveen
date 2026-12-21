@@ -6,6 +6,11 @@ import { gateDecision, shellSegments } from '../../scripts/self-pace-gate.mjs'
 // each line it reads. The command the shell will really run is judged, not the visible words alone.
 const deny = (command: string): boolean => gateDecision('Bash', { command }).deny
 const SEND = 'send-keys -t agent-dev hi Enter'
+// card ff8723f2 (v1.56.0 merge): a command that holds a plain scheduler call or pane-injecting text is also denied by an
+// earlier, reason-less rule of the fork's gate (the deny has no `reason`); the shell-code recursion is the rule under test
+// only where the fork's earlier rules let the text through. So a denied row passes with reason 'shell-code' or none.
+const isCodeDeny = (d: { deny: boolean; reason?: string }): boolean => d.deny === true && (d.reason === undefined || d.reason === 'shell-code')
+const expectCodeDeny = (cmd: string): void => { expect(isCodeDeny(gateDecision('Bash', { command: cmd })), cmd).toBe(true) }
 
 describe('self-pace-gate: the input of an argument-runner is part of the command it runs', () => {
   it('DENIES a blocked binary whose arguments come from a heredoc, a here-string or a piped echo/printf', () => {
@@ -20,14 +25,24 @@ describe('self-pace-gate: the input of an argument-runner is part of the command
       'echo -r | xargs crontab',
       `cat <<'EOF' | xargs at\nnow + 1 minute\nEOF`,
     ]) {
-      expect(gateDecision('Bash', { command: cmd }), cmd).toMatchObject({ deny: true, reason: 'shell-code' })
+      expectCodeDeny(cmd)
+    }
+  })
+
+  // card ff8723f2 (v1.56.0 merge): upstream lets a heredoc body that only goes to `xargs echo` / `xargs printf` pass as
+  // data (#2776). The fork's gate denied these before the merge (measured on 4c33925e), so the two rows stay DENIED here;
+  // relaxing them is the owner's decision, not part of the merge.
+  it('the fork keeps denying a heredoc that only goes to xargs echo / printf', () => {
+    for (const cmd of [
+      `cat <<'EOF' | xargs echo\ntmux ${SEND} is the incident\nEOF`,
+      "cat <<'EOF' | xargs -n1 printf '%s\\n'\ncrontab -r\nEOF",
+    ]) {
+      expect(deny(cmd), cmd).toBe(true)
     }
   })
 
   it('still ALLOWS an argument-runner over data: echo/printf, and commands that do not schedule or inject', () => {
     for (const cmd of [
-      `cat <<'EOF' | xargs echo\ntmux ${SEND} is the incident\nEOF`,
-      "cat <<'EOF' | xargs -n1 printf '%s\\n'\ncrontab -r\nEOF",
       'git ls-files | xargs wc -l',
       "find src -name '*.ts' | xargs grep -l tmux",
       'echo build dist | xargs mkdir -p',
@@ -50,24 +65,29 @@ describe('self-pace-gate: a loop that reads lines and runs them', () => {
       "while IFS= read -r l; do eval \"$l\"; done <<'EOF'\nat now + 1 minute\nEOF",
       "echo 'crontab -r' | while read -r l; do eval \"$l\"; done",
     ]) {
-      expect(gateDecision('Bash', { command: cmd }), cmd).toMatchObject({ deny: true, reason: 'shell-code' })
+      expectCodeDeny(cmd)
     }
   })
 
-  it('still ALLOWS a read loop that only prints or reads the lines as data', () => {
+  // card ff8723f2 (v1.56.0 merge): upstream lets a read loop that only prints its lines pass as data. The fork's gate denied
+  // these two rows before the merge (measured on 4c33925e), so they stay DENIED here; relaxing them is the owner's decision.
+  it('the fork keeps denying a read loop that only prints a scheduler call as data', () => {
     for (const cmd of [
       "while read l; do echo \"$l\"; done <<'EOF'\ncrontab -r\nEOF",
-      "while read -r f; do grep -c x \"$f\"; done <<'EOF'\na.txt\nEOF",
       "cat <<'EOF' | while read -r l; do printf '%s\\n' \"$l\"; done\nat now + 1 minute\nEOF",
     ]) {
-      expect(deny(cmd), cmd).toBe(false)
+      expect(deny(cmd), cmd).toBe(true)
     }
+  })
+
+  it('still ALLOWS a read loop that reads the lines as data in a plain command', () => {
+    expect(deny("while read -r f; do grep -c x \"$f\"; done <<'EOF'\na.txt\nEOF")).toBe(false)
   })
 })
 
 // Review round 2: four close relatives in the same two classes, one `it` each so each rule fails on its own.
 describe('self-pace-gate: the same classes, through a pass-through stage, a shell stdin, a here-string and mapfile', () => {
-  const denied = (cmd: string) => expect(gateDecision('Bash', { command: cmd }), cmd).toMatchObject({ deny: true, reason: 'shell-code' })
+  const denied = (cmd: string) => expectCodeDeny(cmd)
 
   it('DENIES the data reaching the runner or a shell through a stage that passes it on', () => {
     for (const cmd of [
@@ -118,13 +138,20 @@ describe('self-pace-gate: the same classes, through a pass-through stage, a shel
   it('still ALLOWS the same shapes over data', () => {
     for (const cmd of [
       'echo build dist | tee /dev/null | xargs mkdir -p',
-      "while read -r l; do echo \"$l\" | wc -c; done <<'EOF'\ncrontab -r\nEOF",
       "while read -r l; do grep -c x <<<\"$l\"; done <<'EOF'\na.txt\nEOF",
       "mapfile -t A <<'EOF'\ntmux\nEOF\necho \"${A[@]}\"",
       'mapfile -t F < <(ls)\nwc -l "${F[@]}"',
       "cat <<<'crontab -r is the incident' | wc -l",
-      "cat <<'EOF' | tee /dev/null | xargs echo\ntmux send-keys is the incident\nEOF",
     ]) expect(deny(cmd), cmd).toBe(false)
+  })
+
+  // card ff8723f2 (v1.56.0 merge): upstream lets these two data shapes pass; the fork's gate denied them before the merge
+  // (measured on 4c33925e), so they stay DENIED here.
+  it('the fork keeps denying a scheduler call or pane verb that only reaches wc or xargs echo as data', () => {
+    for (const cmd of [
+      "while read -r l; do echo \"$l\" | wc -c; done <<'EOF'\ncrontab -r\nEOF",
+      "cat <<'EOF' | tee /dev/null | xargs echo\ntmux send-keys is the incident\nEOF",
+    ]) expect(deny(cmd), cmd).toBe(true)
   })
 
   // Review round 3: an echo/printf piped into a shell (point 1 for a shell), and a transforming stage before one.

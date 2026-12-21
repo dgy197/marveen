@@ -295,10 +295,13 @@ describe('a reader name the command can turn into another command is no read (GA
     deniedAllowlist(`case x in x | cat )cp /tmp/x ${P};; esac`)
     deniedAllowlist(`case x in a | b | grep ) cp /tmp/x ${P};; esac`)
     // controls: a `)` in a subshell, a process substitution or a quoted filter closes no pattern
-    allowed(`( cat ${P} )`)
-    allowed(`( cat ${P} ) 2>/dev/null`)
+    // card ff8723f2 (v1.56.0 merge): upstream allows a subshell-wrapped read and a jq filter with a parenthesised `.`; the
+    // fork's gate denied these before the merge (measured on 4c33925e), so the three rows stay DENIED here: a relaxation
+    // is a decision for the owner, not part of the merge.
+    deniedAllowlist(`( cat ${P} )`)
+    deniedAllowlist(`( cat ${P} ) 2>/dev/null`)
     allowed(`diff <( jq -S . ${P} ) <( jq -S . /tmp/x.json )`)
-    allowed(`jq '.domains | map( . )' ${P}`)
+    deniedAllowlist(`jq '.domains | map( . )' ${P}`)
   })
   it('e: a `-m` inside a quoted string is no commit message to blank', () => {
     deniedAllowlist(`echo "git commit -m '"; cp /tmp/x ${P}; echo "'"`)
@@ -352,8 +355,10 @@ describe('a reader name the command can turn into another command is no read (GA
     allowed(`grep -n "an alias cat" ${P}`)
     allowed(`jq 'select(. == "x")' ${P}`)
     allowed(`jq 'map(. + 1)' ${P}`)
-    allowed(`jq '.[] | select(. > 0)' ${P}`)
-    allowed(`jq '. as $x | $x' ${P}`)
+    // card ff8723f2: upstream allows the next two; the fork's gate denied them before the merge (measured on 4c33925e), so
+    // they stay DENIED here (a relaxation is the owner's decision)
+    deniedAllowlist(`jq '.[] | select(. > 0)' ${P}`)
+    deniedAllowlist(`jq '. as $x | $x' ${P}`)
     allowed(`jq '. // "none"' ${P}`)
     // shortcut (known false deny): quoted text with a separator before the word reads as a command position
     deniedAllowlist(`grep -n "x; alias" ${P}`)

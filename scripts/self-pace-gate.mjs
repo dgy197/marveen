@@ -432,7 +432,7 @@ const OUTPUT_REDIRECT_RX = /(?:&>>?|\d*>>?[|&]?)\s*([^\s;&|<>]+)/g
 // passed from the root), so a cd followed wrongly can only make it stricter.
 export function allowlistBashSegmentAllowed(seg, ctx) {
   const cwds = ctx?.cwds?.length ? ctx.cwds : [ctx?.cwd ?? null]
-  return readOnlyMentionAllowed(seg, (text) => cwds.some((cwd) => protectedMention(text, ctx ? { ...ctx, cwd } : ctx)), ctx?.rgConfigNamed)
+  return readOnlyMentionAllowed(seg, (text) => cwds.some((cwd) => protectedMention(text, ctx ? { ...ctx, cwd } : ctx)), ctx?.rgConfigNamed, ctx?.shadowed === true)
 }
 
 // MORE STORE FILES ARE GATES ON THE SUB-AGENT ITSELF (kanban c556a35a), and get the same
@@ -488,9 +488,12 @@ const GIT_GREP_IS_READ = false
 // `mentions(text)` says whether a text names the protected object.
 // `rgConfigNamed`: the WHOLE command names RIPGREP_CONFIG_PATH (an export or an assignment in another segment
 // reaches rg too, Dani 71589), so rg is no read anywhere in it.
-function readOnlyMentionAllowed(seg, mentions, rgConfigNamed = false) {
+// `shadowed` (card ff8723f2 A1, upstream GATESHADOW1130/1210): the WHOLE command can make a reader name run something
+// else (readerShadowed), so a segment that mentions the object is no read, whatever its first word.
+function readOnlyMentionAllowed(seg, mentions, rgConfigNamed = false, shadowed = false) {
   const s = String(seg ?? '').trim()
   if (!mentions(s)) return true
+  if (shadowed) return false
   const words = s.split(/\s+/)
   let i = 0
   while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) i++ // leading VAR=x
@@ -508,7 +511,7 @@ function readOnlyMentionAllowed(seg, mentions, rgConfigNamed = false) {
   if (/\$\(|`/.test(s)) {
     for (const piece of s.split(/\$\(|`/).slice(1)) {
       const inner = piece.split(')')[0].replace(/^["'\s]+|["'\s]+$/g, '')
-      if (inner && !readOnlyMentionAllowed(inner, mentions, rgConfigNamed)) return false
+      if (inner && !readOnlyMentionAllowed(inner, mentions, rgConfigNamed, shadowed)) return false
     }
   }
   for (const m of s.matchAll(OUTPUT_REDIRECT_RX)) {
@@ -520,7 +523,7 @@ function readOnlyMentionAllowed(seg, mentions, rgConfigNamed = false) {
 }
 
 export function protectedStoreBashSegmentAllowed(seg, ctx) {
-  return readOnlyMentionAllowed(seg, (text) => PROTECTED_MENTION_RX.test(text), ctx?.rgConfigNamed)
+  return readOnlyMentionAllowed(seg, (text) => PROTECTED_MENTION_RX.test(text), ctx?.rgConfigNamed, ctx?.shadowed === true)
 }
 
 // HMACINBOUND1125 (Dani, #3117 review 1; ported from upstream v1.54.0, card 31fbe508 FIX-B): the key the server signs
@@ -866,15 +869,18 @@ function protectedSplitUp(command) {
 // The list is NOT grown name by name: every name either shell treats as special stays unresolved. Some zsh special
 // parameters accept an assignment, keep running and hold ANOTHER value (KEYBOARD_HACK keeps one character, HISTCHARS /
 // histchars three, USERNAME its old value), so the gate would read `$NAME<install>` as a place the shell never writes to.
-// zsh: the special parameters of zsh 5.9 (112 names), generated with
-//   for k in ${(ko)parameters}; do [[ ${parameters[$k]} == *special* ]] && print -r -- $k; done
+// zsh: the special parameters of zsh 5.9 (115 names), generated with
+//   for k in ${(ko)parameters}; do if [[ ${parameters[$k]} == *special* ]]; then print -r -- $k; fi; done
+// zsh lists LANG, TERM, TERMINFO, TERMINFO_DIRS and the LC_* names only when the variable is set, so the list is
+// generated with all of them set; the LC_* names are excluded by prefix below, the other four are listed here
+// (upstream 47c26b8b, SPGZSHSPECIALS1203; card ff8723f2 A1: LANG, TERMINFO and TERMINFO_DIRS added).
 // A test compares this list with the running zsh's own list (skipped where there is no zsh), so a newer zsh that adds
 // a special parameter turns it red on a machine that has one.
 export const ZSH_SPECIAL_NAMES = Object.freeze([
   '!', '#', '$', '*', '-', '0', '?', '@', 'ARGC', 'CDPATH', 'COLUMNS', 'EGID', 'EUID', 'FIGNORE', 'FPATH', 'FUNCNEST', 'GID',
-  'HISTCHARS', 'HISTCMD', 'HISTSIZE', 'HOME', 'IFS', 'KEYBOARD_HACK', 'LINENO', 'LINES', 'MAILPATH', 'MANPATH', 'MODULE_PATH',
+  'HISTCHARS', 'HISTCMD', 'HISTSIZE', 'HOME', 'IFS', 'KEYBOARD_HACK', 'LANG', 'LINENO', 'LINES', 'MAILPATH', 'MANPATH', 'MODULE_PATH',
   'NULLCMD', 'OPTARG', 'OPTIND', 'PATH', 'PPID', 'PROMPT', 'PROMPT2', 'PROMPT3', 'PROMPT4', 'PS1', 'PS2', 'PS3', 'PS4',
-  'PSVAR', 'RANDOM', 'READNULLCMD', 'SAVEHIST', 'SECONDS', 'SHLVL', 'SPROMPT', 'TERM', 'TRY_BLOCK_ERROR',
+  'PSVAR', 'RANDOM', 'READNULLCMD', 'SAVEHIST', 'SECONDS', 'SHLVL', 'SPROMPT', 'TERM', 'TERMINFO', 'TERMINFO_DIRS', 'TRY_BLOCK_ERROR',
   'TRY_BLOCK_INTERRUPT', 'TTYIDLE', 'UID', 'USERNAME', 'WATCH', 'WORDCHARS', 'ZSH_EVAL_CONTEXT', 'ZSH_SUBSHELL', '_',
   'aliases', 'argv', 'builtins', 'cdpath', 'commands', 'dirstack', 'dis_aliases', 'dis_builtins', 'dis_functions',
   'dis_functions_source', 'dis_galiases', 'dis_patchars', 'dis_reswords', 'dis_saliases', 'fignore', 'fpath', 'funcfiletrace',
@@ -3203,7 +3209,11 @@ const SCHEDULE_SQL_WRITE_RX = /\b(?:insert(?:\s+or\s+\w+)?\s+into|replace\s+into
 // custom_commands, inbound_sig_log).
 // owner_merge_events (card 4e0013c8): the audit trail of the owner's prod-merge button; an agent that could write it
 // could forge or erase the record of a merge decision.
-export const SECURITY_TABLES = ['approvals', 'approval_events', 'approval_slack_posts', 'approval_teams_cards', 'approval_gromzo_posts', 'approval_generic_buttons', 'approval_server_filed', 'agent_create_specs', 'auth_sessions', 'colleague_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys', 'support_consents', 'support_password_state', 'approver_scopes', 'custom_commands', 'inbound_sig_log', 'owner_merge_events']
+// v1.56.0 merge (card ff8723f2 A1): upstream's later additions. approval_telegram_posts and approval_telegram_state
+// (3eb52c5a): the posts of the separate Telegram approval bot and its poll state, the clicks are checked against them;
+// schedule_change_specs (3ef2bcba, SCHEDPROPOSAL1126): the stored spec of a proposed scheduled-task change (preCheck
+// included) the owner approves; voice_action_specs (0b7b33d1, VOICEACTION1204): the text the owner approves word for word.
+export const SECURITY_TABLES = ['approvals', 'approval_events', 'approval_slack_posts', 'approval_teams_cards', 'approval_gromzo_posts', 'approval_telegram_posts', 'approval_telegram_state', 'approval_generic_buttons', 'approval_server_filed', 'agent_create_specs', 'schedule_change_specs', 'voice_action_specs', 'auth_sessions', 'colleague_sessions', 'dashboard_users', 'device_keys', 'vault_ssh_keys', 'support_consents', 'support_password_state', 'approver_scopes', 'custom_commands', 'inbound_sig_log', 'owner_merge_events']
 // An SQL write on one of them. The table name is read wherever the statement
 // names its target: after a schema prefix (`main.approvals`, an ATTACHed
 // `x.approvals`), in [brackets], with SQL comments or line breaks between the
@@ -3302,7 +3312,10 @@ export function securitySqlWrite(text) {
 // planned companion id, FIGURAKULCS1125) is reserved there too, and agent-messages-forge.test.ts fails until it
 // is listed here as well. (The list no longer gates a row write; it stays the conformance export.)
 // Ours adds 'desktop-companion' (COMPANION_SENDER_ID, src/web/sanitize.ts): every message-layer reserved id is reserved here.
-export const AGENT_MESSAGES_RESERVED_SENDERS = ['system', 'heartbeat', 'telegram-coordinator', 'channel-coordinator', 'hanna', 'desktop-companion']
+// v1.56.0 merge (card ff8723f2 A1): and the Gromzo bridge's in-process sender ids 'gromzo-owner' and 'gromzo'
+// (GROMZO_OWNER_SENDER_ID, GROMZO_SENDER_ID in src/web/sanitize.ts; upstream 8107be3f listed them here). Only the
+// two names are taken from that commit: its relay-mode exception is not part of this merge.
+export const AGENT_MESSAGES_RESERVED_SENDERS = ['system', 'heartbeat', 'telegram-coordinator', 'channel-coordinator', 'hanna', 'desktop-companion', 'gromzo-owner', 'gromzo']
 // The table name as SQLite reads it: bare, or [x] / "x" / 'x' / `x` quoted, optionally behind a schema (`main.`, `"main".`, `temp.`).
 const amQuoted = (n) => String.raw`(?:\[${n}\]|"${n}"|'${n}'|\x60${n}\x60)`
 const AM_IDENT = String.raw`(?:(?:${amQuoted('\\w+')}|\w+)${SQL_GAP}*\.${SQL_GAP}*)?(?:${amQuoted('agent_messages')}|agent_messages(?![\w$]))`
@@ -4493,6 +4506,37 @@ function wholeCommandShadows(command) {
 function wholeCommandDefines(command) {
   const masked = maskInertLiterals(joinShellLines(String(command ?? '')), [], true)
   return masked == null || ANY_FUNCTION_DEF_RX.test(masked) || SHADOW_ANYWHERE_RX.test(masked)
+}
+
+// Card ff8723f2 A1 (upstream 0d59caf7 GATESHADOW1130, 7d95025b GATESHADOW1210): whether the command can make a reader
+// name (`cat`, `grep`) run something else, so that a segment which names a protected file is no plain READ. A function
+// definition, or one of these words in command position: alias / enable / function (shadow it), builtin / command (run
+// one of those), eval / source / . / trap (run text the gate cannot see: `eval 'ali''as cat=cp'`, a DEBUG trap), hash
+// (the command hash table maps a name to another binary), the zsh precommand and indirect words (noglob, nocorrect,
+// repeat, autoload, fc, emulate, zmodload), case (the name is a pattern, and the words after its `)` run: `case x in x |
+// cat )cp ...`), `mapfile -C` / `readarray -C` (the callback runs a command) and a brace word in command position
+// (`{alias,} cat=cp`). The word is matched with quotes and backslashes removed, because bash unquotes a command name
+// (`\alias cat=cp` and `'alias' cat=cp` run alias).
+// shortcut: quoted prose with a separator before the word (`grep "x; alias" <file>`) denies too; also denied, by design:
+// a compound read that runs one of the words first (`source .venv/bin/activate && cat <file>`); split the command.
+// A `.` counts only with a path-like operand (`$`, `~`, `/`, `./`, `../`, `--`, or a plain name with a `.` or `/` in it),
+// so a jq filter's `select(. == "x")` is no command. Known gap: `. name` with neither a `.` nor a `/` is not seen.
+// Its own command-position prefix, NOT the shared CMD_POS: `time -p` / `time --` and zsh's `-` precommand keep the
+// position here (GATESHADOW1210), while the other rules built on CMD_POS keep their reading.
+const CMD_POS_SHADOW = String.raw`(?:^|[;&|(){}\n\x60])\s*(?:(?:!|-|do|then|else|elif|if|while|until|time(?:\s+-{1,2}\w*)*)\s+|[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?`
+const READER_SHADOW_RX = new RegExp(`${CMD_POS_SHADOW}(?:alias|enable|function|builtin|command|eval|source|trap|hash|noglob|nocorrect|repeat|autoload|fc|emulate|zmodload|\\.(?=\\s+(?:--|[$~]|\\.{0,2}/[\\w.-]|[\\w-]+[./]))|case|(?:mapfile|readarray)(?=\\s(?:[^;&|\\n]*\\s)?-\\w*C)|\\S*\\{[^\\s{}]*,[^\\s{}]*\\}\\S*)(?=\\s|$)`)
+// A PATH write (`PATH=/x:$PATH cat`, `export PATH=...`, `PATH+=`, zsh `path[1]=`) makes a reader name find another
+// binary. `$PATH`, `export PATH` without a value and `MANPATH=` are no write.
+const PATH_WRITE_RX = /(?:^|[\s;&|(){}`])(?:PATH|path)(?:\+?=|\[)/
+function readerShadowed(command) {
+  const src = joinShellLines(String(command ?? ''))
+  const bare = src.replace(/\$(?=['"])|["'\\]/g, '')
+  // unresolved quoting: look for a definition in the whole unquoted text (over-matches) instead of denying every read
+  const masked = maskInertLiterals(src, [], true) ?? bare
+  // a quoted or braced expansion glued to the next word (`"$X"alias`, `${X}alias`) may be empty, so the word is the one
+  // after it: read the expansion as a separator, as `bare` (quotes removed) would join it into one word
+  const spliced = src.replace(/"\$(?:\{[^}]*\}|\w+)"|\$\{[^}]*\}/g, ';').replace(/\$(?=['"])|["'\\]/g, '')
+  return ANY_FUNCTION_DEF_RX.test(masked) || PATH_WRITE_RX.test(masked) || READER_SHADOW_RX.test(bare) || READER_SHADOW_RX.test(spliced)
 }
 
 // Builtins that put a shell variable into the ENVIRONMENT of later commands:
@@ -5733,8 +5777,17 @@ function scanShellCode(command) {
         // a heredoc of the command piped into this one reaches its stdin too (`cat <<'EOF' | bash`)
         // SELFPACE502 (card 502aae6b, Brainy 11989): a heredoc piped into the fleet message helper is message data,
         // as on db495a22 (`cat <<'EOF' | bash <root>/scripts/agent-msg.sh <from> <to> -`); see pipedIntoMessageHelper.
-        const piped = k > 0 && /^\|&?$/.test(segs[k - 1].sep ?? '') && !pipedIntoMessageHelper(seg.own) ? segs[k - 1].bodies ?? [] : []
+        // Card ff8723f2 A1 (upstream 7d03a5e2): every heredoc UPSTREAM in the pipeline counts, also through a stage that
+        // passes it on (`cat <<'EOF' | tee /dev/null | bash`), and so do a here-string upstream (`cat <<<'crontab -r' |
+        // bash`) and the words of an echo or printf upstream (`echo 'crontab -r' | bash`). The message-helper exception
+        // above holds for ALL of these sources: the helper reads its stdin as message text.
+        const helper = pipedIntoMessageHelper(seg.own)
+        const piped = helper ? [] : pipelineUpstream(segs, k).flatMap((j) => segs[j].bodies ?? [])
         stdinBodies = [...(seg.bodies ?? []), ...piped].map((b) => ({ value: b, ansi: false }))
+        if (!helper) {
+          for (const j of pipelineUpstream(segs, k)) stdinBodies.push(...hereStringTargets(segs[j]))
+          for (const d of pipedEchoData(segs, k)) stdinBodies.push({ value: d, ansi: false })
+        }
         for (let j = 0; j < words.length; j++) {
           if (words[j].redirect && /^\d*<<<$/.test(words[j].value) && words[j + 1]?.target) stdinBodies.push(words[j + 1])
         }
@@ -5758,14 +5811,97 @@ function scanShellCode(command) {
       }
       if (i === cmdIndex && (v === '.' || v === 'source') && args[i + 1]) {
         for (const c of stdinCodes()) push(c)
+        if (STDIN_PATHS.has(args[i + 1].value) && transformsUpstream(segs, k)) bad = true
       }
       const base = baseName(v)
+      // An argument-runner (card ff8723f2 A1, upstream 7d03a5e2): xargs hands its stdin to the command it names. When
+      // that command is a shell (`xargs -I{} sh -c {}`, `xargs -0 bash -c`, through env/sudo/timeout too), the lines it
+      // reads are shell code, exactly as for `cat <<'EOF' | bash`. Any shell word after xargs counts (the strict
+      // direction: `xargs echo sh` is read as code too). xargs is a CMD_WRAPPER, so it stands BEFORE the command index (or
+      // is the command when nothing follows it); an xargs after the command word is an argument (`grep xargs f`).
+      // GNU parallel hands its input lines to the shell even without a shell word (`parallel {}`): its stdin is code.
+      if ((base === 'xargs' && (cmdIndex < 0 || i <= cmdIndex) && args.slice(i + 1).some((w) => SHELL_NAMES.has(baseName(w.value))))
+        || (base === 'parallel' && i <= cmdIndex)) {
+        for (const c of stdinCodes()) push(c)
+      }
+      // An argument-runner hands its input lines to its command as ARGUMENTS too (`cat <<'EOF' | xargs tmux`, `echo -r |
+      // xargs crontab`): the command it will run, with the lines put in (or into the -I token), is decided as code of its
+      // own, so the rules read the binary and its arguments together.
+      if ((base === 'xargs' || base === 'parallel') && (cmdIndex < 0 || i <= cmdIndex)) {
+        const run = argumentRunnerCommand(args, i)
+        // `xargs echo` / `xargs printf` only print the lines: no code of their own. (The fork's heredoc owner rule keeps
+        // such a body visible anyway, so this stays at least as strict as upstream.)
+        if (run.words.length && !['echo', 'printf'].includes(baseName(run.words[0]))) {
+          for (const data of [...stdinCodes().map((c) => c.value), ...pipedEchoData(segs, k)]) {
+            const lines = data.split('\n').map((l) => l.trim()).filter(Boolean)
+            if (!lines.length) continue
+            if (run.replace) for (const line of lines) push({ value: run.words.map((w) => w.split(run.replace).join(line)).join(' '), ansi: false })
+            else push({ value: [...run.words, ...lines].join(' '), ansi: false })
+          }
+        }
+      }
       if (base === 'tmux') for (const c of tmuxGlobalOptions(args, i + 1).codes) push(c)
       if (!SHELL_NAMES.has(base)) continue
       const runs = shellWordRuns(args, i)
       for (const c of runs.codes) push(c)
       if (!runs.stdin) continue
       for (const c of stdinCodes()) push(c)
+      if (inCommandPosition(args, i) && programFromStdin(args, i) && transformsUpstream(segs, k)) bad = true
+    }
+  }
+  // A loop that reads lines and runs them (`while read l; do eval "$l"; done <<'EOF'`, `sh -c "$l"`, `$l` as the
+  // command): when the command both reads and runs an expansion, every body it reads is code (the heredocs, the
+  // here-strings, an echo or printf piped into the read).
+  const parsed = segs.map((s) => { const w = splitCodeWords(s.own); return w == null ? null : argWords(w) })
+  const readAt = parsed.map((a) => { if (!a) return false; const ci = commandWordIndex(a); return ci >= 0 && READ_COMMANDS.has(a[ci].value) })
+  // A segment runs a read line when it evals or -c's it, runs it as the command word, pipes or here-strings it into a
+  // shell's stdin (`echo "$l" | sh`, `bash <<<"$l"`), or hands it to an argument-runner (`xargs tmux <<<"$l"`).
+  const runnerAt = parsed.map((a, k) => {
+    if (!a) return -1
+    const ci = commandWordIndex(a)
+    const at = a.findIndex((w, n) => (ci < 0 || n <= ci) && ['xargs', 'parallel'].includes(baseName(w.value)))
+    return at >= 0 && stdinHoldsExpansion(segs, k, splitCodeWords(segs[k].own) ?? []) ? at : -1
+  })
+  const shellFedAt = parsed.map((a, k) => {
+    if (!a) return false
+    const ci = commandWordIndex(a)
+    if (ci < 0 || !SHELL_NAMES.has(baseName(a[ci].value))) return false
+    if (a.some((w, n) => n > ci && /^-[A-Za-z]*c[A-Za-z]*$/.test(w.value))) return false
+    return stdinHoldsExpansion(segs, k, splitCodeWords(segs[k].own) ?? [])
+  })
+  const runsLine = parsed.some((a, k) => a !== null && (runsExpansion(a) || shellFedAt[k] || runnerAt[k] >= 0))
+  if (readAt.some(Boolean) && runsLine) {
+    const lines = []
+    for (const [k, seg] of segs.entries()) {
+      for (const b of seg.bodies ?? []) { push({ value: b, ansi: false }); lines.push(b) }
+      const words = splitCodeWords(seg.own) ?? []
+      for (let j = 0; j < words.length; j++) {
+        if (words[j].redirect && /^\d*<<<$/.test(words[j].value) && words[j + 1]?.target) {
+          push(words[j + 1])
+          if (!words[j + 1].value.includes('$')) lines.push(words[j + 1].value)
+        }
+      }
+      if (readAt[k]) for (const d of pipedEchoData(segs, k)) { push({ value: d, ansi: false }); lines.push(d) }
+    }
+    const each = lines.flatMap((d) => d.split('\n').map((l) => l.trim()).filter(Boolean))
+    // the line handed to an argument-runner becomes its command's arguments, as for `cat <<'EOF' | xargs tmux`
+    for (const [k, at] of runnerAt.entries()) {
+      if (at < 0 || !parsed[k]) continue
+      const run = argumentRunnerCommand(parsed[k], at)
+      if (!run.words.length || ['echo', 'printf'].includes(baseName(run.words[0]))) continue
+      for (const line of each) {
+        push({ value: run.replace ? run.words.map((w) => w.split(run.replace).join(line)).join(' ') : [...run.words, line].join(' '), ansi: false })
+      }
+    }
+    // mapfile / readarray read the lines into ONE array: an expansion of it as the command word runs the lines as
+    // the words of one command (`"${A[@]}"`, `${A[0]} send-keys ...`)
+    if (parsed.some((a, k) => a && readAt[k] && a[commandWordIndex(a)].value !== 'read') && each.length) {
+      for (const a of parsed) {
+        if (!a) continue
+        const ci = commandWordIndex(a)
+        if (ci < 0 || !a[ci].value.startsWith('$')) continue
+        push({ value: [each.join(' '), ...a.slice(ci + 1).map((w) => w.value)].join(' '), ansi: false })
+      }
     }
   }
   return { codes, bad }
@@ -5773,6 +5909,169 @@ function scanShellCode(command) {
 
 export function shellCodeStrings(command) {
   return scanShellCode(command).codes.map((c) => c.value)
+}
+
+// ---- Argument-runners, shell stdin and read loops (card ff8723f2 A1, ported from upstream 7d03a5e2) ----
+
+// The command an argument-runner (xargs, GNU parallel) runs: its words after the runner's own options, and the token
+// its input lines replace (-I R, -iR, --replace[=R]; parallel's `{}`), or null when the lines are appended. Inline
+// arguments of parallel (`::: a b`) end the command. A value option's value is skipped; an attached one (`-L1`, `-n9`)
+// is one word. Unknown options are read as flags: in doubt the words are kept, which errs toward reading more as code.
+const XARGS_VALUE_OPTS = new Set(['-I', '-L', '-n', '-P', '-s', '-E', '-d', '-a', '--max-args', '--max-lines', '--max-procs',
+  '--max-chars', '--eof', '--delimiter', '--arg-file', '--process-slot-var'])
+const PARALLEL_VALUE_OPTS = new Set(['-I', '-j', '-n', '-N', '-L', '-l', '-P', '-S', '-E', '-d', '-a', '-C', '--jobs', '--max-args',
+  '--max-replace-args', '--max-lines', '--sshlogin', '--arg-file', '--delimiter', '--eof', '--joblog', '--results',
+  '--tag-string', '--timeout', '--retries', '--colsep', '--tmpdir', '--workdir', '--wd'])
+function argumentRunnerCommand(args, at) {
+  const parallel = baseName(args[at].value) === 'parallel'
+  const valueOpts = parallel ? PARALLEL_VALUE_OPTS : XARGS_VALUE_OPTS
+  let replace = null
+  let j = at + 1
+  for (; j < args.length; j++) {
+    const v = args[j].value
+    if (v === '--') { j++; break }
+    if (!v.startsWith('-') || v === '-') break
+    if (v === '-I') { replace = args[j + 1]?.value ?? null; j++; continue }
+    if (/^-I./.test(v)) { replace = v.slice(2); continue }
+    if (v === '--replace' || v === '-i') { replace = '{}'; continue }
+    if (v.startsWith('--replace=')) { replace = v.slice('--replace='.length); continue }
+    if (/^-i./.test(v)) { replace = v.slice(2); continue }
+    if (valueOpts.has(v)) j++
+  }
+  const words = []
+  for (; j < args.length; j++) {
+    if (parallel && /^:::+$/.test(args[j].value)) break
+    words.push(args[j].value)
+  }
+  if (parallel && replace === null && words.some((w) => w.includes('{}'))) replace = '{}'
+  return { words, replace }
+}
+
+// What an argument-runner reads besides a heredoc or here-string: the words of an echo or printf piped into it
+// (`echo send-keys ... | xargs tmux`). printf's format is kept too: its text is output as well.
+// Any echo or printf upstream in the pipeline counts, also through a stage that passes the data on
+// (`echo ... | tee /dev/null | xargs tmux`): the strict direction, a transforming stage is not modelled.
+function pipedEchoData(segs, k) {
+  const out = []
+  for (const j of pipelineUpstream(segs, k)) {
+    const a = echoArgs(segs[j])
+    if (a) out.push(a.map((w) => w.value).join(' ').replace(/\\n/g, '\n'))
+  }
+  return out
+}
+
+// The here-string words of a segment (`<<<'text'`), as { value, ... } words.
+function hereStringTargets(seg) {
+  const words = splitCodeWords(seg.own) ?? []
+  const out = []
+  for (let j = 0; j < words.length; j++) {
+    if (words[j].redirect && /^\d*<<<$/.test(words[j].value) && words[j + 1]?.target) out.push(words[j + 1])
+  }
+  return out
+}
+
+// The stages that pass text on unchanged or as a subset of its lines (and the echo/printf/cat that start a pipeline).
+// Any other stage in front of a shell that reads its program from stdin may rewrite it (a harmless `xmux` turned into
+// `tmux` by sed, base64 decoded, a python or node filter): what the shell would run cannot be read here, so it denies.
+// An allowlist, so an unknown tool fails closed.
+const PASS_THROUGH_STAGES = new Set(['cat', 'tee', 'pv', 'buffer', 'grep', 'egrep', 'fgrep', 'head', 'tail', 'sort', 'uniq',
+  'echo', 'printf'])
+const STDIN_PATHS = new Set(['/dev/stdin', '/dev/fd/0', '/proc/self/fd/0'])
+const DECODED_ESCAPE = /\\(?:[0-7]|x[0-9A-Fa-f]|u[0-9A-Fa-f]|U[0-9A-Fa-f]|c|e|E)/
+// Is args[i] the command the segment runs: only assignments, wrappers (env, sudo, timeout 5, nice -n 5, ...), their
+// options and their values stand before it. A shell name as an argument (`grep -v zsh`) is not.
+const PREFIX_RUNNERS = new Set(['timeout', 'ionice', 'chrt', 'taskset', 'flock', 'caffeinate'])
+function inCommandPosition(args, i) {
+  for (let j = 0; j < i; j++) {
+    const v = args[j].value
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(v) || CMD_WRAPPERS.has(baseName(v)) || PREFIX_RUNNERS.has(baseName(v))) continue
+    if (/^[-+]/.test(v) || /^\d+(?:\.\d+)?[smhd]?$/.test(v)) continue
+    return false
+  }
+  return true
+}
+
+// Does the shell at args[i] read its PROGRAM from stdin: no -c, and either -s or no script operand (`bash`, `sh -s x`,
+// not `bash script.sh`, whose stdin is only data for the script). An option that takes the next word as its value
+// (`-o pipefail`, `+O extglob`, `--rcfile f`, also last in a cluster as `-eo pipefail`): that word is no script operand.
+const SHELL_VALUE_LONG = new Set(['--rcfile', '--init-file'])
+function programFromStdin(args, i) {
+  for (let j = i + 1; j < args.length; j++) {
+    const v = args[j].value
+    if (v === '--') return j + 1 >= args.length || STDIN_PATHS.has(args[j + 1].value) || args[j + 1].value === '-'
+    // `bash /dev/stdin`, `sh /dev/fd/0`: the script operand IS stdin
+    if (STDIN_PATHS.has(v)) return true
+    if (!/^[-+]/.test(v)) return false
+    if (/^-[A-Za-z]*c/.test(v)) return false
+    if (/^-[A-Za-z]*s/.test(v)) return true
+    if (SHELL_VALUE_LONG.has(v) || /^[-+][A-Za-z]*[oO]$/.test(v)) j++
+  }
+  return true
+}
+function transformsUpstream(segs, k) {
+  return pipelineUpstream(segs, k).some((j) => {
+    const words = splitCodeWords(segs[j].own)
+    if (words == null) return true
+    const a = argWords(words)
+    const ci = commandWordIndex(a)
+    if (ci < 0 || !PASS_THROUGH_STAGES.has(baseName(a[ci].value))) return true
+    // three of them cut inside a line with a flag, and can assemble a token no input line holds: grep -o /
+    // --only-matching (also in a cluster, -oE), head and tail -c / --bytes (also -c+3, -qc)
+    const name = baseName(a[ci].value)
+    const flags = a.slice(ci + 1).map((w) => w.value)
+    // a long option is taken by any prefix too (GNU getopt: `--only`, `--byte`, `--by=3`); from 3 characters on it counts
+    const longPrefix = (v, full) => { const p = v.split('=')[0]; return p.length >= 3 && p.startsWith('--') && full.startsWith(p) }
+    if (['grep', 'egrep', 'fgrep'].includes(name) && flags.some((v) => longPrefix(v, '--only-matching') || /^-[A-Za-z]*o/.test(v))) return true
+    if (['head', 'tail'].includes(name) && flags.some((v) => longPrefix(v, '--bytes') || /^-[A-Za-z]*c/.test(v))) return true
+    // an echo or printf that decodes an escape (`printf '\143rontab'`, `echo -e '\x63...'`, an argument of printf's %b)
+    // prints other text than it shows; \n, \t and \\ stay readable. echo counts even without -e: dash and zsh decode
+    // by default.
+    if (['echo', 'printf'].includes(name)) return a.slice(ci + 1).some((w) => DECODED_ESCAPE.test(w.value))
+    return false
+  })
+}
+
+// The indexes of the segments piped, directly or through other stages, into segment k (nearest first).
+function pipelineUpstream(segs, k) {
+  const out = []
+  for (let j = k - 1; j >= 0 && /^\|&?$/.test(segs[j].sep ?? ''); j--) out.push(j)
+  return out
+}
+
+// The printed words of a segment that is an echo or printf (its -n/-e/-E flag word left out), or null.
+function echoArgs(seg) {
+  const words = splitCodeWords(seg.own)
+  if (words == null) return null
+  const a = argWords(words)
+  const ci = commandWordIndex(a)
+  if (ci < 0 || !['echo', 'printf'].includes(baseName(a[ci].value))) return null
+  const rest = a.slice(ci + 1).filter((w, n) => !(n === 0 && /^-[neE]+$/.test(w.value)))
+  return rest.length ? rest : null
+}
+
+// Does segment k get an expansion on its stdin: a here-string of an expansion (`<<<"$l"`), or an echo/printf of an
+// expansion piped in (`echo "$l" | ...`)?
+function stdinHoldsExpansion(segs, k, words) {
+  for (let j = 0; j < words.length; j++) {
+    if (words[j].redirect && /^\d*<<<$/.test(words[j].value) && (words[j + 1]?.value ?? '').includes('$')) return true
+  }
+  return pipelineUpstream(segs, k).some((j) => (echoArgs(segs[j]) ?? []).some((w) => w.value.includes('$')))
+}
+
+// A word that runs a read line as code: eval with an expansion, a shell's -c with an expansion, or an expansion as the
+// command word itself (`$l`).
+const READ_COMMANDS = new Set(['read', 'mapfile', 'readarray'])
+function runsExpansion(args) {
+  const ci = commandWordIndex(args)
+  if (ci < 0) return false
+  const cmd = args[ci].value
+  if (cmd.startsWith('$')) return true
+  if (cmd === 'eval') return args.slice(ci + 1).some((w) => w.value.includes('$'))
+  if (SHELL_NAMES.has(baseName(cmd))) {
+    const c = args.findIndex((w, n) => n > ci && /^-[A-Za-z]*c[A-Za-z]*$/.test(w.value))
+    return c >= 0 && (args[c + 1]?.value ?? '').includes('$')
+  }
+  return false
 }
 
 // tmux takes an exact command name or alias first, otherwise a prefix that only
@@ -5993,6 +6292,8 @@ function decide(toolName, toolInput, opts = {}) {
     // HOME as a bare word anywhere (HOME=, export/unset/read HOME, for HOME in ...), also split by quotes: the command
     // may change it, so neither $HOME nor ~ is the real home in it (EGRESSHOME1106)
     protectedCtx.homeTouched = HOME_TOUCH_RX.test(safeCommand.replace(/\$(?=['"])|["'\\]/g, ''))
+    // the command can make a reader name run another command: no segment of it is a plain read (GATESHADOW1130/1210)
+    protectedCtx.shadowed = readerShadowed(safeCommand)
     // ORDER OF THE THREE STORE CHECKS (card bb81ffdf, v1.46.1 merge). Each one denies on its own, so the order
     // changes only WHICH reason a denied command gets, never whether it is denied. The protected-store checks
     // run first, over every segment of both readings, then the egress-allowlist check: since v1.46.1 the

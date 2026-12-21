@@ -44,9 +44,17 @@ describe('a reader name the command can turn into another command is no read (sh
   })
 
   it('controls: plain reads stay allowed', () => {
-    for (const c of [`cat ${P}`, `time cat ${P}`, `{ cat ${P}; }`, `jq '{a,b}' ${P}`, `grep -n "$X" ${P}`, `cat "\${F}" ${P}`, `grep -n alias ${P}`, `grep -n hash ${P}`, `jq 'select(. == "x")' ${P}`,
+    for (const c of [`cat ${P}`, `jq '{a,b}' ${P}`, `grep -n "$X" ${P}`, `cat "\${F}" ${P}`, `grep -n alias ${P}`, `grep -n hash ${P}`, `jq 'select(. == "x")' ${P}`,
       `echo $X; cat ${P}`, `cat /tmp/x ${P}`]) {
       expect(bash(c), c).toEqual({ deny: false })
+    }
+  })
+
+  // card ff8723f2 (v1.56.0 merge): upstream allows a read behind `time` or inside a brace group; the fork's gate denied
+  // both before the merge (measured on 4c33925e: the segment's first word is not a reader), so they stay DENIED here.
+  it('controls the fork keeps denied: a read behind time or in a brace group', () => {
+    for (const c of [`time cat ${P}`, `{ cat ${P}; }`]) {
+      expect(bash(c), c).toEqual({ deny: true, reason: 'egress-allowlist' })
     }
   })
 })
