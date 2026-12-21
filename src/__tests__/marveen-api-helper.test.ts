@@ -167,6 +167,8 @@ describe('marveen-api.sh: what each verb sends', () => {
     expect(url.pathname).toBe('/api/memories')
     expect(Object.fromEntries(url.searchParams)).toEqual({ agent: 'dani', q: 'funkcionális', category: 'warm', strict: '1', since: '2026-10-01' })
     expect(seen[0].url).toContain('q=funkcion%C3%A1lis')
+    // memory_uses attribution: without it every search use is logged with agent_id NULL.
+    expect(seen[0].headers['x-agent-id']).toBe('dani')
     expect(r.stdout.split('\n')[0]).toBe('X-Memory-Search: strict=true; relaxed=false; hits=0')
   })
 
@@ -220,6 +222,56 @@ describe('marveen-api.sh: what each verb sends', () => {
     expect(r.stdout.split('\n')[0]).toMatch(/^X-Memory-Search: MISSING/)
   })
 
+  it('memory-search --hybrid: mode=hybrid with the same filters, the hybrid label first, match kind per row', async () => {
+    const rows = [
+      { id: 7, category: 'warm', created_at: 1795572110, agent_id: 'dani', keywords: 'k', content: 'lexikális', match_kind: 'lexical+vector', score: 0.03, similarity: 0.61234 },
+      { id: 8, category: 'warm', created_at: 1795572110, agent_id: 'dani', keywords: null, content: 'csak vektor', match_kind: 'vector', score: 0.01, similarity: 0.5 },
+      { id: 9, category: 'warm', created_at: 1795572110, agent_id: 'dani', keywords: null, content: 'csak kulcsszó', match_kind: 'lexical', score: 0.01 },
+    ]
+    const label = 'fts=2; vector=2; relaxed=false; vector-only=false; vector-dropped=3; date=2026-10-01..'
+    reply = { status: 200, body: JSON.stringify(rows), headers: { 'X-Memory-Search': label } }
+    const r = await run(['memory-search', 'dani', 'irodai mentés', '--hybrid', '--category', 'warm', '--since', '2026-10-01', '--date', 'tegnap', '--until', '2026-12-01'])
+    expect(r.code).toBe(0)
+    const url = new URL(seen[0].url, 'http://x')
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      agent: 'dani', q: 'irodai mentés', mode: 'hybrid', category: 'warm', date: 'tegnap', since: '2026-10-01', until: '2026-12-01', limit: '10',
+    })
+    const lines = r.stdout.split('\n')
+    expect(lines[0]).toBe(`X-Memory-Search: ${label}`)
+    expect(lines[1]).toMatch(/^#7 warm \S+ \S+ dani match=lexical\+vector sim=0\.612 \[k\] lexikális$/)
+    expect(lines[2]).toMatch(/^#8 warm \S+ \S+ dani match=vector sim=0\.500 \[\] csak vektor$/)
+    expect(lines[3]).toMatch(/^#9 warm \S+ \S+ dani match=lexical \[\] csak kulcsszó$/)
+    // An explicit --limit wins over the hybrid default; --json is the raw answer.
+    const j = await run(['memory-search', 'dani', 'q', '--hybrid', '--limit', '25', '--json'])
+    expect(new URL(seen[1].url, 'http://x').searchParams.get('limit')).toBe('25')
+    expect(j.stdout.split('\n')[0]).toBe(`X-Memory-Search: ${label}`)
+    expect(JSON.parse(j.stdout.split('\n').slice(1).join('\n'))).toEqual(rows)
+  })
+
+  it('memory-search without --hybrid sends no mode and no default limit, and prints no match kind', async () => {
+    reply = { status: 200, body: JSON.stringify([{ id: 7, category: 'warm', created_at: 1795572110, agent_id: 'dani', keywords: '', content: 'c', match_kind: 'strict' }]), headers: { 'X-Memory-Search': 'strict=false; relaxed=false; hits=1' } }
+    const r = await run(['memory-search', 'dani', 'q'])
+    expect(r.code).toBe(0)
+    expect(Object.fromEntries(new URL(seen[0].url, 'http://x').searchParams)).toEqual({ agent: 'dani', q: 'q' })
+    expect(r.stdout).not.toContain('match=')
+  })
+
+  it('memory-search: --strict with --hybrid is refused before anything is sent (exit 2)', async () => {
+    for (const args of [['--strict', '--hybrid'], ['--hybrid', '--strict']]) {
+      const r = await run(['memory-search', 'dani', 'q', ...args])
+      expect(r.code).toBe(2)
+      expect(r.stderr).toContain('--strict and --hybrid cannot be combined')
+      expect(r.stdout).toBe('')
+    }
+    expect(seen).toEqual([])
+  })
+
+  it('memory-search --hybrid: a missing label is printed as MISSING, as on the keyword path', async () => {
+    reply = { status: 200, body: '[]' }
+    const r = await run(['memory-search', 'dani', 'x', '--hybrid'])
+    expect(r.stdout.split('\n')[0]).toMatch(/^X-Memory-Search: MISSING/)
+  })
+
   it('memory-move: a category-only PATCH, never agent_id', async () => {
     const r = await run(['memory-move', '4242', 'cold', 'dani'])
     expect(r.code).toBe(0)
@@ -255,6 +307,30 @@ describe('marveen-api.sh: what each verb sends', () => {
     expect(seen).toHaveLength(0)
     expect((await run(['memory-save', 'dani', 'warm', 'k', file('ok-50.txt', 'x'), '--supersedes', fifty])).code).toBe(0)
     expect(JSON.parse(seen[0].body).supersedes).toHaveLength(50)
+  })
+
+  // MEMKWFILE1202: the keywords from a file too, so a check that reads the call's files sees them as well.
+  it('memory-save --keywords-file: the keywords come from a file, one per line joined; <keywords> is left out', async () => {
+    const r = await run(['memory-save', 'dani', 'warm', '--keywords-file', file('kw.txt', 'első kulcsszó\n  második  \n\n'), file('kc.txt', 'tartalom')])
+    expect(r.code).toBe(0)
+    expect(seen).toHaveLength(1)
+    expect(seen[0].url).toBe('/api/memories')
+    expect(seen[0].headers['x-agent-id']).toBe('dani')
+    expect(JSON.parse(seen[0].body)).toEqual({ agent_id: 'dani', content: 'tartalom', category: 'warm', keywords: 'első kulcsszó, második' })
+    // one line stays as written (its newline gone); the option may stand anywhere and goes with --supersedes
+    const r2 = await run(['memory-save', '--keywords-file', file('kw1.txt', 'k1, k2\n'), 'dani', 'cold', file('kc1.txt', 'x'), '--supersedes', '7'])
+    expect(r2.code).toBe(0)
+    expect(JSON.parse(seen[1].body)).toEqual({ agent_id: 'dani', content: 'x', category: 'cold', keywords: 'k1, k2', supersedes: [7] })
+  })
+
+  it('memory-save --keywords-file: both keyword sources, an empty or missing file, or stdin twice exits 2 and sends nothing', async () => {
+    expect((await run(['memory-save', 'dani', 'warm', 'k', '--keywords-file', file('kw2.txt', 'k'), file('kc2.txt', 'x')])).code).toBe(2)
+    expect((await run(['memory-save', 'dani', 'warm', '--keywords-file', file('kw3.txt', ' \n\n'), file('kc3.txt', 'x')])).code).toBe(2)
+    expect((await run(['memory-save', 'dani', 'warm', '--keywords-file', join(dir, 'nincs-ilyen.txt'), file('kc4.txt', 'x')])).code).toBe(2)
+    expect((await run(['memory-save', 'dani', 'warm', '--keywords-file', '-', '-'])).code).toBe(2)
+    expect((await run(['memory-save', 'dani', 'warm', file('kc5.txt', 'x'), '--keywords-file'])).code).toBe(2)
+    expect((await run(['memory-save', 'dani', 'warm', '--keywords-file', file('kw6.txt', 'k')])).code).toBe(2)
+    expect(seen).toHaveLength(0)
   })
 
   it('memory-retract: POST /api/memories/<id>/retract with the author in the body and in X-Agent-Id', async () => {
@@ -537,6 +613,15 @@ describe('marveen-api.sh: a recipe payload file is sent once', () => {
     expect(again.code).toBe(2)
     expect(again.stderr).toMatch(/is empty: a recipe payload file is emptied after each send/)
     expect(seen).toHaveLength(1)
+  })
+
+  it('a keywords file with a recipe name is emptied after the send as well (MEMKWFILE1202)', async () => {
+    const kw = file('api-kulcsszo.txt', 'k1, k2')
+    const p = file('api-memoria.txt', 'egyszer')
+    expect((await run(['memory-save', 'dani', 'warm', '--keywords-file', kw, p])).code).toBe(0)
+    expect(JSON.parse(seen[0].body).keywords).toBe('k1, k2')
+    expect(content(kw)).toBe('')
+    expect(content(p)).toBe('')
   })
 
   it('a non-2xx answer keeps the text (the retry can send it); a whitespace-only file counts as empty', async () => {
@@ -867,16 +952,18 @@ describe('marveen-api.sh: schedules are read only', () => {
     '        "approval-consume": ["ap-1", "memory_maintenance", "dani"], "skill-propose": ["my-skill", f],',
     '        "kanban-list": [], "schedules-list": [], "memory-get": ["12"], "messages-list": ["dani"], "kanban-create": ["dani", "normal", f],',
     '        "kanban-move": ["c-1", "done"], "kanban-claim": ["c-1", "dani"], "kanban-release": ["c-1", "dani"],',
-    '        "kanban-comment": ["c-1", "dani", f], "kanban-assign": ["c-1", "dani"], "kanban-archive": ["c-1"],',
-    '        "kanban-done-since": ["1700000000"], "agents-list": [], "vault-login": ["dani", "shop-example-com"], "vault-logins": [],',
+    '        "kanban-comment": ["c-1", "dani", f], "kanban-comments": ["c-1"], "kanban-assign": ["c-1", "dani"], "kanban-archive": ["c-1"],',
+    '        "kanban-done-since": ["1700000000"], "agents-list": [], "vault-login": ["dani", "shop-example-com"], "vault-logins": ["dani"],',
     '        "agent-restart": ["dani"], "federation-directory": [], "daily-log-read": ["dani"], "memory-backfill": [],',
     '        "kanban-project": ["c-1", "Spirit"], "note-add": ["dani", "dani", f], "note-list": [], "note-done": ["n1", "dani"],',
-    '        "password-reset-request": ["alice"],',
+    '        "promise-add": ["dani", "ops-lead", "1893456000", f], "promise-close": ["a1b2c3d4", "dani", "done", f],',
+    '        "promise-list": ["dani"],',
+    '        "password-reset-request": ["alice"], "tts": ["dani", "123", f],',
     '        "articles-register": ["lapszabasz", j], "articles-change-get": ["0123456789abcdef", f],',
     '        "articles-publish-consume": ["lapszabasz", "bio-1", "0f8fad5b-d9cb-469f-a165-70867728950e"],',
     '    }',
     '    verbs = re.findall(r"^ {2}([a-z-]+)(?= |$)", m.USAGE, re.M)',
-    '    built = [[v] + list(m.build_request(v, s[v])[:2]) for v in verbs if v != "message"]',
+    '    built = [[v] + list(m.build_request(v, s[v])[:2]) for v in verbs if v not in ("message", "broadcast")]',
     '    print(json.dumps({"verbs": verbs, "samples": sorted(s), "built": built}))',
     'elif mode == "guard-base":',
     '    m.api_base = lambda: sys.argv[3]',
@@ -910,7 +997,8 @@ describe('marveen-api.sh: schedules are read only', () => {
     expect(r.code, r.stderr).toBe(0)
     const { verbs, samples, built } = JSON.parse(r.stdout) as { verbs: string[]; samples: string[]; built: [string, string, string][] }
     // every verb of the usage has a sample here (a new verb fails until it gets one), and none is left over
-    expect([...verbs.filter((v) => v !== 'message')].sort()).toEqual(samples)
+    // message and broadcast run in marveen-api.sh (agent-msg.sh POSTs /api/messages; broadcast's list is agents-list's GET)
+    expect([...verbs.filter((v) => v !== 'message' && v !== 'broadcast')].sort()).toEqual(samples)
     const writes = built.filter(([, method, path]) => path.split('?')[0]!.startsWith(SCHED) && method !== 'GET')
     expect(writes).toEqual([])
     expect(built.filter(([, , path]) => path.startsWith(SCHED))).toEqual([['schedules-list', 'GET', SCHED]])
@@ -961,5 +1049,92 @@ describe('marveen-api.sh: schedules are read only', () => {
       expect(r.stdout, base).toMatch(/only reads schedules/)
     }
     expect((await py(['guard-base', 'http://127.0.0.1:1', '/api/kanban/c-1/comments'])).stdout.trim()).toBe('ALLOWED')
+  })
+})
+
+describe('vault-logins names the caller (COMTEXHELPER1205)', () => {
+  it('a GET of the list with X-Agent-Id: without it the shared token names no agent, and the server answers []', async () => {
+    const r = await run(['vault-logins', 'geri'])
+    expect(r.code).toBe(0)
+    expect(seen).toHaveLength(1)
+    expect(seen[0].method).toBe('GET')
+    expect(seen[0].url).toBe('/api/vault/web-logins')
+    expect(seen[0].headers['x-agent-id']).toBe('geri')
+  })
+
+  it('no agent, two, or a malformed name: exit 2, nothing sent, and the usage names the argument', async () => {
+    for (const args of [['vault-logins'], ['vault-logins', 'geri', 'dani'], ['vault-logins', 'Geri X']]) {
+      const r = await run(args)
+      expect(r.code).toBe(2)
+      expect(r.stderr).toContain('vault-logins <agent>')
+    }
+    expect(seen).toHaveLength(0)
+  })
+})
+
+// COMTEXHELPER1205: the voice reply the voice directive prescribes. The curl it replaced named the token file on the
+// command line, which a sub-agent's gate refuses; the verb keeps the token in the helper and the text in a file.
+describe('marveen-api.sh: tts', () => {
+  it('POSTs the file text as JSON, with the agent in the body and in X-Agent-Id, and empties the file after', async () => {
+    const f = join(dir, 'tts1', 'api-hang.txt')
+    mkdirSync(dirname(f), { recursive: true })
+    writeFileSync(f, '  Szia! `backtick` és $(nem fut)\nmásodik sor\n')
+    const r = await run(['tts', 'dani', '12345', f, '--voice-model', 'hu_HU-imre-medium'])
+    expect(r.code, r.stderr).toBe(0)
+    expect(seen).toHaveLength(1)
+    const [s] = seen
+    expect([s.method, s.url]).toEqual(['POST', '/api/voice/tts'])
+    expect(s.headers.authorization).toBe(`Bearer ${TOKEN}`)
+    expect(s.headers['x-agent-id']).toBe('dani')
+    expect(s.headers['content-type']).toBe('application/json')
+    expect(JSON.parse(s.body)).toEqual({ chat_id: '12345', agent: 'dani', voice_model: 'hu_HU-imre-medium', text: 'Szia! `backtick` és $(nem fut)\nmásodik sor' })
+    expect(readFileSync(f, 'utf-8')).toBe('')
+  })
+
+  it('without --voice-model the body carries none (the route picks the default)', async () => {
+    const r = await run(['tts', 'dani', '1', file('api-hang.txt', 'x')])
+    expect(r.code, r.stderr).toBe(0)
+    expect(JSON.parse(seen[0].body)).toEqual({ chat_id: '1', agent: 'dani', text: 'x' })
+  })
+
+  it('a 200 with ok: false (the voice did not go out) exits 1 and keeps the file; so does an answer that is not JSON', async () => {
+    const f = file('api-hang.txt', 'megtartandó')
+    reply = { status: 200, body: '{"ok":false,"message_id":null}' }
+    const r = await run(['tts', 'dani', '1', f])
+    expect(r.code).toBe(1)
+    expect(r.stderr).toMatch(/did not confirm the send/)
+    expect(readFileSync(f, 'utf-8')).toBe('megtartandó')
+    reply = { status: 200, body: 'not json' }
+    expect((await run(['tts', 'dani', '1', f])).code).toBe(1)
+    expect(readFileSync(f, 'utf-8')).toBe('megtartandó')
+  })
+
+  it('a server error exits 1 and keeps the file', async () => {
+    const f = file('api-hang.txt', 'megtartandó')
+    reply = { status: 500, body: '{"error":"TTS failed"}' }
+    expect((await run(['tts', 'dani', '1', f])).code).toBe(1)
+    expect(readFileSync(f, 'utf-8')).toBe('megtartandó')
+  })
+
+  it('a bad call sends nothing: a malformed agent, chat id or voice model, a missing argument, an empty file', async () => {
+    const f = file('api-hang.txt', 'x')
+    for (const args of [
+      ['tts', 'Dani!', '1', f], ['tts', 'dani', '-100123', f], ['tts', 'dani', 'abc', f], ['tts', 'dani', '1'],
+      ['tts', 'dani', '1', f, '--voice-model', 'a b'], ['tts', 'dani', '1', f, '--voice-model', '../x'],
+      ['tts', 'dani', '1', f, 'extra'],
+    ]) {
+      expect((await run(args)).code, args.join(' ')).toBe(2)
+    }
+    expect((await run(['tts', 'dani', '1', file('api-hang.txt', '  \n')])).code).toBe(2)
+    expect((await run(['tts', 'dani', '1', file('hang-other.txt', '  \n')])).code).toBe(2)
+    expect(seen).toHaveLength(0)
+  })
+
+  it('waits longer than the other verbs: above the route\'s 90 s synthesis limit', () => {
+    const src = readFileSync(join(REPO, 'scripts', 'lib', 'marveen_api.py'), 'utf-8')
+    const t = Number(/^TTS_TIMEOUT_S = (\d+)$/m.exec(src)?.[1])
+    expect(t).toBeGreaterThan(90)
+    expect(src).toContain("{'timeout': TTS_TIMEOUT_S, 'require_ok': True}")
+    expect(src).toContain('OPENER.open(req, timeout=wait_s)')
   })
 })

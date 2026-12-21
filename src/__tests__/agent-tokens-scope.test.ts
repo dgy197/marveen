@@ -713,7 +713,7 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
     // longer issues credentials or approves, so every main-token call above
     // runs while there is still no login.
     { what: 'dashboard user creation', method: 'POST', path: '/api/auth/users',
-      agentBody: { username: 'lopott', password: 'Hosszu-jelszo-2026' }, mainBody: { username: 'fo-felhasznalo', password: 'Hosszu-jelszo-2026' }, mainStatus: 201 },
+      agentBody: { username: 'lopott', password: 'Hosszu-jelszo-2026' }, mainBody: { username: 'fo-felhasznalo', password: 'Hosszu-jelszo-2026', confirm_no_reset_path: true }, mainStatus: 201 },
   ]
 
   for (const b of bypasses) {
@@ -931,6 +931,11 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
     expectBinding403(await call('POST', '/api/skill-usage', agentTok, { agent_id: MAIN_AGENT_ID, skill_name: 'x', trigger_type: 'tool_call' }), 'skill-usage as main')
   })
 
+  it('gromzo relay (CODEXGROMZOCH1213): an agent token speaks on its own Gromzo channel only', async () => {
+    expectBinding403(await call('POST', '/api/gromzo-relay/reply', agentTok, { agent: OTHER, text: 'x' }), 'reply as another agent')
+    expectBinding403(await call('POST', '/api/gromzo-relay/typing', agentTok, { agent: MAIN_AGENT_ID, on: true }), 'typing as main')
+  })
+
   it('vault: an id the ACL lists for the caller 200; another agent\'s id, an unlisted id, ssh 403; listing names only; the main token unchanged', async () => {
     const own = await call('GET', '/api/vault/teszt-sajat', agentTok)
     expect(own.status, JSON.stringify(own.json)).toBe(200)
@@ -1064,13 +1069,15 @@ const ALLOWLIST_SAMPLES: Array<[string, string]> = [
   ['POST', '/api/board/cards/abc123/comments'], ['POST', '/api/board/cards/abc123/move'], ['GET', '/api/board/report'],
   ['GET', '/api/memories'], ['GET', '/api/memories/42'], ['POST', '/api/memories'], ['PATCH', '/api/memories/42'], ['PUT', '/api/memories/42'],
   ['GET', '/api/daily-log'], ['GET', '/api/daily-log/dates'], ['POST', '/api/daily-log'],
-  ['GET', '/api/approvals'], ['GET', '/api/approvals/abc-123'], ['POST', '/api/approvals'], ['POST', '/api/approvals/abc-123/consume'],
+  ['GET', '/api/approvals'], ['GET', '/api/approvals/abc-123'], ['POST', '/api/approvals'], ['POST', '/api/approvals/abc-123/consume'], ['POST', '/api/schedule-proposals'], ['POST', '/api/voice-actions'],
   ['GET', '/api/agents'],
   ['GET', '/api/vault'], ['GET', '/api/vault/teszt-sajat'], ['POST', '/api/vault/resolve'], ['GET', '/api/vault/web-logins'], ['POST', '/api/vault/web-logins/shop-example-com/login'],
   ['POST', '/api/agent-taskstate/alfa'], ['GET', '/api/agent-taskstate/alfa'], ['GET', '/api/agent-taskstate/alfa/replay'], ['POST', '/api/agent-taskstate/alfa/consume'],
   ['POST', '/api/skill-usage'], ['POST', '/api/tool-log'], ['GET', '/api/voice/directive'], ['POST', '/api/voice/tts'],
   ['POST', '/api/skills/propose'], ['GET', '/api/updates'],
   ['GET', '/api/updates/rebase-plan'], ['POST', '/api/updates/rebase-request'], ['GET', '/api/claude-plans/state'], ['GET', '/api/claude-plans/readiness'],
+  ['GET', '/api/promises'], ['POST', '/api/promises'], ['PUT', '/api/promises/0123abcd'],
+  ['POST', '/api/gromzo-relay/reply'], ['POST', '/api/gromzo-relay/typing'],
 ]
 
 // Card 7b674eec (+ fe3ed181: publish-consume): the three entries bound to ONE agent by name. They cannot sit in ALLOWLIST_SAMPLES (those must pass

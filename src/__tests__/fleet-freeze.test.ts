@@ -45,7 +45,7 @@ vi.mock('../web/agent-process.js', () => ({
 }))
 vi.mock('../web/agent-config.js', async (orig) => ({ ...(await orig<typeof import('../web/agent-config.js')>()), listAgentNames: () => ['samu', 'zara', 'iris', 'marveen', 'kint'], readAgentRemoteHost: (n: string) => (n === 'kint' ? 'vps.example' : null) }))
 const notifySpy = vi.hoisted(() => vi.fn(async (_text: string) => {}))
-vi.mock('../notify.js', async (orig) => ({ ...(await orig<typeof import('../notify.js')>()), notifyOwner: notifySpy, notifySecurityEvent: async () => {} }))
+vi.mock('../notify.js', async (orig) => ({ ...(await orig<typeof import('../notify.js')>()), notifyOwner: notifySpy, notifySecurityEvent: async () => {}, ownerPrivateRoute: async () => ({ ok: true, via: 'telegram' }) }))
 
 const { initDatabase, getDb } = await import('../db.js')
 const { tryHandleFleetFreeze } = await import('../web/routes/fleet-freeze.js')
@@ -319,7 +319,7 @@ describe("the dashboard's own Claude calls and the worker session", () => {
     const twice = withFleetFreezeGate(once)
     const pre = (twice.hooks as any).PreToolUse
     expect(pre).toHaveLength(2)
-    expect(pre[0]).toEqual({ matcher: '*', hooks: [{ type: 'command', command: WORKER_FREEZE_GATE_CMD, timeout: 15 }] })
+    expect(pre[0]).toEqual({ matcher: '*', hooks: [{ type: 'command', command: WORKER_FREEZE_GATE_CMD, timeout: 15, onFailure: 'block' }] })
     expect(pre[1]).toEqual(other)
     expect((twice.hooks as any).Stop).toEqual([{ hooks: [] }])
     expect(twice.enabledPlugins).toEqual({ x: false })
@@ -398,7 +398,9 @@ describe('the tool-call hook', () => {
     const missing = join(ROOT, 'nincs', 'fleet-freeze-gate.sh')
     const template = hookCommandFrom(readFileSync(join(REPO, 'templates', 'settings.json.template'), 'utf-8').split('{{PROJECT_ROOT}}').join(REPO))
     const project = hookCommandFrom(readFileSync(join(REPO, '.claude', 'settings.json'), 'utf-8')).split('$CLAUDE_PROJECT_DIR').join(REPO)
+    // PROJECT_ROOT is this test's scratch root, which has no gate launcher: point it at the repo's (HOOKFAILCLOSED1202).
     const worker = WORKER_FREEZE_GATE_CMD.split(join(ROOT, 'scripts', 'hooks', 'fleet-freeze-gate.sh')).join(real)
+      .split(join(ROOT, 'scripts', 'hooks', 'gate-run.sh')).join(join(REPO, 'scripts', 'hooks', 'gate-run.sh'))
     rmSync(FLEET_FREEZE_PATH, { force: true })
     for (const cmd of [template, project, worker]) {
       expect(cmd).toContain(real)
