@@ -84,6 +84,13 @@ export function codexHomesPaths(boundaryFile) {
   return out
 }
 
+// CODEXGROMZOCH1213 (Dani, #3523 review 6322853427): the Gromzo bridge's spool (store/codex-gromzo/<agent>/spool),
+// where the owner's text waits between mxd's recv and the signed row. A Claude sub-agent has no reason to name it: the
+// dashboard writes and reads it. A net, not the boundary: a replayed entry is an owner row only with the server's HMAC.
+export function codexGromzoPaths() {
+  return [resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'store', 'codex-gromzo')]
+}
+
 // Caps: a command is read at most this deep and this wide; past them the narrowed raw rule decides (budgetRule).
 const MAX_DEPTH = 8
 const MAX_TEXTS = 400
@@ -866,17 +873,22 @@ export function gateDecision(toolName, toolInput, opts = {}) {
     // CODEXHOMESGATE2-1213 (Samu 42329): an input too large to read is judged by every later check's name rule, not
     // the support token's alone.
     const text = JSON.stringify(input)
-    return [SUPPORT_BUDGET_RX, codexBudgetRx].some((rx) => rx.test(text)) ? { deny: true, reason: 'budget' } : { deny: false }
+    // card ff8723f2: the Gromzo spool's name rule belongs to this early branch too (upstream 5525a32b; without it a
+    // too-large input naming store/codex-gromzo passed).
+    return [SUPPORT_BUDGET_RX, codexBudgetRx, GROMZO_SPOOL_BUDGET_RX].some((rx) => rx.test(text)) ? { deny: true, reason: 'budget' } : { deny: false }
   }
   if (texts.some((t) => namesSupportToken(t))) return { deny: true, reason: 'support-token' }
   const token = decideFor(toolName, toolInput, opts, opts.supportTokenPaths ?? supportTokenPaths(), SUPPORT_BUDGET_RX)
   if (token.deny) return { deny: true, reason: token.reason === 'ancestor' ? 'support-ancestor' : token.reason === 'budget' ? 'budget' : 'support-token' }
   const codex = decideFor(toolName, toolInput, opts, homes, codexBudgetRx)
-  if (!codex.deny) return codex
-  return { deny: true, reason: codex.reason === 'ancestor' ? 'codex-ancestor' : codex.reason === 'budget' ? 'budget' : 'codex-home' }
+  if (codex.deny) return { deny: true, reason: codex.reason === 'ancestor' ? 'codex-ancestor' : codex.reason === 'budget' ? 'budget' : 'codex-home' }
+  const spool = decideFor(toolName, toolInput, opts, opts.codexGromzoPaths ?? codexGromzoPaths(), GROMZO_SPOOL_BUDGET_RX)
+  if (!spool.deny) return spool
+  return { deny: true, reason: spool.reason === 'ancestor' ? 'gromzo-spool-ancestor' : spool.reason === 'budget' ? 'budget' : 'gromzo-spool' }
 }
 
 const SUPPORT_BUDGET_RX = /\.marveen|support-access/i
+const GROMZO_SPOOL_BUDGET_RX = /codex-gromzo/i
 // CODEXHOMESGATE2-1213 (Samu 42329): the Codex homes' name rule for a command too deep to read, built from the list:
 // each folder's own name as a whole path part (escaped), so an owner-set home is caught by its relative name too, and
 // ~/.codex is ".codex", never the bare word "codex".
@@ -963,13 +975,20 @@ export const DENY_MSG = {
     './src), vagy keress egy konkret mappaban, ne a telepites gyokeren. Ok: rekurziv olvasas (grep -r, rg, find, tar, ' +
     'cp -r, Grep eszkoz) a store/codex-homes egy szulo-mappajan, es perjel nelkuli mappa-argumentumnal a kapu a cwd ' +
     'bejarasat latja: igy a Codex-belepesek is beolvasodnanak.' + LIMIT,
+  'gromzo-spool': 'gromzo-spool-kapu (CODEXGROMZOCH1213): a hivas a Gromzo-hid spool-mappajat (store/codex-gromzo) ' +
+    'olvasna, irna vagy mintaval erne el. Ott var a gazda szovege a kezbesitesig; sub-agensnek ide nincs ut: a ' +
+    'dashboard irja es olvassa. Ha egy Codex-ugynok Gromzo-allapota kell, kerd a fo agenst.' + LIMIT,
+  'gromzo-spool-ancestor': 'gromzo-spool-kapu (CODEXGROMZOCH1213): a keresett mappat perjellel add meg (grep -rn ' +
+    'MINTA src/ vagy ./src), vagy keress egy konkret mappaban, ne a telepites gyokeren. Ok: rekurziv olvasas (grep -r, ' +
+    'rg, find, tar, cp -r, Grep eszkoz) a store/codex-gromzo egy szulo-mappajan: igy a gazda varakozo szovege is ' +
+    'beolvasodna.' + LIMIT,
   unresolved: 'mxd-kapu (PATHGATESLOWFS1210, card ff8723f2): a hivas egy utvonalanak valodi helye nem volt idoben ' +
     'feloldhato (lassu meghajto), ezert a kapu nem tudja kizarni, hogy vedett mappara mutat. Fail-closed: TILTVA. ' +
     'Probald kisebb hivassal, vagy olyan utvonallal, ami gyors meghajton van.' + LIMIT,
 }
 // PATHGATESLOWFS1210: added to a denial taken while some real paths were still unresolved at the deadline.
 // Only on a denial a path decided: an env or entry-point denial reads no real path.
-const PATH_REASONS = new Set(['run-dir', 'ancestor', 'cwd', 'support-token', 'support-ancestor', 'codex-home', 'codex-ancestor'])
+const PATH_REASONS = new Set(['run-dir', 'ancestor', 'cwd', 'support-token', 'support-ancestor', 'codex-home', 'codex-ancestor', 'gromzo-spool', 'gromzo-spool-ancestor'])
 export const UNRESOLVED_NOTE = ' A valodi utvonal nem volt idoben feloldhato (lassu meghajto): a dontes a leirt alakon szuletett.'
 
 // One line per deadline overrun in the hooks' shared error log: the kind of call and how many paths stayed unresolved,
