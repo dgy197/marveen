@@ -6163,7 +6163,9 @@ const DENO_OPTS = optTable([
   ['ov', '--lock'], // measured (deno 2.9.5): the next word is its value unless it is an option
   ['denyb', '--tunnel -t'], // a Deno Deploy tunnel: not measurable offline, its arity is unknown
   ['pre', '--preload --require'],
-  ['code', '--eval'],
+  // card ff8723f2 C1b: `-e` is the synthetic head denoEvalHead builds from `deno eval CODE` (`deno -e CODE`); without it the
+  // reading is "unknown option" and a harmless `deno eval 'console.log(1)'` became a deny (the base let it pass)
+  ['code', '--eval -e'],
   ['pre', '--eval-file'],
 ])
 // bun's lists are `bun run --help` and `bun test --help` (1.3.11)
@@ -6898,6 +6900,18 @@ function headRunsSenderScript(toks, cwd, readScript, depth, cmdWords = []) {
     // body of an exec-capable node heredoc is out of sight here, which makes this the only reading that does not miss one
     script = nodeScriptOperand(prog, rest)
     if (['node', 'nodejs'].includes(prog.toLowerCase()) && script !== null && /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?(?:<<<|<<-?[^\s<]*)$/.test(script)) return true
+    // card ff8723f2 C1b: the option reader drops redirections (`withoutRedirections`), so the operator is never the script
+    // word any more; the base read it as one. A node run that names no script and no code but has a here-string or a
+    // heredoc operator reads its program from that body, which is out of sight here: a send, as on the base.
+    // (With the operator dropped, the here-string's own operand word is what the reader calls the script.)
+    if (['node', 'nodejs'].includes(prog.toLowerCase())) {
+      const opRx = /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?(?:<<<|<<-?[^\s<]*)$/
+      const k = rest.findIndex((t) => opRx.test(t))
+      if (k >= 0) {
+        const ra = runtimeArgs(prog, rest)
+        if (!ra.undecidable && !ra.code.length && !ra.inner && (script === null || script === rest[k + 1])) return true
+      }
+    }
     return runtimeRunSends(prog, rest, cwd, readScript, depth, cmdWords, addressed)
   } else if (PKG_RUNNER.test(prog)) {
     // EMAILGATEOPT1207 (Dani 91432 F3): bunx / pnpm exec|dlx / yarn dlx|exec / npm exec|x run a runner like npx
