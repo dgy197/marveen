@@ -932,10 +932,13 @@ with tempfile.TemporaryDirectory() as td:
         check(f"standing: a connector reply with replyAll={flag!r} and a listed to still needs approval",
               code == 2 and anchor_from_stderr(err) is not None and "allando cimzett" not in out,
               f"exit={code} out={out[:120]!r}")
-    code, out, _ = run_gate(store, connector("reply", to=["dani@pelda.hu"], replyAll=False,
-                                             body="Kedves Ügyfelünk! Válasz."))
-    check("standing: a connector reply with replyAll=False and a listed to keeps the standing path (control)",
-          code == 0 and "allando cimzett" in out, f"exit={code} out={out[:120]!r}")
+    # Fork stricter (card ff8723f2): on this fork a connector reply never takes the standing path, replyAll or not; upstream
+    # lets replyAll=False through. The deny is a per-letter approval request with an anchor.
+    code, out, err = run_gate(store, connector("reply", to=["dani@pelda.hu"], replyAll=False,
+                                               body="Kedves Ügyfelünk! Válasz."))
+    check("standing: a connector reply with replyAll=False and a listed to still needs approval (fork stricter)",
+          code == 2 and anchor_from_stderr(err) is not None and "allando cimzett" not in out,
+          f"exit={code} out={out[:120]!r} err={err[:300]!r}")
     code, out, _ = run_gate(store, connector("send_message", to=["dani@pelda.hu"], subject="T",
                                              body="Kedves Ügyfelünk! Levél."))
     check("standing: a connector send_message to the listed address still passes (control)",
