@@ -394,7 +394,7 @@
         "hook": "db-write-gate",
         "gate": true,
         "purpose": "PreToolUse gate: agent writes to the dashboard's SECURITY surface (APPROVALDBGATE1030), for EVERY agent, the main agent included.",
-        "fingerprint": "7b76d6cf8695f2a2e40b85ef992aa7adf73fbe60878662c58cb74af12196efea"
+        "fingerprint": "99cc10416d793e4c65fa3105fa70831cb0f7f7c635b1970f591860d5b0606c15"
       },
       {
         "index": 25,

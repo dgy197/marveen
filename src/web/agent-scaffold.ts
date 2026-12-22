@@ -2799,13 +2799,21 @@ export function injectTestRunGate(existing: Record<string, unknown>): void {
 // reachable through the native file tools as well as Bash.
 // MCPWRITEGATE1104: and every MCP tool, anchored (see SELF_PACE_GATE_MATCHER).
 export const DB_WRITE_GATE_MATCHER = '^(?:Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*)$'
+// Card ff8723f2 D1 (review B3): the gate's own decision limit is 10 s now (it was 5 s and denied on a loaded machine), so its
+// hook runs 15 s: `timeout -k 1` 13 (gateDeadlineSec) and the launcher `mark` 12 (gateLauncherDeadlineSec), the same
+// formula as every other 15 s gate. An existing install's old 10 s entry no longer matches this command, so the ensure*
+// pass replaces it (the injector drops every db-write-gate entry first).
+export const DB_WRITE_GATE_HOOK_TIMEOUT_SEC = 15
+export function dbWriteGateCommand(): string {
+  return hookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'db-write-gate.mjs'), [], DB_WRITE_GATE_HOOK_TIMEOUT_SEC)
+}
 export function injectDbWriteGate(existing: Record<string, unknown>): void {
   const hooks = (existing.hooks && typeof existing.hooks === 'object'
     ? existing.hooks
     : (existing.hooks = {})) as Record<string, unknown>
-  const command = hookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'db-write-gate.mjs'))
+  const command = dbWriteGateCommand()
   if (isUnsafeHookCommand(command)) return
-  const entry = { matcher: DB_WRITE_GATE_MATCHER, hooks: [gateHookHandler(command)] }
+  const entry = { matcher: DB_WRITE_GATE_MATCHER, hooks: [gateHookHandler(command, DB_WRITE_GATE_HOOK_TIMEOUT_SEC)] }
   const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
   hooks.PreToolUse = [
     ...prev.filter((e) => !JSON.stringify(e).includes('db-write-gate.mjs')),
@@ -3974,9 +3982,11 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
   const needPace = agentGetsGovernanceGates(name) && (!hookCommandWired(ptuJson, paceCmd) || paceStale)
   const testRunCmd = hookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'test-run-gate.mjs'))
   const needTestRun = agentGetsGovernanceGates(name) && !hookCommandWired(ptuJson, testRunCmd)
-  const dbGateCmd = hookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'db-write-gate.mjs'))
+  const dbGateCmd = dbWriteGateCommand()
+  // a db-write-gate entry with the old matcher or the old (10 s) hook timeout is stale: the injector replaces it in place
   const dbGateStale = ptu.some((e) => JSON.stringify(e).includes('db-write-gate.mjs')
-    && (e as { matcher?: unknown })?.matcher !== DB_WRITE_GATE_MATCHER)
+    && ((e as { matcher?: unknown })?.matcher !== DB_WRITE_GATE_MATCHER
+      || !((e as { hooks?: { timeout?: unknown }[] })?.hooks ?? []).every((h) => h?.timeout === DB_WRITE_GATE_HOOK_TIMEOUT_SEC)))
   const needDbGate = agentGetsGovernanceGates(name) && (!hookCommandWired(ptuJson, dbGateCmd) || dbGateStale)
   const mxdGateCmd = hookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'mxd-path-gate.mjs'))
   const mxdGateStale = ptu.some((e) => JSON.stringify(e).includes('mxd-path-gate.mjs')
