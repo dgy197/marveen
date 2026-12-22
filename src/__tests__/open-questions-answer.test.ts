@@ -124,7 +124,7 @@ describe('the free text', () => {
 
   it('empty, hidden, control, direction-override and secret-shaped text is 400 and the marker never comes back', async () => {
     const id = ask('free')
-    for (const text of ['', '   ', 'a\u0000b', 'a\u001b[31mb', 'a‮b', 'a​b', 'a﻿b', 'a b', 'a\u007fb']) {
+    for (const text of ['', '   ', 'a\u0000b', 'a\u001b[31mb', 'a\u202eb', 'a\u200bb', 'a\ufeffb', 'a b', 'a\u007fb']) {
       expect((await answer(id, { answer: 'text', text })).status, JSON.stringify(text)).toBe(400)
     }
     const r = await answer(id, { answer: 'text', text: `${MARKER} token=${'Q'.repeat(30)}` })

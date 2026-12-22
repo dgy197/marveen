@@ -1469,7 +1469,7 @@ describe('fmScalarRanges (the frontmatter scalars that can take a change)', () =
   it('plain, double and single quoted single-line scalars; the range indexes the raw value, CRLF and BOM included', () => {
     expect(ranges(doc('title: Plain: a#b', 'description: "dq \\" é"'))).toEqual([['title', 'Plain: a#b'], ['description', '"dq \\" é"']])
     expect(ranges(doc("title: 'it''s'", 'x: 1'))).toEqual([['title', "'it''s'"]])
-    for (const md of ['﻿---\r\ntitle:   "A"  \r\ndescription: B\r\n---\r\n\r\nBody.\r\n', '---\ntitle: "A"  \ndescription: B\n---\nBody']) {
+    for (const md of ['\ufeff---\r\ntitle:   "A"  \r\ndescription: B\r\n---\r\n\r\nBody.\r\n', '---\ntitle: "A"  \ndescription: B\n---\nBody']) {
       const out = fm.fmScalarRanges(md, ['title', 'description'])
       expect(out['title']!.raw).toBe('"A"')
       expect(md.slice(out['title']!.start, out['title']!.end)).toBe('"A"')

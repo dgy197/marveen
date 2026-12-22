@@ -142,7 +142,7 @@ describe('manage_email operations: python and JS agree on the shared block', () 
   it('the key strips ASCII whitespace only: NBSP and BOM stay (trim() would take them)', () => {
     expect(manageEmailOpKey(' Re-Ply_ALL\t')).toBe('replyall')
     expect(manageEmailOpKey(' send')).toBe(' send')
-    expect(manageEmailOpKey('send﻿')).toBe('send﻿')
+    expect(manageEmailOpKey('send\ufeff')).toBe('send\ufeff')
     expect(manageEmailOpKey('İ')).toBe('İ')
   })
 

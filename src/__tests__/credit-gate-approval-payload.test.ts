@@ -617,7 +617,7 @@ describe('the owner\'s text of a credit-gate approval (plain text, bound fields 
     })
 
     it('escapes what the gate row carries (a ref is shown through the closed alphabet)', () => {
-      const text = buildCreditGateApprovalText(p, { ...vmeta, reservationVoid: { ...goodView, ref: 'a\nb‮' } })
+      const text = buildCreditGateApprovalText(p, { ...vmeta, reservationVoid: { ...goodView, ref: 'a\nb\u202e' } })
       expect(text).toContain('ref a<U+000A>b<U+202E>')
     })
   })

@@ -264,8 +264,8 @@ describe('buildBoundApprovalMessages: html and attachments', () => {
   })
 
   it('renders control and bidi characters of a file name visibly', () => {
-    const r = build(view({ attachments: [{ name: 'a‮gpj.exe', sha256: 'c'.repeat(64) }] }))
-    expect(r.final).not.toContain('‮')
+    const r = build(view({ attachments: [{ name: 'a\u202egpj.exe', sha256: 'c'.repeat(64) }] }))
+    expect(r.final).not.toContain('\u202e')
     expect(r.final).toContain('<U+202E>')
   })
 })
@@ -278,14 +278,14 @@ describe('buildBoundApprovalMessages: address warning', () => {
   })
 
   it('warns on a bidi control character and never prints it raw in the lists', () => {
-    const r = build(view({ cc: ['x‮y@example.com'] }))
+    const r = build(view({ cc: ['x\u202ey@example.com'] }))
     expect(r.final).toContain('FIGYELEM')
-    expect(r.final).not.toContain('‮')
+    expect(r.final).not.toContain('\u202e')
     expect(r.final).toContain('x<U+202E>y@example.com')
   })
 
   it('warns for bcc too', () => {
-    const r = build(view({ bcc: ['b​cc@example.com'] }))
+    const r = build(view({ bcc: ['b\u200bcc@example.com'] }))
     expect(r.final).toContain('FIGYELEM')
   })
 

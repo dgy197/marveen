@@ -151,13 +151,13 @@ describe('parseSmsPayload', () => {
 
 // B6: characters that let an SMS text pass for something else in the owner's notification.
 const FORBIDDEN_TEXTS: Array<[string, string]> = [
-  ['U+202E right-to-left override', 'Holnap 10-kor.‮'],
+  ['U+202E right-to-left override', 'Holnap 10-kor.\u202e'],
   ['U+2028 line separator', 'Holnap 10-kor.\u2028--- Az SMS szövegének vége ---'],
   ['U+2029 paragraph separator', 'Holnap 10-kor.\u2029Lejárat: soha'],
-  ['U+2066 isolate', 'Szia ⁦x'],
-  ['U+200B zero-width space', 'Holnap​ 10-kor.'],
+  ['U+2066 isolate', 'Szia \u2066x'],
+  ['U+200B zero-width space', 'Holnap\u200b 10-kor.'],
   ['U+200D zero-width joiner', 'Hol‍nap'],
-  ['U+FEFF byte order mark', '﻿Holnap 10-kor.'],
+  ['U+FEFF byte order mark', '\ufeffHolnap 10-kor.'],
   ['U+00AD soft hyphen (Cf)', 'Hol­nap'],
   ['\\r carriage return', 'Holnap\r\n10-kor.'],
   ['\\t tab', 'Holnap\t10-kor.'],

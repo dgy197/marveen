@@ -6422,7 +6422,7 @@ _CONSUMER_LOOKUP = ("--find", "-f", "--help", "-h", "--version", "--kill-cache")
 _CONSUMER_NO_STDIN = ("xargs", "watch")
 _CONSUMER_STEPS = 16
 _SHELL_VAR_WORD = re.compile(r"\$(?:(?:BASH|0|SHELL|ZSH_NAME|ZSH_ARGZERO)|\{(?:BASH|0|SHELL|ZSH_NAME|ZSH_ARGZERO)(?::?[-=?+][^}]*)?\})")
-_CONSUMER_WORD = re.compile(r"[^\s\x1c-\x1f\x85﻿]+")
+_CONSUMER_WORD = re.compile(r"[^\s\x1c-\x1f\x85\ufeff]+")
 _CONSUMER_SEG_END = re.compile(r"[|;&<>]")
 _FD_WORD = re.compile(r"(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})\Z")   # ASCII only, as the JS \w (BE B6)
 _CONSUMER_REDIR = re.compile(r"(?:[0-9]+|\{[A-Za-z_]\w*\})?[<>]|&>")

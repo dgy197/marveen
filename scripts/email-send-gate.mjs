@@ -5107,7 +5107,7 @@ const CONSUMER_LOOKUP = ['--find', '-f', '--help', '-h', '--version', '--kill-ca
 const CONSUMER_NO_STDIN = ['xargs', 'watch']
 const CONSUMER_STEPS = 16
 const SHELL_VAR_WORD = /^\$(?:(?:BASH|0|SHELL|ZSH_NAME|ZSH_ARGZERO)|\{(?:BASH|0|SHELL|ZSH_NAME|ZSH_ARGZERO)(?::?[-=?+][^}]*)?\})$/
-const CONSUMER_WORD = /[^\s\x1c-\x1f\x85﻿]+/g
+const CONSUMER_WORD = /[^\s\x1c-\x1f\x85\ufeff]+/g
 const CONSUMER_SEG_END = /[|;&<>]/g
 const FD_WORD = /^(?:[0-9]+|\{[A-Za-z_]\w*\})$/
 const CONSUMER_REDIR = /^(?:[0-9]+|\{[A-Za-z_]\w*\})?[<>]|^&>/

@@ -89,11 +89,11 @@ describe('POST /api/approvals, category payment', () => {
     ['a duplicate nested key', '{"a":{"x":1,"x":2},"b":1}'],
     ['a duplicate key written with an escape', '{"a":"1","\\u0061":"2"}'],
     ['a duplicate key inside an array element', '{"l":[{"k":1,"k":2}]}'],
-    ['a raw U+202E', '{"to":"Minta‮Kft."}'],
+    ['a raw U+202E', '{"to":"Minta\u202eKft."}'],
     ['an escaped U+200B', '{"to":"Minta\\u200bKft."}'],
     ['an escaped U+202E', '{"to":"Minta\\u202eKft."}'],
-    ['a raw U+2066', '{"to":"Minta⁦Kft."}'],
-    ['a raw U+FEFF', '{"to":"Minta﻿Kft."}'],
+    ['a raw U+2066', '{"to":"Minta\u2066Kft."}'],
+    ['a raw U+FEFF', '{"to":"Minta\ufeffKft."}'],
     ['a raw U+034F making a look-alike key (BE B1)', '{"iban":"A","iban\u034f":"B"}'],
     ['a raw U+3164 filler', '{"to":"Minta\u3164Kft."}'],
     ['a raw U+115F filler', '{"to":"Minta\u115fKft."}'],
@@ -106,7 +106,7 @@ describe('POST /api/approvals, category payment', () => {
     ['an escaped U+0000 in a key (BE B4)', '{"a\\u0000":"1"}'],
     ['an escaped U+001B in a value (BE B4)', '{"to":"Minta\\u001bKft."}'],
     ['an escaped U+0000 making a look-alike key (BE B4)', '{"iban":"A","iban\\u0000":"B"}'],
-    ['a Cf character in a key', '{"am​ount":"10"}'],
+    ['a Cf character in a key', '{"am\u200bount":"10"}'],
   ])('a payload with %s: 400 naming action_payload, no row', async (_n, bad) => {
     const before = rowCount()
     const r = await post({ category: 'payment', action_payload: bad, content_hash: sha(bad) })
