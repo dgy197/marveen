@@ -239,7 +239,8 @@ describe('marveen-api.sh: the promise log verbs', () => {
     // and it is still the one entry point: no new shell branch, and no token handling of its own
     expect(sh.match(/^if \[ "\$\{1:-\}" = "([^"]+)" \]; then$/m)?.[1]).toBe('message')
     expect(sh).not.toMatch(/dashboard-token|TOKEN=/)
-    expect(sh.trimEnd().endsWith('exec python3 "$DIR/lib/marveen_api.py" "$@"')).toBe(true)
+    // card ff8723f2: the fork's helper runs python in isolated mode (-I), which the tail keeps
+    expect(sh.trimEnd().endsWith('exec python3 -I "$DIR/lib/marveen_api.py" "$@"')).toBe(true)
 
     // ... and verbs like every other, for the guard each one passes before anything is sent: built with sample
     // arguments, none of the three is a write under the schedule route, which the helper only ever reads.

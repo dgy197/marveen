@@ -70,13 +70,20 @@ export const INVENTORY: Entry[] = [
   },
   // ---- N3b: the main agent ----
   {
-    file: 'src/web/channel-monitor.ts', match: "execFileSync(tmuxBin(), ['respawn-pane', '-k', '-t', exactTmuxTarget(MAIN_CHANNELS_SESSION), claudeCmd]", count: 3, status: 'n3b',
+    // card ff8723f2 (v1.56.0 ASYNCHARDRESTART1205): the fresh respawn became async (its own entry below), so the sync
+    // sinks are two; the async one carries the same guard (respawnConfig hoist + buildMainSessionRespawnCmd + config).
+    file: 'src/web/channel-monitor.ts', match: "execFileSync(tmuxBin(), ['respawn-pane', '-k', '-t', exactTmuxTarget(MAIN_CHANNELS_SESSION), claudeCmd]", count: 2, status: 'n3b',
     // U4 (v1.54.0): upstream hoists the settings-scan decision into `const respawnConfig = mainRespawnConfigWithAuth()`
     // at the top of each respawn function (it also feeds mainCustomProviderLaunchEnv), and the builder gets
     // `config: respawnConfig,`. Both lines are pinned, so the config is still exactly that decision; the window
     // grew from 30 to 60 because the hoist sits up to 50 lines before the sink (site 2: 1513 -> 1563).
     guard: ['const respawnConfig = mainRespawnConfigWithAuth()', 'const claudeCmd = buildMainSessionRespawnCmd({', 'config: respawnConfig,'], window: 60,
     note: 'main-session respawn (fresh, continue, keep-alive/stuck recovery) via buildMainSessionRespawnCmd (unset + assert inside, checked below); resolveMainConfigDecision runs the settings scan',
+  },
+  {
+    file: 'src/web/channel-monitor.ts', match: "await execFileAsyncCm(tmuxBin(), ['respawn-pane', '-k', '-t', exactTmuxTarget(MAIN_CHANNELS_SESSION), claudeCmd]", status: 'n3b',
+    guard: ['const respawnConfig = mainRespawnConfigWithAuth()', 'const claudeCmd = buildMainSessionRespawnCmd({', 'config: respawnConfig,'], window: 60,
+    note: 'main-session fresh respawn (async since v1.56.0), same buildMainSessionRespawnCmd guard as the sync sinks',
   },
   {
     file: 'scripts/channels.sh', match: '$TMUX new-session -d -s "$SESSION" -c "$INSTALL_DIR"', status: 'n3b',
@@ -113,6 +120,8 @@ export const INVENTORY: Entry[] = [
   // lists in both twins): a map of subcommand to the flags / tail it reads, no tmux call.
   { file: 'scripts/email-send-gate.mjs', match: "['new-session', ['cenFstxylp',", status: 'text', note: 'send-gate tmux command table, not a sink' },
   { file: 'scripts/email-send-gate.mjs', match: "['respawn-pane', ['cet',", status: 'text', note: 'send-gate tmux command table, not a sink' },
+  // card ff8723f2 (v1.56.0): the shared command-carrier parser lists the tmux subcommands that run a shell command: a Set of names, no tmux call.
+  { file: 'scripts/hooks/lib/command-carriers.mjs', match: "const TMUX_RUNS = new Set(['new-session', 'new',", status: 'text', note: 'command-carrier tmux subcommand set, not a sink' },
 ]
 
 const SINK_RX = [

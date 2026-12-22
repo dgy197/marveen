@@ -57,6 +57,7 @@ import { runMessageRouterTick, deliverFederatedBatch } from '../web/message-rout
 import { selectDrainableRows, sendResumeWithDrain } from '../web/resume-queue-drain.js'
 import * as agentProcess from '../web/agent-process.js'
 import { tryHandleAgents } from '../web/routes/agents.js'
+import { stashPreReadBody } from '../web/http-helpers.js'
 import {
   REFUSAL_ALERT_PREFIX, REFUSED_REASON, ALERT_WINDOW_MS, refuseUndeliverableRow, _resetRefusalStateForTest,
 } from '../web/delivery-refusal.js'
@@ -267,9 +268,13 @@ describe('resume drain: a row that does not verify is not drained', () => {
 })
 
 describe('drain-inbox (the main agent pull)', () => {
-  async function drain(): Promise<{ count: number; text: string }> {
+  // Card ff8723f2 (B2, upstream #3355): the pull is a RESERVE / ACK receipt protocol. The route reads a JSON body
+  // ({ protocol: 2, action }), so the fake request carries one (pre-read stash, as the auth gate hands it over);
+  // a bare EventEmitter never ends and the route would wait for the body forever.
+  async function drain(body: Record<string, unknown> = { protocol: 2, action: 'reserve' }): Promise<{ protocol: number; count: number; text: string; receipt: string | null; acknowledged?: number }> {
     const req = new EventEmitter() as unknown as RouteContext['req']
     ;(req as unknown as { headers: Record<string, string> }).headers = {}
+    stashPreReadBody(req, Buffer.from(JSON.stringify(body)))
     const state = { body: '' }
     const res = {
       writeHead() { return res },
@@ -291,6 +296,10 @@ describe('drain-inbox (the main agent pull)', () => {
     expect(out.count).toBe(1)
     expect(out.text).toContain('DRAIN-GOOD')
     expect(out.text).not.toContain('DRAIN-FORGED')
+    // Reserved, not yet delivered: only the ACK moves a row to delivered.
+    expect(row(good).status).toBe('pending')
+    expect(out.receipt).toMatch(/^[0-9a-f]{64}$/)
+    expect((await drain({ protocol: 2, action: 'ack', receipt: out.receipt })).acknowledged).toBe(1)
     expect(row(good).status).toBe('delivered')
     expect(row(forged).status).toBe('failed')
     expect(row(forged).result).toBe(REFUSED_REASON.unsigned)
@@ -300,7 +309,7 @@ describe('drain-inbox (the main agent pull)', () => {
     const id = createAgentMessage('carol', 'orin', 'DRAIN-WAIT').id
     _setInboundSigKeyForTest(null)
     const out = await drain()
-    expect(out).toEqual({ count: 0, text: '' })
+    expect(out).toEqual({ protocol: 2, count: 0, text: '', receipt: null })
     expect(row(id).status).toBe('pending')
   })
 })

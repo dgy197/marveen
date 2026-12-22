@@ -19,10 +19,12 @@ vi.mock('../config.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../config.js')>()
   return { ...real, get MAIN_AGENT_ID() { return mainAgent.id ?? real.MAIN_AGENT_ID } }
 })
-// createAgentMessage creates store/.inbound-sig-key when it is missing. Never from a test.
+// createAgentMessage creates store/.inbound-sig-key when it is missing. Never from a test: ensureInboundSigKey only
+// READS here (the in-memory worker key of setup/inbound-sig-test-key.ts), never creates the file. Card ff8723f2: our
+// createAgentMessage REFUSES to write an unsigned row, so the old `() => null` made every sweep write throw.
 vi.mock('../inbound-sig.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../inbound-sig.js')>()
-  return { ...real, ensureInboundSigKey: () => null }
+  return { ...real, ensureInboundSigKey: () => real.readInboundSigKey() }
 })
 // How this code base reaches a human, replaced by spies: the sweep must call none of it.
 const humanChannel = { notifyOwner: vi.fn(), notifyChannel: vi.fn(), sendOwnerMessage: vi.fn() }
