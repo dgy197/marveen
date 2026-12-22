@@ -1,12 +1,13 @@
 // PATHGATESLOWFS1210: the mxd path gate on a slow drive. A realpath on a cold rclone FUSE mount can take seconds, or
-// hang; the gate resolves real paths in a child process against a deadline and, past it, decides on the written form.
+// hang; the gate resolves real paths in a child process against a deadline and, past it, DENIES a call the written form
+// would allow (card ff8723f2: fail-closed; the upstream allows).
 // The cases (Dani, card 40723):
 //   1. a path whose lookup hangs: the gate decides inside its budget, and the hook process exits in time;
 //   2. a slowed path + a run-dir glob: denied (the pattern needs no filesystem);
 //   3. a slowed path + a `..` path into the run dir: denied (the written form, `..` resolved);
-//   4. a slowed path + a symlink into the run dir: ALLOWED, the stated limit (the same symlink is denied when its lookup
-//      is fast, so the allow comes from the budget, not from a blind spot);
-//   5. a harmless read on the slow drive: allowed.
+//   4. a slowed path + a symlink into the run dir: DENIED at the deadline (the same symlink is denied on the run dir when
+//      its lookup is fast);
+//   5. a harmless read on the slow drive: DENIED at the deadline (fail-closed).
 // In process the slow drive is a stub resolver; for the hook as a process it is a preload whose lookups on the slow
 // drive block a real thread (an open() on a FIFO nobody writes), the way a hung FUSE request does (Dani, Samu on #3469).
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
@@ -53,9 +54,10 @@ async function decide(command: string, resolvePaths?: unknown, runDirs?: string[
 }
 
 describe('PATHGATESLOWFS1210: real paths against a deadline', () => {
-  it('1. a lookup that never answers: decided inside the budget, allowed, the path counted as unresolved', async () => {
+  it('1. a lookup that never answers: decided inside the budget, DENIED (fail-closed), the path counted as unresolved', async () => {
+  // card ff8723f2: the upstream allows here; this fork denies (fail-closed, reason 'unresolved').
     const r = await decide(`ls ${slow}/docs`, stubResolver(slow), [run])
-    expect(r.verdict).toEqual({ deny: false })
+    expect(r.verdict).toEqual({ deny: true, reason: 'unresolved' })
     expect(r.unresolved).toBeGreaterThan(0)
     expect(r.ms).toBeLessThan(BUDGET + 1500)
   })
@@ -73,19 +75,21 @@ describe('PATHGATESLOWFS1210: real paths against a deadline', () => {
     expect(r.unresolved).toBeGreaterThan(0)
   })
 
-  it('4. a symlink into the run dir on the slow drive: allowed (the stated limit); the same link with a fast lookup: denied', async () => {
+  it('4. a symlink into the run dir on the slow drive: DENIED at the deadline (no stated limit here); the same link with a fast lookup: denied on the run dir', async () => {
+  // card ff8723f2: the upstream allows here; this fork denies (fail-closed, reason 'unresolved').
     const cmd = `cat ${slow}/link/agent.sock`
     const slowRun = await decide(cmd, stubResolver(slow), [run])
-    expect(slowRun.verdict).toEqual({ deny: false })
+    expect(slowRun.verdict).toEqual({ deny: true, reason: 'unresolved' })
     expect(slowRun.unresolved).toBeGreaterThan(0)
     const fast = await gateDecisionAsync('Bash', { command: cmd }, { cwd: slow, runDirs: [run], resolveBudgetMs: 5000 })
     expect(fast.verdict).toEqual({ deny: true, reason: 'run-dir' })
     expect(fast.unresolved).toBe(0)
   })
 
-  it('5. a harmless read on the slow drive: allowed', async () => {
+  it('5. a harmless read on the slow drive: DENIED at the deadline (fail-closed)', async () => {
+  // card ff8723f2: the upstream allows here; this fork denies (fail-closed, reason 'unresolved').
     const r = await decide(`ls ${slow}/docs && pdftotext ${slow}/docs/a.pdf - | head -40`, stubResolver(slow), [run])
-    expect(r.verdict).toEqual({ deny: false })
+    expect(r.verdict).toEqual({ deny: true, reason: 'unresolved' })
     expect(r.unresolved).toBeGreaterThan(0)
   })
 
@@ -156,17 +160,18 @@ describe('PATHGATESLOWFS1210: the hook process on a drive whose lookups hang', (
   }
   const alive = (pid: number) => { try { process.kill(pid, 0); return true } catch { return false } }
 
-  it('a harmless read: exit 0, no denial, inside the launcher limit, the resolver child gone, one log line without the command', () => {
+  it('a harmless read: exit 0, DENIED (fail-closed), inside the launcher limit, the resolver child gone, one log line without the command', () => {
+  // card ff8723f2: the upstream allows here; this fork denies (fail-closed, reason 'unresolved').
     const { r, ms, log, children } = hook(`ls ${slow}/docs`)
     expect(r.signal).toBeNull()
     expect(r.status).toBe(0)
-    expect(r.stdout).toBe('')
+    expect(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision).toBe('deny')
     expect(ms).toBeLessThan(6000)
     expect(children.length).toBe(1)
     expect(children.filter(alive)).toEqual([])
     const lines = log.trim().split('\n')
     expect(lines).toHaveLength(1)
-    expect(lines[0]).toMatch(/\[mxd-path-gate\] time budget: Bash call, \d+ path\(s\) not resolved .*: allow$/)
+    expect(lines[0]).toMatch(/\[mxd-path-gate\] time budget: Bash call, \d+ path\(s\) not resolved .*: deny$/)
     expect(log).not.toContain(slow)
   }, 15000)
 
