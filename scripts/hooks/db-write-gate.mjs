@@ -1330,8 +1330,13 @@ export function unwrapRun(words) {
     // Card ff8723f2 C1: the watchdog `perl -e 'alarm N; exec @ARGV [or die]' CMD ...` is a wrapper: its whole code is these
     // statements and the program it runs is the next, literal word, which the rest of the gate then judges. Any other perl
     // code (a different statement, a second -e, a variable or substitution as the program) stays a perl run.
+    // Card ff8723f2 D1 (review B1): the exception holds only with NO assignment or env carrier (env -S) before it (PERL5OPT=-Mx
+    // would make perl itself run code) and when the word after the code is a real program: not an assignment (`PATH=/x cat`)
+    // and not a reserved lead word.
     if (wordName(words[i]) === 'perl' && words[i + 1]?.value === '-e' && PERL_WATCHDOG_RX.test(String(words[i + 2]?.value ?? ''))
+      && assigns.length === 0 && splits.length === 0
       && !words[i + 2].dollar && !words[i + 2].dqDollar && words[i + 3] && !words[i + 3].dollar && !words[i + 3].dqDollar
+      && !ASSIGN_RX.test(words[i + 3].value) && !RESERVED_RUN_LEAD.has(words[i + 3].value)
       && !/[$`*?[{~]/.test(words[i + 3].value) && !words[i + 3].value.startsWith('-')) { wrapped = true; i += 3; continue }
     const name = wordName(words[i])
     const opts = RUN_WRAPPERS[name]
@@ -2763,6 +2768,7 @@ function strictCtx(cmd, opts) {
 // Pipe consumers: a reader hands its output (a file list) down the pipe, and a reader in the middle passes it on unchanged, so
 // EVERY later stage of the pipe must read, not only the next one. A sequence separator (`;`, `&&`, `||`) ends the pipe,
 // except inside a group or subshell that a pipe feeds: every command in it reads the same stdin (`ls | { echo; xargs rm; }`).
+const RISKY_STAGE_VAR_RX = /^(?:PATH|IFS|BASH_ENV|ENV|PERL5\w*|PYTHON\w*|NODE_\w*|LD_\w*|DYLD_\w*)$/
 function restOfPipeOnlyReads(segs, idx, sendersRead = false) {
   let depth = 0
   for (let j = idx + 1; j < segs.length; j++) {
@@ -2774,7 +2780,12 @@ function restOfPipeOnlyReads(segs, idx, sendersRead = false) {
     // cut the substitution at its `||`) is no plain reading stage; the base read `head -1)` as unparseable and denied it.
     if (w0 && w0.length && gm.closes > depth) return false
     if (w0 && w0.length) {
-      const w = unwrapRun(w0).rest
+      const un = unwrapRun(w0)
+      // Card ff8723f2 D1 (review B2): a stage that starts with an assignment of a start-up / search-path variable (PERL5OPT=-Mx,
+      // PATH=/x, IFS=...) or an `env -S` is no reading stage: the variable changes what the reader program runs. A harmless
+      // assignment (`LC_ALL=C sort`) keeps the reading verdict.
+      if (un.splits.length > 0 || un.assigns.some((a) => RISKY_STAGE_VAR_RX.test(a.name) || STARTUP_VARS.has(a.name))) return false
+      const w = un.rest
       const n = w.length ? commandName(w) : ''
       if (!w.length || !(stageReads(w, n) || (sendersRead && senderTakesBody(w, n)))) return false
     } else if (!(gm.closes > 0 && !gm.body)) return false // an empty stage is only a bare closing `}` / `)`
@@ -5754,9 +5765,12 @@ function isInvokedDirectly() {
 // deadline, and a throw, a hang or a missing verdict is a DENY (exit 1 or a
 // harness timeout would read as "allow"). Stdin that is not JSON allows: it
 // comes from the harness, not from the agent.
-// Deadline: default 5000 ms, floor 100 ms, ceiling 30000 ms; DB_WRITE_GATE_DEADLINE_MS can lower or raise it within
+// Deadline: default 10000 ms, floor 100 ms, ceiling 30000 ms; DB_WRITE_GATE_DEADLINE_MS can lower or raise it within
 // that range (47eeb016: the ceiling used to be the default, so a slow host could only shorten it).
-const DECISION_DEADLINE_MS = Math.min(30000, Math.max(100, Number(process.env.DB_WRITE_GATE_DEADLINE_MS) || 5000))
+// Card ff8723f2 D1 (review B3): 5000 -> 10000 ms, together with the hook timeout 10 -> 15 s (see
+// DB_WRITE_GATE_HOOK_TIMEOUT_SEC in src/web/agent-scaffold.ts: timeout -k 1 13, launcher mark 12): the decision limit
+// stays inside the launcher's 12 s, which stays inside the outer 13 s, inside the hook's 15 s.
+const DECISION_DEADLINE_MS = Math.min(30000, Math.max(100, Number(process.env.DB_WRITE_GATE_DEADLINE_MS) || 10000))
 
 const FAIL_CLOSED_MSG = (why) => 'DB-iro kapu: belso hiba vagy idotullepes a vizsgalat kozben ' +
   `(${String(why).slice(0, 200)}). Fail-closed: a hivas nem vizsgalhato, ezert TILTVA.` + LIMIT_MSG

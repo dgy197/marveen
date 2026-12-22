@@ -182,12 +182,13 @@ export function peelWrappers(words) {
   const texts = []
   let wrapped = false
   let undecidable = false
+  let settled = false
   for (let guard = 0; guard < 16; guard++) {
     while (cur.length && ASSIGN.test(val(cur[0]))) { cur = cur.slice(1); wrapped = true }
-    if (!cur.length) break
+    if (!cur.length) { settled = true; break }
     const name = baseLower(cur[0])
     const spec = WRAPPERS[name]
-    if (!spec) break
+    if (!spec) { settled = true; break }
     wrapped = true
     const r = getoptRead(cur.slice(1), { ...spec, stopAtOperand: true })
     if (r.undecidable) undecidable = true
@@ -198,6 +199,8 @@ export function peelWrappers(words) {
     if (name === 'env' || name === 'genv') while (rest.length && ASSIGN.test(val(rest[0]))) rest = rest.slice(1)
     cur = rest
   }
+  // Card ff8723f2 D1 (review B3): the peel limit reached with a wrapper still in front (17 `nohup`) is undecidable, not a program.
+  if (!settled && cur.length && (ASSIGN.test(val(cur[0])) || WRAPPERS[baseLower(cur[0])])) undecidable = true
   return { words: cur, texts, wrapped, undecidable }
 }
 
