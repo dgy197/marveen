@@ -1311,6 +1311,8 @@ const PERL_WATCHDOG_RX = /^\s*alarm\s+\d{1,6}\s*;\s*exec\s+@ARGV(?:\s+or\s+die)?
 // source, set -a, an alias or a function. Quotes and backslashes are dropped first, so a split name still counts.
 const WATCHDOG_ENV_RX = /PERL[5_]|(?:^|[\s;&|(){}`])(?:PATH\+?=|(?:export|declare|typeset|readonly|local|eval|source|alias|function)(?=\s)|set\s+-\w*a|set\s+-o\s+allexport|\.\s)|perl\s*\(\s*\)/i
 let perlWatchdogOk = false
+// An archiver with a variable among its words is no watchdog exception: the base denies it (corpus rows, Brainy 20074).
+const ARCHIVERS = new Set(['tar', 'bsdtar', 'gtar', 'unzip', 'cpio', 'pax', 'ditto', 'ar', 'xar', 'unar', 'jar', '7z', '7za'])
 const WATCHDOG_CALL_RX = /(?:^|(?<=[\s;&|(){}`]))(?:\/usr\/bin\/)?perl\s+-e\s+(['"])\s*alarm\s+\d{1,6}\s*;\s*exec\s+@ARGV(?:\s+or\s+die)?\s*;?\s*\1/g
 const FED_TOKEN_RX = /\u0001|\|\||&&|\|&?|[;\n&(){}]|(?<![\w./=-])(?:while|until|for|if|case|select|done|fi|esac)(?![\w./=-])/g
 const FED_OPEN = { __proto__: null, '(': ')', '{': '}', while: 'done', until: 'done', for: 'done', select: 'done', if: 'fi', case: 'esac' }
@@ -1394,7 +1396,8 @@ export function unwrapRun(words) {
       && assigns.length === 0 && splits.length === 0
       && !words[i + 2].dollar && !words[i + 2].dqDollar && words[i + 3] && !words[i + 3].dollar && !words[i + 3].dqDollar
       && !ASSIGN_RX.test(words[i + 3].value) && !RESERVED_RUN_LEAD.has(words[i + 3].value)
-      && !/[$`*?[{~]/.test(words[i + 3].value) && !words[i + 3].value.startsWith('-')) { wrapped = true; i += 3; continue }
+      && !/[$`*?[{~]/.test(words[i + 3].value) && !words[i + 3].value.startsWith('-')
+      && !(ARCHIVERS.has(wordName(words[i + 3])) && words.slice(i + 4).some((w) => w.dollar || w.dqDollar || w.value.includes('$')))) { wrapped = true; i += 3; continue }
     const name = wordName(words[i])
     const opts = RUN_WRAPPERS[name]
     if (!opts) break

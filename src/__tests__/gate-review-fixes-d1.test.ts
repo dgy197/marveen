@@ -134,6 +134,12 @@ describe('BE-5: the perl watchdog exception is decided for the whole command', (
       `find . -name x | time while :; do ${WD} cat; done`,
     ]) expect([c, deny(c)]).toEqual([c, true])
   })
+  it('an archiver behind the watchdog with a variable archive or target is denied, as on the base', () => {
+    for (const c of [
+      `f=/Volumes/x/b.tar.gz; perl -e 'alarm 120; exec @ARGV' tar -tzf "$f" > /tmp/list.txt`,
+      `cd /tmp; T=/Volumes/x/t; A=/Volumes/x/b.tar.gz; perl -e 'alarm 280; exec @ARGV' tar -xpzf "$A" -C "$T"`,
+    ]) expect([c, deny(c)]).toEqual([c, true])
+  })
   it('the daily watchdog shape still passes, also piped on', () => {
     for (const c of [
       `perl -e 'alarm 300; exec @ARGV' npm ls -g --depth=0`,
