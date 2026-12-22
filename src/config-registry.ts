@@ -1406,6 +1406,20 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'on' && newValue.trim().toLowerCase() === 'on',
   },
   {
+    // WORKERCREDPROMOTE (upstream v1.56.0) writes a worker's OAuth pair into the shared ~/.claude/.credentials.json
+    // before the relink. The fleet AUTH rule forbids a worker login landing in the shared file, so on this fork the
+    // write is off by default (card ff8723f2, BE-4): off keeps the base behaviour (the worker's own file is deleted).
+    key: 'WORKER_CRED_PROMOTE',
+    type: 'string',
+    default: 'off',
+    description: 'Worker-belépés átvezetése a közös loginba (WORKERCREDPROMOTE): bekapcsolva (on) az ensureWorkerCwd a worker saját, újabb OAuth-párját a közös ~/.claude/.credentials.json-ba írja az újralinkelés előtt. Kikapcsolva (off, az alapérték) a worker saját fájlja egyszerűen törlődik (az eddigi viselkedés), és a közös login érintetlen marad. A flotta AUTH-szabálya miatt alapból KI.',
+    module: 'agents',
+    secret: false,
+    requiresRestart: false,
+    validate: (v: string) => (['on', 'off'].includes(v.trim().toLowerCase()) ? null : 'on vagy off'),
+    loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'on' && newValue.trim().toLowerCase() === 'on',
+  },
+  {
     // MAINEXTRAHOOKS1123 (fleet review of #3064, (a)-(c)): the main agent may write the install-local extra hooks only
     // on the owner's opt-in. Read by scripts/hooks/db-write-gate.mjs straight from store/config-overrides.json (only
     // "on" there opens it, everything else is off) and by the extras loader in agent-scaffold.ts through the settings

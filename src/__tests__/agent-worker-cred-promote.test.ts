@@ -9,7 +9,12 @@ import { vi } from 'vitest'
 
 // ensureWorkerCwd reads ~/.claude through os.homedir() and the fleet token through agent-process: both go to a
 // temp home here, so the integration cases below never touch a real login.
-const H = vi.hoisted(() => ({ home: '', fleet: false, security: [] as string[][], dirs: [] as string[] }))
+const H = vi.hoisted(() => ({ home: '', fleet: false, promote: 'on', security: [] as string[][], dirs: [] as string[] }))
+// Card ff8723f2: the promotion sits behind WORKER_CRED_PROMOTE (off by default); H.promote drives it here.
+vi.mock('../settings-store.js', async (orig) => {
+  const o = await orig<typeof import('../settings-store.js')>()
+  return { ...o, getEffectiveSettingValue: (k: string) => (k === 'WORKER_CRED_PROMOTE' ? H.promote : o.getEffectiveSettingValue(k)) }
+})
 vi.mock('node:os', async (orig) => {
   const o = await orig<typeof import('node:os')>()
   return { ...o, homedir: () => H.home || o.homedir() }
@@ -167,6 +172,27 @@ describe.each(['linux', 'darwin'] as const)('ensureWorkerCwd relinks through pro
     expect(lstatSync(entry).isSymbolicLink()).toBe(true)
     expect(readlinkSync(entry)).toBe(shared)
     noHostKeychain()
+  })
+
+  it('with WORKER_CRED_PROMOTE off (the fork default): the shared login stays byte-identical and the entry is relinked (card ff8723f2)', () => {
+    H.promote = 'off'
+    try {
+      const { ctx, shared, entry } = home(false)
+      const before = readFileSync(shared)
+      ensureWorkerCwd(ctx)
+      expect(readFileSync(shared).equals(before)).toBe(true)
+      expect(read(shared).claudeAiOauth.refreshToken).toBe('spent')
+      expect(lstatSync(entry).isSymbolicLink()).toBe(true)
+      noHostKeychain()
+    } finally { H.promote = 'on' }
+  })
+
+  it('workerCredPromoteOn: only an explicit on enables it', async () => {
+    const { workerCredPromoteOn } = await import('../web/agent-worker.js')
+    expect(workerCredPromoteOn(() => '')).toBe(false)
+    expect(workerCredPromoteOn(() => 'off')).toBe(false)
+    expect(workerCredPromoteOn(() => 'yes')).toBe(false)
+    expect(workerCredPromoteOn(() => ' ON ')).toBe(true)
   })
 
   it('with a fleet token: the shared login stays byte-identical', () => {

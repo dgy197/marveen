@@ -425,6 +425,30 @@ class DrainTest(unittest.TestCase):
         self.assertEqual([c[0] for c in calls], ["GET"])
         self.assertTrue(os.path.exists(self.ack_file()))
 
+    def test_fifo_at_the_receipt_path_does_not_block_and_sends_no_saved_ack(self):
+        # card ff8723f2 (BE-4): opening a FIFO read-only blocks until a writer shows up; O_NONBLOCK keeps the hook moving.
+        import signal
+        import time
+        os.mkfifo(self.ack_file(), 0o600)
+
+        def on_alarm(_signum, _frame):
+            raise AssertionError("the hook blocked on the FIFO at the receipt path")
+
+        old = signal.signal(signal.SIGALRM, on_alarm)
+        signal.alarm(5)
+        started = time.time()
+        try:
+            out, _err, calls = self.run_main(
+                [("GET", self.HELLO), ("POST", self.reserve(count=0, text="", receipt=None))])
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, old)
+        self.assertLess(time.time() - started, 1.0)
+        self.assertEqual(out, "")
+        self.assertEqual([(m, b) for m, _u, b, _h, _t in calls], [
+            ("GET", None), ("POST", '{"protocol":2,"action":"reserve"}')])
+        self.assertFalse(any(b and '"ack"' in b for _m, _u, b, _h, _t in calls))
+
     def test_bad_files_are_ignored_and_overwritten(self):
         bad = [
             ("garbage", "not json", 0o600),

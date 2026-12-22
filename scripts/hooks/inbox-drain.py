@@ -234,7 +234,9 @@ def _load_pending_ack(path):
     is ignored (the next save overwrites it)."""
     fd = None
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        # O_NONBLOCK: a FIFO planted at the receipt path must not block the hook on open
+        # (card ff8723f2, BE-4); it is not a regular file and is ignored below.
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
             return None

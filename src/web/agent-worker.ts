@@ -12,6 +12,7 @@ import { measureClaudeCliVersionSync } from './claude-cli-version.js'
 import { CLAUDE_MODEL_MIN_CLI, baseModelId, isModelUnsupportedByCli } from '../claude-cli-support.js'
 import { MAIN_AGENT_ID, PROJECT_ROOT, DEFAULT_AGENT_MODEL, DEFAULT_AGENT_MODEL_IS_DISTRIBUTION, WORKER_AUTOUPDATE, WORKER_MODEL_FAST, APP_TZ, WORKER_OAUTH_TOKEN_FILE, WORKER_OAUTH_TOKEN_FILE_FAST } from '../config.js'
 import { createAgentMessage } from '../db.js'
+import { getEffectiveSettingValue } from '../settings-store.js'
 import { decideWorkerOauthToken, workerOauthTokenExport, type WorkerOauthTokenDecision } from './agent-oauth-token-file.js'
 import {
   capturePane,
@@ -674,6 +675,11 @@ function readCredentialsJson(p: string): { whole: Record<string, unknown>; oauth
   }
 }
 
+/** WORKER_CRED_PROMOTE: only an explicit "on" lets ensureWorkerCwd write a worker login into the shared one (default off). */
+export function workerCredPromoteOn(setting: (key: string) => string): boolean {
+  return String(setting('WORKER_CRED_PROMOTE') ?? '').trim().toLowerCase() === 'on'
+}
+
 /**
  * WORKERCREDPROMOTE: without a fleet token the worker's .credentials.json is a symlink to the shared
  * ~/.claude/.credentials.json. Claude Code writes a refreshed OAuth pair with a staging file and a rename,
@@ -772,7 +778,12 @@ export function ensureWorkerCwd(ctx: WorkerCtx = ctxSlow, own: WorkerOauthTokenD
         if (st.isSymbolicLink()) needsLink = false
         else {
           // WORKERCREDPROMOTE: a worker-written OAuth pair newer than the shared login goes into the shared login first.
-          if (entry === '.credentials.json') promoteWorkerCredentials(linkPath, target)
+          // Card ff8723f2: behind WORKER_CRED_PROMOTE, off by default (the fleet AUTH rule forbids a worker login in the
+          // shared file). Off: the base behaviour, the private file is removed below, and the skip is logged loudly.
+          if (entry === '.credentials.json') {
+            if (workerCredPromoteOn((k) => String(getEffectiveSettingValue(k) ?? ''))) promoteWorkerCredentials(linkPath, target)
+            else logger.warn({ linkPath }, 'worker: WORKER_CRED_PROMOTE is off and no fleet token is set: the worker-written OAuth pair is dropped, not written into the shared login (WORKERCREDPROMOTE)')
+          }
           rmSync(linkPath, { recursive: true, force: true })
         }
       }
