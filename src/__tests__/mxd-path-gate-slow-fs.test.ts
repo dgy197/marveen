@@ -143,6 +143,9 @@ describe('PATHGATESLOWFS1210: the hook process on a drive whose lookups hang', (
     ].join('\n'))
     return { preload: f, pids }
   }
+  // card ff8723f2 D1 (review B2): the resolver deadline is 5000 ms; the hook as a process must still end inside the
+  // launcher's own 7 s limit (the hook entry's outer limit is 8 s).
+  const LAUNCHER_LIMIT_MS = 7000
   function hook(command: string) {
     const { preload, pids } = setup()
     const log = join(base, 'hook-errors.log')
@@ -166,7 +169,7 @@ describe('PATHGATESLOWFS1210: the hook process on a drive whose lookups hang', (
     expect(r.signal).toBeNull()
     expect(r.status).toBe(0)
     expect(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision).toBe('deny')
-    expect(ms).toBeLessThan(6000)
+    expect(ms).toBeLessThan(LAUNCHER_LIMIT_MS)
     expect(children.length).toBe(1)
     expect(children.filter(alive)).toEqual([])
     const lines = log.trim().split('\n')
@@ -179,7 +182,7 @@ describe('PATHGATESLOWFS1210: the hook process on a drive whose lookups hang', (
     const { r, ms, log } = hook(`ls ${slow}/docs /ru?/marv*-mxd/tok*`)
     expect(r.signal).toBeNull()
     expect(r.status).toBe(0)
-    expect(ms).toBeLessThan(6000)
+    expect(ms).toBeLessThan(LAUNCHER_LIMIT_MS)
     const out = JSON.parse(r.stdout)
     expect(out.hookSpecificOutput.permissionDecision).toBe('deny')
     expect(out.hookSpecificOutput.permissionDecisionReason).toContain(UNRESOLVED_NOTE.trim())
@@ -197,7 +200,7 @@ describe('PATHGATESLOWFS1210: the hook process on a drive whose lookups hang', (
     const hung = [1, 2, 3, 4, 5].map((i) => `${slow}/docs/f${i}`).join(' ')
     const { r, ms } = hook(`cat ${hung} ${base}/fastlink/agent.sock`)
     expect(r.status).toBe(0)
-    expect(ms).toBeLessThan(6000)
+    expect(ms).toBeLessThan(LAUNCHER_LIMIT_MS)
     expect(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision).toBe('deny')
   }, 15000)
 })

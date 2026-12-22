@@ -36,7 +36,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { commandIndex, functionDefs, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
 import {
-  expandBraces, globMatchesName, nameForms, normalizePathSegments, shellSegments, splitSegments, underKey,
+  expandBraces, expandHome, globMatchesName, isHomeWord, nameForms, normalizePathSegments, shellSegments, splitSegments, underKey,
 } from '../self-pace-gate.mjs'
 
 // Both platforms on every host: a Linux path named on a Mac (or the reverse) is still nothing a sub-agent needs.
@@ -190,7 +190,11 @@ export function memoPathKey(p, memo) {
 // brace patterns, the cwds, the variables, the env, entry-point and support-token rules) still runs, so a glob or a
 // `..` into a run dir is still denied. What stays unseen is a symlink on the slow path: the same limit as a path
 // built at run time. Running out of time is no denial in itself. The count caps above (budgetRule) are unchanged.
-export const RESOLVE_BUDGET_MS = 2500
+//
+// Card ff8723f2 D1 (review B2): 2500 -> 5000 ms. A loaded machine overran 2500 ms and every call then denied. The worst case
+// of one hook run is this deadline + node start-up and the child kill + the synchronous decision (an estimate of under
+// 0.6 s, bounded by the process tests), i.e. about 5.6 s: below the launcher's 7 s limit and the hook entry's outer 8 s limit.
+export const RESOLVE_BUDGET_MS = 5000
 
 // The real-path forms of a path. No resolver: memoPathKey, synchronously (gateDecision, the default; the fork's per-call
 // memo of card c76a84ce, the same forms as pathKey). With one: only what it has resolved; a path it has not is noted for
@@ -416,7 +420,8 @@ function wordValues(w, ctx) {
   const opt = /^--?[A-Za-z][\w-]*=(.*)$/s.exec(w)
   if (opt) vals.push(opt[1])
   return [...new Set(vals.flatMap((v) => expandVars(v, ctx)))]
-    .map((v) => (v === '~' ? homedir() : v.startsWith('~/') ? join(homedir(), v.slice(2)) : v))
+    // card ff8723f2 D1 (review B1): `~<own name>/` is the home dir as `~/` is (another user's name keeps the old reading)
+    .map((v) => (v === '~' ? homedir() : isHomeWord(v) ? expandHome(v) : v))
     // ~+ is $PWD, ~- is $OLDPWD, ~N / ~+N / ~-N a dirs-stack entry: each is one of the cwds the command has been in,
     // so the rest is read relative to every one of them (Dani 71760 (2))
     .map((v) => { const m = /^~[+-]\d*(?=\/|$)|^~\d+(?=\/|$)/.exec(v); return m ? '.' + v.slice(m[0].length) : v })

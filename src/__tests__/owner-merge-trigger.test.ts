@@ -901,7 +901,9 @@ describe('pins: the owner merge has one trigger', () => {
     // /api/updates/rebase-request, the server-filed update_rebase request), which is neither a merge nor a decision route.
     // Card 7b674eec adds two (the article registry write and one change batch read, both bound to lapszabasz).
     // Card fe3ed181 B2 adds one (the article publish consume, bound to lapszabasz; not a merge or decision route).
-    expect(AGENT_TOKEN_ALLOWLIST).toHaveLength(38)
+    // Card ff8723f2 (v1.56.0) adds five, none a merge or decision route: POST /api/schedule-proposals, POST /api/voice-actions,
+    // POST /api/gromzo-relay/(reply|typing), GET+POST /api/promises and PUT /api/promises/<id> (own rows only).
+    expect(AGENT_TOKEN_ALLOWLIST).toHaveLength(43)
     for (const e of AGENT_TOKEN_ALLOWLIST) expect(e.pattern.source).not.toMatch(/merge|telegram/i)
     const id = randomUUID()
     const noAcl = (() => ({})) as unknown as Parameters<typeof isAgentAllowed>[3]

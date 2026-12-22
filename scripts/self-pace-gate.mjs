@@ -1436,7 +1436,8 @@ function protectedPatternWord(text, ctx) {
     for (const w of words) {
       const v = w.replace(/^--?[\w-]+=/, '').replace(/^-[A-Za-z](?=[/~.])/, '')
       if (!v || v.startsWith('-') || v.includes(UNRESOLVED) || /[*?[{]/.test(v)) continue
-      const abs = v.startsWith('/') || v === '~' || v.startsWith('~/') ? expandHome(v === '~' ? '~/' : v) : (ctx.cwd ? join(ctx.cwd, v) : null)
+      // card ff8723f2 D1 (review B5): `~<own name>/` is the home dir as `~/` is
+      const abs = v.startsWith('/') || isHomeWord(v) ? expandHome(v === '~' ? '~/' : v) : (ctx.cwd ? join(ctx.cwd, v) : null)
       if (!abs) continue
       const real = pathKey(resolve(abs))
       if (sameKey(real, ctx.root) || sameKey(real, ctx.store)) return true
@@ -1453,7 +1454,7 @@ function protectedPatternWord(text, ctx) {
     for (const e of exps) {
       if (mentionsProtectedName(` ${e}`)) return true
       if (!/[*?[]/.test(e)) continue
-      const home = e === '~' || e.startsWith('~/')
+      const home = isHomeWord(e) // card ff8723f2 D1 (review B5): `~<own name>/` too
       const abs = unknownStart ? null
         : e.startsWith('/') || home ? expandHome(home && e === '~' ? '~/' : e) : (ctx?.cwd ? join(ctx.cwd, e) : null)
       const segs = normalizePathSegments(abs ?? e)
@@ -4759,7 +4760,9 @@ function scheduleDirPathDenied(fp, cwd, root = PROJECT_ROOT) {
   if (!SCHEDULE_DIR_PATH_RX.test(fp)) return false
   // an absolute spelling that keeps every `..` as written (a symlink before a `..` is followed by the kernel,
   // not folded away), a leading ~/ expanded and a relative path taken from the hook's cwd
-  const abs = fp.startsWith('~/') ? homedir() + sep + fp.slice(2) : isAbsolute(fp) ? fp : (cwd || process.cwd()) + sep + fp
+  // card ff8723f2 D1 (review B5): `~<own name>/` is the home dir as `~/` is
+  // (expandHome would fold the `..`, so the home part is spliced by hand)
+  const abs = isHomeWord(fp) && fp.includes('/') ? homedir() + sep + fp.slice(fp.indexOf('/') + 1) : isAbsolute(fp) ? fp : (cwd || process.cwd()) + sep + fp
   // three spellings, any one denies: the kernel's view (symlinks followed), the same after the lexical
   // `..` folding, and the lexical spelling itself (the store behind a symlinked ~/.claude is still named .claude)
   const forms = [realDeep(abs), realDeep(resolve(abs)), resolve(abs)]
@@ -6253,7 +6256,7 @@ export function tmuxInjectsPane(words) {
 // This gate runs for sub-agents only; the 'other' class (read, send) is judged as a file (D1, Samu 68033).
 function mcpDirDeny(raw, base, opts) {
   const w = String(raw)
-  const abs = resolve(base, w === '~' || w.startsWith('~/') ? expandHome(w === '~' ? '~/' : w) : w)
+  const abs = resolve(base, isHomeWord(w) ? expandHome(w === '~' ? '~/' : w) : w) // card ff8723f2 D1 (review B5): `~<own name>/` too
   const key = pathKey(abs)
   const allowlistPath = opts.allowlistPath ?? DEFAULT_ALLOWLIST_PATH
   const localHooks = join(dirname(allowlistPath), '..', 'local-hooks')

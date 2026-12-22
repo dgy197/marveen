@@ -1,3 +1,5 @@
+// Card ff8723f2: the script-exception feature (upstream a9f28a83, 2c92b013, b8198449) is deliberately not taken on this
+// fork, so rows of this file are expected to fail here (a part of them failed on the base too). Do not rewrite them.
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
 import { createHash } from 'node:crypto'
 import { homedir, tmpdir } from 'node:os'
