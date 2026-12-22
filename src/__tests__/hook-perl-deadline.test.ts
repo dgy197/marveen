@@ -158,10 +158,16 @@ describe.skipIf(!HAVE_PERL)('perl fallback: stand-in gates', () => {
     const files = [join(PROJECT_ROOT, 'scripts', 'email-send-gate.mjs')]
     const hooks = join(PROJECT_ROOT, 'scripts', 'hooks')
     for (const f of readdirSync(hooks)) if (/\.(py|mjs|js)$/.test(f)) files.push(join(hooks, f))
-    // The one exempt line: email-send-gate.mjs exports EMAIL_APPROVAL_GATE_COMMAND, the scaffold's wrapper command TEXT
-    // (the perl deadline branch names SIGALRM). It is a string the gate never runs; any other hit still fails
-    // (card 31fbe508 GO7).
-    const strip = (t: string) => t.replace(/^export const EMAIL_APPROVAL_GATE_COMMAND = "[^\n]*"\n/m, '')
+    // The one exempt line: email-send-gate.mjs builds the scaffold's wrapper command TEXT in ONE template-literal line,
+    // `export const emailApprovalGateCommand = (root) => ...` (the perl deadline branch names SIGALRM; card ff8723f2 A5d,
+    // the gate had one `export const EMAIL_APPROVAL_GATE_COMMAND = "..."` line before). It is a string the gate never
+    // runs; any other hit still fails (card 31fbe508 GO7). The exemption is pinned to that single line: it must match
+    // exactly once in email-send-gate.mjs (so it cannot go stale or widen) and nowhere else.
+    const EXEMPT_LINE = /^export const emailApprovalGateCommand = \(root\) => `[^\n]*`\n/gm
+    const strip = (t: string) => t.replace(EXEMPT_LINE, '')
+    const exemptCount = (t: string) => (t.match(EXEMPT_LINE) ?? []).length
+    expect(exemptCount(readFileSync(files[0], 'utf-8'))).toBe(1)
+    for (const f of files.slice(1)) expect(exemptCount(readFileSync(f, 'utf-8'))).toBe(0)
     const hits = files.filter((f) => /signal\.alarm|setitimer|SIGALRM/.test(strip(readFileSync(f, 'utf-8'))))
     expect(hits).toEqual([])
   })
