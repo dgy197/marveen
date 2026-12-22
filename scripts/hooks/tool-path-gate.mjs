@@ -516,6 +516,9 @@ function isInvokedDirectly() {
 }
 
 if (isInvokedDirectly()) {
+  // HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark. Loaded here, not
+  // statically: a missing helper leaves no mark (the launcher then denies), it never breaks the gate itself.
+  try { (await import('./gate-verdict.mjs')).markGateEntered() } catch { /* no helper, no mark */ }
   let mode = 'enforce' // until the config is read: an early crash denies
   process.on('uncaughtException', (err) => {
     if (mode === 'enforce') deny(`${DENY_MSG.error} (${String(err?.message ?? err).slice(0, 200)})`)
