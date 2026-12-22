@@ -297,15 +297,28 @@ describe('generic vault routes and ssh-key-* ids', () => {
     it.each(['ssh-key-abc', '%73sh-key-abc', 'ssh-key-never-stored'])('%s -> 403, the secret and the pool row survive', async (id) => {
       const r = await vault('DELETE', `/api/vault/${id}`, auth)
       expect(r.status).toBe(403)
-      expect(r.json().error).toBe('SSH private keys are managed by the SSH key pool')
+      // card ff8723f2 (2c00f85c, VAULTWRITEGATE1204): deleting any secret needs an owner session, and that check comes
+      // first. The shared token is refused with the owner message; the owner session reaches the ssh-key-* branch and
+      // gets the pool message. Either way the pool secret and its row survive.
+      expect(r.json().error).toBe(auth === TOKEN
+        ? 'Deleting a secret needs the dashboard login (an owner session).'
+        : 'SSH private keys are managed by the SSH key pool')
       expect(getSecret('ssh-key-abc')).toBe(POOL_SECRET)
       expect(getVaultSshKey('abc')).toBeDefined()
     })
   })
 
-  it('DELETE /api/vault/:id of a normal id still works', async () => {
+  // card ff8723f2 (2c00f85c): the shared token no longer deletes a plain secret; the owner session does.
+  it('DELETE /api/vault/:id of a normal id: the shared token is refused (403), the secret survives', async () => {
     setSecret('test-secret', 'Test', 'normal-value')
     const r = await vault('DELETE', '/api/vault/test-secret', TOKEN)
+    expect(r.status).toBe(403)
+    expect(getSecret('test-secret')).toBe('normal-value')
+  })
+
+  it('DELETE /api/vault/:id of a normal id still works for the owner session', async () => {
+    setSecret('test-secret', 'Test', 'normal-value')
+    const r = await vault('DELETE', '/api/vault/test-secret', SESSION)
     expect(r.status).toBe(200)
     expect(getSecret('test-secret')).toBeNull()
   })

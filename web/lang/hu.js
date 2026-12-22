@@ -3740,6 +3740,8 @@ window._i18n.hu = {
   'operator.health.value.patch_effect.silent': 'minden válasz hanggal érkezik, a státuszüzenetek is',
   'operator.health.value.patch_name.kbd': 'válaszgombok',
   'operator.health.value.patch_effect.kbd': 'a kérdések gomb nélkül mennek ki, a válasz betűvel jön',
+  'operator.health.value.patch_name.apv': 'jóváhagyás-gombok',
+  'operator.health.value.patch_effect.apv': 'a levél-jóváhagyás gombjai nem működnek, dönts a dashboardon',
   'operator.health.value.patch_name.pairtext': 'párosítás-szöveg',
   'operator.health.value.patch_effect.pairtext': 'a párosításnál a bot Claude Code-ot mond, a jóváhagyás viszont a dashboardon van',
   'operator.health.value.patch_name.invitetext': 'meghívó-szöveg',

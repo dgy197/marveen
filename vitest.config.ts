@@ -78,6 +78,10 @@ export default defineConfig({
     //    embedding server (EMBEDSEAM1123). A test that stubs fetch itself
     //    (vi.stubGlobal) still gets its stub; MARVEEN_TEST_REAL_EMBED=1 turns
     //    the seam off.
+    //  - user-systemd-seam: point XDG_RUNTIME_DIR at a per-slot scratch dir and
+    //    the session bus at a dead socket, so no test can daemon-reload or
+    //    otherwise drive the developer's live systemd user manager
+    //    (USERSYSTEMDSEAM1208). MARVEEN_TEST_REAL_USER_SYSTEMD=1 turns it off.
     setupFiles: [
       './src/__tests__/setup/keychain-spawn-guard.ts',
       './src/__tests__/setup/assert-not-live-install.ts',
@@ -87,6 +91,7 @@ export default defineConfig({
       './src/__tests__/setup/no-live-ollama.ts',
       './src/__tests__/setup/embed-endpoint-seam.ts',
       './src/__tests__/setup/inbound-sig-test-key.ts',
+      './src/__tests__/setup/user-systemd-seam.ts',
     ],
   },
 })

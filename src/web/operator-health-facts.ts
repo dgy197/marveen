@@ -40,8 +40,11 @@ export const FALLBACK_CHAIN_MAX = 20
 export const RUN_BUCKETS = ['abandoned', 'interrupted', 'unauth', 'failed', 'done-unverified', 'open', 'closed_no_outcome',
   'skipped', 'skipped-precheck', 'missed', 'error'] as const
 /** The Telegram plugin patches, by their names in system-status.ts. */
-export const PLUGIN_PATCH_NAMES = ['d4', 'fwd', 'evid', 'quote', 'silent', 'kbd', 'pairtext', 'invitetext', 'invis',
-  'permapprovers', 'topics', 'react'] as const
+// card ff8723f2: the fork's list (system-status.ts PLUGIN_PATCHES). It has the apv patch (approval buttons) and NOT the
+// upstream invitetext / permapprovers rows (our patcher writes neither marker, card 31fbe508); a name the server list
+// does not have would be dead, and one it has but this list lacks drops the whole patch_missing fact.
+export const PLUGIN_PATCH_NAMES = ['d4', 'fwd', 'evid', 'quote', 'silent', 'kbd', 'apv', 'pairtext', 'invis',
+  'topics', 'react'] as const
 
 /** Every code a collector may give, with the exact params it carries. */
 export const HEALTH_FACT_SCHEMA: Readonly<Record<string, Readonly<Record<string, Rule>>>> = {

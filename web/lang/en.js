@@ -3738,6 +3738,8 @@ window._i18n.en = {
   'operator.health.value.patch_effect.silent': 'every reply arrives with a sound, the status messages too',
   'operator.health.value.patch_name.kbd': 'reply buttons',
   'operator.health.value.patch_effect.kbd': 'questions go out without buttons, the answer comes as a letter',
+  'operator.health.value.patch_name.apv': 'approval buttons',
+  'operator.health.value.patch_effect.apv': 'the email approval buttons do not work, decide on the dashboard',
   'operator.health.value.patch_name.pairtext': 'pairing text',
   'operator.health.value.patch_effect.pairtext': 'when pairing, the bot says Claude Code, but the approval is on the dashboard',
   'operator.health.value.patch_name.invitetext': 'invite text',

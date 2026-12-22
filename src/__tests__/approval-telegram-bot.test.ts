@@ -388,11 +388,14 @@ describe('the two settings (APPROVALTGBOT1128)', async () => {
 })
 
 // EMAILTGBOT1201: an email_send request on the same bot, only with a letter the server can verify.
-const LETTER: MailEnvelope = { to: ['tom@example.com'], cc: [], text: 'Próba tárgy\nSzia, ez egy próba.', bcc: ['archiv@example.com'], account: 'tom@example.com', reply_to: ['gmail', '18c0ffee'] }
+// card ff8723f2: this install's strict envelope (approval-envelope.ts) is the flat v1 object with envelope_v: 1, and the
+// approval's action_payload IS that envelope; upstream's fixture wrapped it as { envelope } with no version, which the
+// strict parse (correctly) refuses, so the post came back not_verifiable.
+const LETTER: MailEnvelope = { envelope_v: 1, to: ['tom@example.com'], cc: [], text: 'Próba tárgy\nSzia, ez egy próba.', bcc: ['archiv@example.com'], account: 'tom@example.com', reply_to: ['gmail', '18c0ffee'] }
 function emailRequest(env: MailEnvelope | null = LETTER, hash = env ? contentAnchor(env) : 'b'.repeat(64)): Approval {
   const id = `es-tg-${String(n++).padStart(4, '0')}`
   return createApproval({ id, agent_id: 'marveen', category: 'email_send', action_description: 'AZ ÜGYNÖK SAJÁT LEÍRÁSA',
-    action_payload: env ? JSON.stringify({ envelope: env }) : null, timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: hash })
+    action_payload: env ? JSON.stringify(env) : null, timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: hash })
 }
 async function postedEmail(f = fake(), env: MailEnvelope = LETTER) {
   const a = emailRequest(env)
@@ -454,7 +457,7 @@ describe('EMAILTGBOT1201: an email_send request on the approval bot', () => {
   })
   it('too long for one message: a dashboard pointer, no row, no buttons', async () => {
     const f = fake()
-    const env: MailEnvelope = { to: ['tom@example.com'], cc: [], text: 'Hosszú\n' + 'x'.repeat(5000) }
+    const env: MailEnvelope = { envelope_v: 1, to: ['tom@example.com'], cc: [], bcc: [], text: 'Hosszú\n' + 'x'.repeat(5000) }
     const a = emailRequest(env)
     expect(await postApprovalToTelegramBot(a, 'en', f.deps)).toBe('too_long')
     const sends = f.calls.filter((c) => c.method === 'sendMessage')

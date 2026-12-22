@@ -169,7 +169,9 @@ describe('workerStartAllowed (WORKERHOME1: WEB_ONLY must suppress every worker s
     expect(src).toContain("'WORKER_OAUTH_TOKEN_FILE_FAST',\n)")
     expect(src).toMatch(/const ctxSlow = makeWorkerCtx\([\s\S]*?null,\s*WORKER_OAUTH_TOKEN_FILE,\s*\)/)
     expect(src).toContain("const oauthExport = ownToken.kind === 'own'\n    ? workerOauthTokenExport(ownToken.path)")
-    expect(src).toContain('const launch =\n    oauthExport +')
+    // card ff8723f2: our launch line starts with workerKeyUnset (the provider-key unset prefix); the own-token export
+    // follows it directly, so the pin names both.
+    expect(src).toContain('const launch =\n    workerKeyUnset +\n    oauthExport +')
     // the shared rotating login is skipped for an own token, and never seeded for it
     expect(src).toContain("const skipSharedCreds = hasFleetOauthToken() || own.kind === 'own'")
     expect(src).toContain("if (own.kind !== 'unset') {\n    removeWorkerCredentialsFile(ctx)\n    return false")

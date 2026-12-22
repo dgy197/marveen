@@ -92,6 +92,10 @@ describe('the start-time writers of an agent CLAUDE.md', () => {
     const exported = [...SCAFFOLD.matchAll(/^export function (ensure[A-Za-z]+Section(?:Current)?|ensureProjectRootInClaudeMd)\(/gm)].map((m) => m[1])
     expect(exported.length).toBeGreaterThan(10)
     const inSequence = new Set(SEQUENCE.map((c) => c.slice(0, c.indexOf('('))))
-    expect(exported.filter((e) => !inSequence.has(e))).toEqual([])
+    // card ff8723f2: ensureSoulSection is exported by the scaffold on purpose and NOT called at a start (this fork has
+    // no generated SOUL.md copy; see the note under SEQUENCE). It is the one named exception, and a second writer left
+    // out of the sequence still fails here.
+    const NOT_WIRED_ON_PURPOSE = new Set(['ensureSoulSection'])
+    expect(exported.filter((e) => !inSequence.has(e) && !NOT_WIRED_ON_PURPOSE.has(e))).toEqual([])
   })
 })

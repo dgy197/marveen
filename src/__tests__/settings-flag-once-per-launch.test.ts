@@ -138,10 +138,12 @@ describe('channel-monitor: the main session respawn (executed)', () => {
 describe('every claude launch line: at most one --settings (from the source)', () => {
   // [file, an anchor on the launch line, the count today]. The rule is "at most one"; the exact count pins that the
   // counter still sees the flag it should (a count that fell to 0 would hide a broken counter).
+  // card ff8723f2: our launch lines carry ${KEY_UNSET_ENV} (the provider-key unset prefix) that the upstream lines do not,
+  // so the anchors below name our shape; with the upstream anchors the scanner found 0 launch lines in three files.
   const sh: [string, string, number][] = [
-    ['scripts/channels.sh', '"${AUTH_PANE_ENV}${STATE_DIR_ENV}', 1],
-    ['scripts/channel-watchdog.sh', 'RESPAWN_CMD="export PATH=', 1],
-    ['scripts/stuck-modal-guard.sh', 'local RESPAWN_CMD="export PATH=', 1],
+    ['scripts/channels.sh', '"${AUTH_PANE_ENV}${KEY_UNSET_ENV}${STATE_DIR_ENV}', 1],
+    ['scripts/channel-watchdog.sh', 'RESPAWN_CMD="${KEY_UNSET_ENV}export PATH=', 1],
+    ['scripts/stuck-modal-guard.sh', 'local RESPAWN_CMD="${KEY_UNSET_ENV}export PATH=', 1],
     ['scripts/watchdog.sh', 'CMD="${ISO_ENV}export PATH=', 1],
     ['scripts/morning-briefing.sh', '$CLAUDE --dangerously-skip-permissions', 1],
   ]
@@ -159,12 +161,14 @@ describe('every claude launch line: at most one --settings (from the source)', (
     })
   }
   it('scripts/channels.sh: both launch lines are found', () => {
-    expect(read('scripts/channels.sh').split('\n').filter(l => l.includes('"${AUTH_PANE_ENV}${STATE_DIR_ENV}')).length).toBe(2)
+    expect(read('scripts/channels.sh').split('\n').filter(l => l.includes('"${AUTH_PANE_ENV}${KEY_UNSET_ENV}${STATE_DIR_ENV}')).length).toBe(2)
   })
 
   it('src/web/agent-process.ts: the sub-agent launch (buildLaunchCmd)', () => {
     const src = read('src/web/agent-process.ts')
-    const line = logicalLine(src, 'const buildLaunchCmd = (launchCwd: string) =>')
+    // card ff8723f2: buildLaunchCmd is a block body here (it asserts the command clean before returning it), so the
+    // anchor is the template line that assembles the command, not the arrow line.
+    const line = logicalLine(src, 'const cmd = `${keyUnsetPrefix}${umaskPrefix}export PATH=')
     const n = tsSources(src, line, new Set())
     expect(n).toBeLessThanOrEqual(1)
     expect(n).toBe(1)
@@ -204,6 +208,11 @@ describe('no new place passes --settings unseen', () => {
     'scripts/hooks/db-write-gate.mjs': 'reads a --settings argument, launches nothing',
     'scripts/hook-metadata.py': "its own CLI option, not Claude Code's",
     'scripts/install-drift-repair.py': 'a comment',
+    // card ff8723f2: files the upstream list does not know yet.
+    'scripts/mod-install.py': "its own CLI option (--settings <file>), not Claude Code's",
+    'src/web/credit-gate/headless/args.ts': 'the headless one-shot run: exactly one --settings (SETTINGS_ARG_INDEX pins its place), not an interactive launcher',
+    'src/web/credit-gate/headless/env.ts': 'comments only',
+    'src/web/credit-gate/headless/runner.ts': 'checks the argv of a process (reads the flag), launches nothing with it',
   }
   it('the files that mention --settings are exactly the classified ones', () => {
     const files = execFileSync('git', ['grep', '-l', '-e', '--settings', '--', 'src', 'scripts', ':!src/__tests__', ':!scripts/__tests__'],
