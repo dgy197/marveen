@@ -198,7 +198,7 @@ describe('the launch-sink inventory', () => {
     const guarded = INVENTORY.filter((x) => x.status === 'n3a' || x.status === 'n3b')
     const pending = guarded.filter((x) => !x.guard || x.guard.length === 0)
     expect(pending.map((x) => `${x.file}: ${x.match}`)).toEqual([])
-    expect(guarded.filter((x) => x.status === 'n3b')).toHaveLength(5)
+    expect(guarded.filter((x) => x.status === 'n3b')).toHaveLength(6) // card ff8723f2: + the async fresh respawn (v1.56.0)
   })
 
   it('mainRespawnConfigWithAuth (the config of every main respawn sink) starts with the settings-scan guard and returns that decision', () => {

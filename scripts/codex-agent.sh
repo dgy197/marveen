@@ -64,9 +64,16 @@ relay_hold() {
   exec </dev/null
   trap 'exit 0' TERM HUP
   trap '' INT QUIT
+  # 126/127: sleep itself cannot run (gone from PATH). Without the check the loop would spin at full CPU.
+  local rc
   while :; do
     sleep 3600 &
-    wait $! || true
+    rc=0
+    wait $! || rc=$?
+    if [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ]; then
+      echo 'CODEX_RELAY_HOLD_FAILED: sleep cannot be run, the pane is not held open.' >&2
+      exit 1
+    fi
   done
 }
 

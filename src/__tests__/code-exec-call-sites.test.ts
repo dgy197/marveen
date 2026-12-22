@@ -159,21 +159,32 @@ describe('schedules.ts / agents.ts: the exec-field and .mcp.json writers are gat
     expect(create).not.toMatch(/\bcommand\b|preCheck/)
   })
 
-  it('the schedule PUT gates once, under its own action, after the body checks and before refuseIfForeign and the write', () => {
+  it('the schedule PUT gates once, under its own action, after the body checks and before the foreign-file refusal and the write', () => {
     const c = codeLines(file('web/routes/schedules.ts').text)
     const text = c.join('\n')
     expect(text.match(/admitCodeExecAdmin\(/g)).toHaveLength(1)
     expect(text).toMatch(/admitCodeExecAdmin\(ctx, 'schedules\.exec_fields'\)/)
     expect(text.match(/execGateApplies\(ctx\.auth, req\)/g)).toHaveLength(1)
     const idx = (re: RegExp) => c.findIndex(l => re.test(l))
-    const preCheckType = idx(/preCheck must be a string/)
+    // Card ff8723f2 (v1.56.0 SCHEDPROPOSAL1126): the value checks and the write are functions shared with the approved
+    // schedule_change consumer, so the order is pinned in two halves: checks -> gate -> applyScheduleUpdate in the PUT,
+    // and foreign-file refusal -> write inside applyScheduleUpdate. The PUT is its only caller in this file.
+    const checks = idx(/const problem = scheduleUpdateProblem\(data\)/)
     const gate = idx(/admitCodeExecAdmin\(ctx, 'schedules\.exec_fields'\)/)
-    const foreign = idx(/if \(refuseIfForeign\(res, name\)\) return true/)
-    const write = idx(/const written = writeScheduledTask\(name, data\)/)
-    expect(preCheckType).toBeGreaterThan(-1)
-    expect(gate).toBeGreaterThan(preCheckType)
-    expect(foreign).toBeGreaterThan(gate)
-    expect(write).toBeGreaterThan(foreign)
+    const apply = idx(/const applied = applyScheduleUpdate\(name, data, 'api:update'/)
+    expect(checks).toBeGreaterThan(-1)
+    expect(gate).toBeGreaterThan(checks)
+    expect(apply).toBeGreaterThan(gate)
+    expect(text.match(/applyScheduleUpdate\(/g)).toHaveLength(2)
+    const fn = c.slice(idx(/^export function applyScheduleUpdate\(/))
+    const body = fn.slice(0, fn.findIndex(l => /^\}/.test(l)))
+    const at = (re: RegExp) => body.findIndex(l => re.test(l))
+    const foreign = at(/const foreign = foreignTaskBody\(name\)/)
+    const refusal = at(/if \(foreign\) return \{ status: 409/)
+    const write = at(/const written = writeScheduledTask\(name, data\)/)
+    expect(foreign).toBeGreaterThan(-1)
+    expect(refusal).toBeGreaterThan(foreign)
+    expect(write).toBeGreaterThan(refusal)
   })
 
   it('the three exec triggers are all in the diff expression (command key, type -> command, preCheck change)', () => {

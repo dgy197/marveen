@@ -409,7 +409,7 @@ describe('session caller: unchanged whatever the switch says, no gate WARN, no g
     expect(keys.status).toBe(201)
     const wrong = await call('POST', '/api/auth/password', { auth: SESSION, body: { current_password: 'not-the-password', new_password: NEW_PW } })
     expect(wrong.status).toBe(401)
-    const pw = await call('POST', '/api/auth/password', { auth: SESSION, body: { current_password: OWNER_PW, new_password: NEW_PW } })
+    const pw = await call('POST', '/api/auth/password', { auth: SESSION, body: { current_password: OWNER_PW, new_password: NEW_PW, confirm_no_reset_path: true } }) // card ff8723f2: v1.56.0 asks for this confirmation when no reset route exists (428 otherwise)
     expect(pw.status).toBe(200)
     expect(await verifyPassword(NEW_PW, getDashboardUser(OWNER)!.password_hash)).toBe(true)
     const br = await call('POST', '/api/security/bridge-enroll', { auth: SESSION, body: ROUTES[3]!.body() })

@@ -1,5 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { spawn, spawnSync, execFileSync } from 'node:child_process'
+import { spawn, spawnSync, execFileSync, type ChildProcess } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -15,7 +15,16 @@ const BASH = '/bin/bash'
 const OLD_HELP = 'usage: bwrap [OPTIONS...] [--] COMMAND\n    --as-pid-1 x\n    --perms OCTAL y\n'
 const NEW_HELP = `${OLD_HELP}    --argv0 VALUE z\n`
 const dirs: string[] = []
-afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }) })
+// Card ff8723f2: a held launcher is its own process group and dies here, also when an assertion failed before its kill;
+// removing its `sleep` under it left orphans that spun for hours.
+const heldChildren: ChildProcess[] = []
+afterEach(() => {
+  for (const child of heldChildren.splice(0)) {
+    if (child.pid === undefined) continue
+    try { process.kill(-child.pid, 'SIGKILL') } catch { /* the whole group is gone already */ }
+  }
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
+})
 
 function scratch(): string {
   const d = mkdtempSync(join(tmpdir(), 'codex-relay-bwrap-'))
@@ -29,13 +38,13 @@ function script(path: string, body: string): string {
 }
 // A PATH of our own: system tools the launcher needs, a uname stub, and optionally a bwrap stub.
 // front: extra PATH directories ahead of everything else, built by the test.
-function setup(opts: { bwrap?: string, os?: string, bwrapInWorkspace?: boolean, front?: (root: string, workspace: string) => string[], noReadlink?: boolean } = {}) {
+function setup(opts: { bwrap?: string, os?: string, bwrapInWorkspace?: boolean, front?: (root: string, workspace: string) => string[], noReadlink?: boolean, noSleep?: boolean } = {}) {
   const root = scratch()
   const tools = join(root, 'tools')
   const workspace = join(root, 'workspace')
   mkdirSync(tools)
   mkdirSync(workspace)
-  for (const tool of ['dirname', 'sleep', 'touch', 'mktemp', 'rm', ...(opts.noReadlink ? [] : ['readlink'])]) {
+  for (const tool of ['dirname', ...(opts.noSleep ? [] : ['sleep']), 'touch', 'mktemp', 'rm', ...(opts.noReadlink ? [] : ['readlink'])]) {
     symlinkSync(execFileSync('/bin/sh', ['-c', `command -v ${tool}`], { encoding: 'utf-8' }).trim(), join(tools, tool))
   }
   script(join(tools, 'uname'), `echo ${opts.os ?? 'Linux'}`)
@@ -59,7 +68,8 @@ function runToEnd(mode: string, s: ReturnType<typeof setup>) {
 
 // A stopped pane holds; collect its stderr until the marker shows, then hand back the child.
 async function startHeld(s: ReturnType<typeof setup>, marker: string) {
-  const child = spawn(BASH, [launcher, '--run-relay', s.codex], { cwd: s.workspace, env: s.env, stdio: ['pipe', 'pipe', 'pipe'] })
+  const child = spawn(BASH, [launcher, '--run-relay', s.codex], { cwd: s.workspace, env: s.env, stdio: ['pipe', 'pipe', 'pipe'], detached: true })
+  heldChildren.push(child)
   let stderr = ''
   child.stderr.on('data', chunk => { stderr += chunk })
   const exited = new Promise<{ code: number | null, signal: NodeJS.Signals | null }>(res => child.on('exit', (code, signal) => res({ code, signal })))
@@ -80,6 +90,14 @@ describe('codex-agent.sh --run-relay bwrap check (#3490)', () => {
     expect(existsSync(s.ran)).toBe(false)
     held.child.kill('SIGTERM')
     expect(await held.exited).toEqual({ code: 0, signal: null })
+    expect(existsSync(s.ran)).toBe(false)
+  })
+
+  it('ends with an error instead of spinning when sleep cannot be run', async () => {
+    const s = setup({ bwrap: 'exit 0', noSleep: true })
+    const held = await startHeld(s, 'CODEX_RELAY_HOLD_FAILED')
+    expect(held.stderr()).toContain('CODEX_RELAY_HOLD_FAILED')
+    expect(await held.exited).toEqual({ code: 1, signal: null })
     expect(existsSync(s.ran)).toBe(false)
   })
 

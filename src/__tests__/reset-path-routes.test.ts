@@ -134,7 +134,12 @@ describe('the reset-code request\'s 409', () => {
     for (const reason of ['several_private_chats', 'no_private_chat', 'group_chat', 'no_channel'] as const) {
       route.value = { ok: false, reason }
       getDb().exec('DELETE FROM config_change_log') // the 3-an-hour cap counts from it
-      const r = await call('POST', '/api/auth/password-reset/request', { auth: TOKEN, body: { username: 'alice' } })
+      // Card ff8723f2: the fork refuses the bare token here whatever the route is (card 31fbe508, recovery is the CLI);
+      // the owner session is the caller that reaches the reason.
+      const bare = await call('POST', '/api/auth/password-reset/request', { auth: TOKEN, body: { username: 'alice' } })
+      expect(bare.status).toBe(403)
+      expect(bare.body).not.toHaveProperty('reason')
+      const r = await call('POST', '/api/auth/password-reset/request', { auth: SESSION, body: { username: 'alice' } })
       expect(r.status).toBe(409)
       expect(r.body).toMatchObject({ code: 'no_private_channel', reason })
       expect(String(r.body.error)).toMatch(/^A visszaállító kód nem küldhető el\. /)
