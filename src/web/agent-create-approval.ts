@@ -16,6 +16,7 @@ import { applyAgentTeam, issueAgentChannelInvite, setupAgentChannel, startAgentA
 import { findConnectorConfig, writeConnectorIntoAgent } from './routes/connectors.js'
 import { getDb, createApproval, consumeApproval, registerApprovalConsumer, createAgentMessage, type Approval } from '../db.js'
 import { MAIN_AGENT_ID } from '../config.js'
+import { getEffectiveSettingValue } from '../settings-store.js'
 import { logger } from '../logger.js'
 import { canonicalAgentSpec, canonicalJson, specHash, renderAgentSpec, recheckStoredSpec, type AgentSpec, type SecretRef, type VaultReadable } from './agent-create-spec.js'
 import { createAgentFromSpec } from './agent-create.js'
@@ -28,6 +29,11 @@ export const AGENT_CREATE_CONSUME_WINDOW_S = 7 * 86400
 
 export function agentCreateViaApprovalOn(setting: (key: string) => string): boolean {
   return String(setting('AGENT_CREATE_VIA_APPROVAL') ?? '').trim().toLowerCase() === 'on'
+}
+
+/** AGENT_CREATE_AUTOSTART: only an explicit "on" starts a new agent at the end of its creation (default off). */
+export function agentCreateAutostartOn(setting: (key: string) => string): boolean {
+  return String(setting('AGENT_CREATE_AUTOSTART') ?? '').trim().toLowerCase() === 'on'
 }
 
 export interface FileResult { status: number; body: Record<string, unknown> }
@@ -118,6 +124,12 @@ export function notStartedText(reason: string): string {
 /** The start at the end of an approved create, through the /start route's own start (startAgentAndKeepUp). A failed
  *  start does not fail the create: the outcome stays, and the main agent hears why the agent did not start. */
 async function startCreated(approvalId: string, name: string): Promise<void> {
+  // Card ff8723f2 (v1.56.0): behind AGENT_CREATE_AUTOSTART, off by default (the owner's decision). Off: the agent is
+  // only created and the owner starts it on the dashboard, as before HOSTINGERAUTOSTART1208. Anything but "on" is off.
+  if (!agentCreateAutostartOn((k) => String(getEffectiveSettingValue(k) ?? ''))) {
+    logger.info({ approvalId, name }, 'agent_create: the agent was created and not started (AGENT_CREATE_AUTOSTART is off)')
+    return
+  }
   let reason: string | null
   try {
     const r = await startAgentAndKeepUp(name)

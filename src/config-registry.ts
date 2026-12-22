@@ -1392,6 +1392,20 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'on' && newValue.trim().toLowerCase() === 'on',
   },
   {
+    // HOSTINGERAUTOSTART1208 (upstream v1.56.0) starts a new agent at the end of its creation. Brainy's decision for this
+    // fork (card ff8723f2): off. A new process running with the model, channel and MCP set at creation is an act of its
+    // own, so it is off by default and switching it on needs the owner's session.
+    key: 'AGENT_CREATE_AUTOSTART',
+    type: 'string',
+    default: 'off',
+    description: 'Új ügynök automatikus indítása (HOSTINGERAUTOSTART1208): bekapcsolva (on) a dashboardos varázsló vége és a jóváhagyott agent_create a létrehozás után maga elindítja az ügynököt (ugyanazzal az indítással, mint a /start útvonal). Kikapcsolva (off, az alapérték) az ügynök csak létrejön, és a gazda indítja el a dashboardon. A kikapcsolt állapot nem érinti a /start útvonalat. Alapból KI.',
+    module: 'agents',
+    secret: false,
+    requiresRestart: false,
+    validate: (v: string) => (['on', 'off'].includes(v.trim().toLowerCase()) ? null : 'on vagy off'),
+    loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'on' && newValue.trim().toLowerCase() === 'on',
+  },
+  {
     // MAINEXTRAHOOKS1123 (fleet review of #3064, (a)-(c)): the main agent may write the install-local extra hooks only
     // on the owner's opt-in. Read by scripts/hooks/db-write-gate.mjs straight from store/config-overrides.json (only
     // "on" there opens it, everything else is off) and by the extras loader in agent-scaffold.ts through the settings

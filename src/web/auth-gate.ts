@@ -432,8 +432,11 @@ export const AGENT_TOKEN_ALLOWLIST: readonly AgentAllowEntry[] = [
   { methods: ['POST'], pattern: /^\/api\/daily-log$/, why: 'daily log append (PreCompact prompt)' },
   { methods: ['GET'], pattern: /^\/api\/approvals(?:\/[^/]+)?$/, why: 'approval status poll' },
   { methods: ['POST'], pattern: /^\/api\/approvals$/, why: 'request approval (autonomy level 2)' },
+  { methods: ['POST'], pattern: /^\/api\/schedule-proposals$/, why: 'propose a scheduled-task change; only the owner\'s approval applies it (SCHEDPROPOSAL1126)' },
+  { methods: ['POST'], pattern: /^\/api\/voice-actions$/, why: 'propose a text for the owner to approve; nothing runs, an approval only tells the main agent (VOICEACTION1204)' },
   { methods: ['POST'], pattern: /^\/api\/approvals\/[^/]+\/consume$/, why: 'one-shot consume of an approved row (APPROVALCONSUME1022); bound to the caller below' },
   { methods: ['GET'], pattern: /^\/api\/agents$/, why: 'fleet roster' },
+  { methods: ['POST'], pattern: /^\/api\/gromzo-relay\/(?:reply|typing)$/, why: 'a relay-mode Codex agent\'s Gromzo reply and typing notice, through its relay daemon (CODEXGROMZOCH1213); bound to the caller below' },
   // The listing returns id/label/timestamps only, never a value (routes/connectors.ts listSecrets()).
   { methods: ['GET'], pattern: /^\/api\/vault$/, why: 'vault id list, names only' },
   { methods: ['GET'], pattern: /^\/api\/vault\/([^/]+)$/, check: (m, c) => isAgentVaultReadAllowed(c.agent, m[1]!, c.vaultAcl()), why: 'secret read, ONLY ids store/vault-acl.json lists for the caller' },
@@ -464,6 +467,13 @@ export const AGENT_TOKEN_ALLOWLIST: readonly AgentAllowEntry[] = [
   { methods: ['GET'], pattern: /^\/api\/articles\/changes\/[0-9a-f]{16}$/, check: (_m, c) => c.agent === 'lapszabasz', why: 'one article change batch, verbatim, lapszabasz only' },
   // Card fe3ed181 (B2): the website agent spends the owner's article_publish approval (one use, the key of the path, the tip re-read).
   { methods: ['POST'], pattern: /^\/api\/articles\/[a-z0-9][a-z0-9-]{0,79}\/publish-consume$/, check: (_m, c) => c.agent === 'lapszabasz', why: 'article publish approval consume, lapszabasz only' },
+  // Promise log v1 (routes/promises.ts). The route binds every write to the token's own agent itself and IGNORES the
+  // body's agent / agent_id / from, so there is no AGENT_IDENTITY_BINDINGS entry for it: a spoofed body identity is
+  // never an input, not something to refuse. The PUT pattern is one raw segment on purpose: the route judges the id
+  // (a malformed one is its 400) and the ownership inside the write (a foreign row its 403), where the generic rowOwner
+  // binding would answer 403 for a missing row instead of this API's 404. No descendants, no GET of one promise.
+  { methods: ['GET', 'POST'], pattern: /^\/api\/promises$/, why: 'promise log: list the caller\'s own promises, record one as itself' },
+  { methods: ['PUT'], pattern: /^\/api\/promises\/[^/]+$/, why: 'promise log: close the caller\'s own promise' },
 ]
 
 export function isAgentAllowed(path: string, method: string, agent = '', vaultAcl: () => VaultAcl = readVaultAcl): boolean {
@@ -619,6 +629,7 @@ export const AGENT_IDENTITY_BINDINGS: readonly IdentityBinding[] = [
   { methods: ['POST'], pattern: /^\/api\/approvals\/([^/]+)\/consume$/, rowGrantee: (m, lk) => lk.approvalGrantee(m[1]!),
     why: 'a sub-agent consumes only its own request or a row the main agent granted to it (for_agent), never another agent\'s' },
   { methods: ['POST'], pattern: /^\/api\/messages$/, bodyFields: ['from'], why: 'a message is sent as the caller' },
+  { methods: ['POST'], pattern: /^\/api\/gromzo-relay\/(?:reply|typing)$/, bodyFields: ['agent'], why: 'an agent speaks on its own Gromzo channel only (CODEXGROMZOCH1213)' },
   { methods: ['PUT'], pattern: /^\/api\/messages\/(\d+)$/, rowOwner: (m, lk) => lk.messageRecipient(Number(m[1])),
     why: 'only a message addressed to the caller can be closed by it' },
   { methods: ['GET', 'POST', 'DELETE'], pattern: /^\/api\/agent-taskstate\/([^/]+)(?:\/replay|\/consume)?$/, pathAgentGroup: 1,

@@ -30,6 +30,8 @@ const h = vi.hoisted(() => ({
   acl: {} as Record<string, string[]>,
   agents: ['samu', 'dani'] as string[],
   startAnswer: { ok: true } as { ok: boolean; error?: string } | Error,
+  // Card ff8723f2: AGENT_CREATE_AUTOSTART as the settings store would answer it (the fork's default is off; the start cases below set on).
+  autostart: 'on' as string,
   channelAnswer: { status: 200, body: { ok: true } } as { status: number; body: Record<string, unknown> },
 }))
 h.root = mkdtempSync(join(tmpdir(), 'agent-create-v2-'))
@@ -67,7 +69,7 @@ vi.mock('../web/routes/connectors.js', async (orig) => ({
   writeConnectorIntoAgent: (agent: string, name: string, cfg: unknown) => { h.steps.push(`mcp:${name}`); h.mcpWrites.push([agent, name, cfg]) },
 }))
 vi.mock('../web/vault-acl.js', async (orig) => ({ ...(await orig<typeof import('../web/vault-acl.js')>()), readVaultAcl: () => h.acl }))
-vi.mock('../settings-store.js', async (orig) => ({ ...(await orig<typeof import('../settings-store.js')>()), getEffectiveSettingValue: (k: string) => (k === 'AGENT_CREATE_VIA_APPROVAL' ? 'on' : '') }))
+vi.mock('../settings-store.js', async (orig) => ({ ...(await orig<typeof import('../settings-store.js')>()), getEffectiveSettingValue: (k: string) => (k === 'AGENT_CREATE_VIA_APPROVAL' ? 'on' : k === 'AGENT_CREATE_AUTOSTART' ? h.autostart : '') }))
 vi.mock('../db.js', async (orig) => {
   const real = await orig<typeof import('../db.js')>()
   return { ...real, createAgentMessage: (_f: string, _t: string, text: string) => { h.alerts.push(text); return 0 as never } }
@@ -123,8 +125,9 @@ beforeEach(() => {
   h.teamAnswer = null
   h.onCreate = null
   h.startAnswer = { ok: true }
+  h.autostart = 'on'
   h.channelAnswer = { status: 200, body: { ok: true } }
-  h.inviteAnswer = { status: 200, body: { token: 'INVITE-SECRET-TOKEN-0001', link: 'https://t.me/x?start=INVITE-SECRET-TOKEN-0001' } }
+  h.inviteAnswer ={ status: 200, body: { token: 'INVITE-SECRET-TOKEN-0001', link: 'https://t.me/x?start=INVITE-SECRET-TOKEN-0001' } }
 })
 
 describe('a version-2 approval, after the create', () => {
@@ -228,6 +231,39 @@ describe('the start at the end of an approved create', () => {
     expect(h.steps.at(-1)).toBe('start:kutato')
     expect(h.steps.filter((s) => s.startsWith('start:'))).toHaveLength(1)
     expect(h.alerts).toEqual([])
+  })
+  // Card ff8723f2: Brainy's decision for this fork is that a new agent does not start by itself. Off (the default, an
+  // empty answer and any value but "on") the create runs every step and only the start is missing; no alert either.
+  it.each(['off', '', 'OFF', 'true', '1'])('AGENT_CREATE_AUTOSTART=%j: created, every step but the start, no alert', async (value) => {
+    h.autostart = value
+    const b = await file(SLACK_SPEC)
+    await approve(b)
+    expect(h.steps).toEqual(['create', 'team', 'mcp:github', 'channel', 'invite'])
+    expect(h.steps.filter((s) => s.startsWith('start:'))).toEqual([])
+    expect(outcome(b.approvalId)).toBe('created')
+    expect(h.alerts).toEqual([])
+  })
+  it('AGENT_CREATE_AUTOSTART off: a spec with no channel is only created', async () => {
+    h.autostart = 'off'
+    const b = await file({ ...SLACK_SPEC, channel: undefined, team: undefined, mcp: undefined, invite: false })
+    await approve(b)
+    expect(h.steps).toEqual(['create'])
+    expect(outcome(b.approvalId)).toBe('created')
+  })
+  it('AGENT_CREATE_AUTOSTART off: a failed invite still says so, and the agent is not started', async () => {
+    h.autostart = 'off'
+    h.inviteAnswer = { status: 500, body: { error: 'Failed to create invite' } }
+    const b = await file(SLACK_SPEC)
+    await approve(b)
+    expect(outcome(b.approvalId)).toBe('created_invite_failed:500')
+    expect(h.steps.filter((s) => s.startsWith('start:'))).toEqual([])
+    expect(h.alerts).toHaveLength(1)
+  })
+  it('AGENT_CREATE_AUTOSTART "on" (any case, padded) starts the agent', async () => {
+    h.autostart = ' On '
+    const b = await file({ ...SLACK_SPEC, channel: undefined, team: undefined, mcp: undefined, invite: false })
+    await approve(b)
+    expect(h.steps).toEqual(['create', 'start:kutato'])
   })
   it('a spec with no channel starts the agent right after the create', async () => {
     const b = await file({ ...SLACK_SPEC, channel: undefined, team: undefined, mcp: undefined, invite: false })

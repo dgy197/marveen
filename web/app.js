@@ -4954,15 +4954,28 @@ document.getElementById('wizardCreateBtn').addEventListener('click', async () =>
     // HOSTINGERAUTOSTART1208: the new agent starts here, at the end of the wizard, with the texts saved above, through
     // the same /start the agent page uses. A failed start is not a failed create: the agent exists, and the warning
     // says why it did not start.
-    let notStarted = null
+    // Card ff8723f2 (v1.56.0): behind AGENT_CREATE_AUTOSTART, off by default (the owner's decision): with it off the
+    // agent is only created and the owner starts it. A setting that cannot be read counts as off (fail closed).
+    let autostart = false
     try {
-      const st = await fetch(`/api/agents/${encodeURIComponent(name)}/start`, { method: 'POST' })
-      if (!st.ok) {
-        const e = await st.json().catch(() => ({}))
-        if (e.error !== 'Agent is already running') notStarted = String(e.error || '') || t('common.unknown')
+      const sr = await fetch('/api/settings')
+      if (sr.ok) {
+        const sj = await sr.json()
+        const row = Array.isArray(sj && sj.settings) ? sj.settings.find((s) => s && s.key === 'AGENT_CREATE_AUTOSTART') : null
+        autostart = !!row && String(row.value).trim().toLowerCase() === 'on'
       }
-    } catch (e) {
-      notStarted = (e && e.message) || t('common.unknown')
+    } catch { autostart = false }
+    let notStarted = null
+    if (autostart) {
+      try {
+        const st = await fetch(`/api/agents/${encodeURIComponent(name)}/start`, { method: 'POST' })
+        if (!st.ok) {
+          const e = await st.json().catch(() => ({}))
+          if (e.error !== 'Agent is already running') notStarted = String(e.error || '') || t('common.unknown')
+        }
+      } catch (e) {
+        notStarted = (e && e.message) || t('common.unknown')
+      }
     }
 
     closeModal(agentWizardOverlay)

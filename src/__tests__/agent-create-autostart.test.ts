@@ -59,6 +59,9 @@ const ENGINE_START_TEXT = (() => {
   return i < 0 ? '' : APP.slice(i, APP.indexOf('\n}\n', i) + 2)
 })()
 
+// What GET /api/settings answers for AGENT_CREATE_AUTOSTART: its value, or a read that failed (fail closed = off).
+let autostartSetting: string = 'on'
+
 type Reply = { ok: boolean; data?: Record<string, unknown> } | Error
 async function wizardCreate(lang: 'hu' | 'en', put: Reply, start: Reply, current: { name: string; engine?: string } | null = null) {
   const calls: string[] = []
@@ -76,8 +79,16 @@ async function wizardCreate(lang: 'hu' | 'en', put: Reply, start: Reply, current
     'loadAgents', 'openAgentDetail', 'switchAgentTab', 'currentAgent', 'showCodexLoginStep', 'engineStartErrorText', `return ${WIZARD_CREATE}`,
   )(
     'anna', true, field, { getElementById: (id: string) => (id === 'wizardCreateBtn' ? btn : field) },
-    async (url: string, init: { method: string }) => {
-      calls.push(`${init.method} ${url}`)
+    async (url: string, init?: { method: string }) => {
+      // Card ff8723f2: the wizard reads AGENT_CREATE_AUTOSTART from the settings list before it starts the agent.
+      // That read is not a "call" of the flow below (the recorded list stays the PUT and the start), so it is answered apart.
+      if (url === '/api/settings') {
+        if (autostartSetting === 'down') throw new Error('settings down')
+        if (autostartSetting === 'refused') return { ok: false, json: async () => ({}) }
+        if (autostartSetting === 'missing') return { ok: true, json: async () => ({ settings: [{ key: 'OTHER', value: 'on' }] }) }
+        return { ok: true, json: async () => ({ settings: [{ key: 'OTHER', value: 'on' }, { key: 'AGENT_CREATE_AUTOSTART', value: autostartSetting }] }) }
+      }
+      calls.push(`${init!.method} ${url}`)
       return reply(init.method === 'PUT' ? put : start)
     },
     makeT(lang), (m: string, o: unknown) => { toasts.push([m, o]) }, () => { after.push('close') }, {},
@@ -91,7 +102,28 @@ async function wizardCreate(lang: 'hu' | 'en', put: Reply, start: Reply, current
 const NO_AUTH = 'no-claude-auth: this install has no Claude subscription login. Switch the agent to the Hostinger AI Router (agent settings, Model), add a Claude login, or give the agent its own auth.'
 
 describe('the wizard starts the new agent after step 3', () => {
+  beforeEach(() => { autostartSetting = 'on' })
   it('the handler was found', () => { expect(WIZARD_CREATE).not.toBe('') })
+
+  // Card ff8723f2: Brainy's decision for this fork is that a new agent does not start by itself (AGENT_CREATE_AUTOSTART,
+  // default off). Off, or a setting that cannot be read, the wizard saves the texts and never calls /start.
+  it.each(['off', '', 'true', 'down', 'refused', 'missing'])('AGENT_CREATE_AUTOSTART %j: the texts are saved, /start is never called, the created toast shows', async (state) => {
+    autostartSetting = state
+    const r = await wizardCreate('en', { ok: true }, { ok: true })
+    expect(r.calls).toEqual(['PUT /api/agents/anna'])
+    expect(r.toasts).toEqual([['Agent created. Connect its channel to pair it.', 'success']])
+    expect(r.after).toEqual(['close', 'list', 'detail', 'channel-tab'])
+  })
+
+  it('AGENT_CREATE_AUTOSTART on (any case, padded) starts the agent', async () => {
+    autostartSetting = ' ON '
+    const r = await wizardCreate('en', { ok: true }, { ok: true })
+    expect(r.calls).toEqual(['PUT /api/agents/anna', 'POST /api/agents/anna/start'])
+  })
+
+  it('the wizard source reads the setting under its own key', () => {
+    expect(WIZARD_CREATE).toContain("'AGENT_CREATE_AUTOSTART'")
+  })
 
   it('saves the texts first, then starts the agent through /start; created toast, then the channel tab', async () => {
     const r = await wizardCreate('hu', { ok: true }, { ok: true })
@@ -201,5 +233,33 @@ describe('one start path: the /start route and the approved create share startAg
 
   it('the bare create (POST /api/agents, createAgentFromSpec) does not start the agent', () => {
     expect(CREATE_SRC).not.toMatch(/startAgentProcess\(|startAgentAndKeepUp\(|addDesiredAgent\(/)
+  })
+})
+
+// Card ff8723f2: the switch itself. Off by default; turning it on is a loosening (the owner's session, not a .env line).
+describe('AGENT_CREATE_AUTOSTART in the settings registry', () => {
+  it('is registered with the default off, and accepts only on or off', async () => {
+    const { getSettingDefinition, validateSettingValue } = await import('../config-registry.js')
+    const def = getSettingDefinition('AGENT_CREATE_AUTOSTART')
+    expect(def?.default).toBe('off')
+    expect(validateSettingValue(def!, 'on').ok).toBe(true)
+    expect(validateSettingValue(def!, 'off').ok).toBe(true)
+    expect(validateSettingValue(def!, 'maybe').ok).toBe(false)
+  })
+
+  it('switching it on loosens, switching it off or leaving it on does not', async () => {
+    const { getSettingDefinition } = await import('../config-registry.js')
+    const loosens = getSettingDefinition('AGENT_CREATE_AUTOSTART')!.loosens!
+    expect(loosens('off', 'on')).toBe(true)
+    expect(loosens('', 'On')).toBe(true)
+    expect(loosens('on', 'off')).toBe(false)
+    expect(loosens('on', 'on')).toBe(false)
+  })
+
+  it('the approved create reads only an explicit "on"', async () => {
+    const { agentCreateAutostartOn } = await import('../web/agent-create-approval.js')
+    expect(agentCreateAutostartOn(() => 'on')).toBe(true)
+    expect(agentCreateAutostartOn(() => ' ON ')).toBe(true)
+    for (const v of ['off', '', 'true', '1', 'yes']) expect(agentCreateAutostartOn(() => v)).toBe(false)
   })
 })
