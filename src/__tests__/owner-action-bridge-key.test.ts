@@ -72,7 +72,7 @@ beforeEach(async () => {
   const out = { status: 0 }
   const res: any = { writeHead(s: number) { out.status = s; return res }, setHeader() {}, end() {} }
   const url = new URL('http://127.0.0.1:3420/api/auth/users')
-  await tryHandleAuth({ req: reqWith({}, '/api/auth/users', 'POST', { username: 'owner', password: 'super-secret-pw' }), res, path: url.pathname, method: 'POST', url, auth: { kind: 'token' } } as RouteContext)
+  await tryHandleAuth({ req: reqWith({}, '/api/auth/users', 'POST', { username: 'owner', password: 'super-secret-pw', confirm_no_reset_path: true }), res, path: url.pathname, method: 'POST', url, auth: { kind: 'token' } } as RouteContext)
   expect(out.status).toBe(201)
   ownerId = getDashboardUser('owner')!.id
   cookie = createSession({ userId: ownerId, username: 'owner' })
@@ -225,7 +225,8 @@ describe('which call site asks which predicate (source pin, every route file)', 
     // auth.ts mayActAsOwner: users list, key revoke, user delete, the one inside mayActAsOwnerOrFirstRun, and the
     // user create's branch decided once (ONBOARDOWNERPW1107: the owner's proof, or the first-run pass recounted
     // before the insert); first-run: the first user and the first key mint.
-    for (const [f, n, first] of [['auth.ts', 13, 2] /* F1 31fbe508: + the password reset request (owner only); DOCKERHTTPS1119: + totpOwner, the two-step sign-in's owner gate (no first-run pass); MVDKSCOPE917: + the messenger key mint (owner only, no first-run pass); DELEGAPPROVER1123: + the approver list, create and change (owner only, no first-run pass); FIGURAKULCS1125: + the companion key mint (owner only, no first-run pass); + the key list's bound address (owner only, a read: the key list itself stays open) */, ['security.ts', 0, 1], ['operator-access.ts', 1, 0], ['onboarding.ts', 3, 2] /* ONBOARDNOTG1108: + the wizard close flag; DOCKERUX1118: + the install language switch (owner session only, no first-run pass) */, ['claude-plans-login.ts', 1, 1]] as const) {
+    // card ff8723f2 (v1.56.0 merge): the counts are the merged files' own (ours + upstream's new gates); auth.ts keeps the fork's F1 password reset request.
+    for (const [f, n, first] of [['auth.ts', 13, 2] /* F1 31fbe508: + the password reset request (owner only); DOCKERHTTPS1119: + totpOwner, the two-step sign-in's owner gate (no first-run pass); MVDKSCOPE917: + the messenger key mint (owner only, no first-run pass); DELEGAPPROVER1123: + the approver list, create and change (owner only, no first-run pass); FIGURAKULCS1125: + the companion key mint (owner only, no first-run pass); + the key list's bound address (owner only, a read: the key list itself stays open) */, ['security.ts', 0, 1], ['operator-access.ts', 1, 0], ['onboarding.ts', 5, 2] /* ONBOARDNOTG1108: + the wizard close flag; DOCKERUX1118: + the install language switch (owner session only, no first-run pass); HOSTINGERWIZKEY1208: + the status's keyStored and the stored router key's use (owner only, no first-run pass) */, ['claude-plans-login.ts', 2, 2] /* ONBSETUPTOKEN1208: + the setup wizard's login, on the gate of POST /api/onboarding/claude-auth (first-run while no Claude credential, else the owner; no Bridge key) */] as const) {
       expect([f, count(f, 'mayActAsOwner'), count(f, 'mayActAsOwnerOrFirstRun')]).toEqual([f, n, first])
     }
   })
@@ -238,10 +239,15 @@ describe('which call site asks which predicate (source pin, every route file)', 
     expect(src('operator-access.ts')).toContain('!bridgeOwner(auth, req)')
   })
   it('the agent, channel, plan, provider and connector gates take the owner gate; only agent create, channel setup and a channel\'s first pairing approve take the first-run setup', () => {
-    for (const [f, owner, first] of [['agents.ts', 24, 3] /* MAINAUTHSWITCH1107: + the main auth switch; DEEPEXPIRY24: + the context-guard PUT's setBy record (not a gate, the token path is unchanged); HOSTINGERROUTER1122: + the router model list; #2652: + a codex agent created with codexSandbox 'full-access' (owner only, no first-run pass) */, ['connectors.ts', 10, 0] /* MAINAUTH1107: + agent-*-api-key writes */, ['claude-plans.ts', 3, 0], ['custom-providers.ts', 1, 0], ['agent-terminal.ts', 4, 0] /* + the pane size (resize-window) */] as const) {
+    // card ff8723f2 (v1.56.0 merge): agents.ts counts 28 in the merged file (upstream has 27; one more is the fork's own, to be re-checked if agents.ts changes again).
+    for (const [f, owner, first] of [['agents.ts', 28, 3] /* CODEXOPEN1214: + the Codex create default (full-access with the owner session, relay without); MAINAUTHSWITCH1107: + the main auth switch; DEEPEXPIRY24: + the context-guard PUT's setBy record (not a gate, the token path is unchanged); HOSTINGERROUTER1122: + the router model list; #2652: + a codex agent created with codexSandbox 'full-access' (owner only, no first-run pass); CODEXCONFHATAR1212: + the engine boundary review (owner only, no first-run pass); CODEXLOGIN1213: + a Codex agent's login, the codex-login route (owner only, no first-run pass: sign-in material); CODEXMODELPICK1214: + the Codex model list (owner only, no first-run pass: it reads the owner's Codex folder) */, ['connectors.ts', 12, 0] /* MAINAUTH1107: + agent-*-api-key writes; VAULTWRITEGATE1204: + overwriting an existing secret, + deleting a secret */, ['claude-plans.ts', 3, 0], ['custom-providers.ts', 1, 0], ['agent-terminal.ts', 4, 0] /* + the pane size (resize-window) */] as const) {
       expect([f, count(f, 'mayActAsOwner'), count(f, 'mayActAsOwnerOrFirstRun')]).toEqual([f, owner, first])
     }
     expect(src('agents.ts')).toContain("firstPairing ? mayActAsOwnerOrFirstRun(ctx.auth, req, 'first-pairing') : mayActAsOwner(ctx.auth, req)")
+    // CODEXLOGIN1213: the Codex login route takes the plain owner gate, ahead of the agent lookup
+    // CODEXMODELPICK1214: the Codex model list takes the plain owner gate, before the agent name or any file is read
+    expect(src('agents.ts')).toMatch(/if \(path === '\/api\/codex\/models' && method === 'GET'\) \{\n\s+if \(!mayActAsOwner\(ctx\.auth, req\)\) \{\n\s+refuseOwner\(res, 'The Codex model list needs[^\n]*\n\s+return true\n\s+\}\n\s+let agentHome/)
+    expect(src('agents.ts')).toMatch(/if \(codexLoginMatch\) \{[\s\S]{0,600}?if \(!mayActAsOwner\(ctx\.auth, req\)\) \{\n\s+refuseOwner\(res, 'The Codex login of an agent needs[^\n]*\n\s+return true\n\s+\}\n\s+if \(isMainChannelsAgent\(name\)/)
   })
 })
 
@@ -412,7 +418,7 @@ describe('on the real routes', () => {
   it('R4: dashboard users: key + cookie adds and removes one; a logged-out cookie does not', async () => {
     const key = keyOf()
     const withCookie = { authorization: `Bearer ${key}`, cookie: cookieHeader() }
-    expect((await hit(tryHandleAuth, 'POST', '/api/auth/users', withCookie, { username: 'second', password: 'super-secret-pw' })).status).toBe(201)
+    expect((await hit(tryHandleAuth, 'POST', '/api/auth/users', withCookie, { username: 'second', password: 'super-secret-pw', confirm_no_reset_path: true })).status).toBe(201)
     expect((await hit(tryHandleAuth, 'DELETE', '/api/auth/users/second', withCookie)).status).toBe(200)
     revokeSession(cookie)
     expect((await hit(tryHandleAuth, 'POST', '/api/auth/users', withCookie, { username: 'third', password: 'super-secret-pw' })).status).toBe(403)

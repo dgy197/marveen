@@ -359,6 +359,31 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
+/**
+ * Upstream 72a92df4 (#2838, card ff8723f2 A7): after a DELIVERED send, one mail_sent row in the action log
+ * (sender_check.py --sent graph; it stores per address only a sha256 and the domain, never an address, a subject or a
+ * text). Never exits and never throws: the mail is already out, so a failed log write is one stderr line and changes
+ * neither the exit code nor the stdout of the send. Graph's sendMail returns no message id, so the row has none. Only
+ * the recipient lists and the attachment COUNT are handed over: no body, no subject, no attachment name.
+ */
+function recordSent(to: string[], cc: string[] | undefined, attachmentCount: number): void {
+  try {
+    // A checkout without the hook file has no action log: nothing to write, and no python started for it (the
+    // default install needs no python for a send: see ledgerOptedIn).
+    const writer = resolve(REPO_ROOT, 'scripts', 'hooks', 'sender_check.py')
+    try { if (!statSync(writer).isFile()) return } catch { return }
+    const python = resolveTrustedPython()
+    if (!python) { console.error('graph-mail: action-log row not written (no trusted python3)'); return }
+    const letter ={ to, cc: cc ?? [], attachments: Array.from({ length: attachmentCount }, () => 1) }
+    const r = spawnSync(python, ['-I', writer, '--sent', 'graph'],
+      { input: JSON.stringify(letter), encoding: 'utf-8', timeout: 10_000, env: trustedPythonEnv() })
+    if (r.error) console.error(`graph-mail: action-log row not written (${r.error.message})`)
+    if ((r.stderr || '').trim()) console.error(r.stderr.trim())
+  } catch (err) {
+    console.error(`graph-mail: action-log row not written (${errorText(err)})`)
+  }
+}
+
 // --- Daily-log entry after a successful send or forward (card f90928e3, part B) --
 // One line in agent brainy's daily log: who got a letter, about what, when.
 // Never the body, the comment, the cc/bcc list, or an attachment (or its name):
@@ -845,6 +870,7 @@ async function send(argv: string[]): Promise<number> {
   }
   console.log(`sent to ${args.to}`)
   await postSentEntry(args.to.split(','), args.subject) // best-effort, after the send (card f90928e3)
+  recordSent(args.to.split(','), args.cc?.split(','), attachments.length) // best-effort, after the success line (#2838)
   return 0
 }
 

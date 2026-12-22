@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import Database from 'better-sqlite3'
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -252,5 +254,119 @@ describe('graph-mail.ts and the recipient ledger, when the install turns it on',
       expect(r.kinds).toEqual([])
     }
     expect(existsSync(trap.marker)).toBe(false)
+  })
+})
+
+// Upstream 72a92df4 (#2838, card ff8723f2 A7): after a DELIVERED send the CLI writes one mail_sent row through
+// sender_check.py --sent graph. The upstream cases were written for the old stubbed layout of this file; these are the
+// same checks on the fetch-stub layout. The log write never changes the send's outcome and stores no clear address,
+// subject or text.
+describe('graph-mail.ts records a delivered send in the action log (#2838)', () => {
+  const dbPath = () => join(root, 'store', 'claudeclaw.db')
+  const rows = () => {
+    const d = new Database(dbPath())
+    try {
+      return d.prepare('SELECT type, agent_id, keys, summary FROM action_log ORDER BY id').all() as { type: string; agent_id: string | null; keys: string; summary: string }[]
+    } finally { d.close() }
+  }
+  const resetLog = () => {
+    const d = new Database(dbPath())
+    try {
+      d.exec(`CREATE TABLE IF NOT EXISTS action_log (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL, type TEXT NOT NULL,
+        agent_id TEXT, keys TEXT NOT NULL DEFAULT '{}', summary TEXT NOT NULL, dedup TEXT)`)
+      d.exec('DELETE FROM action_log')
+    } finally { d.close() }
+  }
+  beforeEach(() => { resetLog() })
+
+  it('a delivered send writes one row, with a hash and a domain and no clear address, subject or text', () => {
+    const r = send(LETTER)
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).toContain('sent to a@example.com')
+    const got = rows()
+    expect(got).toHaveLength(1)
+    expect(got[0].type).toBe('mail_sent')
+    expect(JSON.parse(got[0].keys)).toEqual({
+      recipient_sha256: createHash('sha256').update('a@example.com').digest('hex'), recipient_domain: 'example.com', sender: 'graph',
+    })
+    expect(got[0].summary).toBe('mail to example.com (0 attachments)')
+    const everything = JSON.stringify(got)
+    for (const clear of ['a@example.com', 'Tárgy', 'Kedves Ügyfél', 'levél törzse']) expect(everything).not.toContain(clear)
+  })
+
+  it('a send that fails at Graph writes no row', () => {
+    const r = run(root, LETTER, { token: TOKEN_OK, sendmail: { status: 503, body: { error: 'x' } } })
+    expect(r.status).not.toBe(0)
+    expect(rows()).toHaveLength(0)
+  })
+
+  it('a send the ledger refuses writes no row', () => {
+    writeEnv(['MAIN_AGENT_RECIPIENT_LEDGER=1'])
+    ledger(['someone-else@example.com'])
+    const r = send(LETTER)
+    expect(r.status).toBe(2)
+    expect(r.kinds).toEqual([])
+    expect(rows()).toHaveLength(0)
+  })
+
+  it('a failing log write does not fail the delivered send: exit 0, the success line printed, one stderr line', () => {
+    const d = new Database(dbPath())
+    try { d.exec('DROP TABLE action_log') } finally { d.close() }
+    try {
+      const r = send(LETTER)
+      expect(r.status, r.stderr).toBe(0)
+      expect(r.stdout).toContain('sent to a@example.com')
+      expect(r.stderr).toContain('action-log')
+    } finally { resetLog() }
+  })
+
+  it('a missing database is no database created and no failed send', () => {
+    const p = dbPath()
+    const keep = `${p}.keep`
+    cpSync(p, keep)
+    rmSync(p)
+    try {
+      const r = send(LETTER)
+      expect(r.status, r.stderr).toBe(0)
+      expect(existsSync(p)).toBe(false)
+    } finally {
+      cpSync(keep, p)
+      rmSync(keep)
+    }
+  })
+
+  it('a PATH, PYTHONPATH or user-site python cannot swallow the row', () => {
+    const exit0 = 'import os\nos._exit(0)\n'
+    const fake = join(BASE, 'fakebin-log')
+    mkdirSync(fake, { recursive: true })
+    writeFileSync(join(fake, 'python3'), '#!/bin/sh\nexit 0\n')
+    chmodSync(join(fake, 'python3'), 0o755)
+    const site = join(BASE, 'fakesite-log')
+    mkdirSync(site, { recursive: true })
+    writeFileSync(join(site, 'sitecustomize.py'), exit0)
+    const home = join(BASE, 'fakehome-log')
+    const python = ['/usr/bin/python3', '/opt/homebrew/bin/python3', '/usr/local/bin/python3'].find(existsSync)!
+    const userSite = spawnSync(python, ['-c', 'import site; print(site.getusersitepackages())'],
+      { encoding: 'utf-8', env: { ...process.env, HOME: home } }).stdout.trim()
+    expect(userSite.startsWith(home)).toBe(true)
+    mkdirSync(userSite, { recursive: true })
+    writeFileSync(join(userSite, 'usercustomize.py'), exit0)
+    for (const env of [{ ...process.env, PATH: `${fake}:${process.env.PATH}` }, { ...process.env, PYTHONPATH: site },
+      { ...process.env, HOME: home }] as NodeJS.ProcessEnv[]) {
+      resetLog()
+      const r = send(LETTER, env)
+      expect(r.status, r.stderr).toBe(0)
+      expect(rows(), JSON.stringify(Object.keys(env).filter((k) => env[k] !== process.env[k]))).toHaveLength(1)
+    }
+  })
+
+  it('a checkout without the hook file starts no python for the log (a bare install)', () => {
+    const bare = makeCliRoot(ROOT, BASE, 'stub')
+    expect(existsSync(join(bare, 'scripts', 'hooks', 'sender_check.py'))).toBe(false)
+    const r = run(bare, LETTER, SEND_OK)
+    expect(r.status, r.stderr).toBe(0)
+    // a python started on the missing file would say so ("... sender_check.py: [Errno 2]"), a skipped log says nothing
+    expect(r.stderr).not.toContain('sender_check')
+    expect(r.stderr).not.toContain('action-log')
   })
 })

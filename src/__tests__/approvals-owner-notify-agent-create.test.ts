@@ -92,17 +92,23 @@ describe('the default agent_create notifier', () => {
   })
 })
 
-describe('EMAILTGBOT1201: an email_send request also goes to the Telegram approval bot', () => {
+describe('EMAILTGBOT1201 is NOT taken (card ff8723f2 A7): an email_send request never goes to the Telegram approval bot', () => {
   const req = (category: string) => createApproval({
     id: `es-notify-${n++}`, agent_id: 'marveen', category, action_description: 'level', action_payload: null,
     timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: 'a'.repeat(64),
   })
-  it('an email_send request: posted once, in the request language; the normal notice still goes', async () => {
+  // Upstream posts the verified letter with its separate bot as well. In the fork an email_send request has exactly one
+  // button message, the bound one on the main bot (sendOwnerNotification); a second post would be a second button
+  // message (and a second way to approve) for one request, so the expectation turned from "posted once" to "never".
+  it('an email_send request: not posted with the approval bot, in any language; the normal notice still goes', async () => {
     const a = req('email_send')
     _notifyOwnerForTest(a, 'en')
+    const b = req('email_send')
+    _notifyOwnerForTest(b, 'hu')
     await settle()
-    expect(emailBotPosts).toEqual([[a.id, 'email_send', 'en']])
-    expect(slackTexts).toHaveLength(1)
+    expect(emailBotPosts).toEqual([])
+    expect(telegramBotPosts).toEqual([])
+    expect(slackTexts).toHaveLength(2)
   })
   it('any other category: not through the email_send path', async () => {
     _notifyOwnerForTest(req('data_delete'), 'hu')
