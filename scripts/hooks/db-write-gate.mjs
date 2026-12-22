@@ -88,6 +88,10 @@ import {
 } from '../self-pace-gate.mjs'
 import { claudeInvocations } from './child-claude-channel-guard.mjs'
 import { mcpFileTargets } from './mcp-file-targets.mjs'
+// card ff8723f2 A3: the getopt reader and the carrier reader (xargs, env -S, python -c, find -exec, tmux, ssh, ...) of the
+// Keychain and dashboard-user rules; scripts/hooks/lib/ because a module directly in scripts/hooks/ would need a
+// hook-registration EXEMPT entry (hook-registration-completeness.test.ts reads that directory, not its subdirectories).
+import { carrierRead, getoptRead, GETOPT_SPECS, securityCallVerdict, CLAUDE_LOGIN_ANYWHERE_RX } from './lib/command-carriers.mjs'
 
 // The install this gate guards: scripts/hooks/ -> scripts/ -> root.
 export const INSTALL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -4635,7 +4639,9 @@ function keychainStdinSafe(text) {
   const m = /(?:^|[;&(]|\|\|)\s*(?:printf|echo)\s+([^|;&]*)\|\s*(?:\/usr\/bin\/)?security\s+-[a-z]*[ip]/.exec(text)
   return !!m && !/[$`]/.test(m[1]) && !/(?<!<)<(?!<)/.test(text)
 }
-export function keychainLoginWrite(command) {
+// card ff8723f2 A3b: the original reading is kept as it was (a deny of it stays a deny); keychainLoginWrite below is
+// "that reading OR the carrier reading", so the rule only grows.
+function keychainLoginWriteDirect(command) {
   const text = String(command ?? '')
   if (!/s['"\\]*e['"\\]*c['"\\]*u['"\\]*r['"\\]*i['"\\]*t['"\\]*y/.test(text)) return false
   // A heredoc body is data here (a shell that reads one is judged as shell code by decide()); unsplittable: every line
@@ -4676,6 +4682,53 @@ export function keychainLoginWrite(command) {
     if (services.some((s) => s.dollar || /[$`\u0000]/.test(s.value) || CLAUDE_LOGIN_SERVICE_RX.test(s.value.trim()))) return true
   }
   return false
+}
+
+// KEYCHAINCARRIERS (card ff8723f2 A3b, d6edb360 findings): the second reading. The program name and the first look are read in
+// any case (the host's file system ignores case: `SECURITY`, `/usr/bin/Security` run the same binary); the call is read
+// by a getopt table (`-Us X` is -U and -s X, an option that takes a value swallows the next word, every -s counts, not
+// only the last); `security delete-keychain` of the login keychain, of the default one (no operand) or of a keychain the
+// gate cannot name denies; and the call is followed into its carriers: xargs (it appends words from stdin, so any write
+// verb or a missing verb denies whatever the service), find -exec, env -S, sh -c, tmux, ssh, npm exec -c, and
+// python/node/perl code. Where the text that runs is not provably known, it denies. Stated limit as before: a script file,
+// a symlink made in the same command, a name built at run time, a command read from stdin.
+const KEYCHAIN_LOOK_RX = /s['"\\]*e['"\\]*c['"\\]*u['"\\]*r['"\\]*i['"\\]*t['"\\]*y/i
+const KEYCHAIN_CODE_WRITE_RX = /(?:add|delete|set)-generic-password|partition-list|delete-keychain/i
+function keychainCodeDeny(code, depth) {
+  const flat = String(code).replace(/["'\\]/g, '')
+  if (!/security/i.test(flat) || !KEYCHAIN_CODE_WRITE_RX.test(flat)) return false
+  if (CLAUDE_LOGIN_ANYWHERE_RX.test(flat)) return true
+  let proved = false
+  for (const lit of String(code).match(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g) ?? []) {
+    const t = lit.slice(1, -1)
+    if (!/security/i.test(t) || !KEYCHAIN_CODE_WRITE_RX.test(t)) continue
+    if (keychainLoginWrite(t, depth + 1)) return true
+    proved = true
+  }
+  return !proved // the call is built from pieces the gate cannot read
+}
+function keychainSegmentDeny(words, stdinFed, depth) {
+  if (depth > SHELL_CODE_DEPTH) return true
+  const c = carrierRead(words)
+  if (c.undecidable && words.some((w) => /security/i.test(String(w?.value ?? '')))) return true
+  if (c.program === 'security' && securityCallVerdict(c.words.slice(1), { stdinFed }).deny) return true
+  for (const t of c.texts) if (keychainLoginWrite(t, depth + 1)) return true
+  for (const code of c.code) if (keychainCodeDeny(code, depth)) return true
+  for (const inner of c.inner) if (keychainSegmentDeny(inner.words, stdinFed || inner.stdinFed, depth + 1)) return true
+  return false
+}
+function keychainCarrierWrite(command, depth) {
+  const text = String(command ?? '')
+  if (!KEYCHAIN_LOOK_RX.test(text)) return false
+  const segs = shellSegments(text)?.map((s) => s.own) ?? splitSegments(text)
+  return segs.some((seg) => {
+    let words = shellWords(seg) ?? roughWords(seg)
+    while (words.length && ROUGH_CONTROL.has(words[0].value)) words = words.slice(1)
+    return keychainSegmentDeny(words, false, depth)
+  })
+}
+export function keychainLoginWrite(command, depth = 0) {
+  return keychainLoginWriteDirect(command) || keychainCarrierWrite(command, depth)
 }
 
 // The dashboard-user break-glass CLI (DASHUSERGATE1123): reset-password, add, remove, totp:off, sessions:clear and
@@ -4742,7 +4795,9 @@ function dashboardUserCliWord(rest, w, i, textNames) {
   if (afterJs) return true
   return last === 'dashboard-user' && before.some((p) => DASHBOARD_USER_PKG_RUNNERS.has(p))
 }
-export function dashboardUserWrite(command, depth = 0) {
+// card ff8723f2 A3b: the original reading is kept as it was; dashboardUserWrite below is "that reading OR the carrier
+// reading", so the rule only grows.
+function dashboardUserWriteDirect(command, depth = 0) {
   const text = String(command ?? '')
   const flat = text.toLowerCase().replace(/["'\\]/g, '')
   const named = flat.includes('dashboard-user')
@@ -4760,6 +4815,69 @@ export function dashboardUserWrite(command, depth = 0) {
     if (verb.dollar || verb.dqDollar || DASHBOARD_USER_OPEN_RX.test(verb.value)) return true
     return /^[\w:-]+$/.test(verb.value) && !DASHBOARD_USER_READS.has(verb.value)
   })
+}
+
+// DASHUSERCARRIERS (card ff8723f2 A3b, d6edb360 findings): the second reading. The CLI's name in ANY carrier (xargs, `xargs -a`,
+// find -exec, env -S, sh -c, tmux, ssh, npm exec -c, nohup/timeout/nice, python/node/perl code) is followed, and where it
+// is RUN (under a JS runner or a package runner, or as the command word itself) the verb must be PROVABLY a reader:
+// `list`, the help, or no verb at all. Anything else denies: a path or an option value in the verb's place
+// (`npm run dashboard-user --cache /tmp/x -- totp:off`), the CLI as a node preload (`node --import ./dist/dashboard-user-cli.js
+// ./x totp:off`: the preload's main() reads the NEXT script's argv), a missing verb behind xargs (it comes from stdin),
+// an option the getopt table does not know. Interpreter code that names the CLI denies (what it runs is not known).
+// A cp, grep, git, vitest or echo that only NAMES the CLI keeps the first reading (no run, no deny).
+const DASHBOARD_USER_PRELOAD_OPTS = new Set(['--import', '--require', '-r', '--loader', '--experimental-loader'])
+const DASHBOARD_USER_HELP = new Set(['list', '-h', '--help'])
+const dashboardUserNamed = (s) => String(s).toLowerCase().replace(/["'\\]/g, '').includes('dashboard-user')
+function dashboardUserStrictDeny(rest, stdinFed, named) {
+  const name = segCommand(rest)
+  if (!name || name === 'git' || isReadOnlyFsCommand(rest, name)) return false
+  const at = rest.findIndex((w, i) => dashboardUserCliWord(rest, w, i, named))
+  if (at < 0) return false
+  const w = rest[at]
+  const word = String(w.value)
+  const last = lastPart(word).toLowerCase()
+  const before = rest.slice(0, at).map((p) => lastPart(p.value).toLowerCase())
+  const jsRun = before.some((p) => DASHBOARD_USER_JS_RUNNERS.has(p))
+  const pkgRun = before.some((p) => DASHBOARD_USER_PKG_RUNNERS.has(p))
+  const pkgScript = pkgRun && !word.includes('/') && !/\.[cm]?[jt]s$/.test(last)
+  const after = rest.slice(at + 1)
+  // the verb is the first word that is not an option (as in the first reading); a verb that is not provably `list`, or a
+  // missing one behind xargs (stdin supplies it), denies; an option alone (--help, --check) is no verb
+  const verbDeny = (ws) => {
+    const v = ws.find((x) => !String(x.value).startsWith('-'))
+    return v ? !(!v.dollar && !v.dqDollar && !v.ansi && DASHBOARD_USER_HELP.has(String(v.value))) : stdinFed
+  }
+  if (pkgScript) {
+    const r = getoptRead(after, GETOPT_SPECS.npm)
+    if (r.undecidable) return true
+    if (r.opts.some((o) => o.name === 'help' || o.name === 'h')) return false
+    return verbDeny(r.operands)
+  }
+  if (!jsRun && !(at === 0 && word.includes('/'))) return false
+  const prev = at > 0 ? String(rest[at - 1].value) : ''
+  if (word.startsWith('-') || DASHBOARD_USER_PRELOAD_OPTS.has(prev)) return true
+  return verbDeny(after)
+}
+function dashboardUserSegmentDeny(words, stdinFed, named, depth) {
+  if (depth > SHELL_CODE_DEPTH) return true
+  const c = carrierRead(words)
+  if (c.undecidable && words.some((w) => dashboardUserNamed(w?.value ?? ''))) return true
+  if (dashboardUserStrictDeny(c.words, stdinFed, named)) return true
+  for (const t of c.texts) if (dashboardUserWrite(t, depth + 1)) return true
+  for (const code of c.code) if (dashboardUserNamed(code)) return true
+  for (const inner of c.inner) if (dashboardUserSegmentDeny(inner.words, stdinFed || inner.stdinFed, named, depth + 1)) return true
+  return false
+}
+function dashboardUserCarrierWrite(command, depth) {
+  const text = String(command ?? '')
+  const flat = text.toLowerCase().replace(/["'\\]/g, '')
+  const named = flat.includes('dashboard-user')
+  if (!named && !(DASHBOARD_USER_SPELL_RX.test(text) && DASHBOARD_USER_RUNNER_TEXT_RX.test(flat))) return false
+  const segs = shellSegments(text, { surface: 'security' }) ?? splitSegments(text).map((own) => ({ own }))
+  return segs.some(({ own }) => dashboardUserSegmentDeny(wordsOf(own), false, named, depth))
+}
+export function dashboardUserWrite(command, depth = 0) {
+  return dashboardUserWriteDirect(command, depth) || dashboardUserCarrierWrite(command, depth)
 }
 
 // --- MCP tools (MCPWRITEGATE1104) -------------------------------------------------------------------------------
