@@ -311,7 +311,9 @@ describe('worker token-swap restart: wiring pins', () => {
     const newSession = src.indexOf("execFileSync(TMUX, ['new-session'")
     expect(stamp).toBeGreaterThan(-1)
     expect(newSession).toBeGreaterThan(stamp)
-    expect(src).toContain('(exportsFleetToken ? `export CLAUDE_CODE_OAUTH_TOKEN="$(cat ')
+    // card ff8723f2: the export is now the second arm of the own-token ternary (`oauthExport`, a worker with its own
+    // setup-token file exports that one); the fleet-token arm is still the same `exportsFleetToken ?` decision.
+    expect(src).toContain(': exportsFleetToken ? `export CLAUDE_CODE_OAUTH_TOKEN="$(cat ')
   })
 
   it('the restart logic never touches the main agent id', () => {

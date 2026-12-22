@@ -2789,14 +2789,14 @@ with tempfile.TemporaryDirectory() as td:
 print("\nLEVELKAPUGOOGLE1201: a connector approval covers only its own letter")
 _CON = "mcp__claude_ai_Gmail__"
 _con_cases = [
-    ("forward m1 -> forward m2", {"tool_name": _CON + "forward", "tool_input": {"messageId": "m1", "to": ["a@b.hu"], "body": "Tovabbitom."}},
-     {"tool_name": _CON + "forward", "tool_input": {"messageId": "m2", "to": ["a@b.hu"], "body": "Tovabbitom."}}),
-    ("reply -> reply_all (same messageId and body)", {"tool_name": _CON + "reply", "tool_input": {"messageId": "m1", "body": "Koszonom."}},
-     {"tool_name": _CON + "reply_all", "tool_input": {"messageId": "m1", "body": "Koszonom."}}),
-    ("reply -> reply with replyAll", {"tool_name": _CON + "reply", "tool_input": {"messageId": "m1", "body": "Koszonom."}},
-     {"tool_name": _CON + "reply", "tool_input": {"messageId": "m1", "body": "Koszonom.", "replyAll": True}}),
-    ("reply_all m1 -> reply_all m2", {"tool_name": _CON + "reply_all", "tool_input": {"messageId": "m1", "body": "Koszonom."}},
-     {"tool_name": _CON + "reply_all", "tool_input": {"messageId": "m2", "body": "Koszonom."}}),
+    ("forward m1 -> forward m2", {"tool_name": _CON + "forward", "tool_input": {"messageId": "m1", "to": ["a@b.hu"], "subject": "Továbbítás", "body": "Továbbítom a levelet."}},
+     {"tool_name": _CON + "forward", "tool_input": {"messageId": "m2", "to": ["a@b.hu"], "subject": "Továbbítás", "body": "Továbbítom a levelet."}}),
+    ("reply -> reply_all (same messageId and body)", {"tool_name": _CON + "reply", "tool_input": {"messageId": "m1", "subject": "Köszönöm", "body": "Köszönöm a levelet."}},
+     {"tool_name": _CON + "reply_all", "tool_input": {"messageId": "m1", "subject": "Köszönöm", "body": "Köszönöm a levelet."}}),
+    ("reply -> reply with replyAll", {"tool_name": _CON + "reply", "tool_input": {"messageId": "m1", "subject": "Köszönöm", "body": "Köszönöm a levelet."}},
+     {"tool_name": _CON + "reply", "tool_input": {"messageId": "m1", "subject": "Köszönöm", "body": "Köszönöm a levelet.", "replyAll": True}}),
+    ("reply_all m1 -> reply_all m2", {"tool_name": _CON + "reply_all", "tool_input": {"messageId": "m1", "subject": "Köszönöm", "body": "Köszönöm a levelet."}},
+     {"tool_name": _CON + "reply_all", "tool_input": {"messageId": "m2", "subject": "Köszönöm", "body": "Köszönöm a levelet."}}),
 ]
 with tempfile.TemporaryDirectory() as td:
     for i, (label, approved, other) in enumerate(_con_cases):
@@ -2834,7 +2834,7 @@ with tempfile.TemporaryDirectory() as td:
           f"exit={code} err={err[:160]!r}")
 
     # A reply_all/forward call with a key the anchor does not cover (an `id` naming the original) is unreadable.
-    unk = {"tool_name": _CON + "forward", "tool_input": {"id": "m1", "to": ["a@b.hu"], "body": "Tovabbitom."}}
+    unk = {"tool_name": _CON + "forward", "tool_input": {"id": "m1", "to": ["a@b.hu"], "subject": "Továbbítás", "body": "Továbbítom a levelet."}}
     store = make_store(os.path.join(td, "unk"), level=2)
     approve(store, gate_anchor_of(_con_cases[0][1]))  # the readable forward the unanchored call would otherwise share an anchor with
     code, _, err = run_gate(store, unk)
@@ -2842,9 +2842,9 @@ with tempfile.TemporaryDirectory() as td:
           code == 2 and unconsumed_rows(store) == 1, f"exit={code} err={err[:160]!r}")
 
     # A reply-all (or a reply_all/forward tool) never goes the standing-recipient route, whatever `to` says.
-    for label, call in (("reply_all tool", {"tool_name": _CON + "reply_all", "tool_input": {"to": ["dani@pelda.hu"], "body": "Koszonom."}}),
-                        ("reply with replyAll", {"tool_name": _CON + "reply", "tool_input": {"to": ["dani@pelda.hu"], "body": "Koszonom.", "replyAll": True}}),
-                        ("reply with an empty replyAll", {"tool_name": _CON + "reply", "tool_input": {"to": ["dani@pelda.hu"], "body": "Koszonom.", "replyAll": ""}})):
+    for label, call in (("reply_all tool", {"tool_name": _CON + "reply_all", "tool_input": {"to": ["dani@pelda.hu"], "subject": "Köszönöm", "body": "Köszönöm a levelet."}}),
+                        ("reply with replyAll", {"tool_name": _CON + "reply", "tool_input": {"to": ["dani@pelda.hu"], "subject": "Köszönöm", "body": "Köszönöm a levelet.", "replyAll": True}}),
+                        ("reply with an empty replyAll", {"tool_name": _CON + "reply", "tool_input": {"to": ["dani@pelda.hu"], "subject": "Köszönöm", "body": "Köszönöm a levelet.", "replyAll": ""}})):
         store = make_store(os.path.join(td, "st-" + label.replace(" ", "-")), level=2)
         write_standing(store, {"recipients": ["dani@pelda.hu"]})
         activate_standing(store, "dani@pelda.hu")

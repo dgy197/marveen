@@ -152,6 +152,10 @@ describe('probe count does not grow with the words (acceptance 3)', () => {
     // card ff8723f2: the bound moved 24 -> 36 (measured: 36 for both 10 and 30 words). The gate now judges two more
     // path tables (the Codex homes, the Gromzo spool) that this test leaves at their defaults; each adds a fixed number
     // of probes. The count stays independent of the number of words, which is what the acceptance pins (a === b above).
-    expect(a).toBeLessThanOrEqual(36)
+    // The ceiling is not a fixed number: every path component of the temp dir adds a fixed 3 probes (realpath, lstat,
+    // readlink), so a deeper TMPDIR (measured: 39 in the sandbox against 36 on the plain host) must not turn it red.
+    // Measured 36 at 8 components = 3 * depth + 12; 2 probes of slack.
+    const depth = tmp.split('/').filter(Boolean).length
+    expect(a).toBeLessThanOrEqual(3 * depth + 14)
   })
 })

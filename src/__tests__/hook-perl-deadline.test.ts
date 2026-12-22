@@ -93,7 +93,8 @@ describe.skipIf(!HAVE_PERL)('the checked-in main settings carry exactly what the
     const settings = JSON.parse(readFileSync(join(PROJECT_ROOT, '.claude', 'settings.json'), 'utf-8'))
     const entries = (settings.hooks.PreToolUse as { hooks: { command: string; timeout: number }[] }[]).flatMap((e) => e.hooks)
     const wrapped = entries.filter((h) => h.command.includes(GATE_FAIL_CLOSED_TAG))
-    expect(wrapped.length).toBe(17)
+    // card ff8723f2: 23 fail-closed gates in the fork's settings (upstream 22 counts shell-rescan-guard but has no test-run-gate).
+    expect(wrapped.length).toBe(23)
     for (const h of wrapped) {
       const m = h.command.match(/(if command -v timeout >\/dev\/null 2>&1; then timeout -k 1 (\d+) (.+?); elif .*)$/)
       expect(m, h.command.slice(0, 120)).not.toBeNull()
@@ -179,7 +180,9 @@ describe.skipIf(!HAVE_PERL)('perl fallback: stand-in gates', () => {
     const r = run(failClosedGateRun(`"${notExec}" arg`, 'not-executable', HOOK_TIMEOUT))
     expect(r.rc).toBe(2)
     expect(r.stdout).not.toContain('ran')
-    expect(r.stderr).toContain('exec failed')
+    // card ff8723f2: the launcher (gate-run.sh) now execs the interpreter, so the deny comes from its `exec "$@"` (rc 126,
+    // "cannot execute") mapped to exit 2 by the tail; the perl `or die "exec failed"` still covers a non-executable /bin/sh.
+    expect(r.stderr).toMatch(/exec failed|rc=126/)
   })
 })
 

@@ -89,7 +89,7 @@ async function wizardCreate(lang: 'hu' | 'en', put: Reply, start: Reply, current
         return { ok: true, json: async () => ({ settings: [{ key: 'OTHER', value: 'on' }, { key: 'AGENT_CREATE_AUTOSTART', value: autostartSetting }] }) }
       }
       calls.push(`${init!.method} ${url}`)
-      return reply(init.method === 'PUT' ? put : start)
+      return reply(init!.method === 'PUT' ? put : start)
     },
     makeT(lang), (m: string, o: unknown) => { toasts.push([m, o]) }, () => { after.push('close') }, {},
     async () => { after.push('list') }, async () => { after.push('detail') }, () => { after.push('channel-tab') },

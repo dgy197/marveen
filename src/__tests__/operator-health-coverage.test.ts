@@ -12,8 +12,10 @@ import {
   versionMeasure, sessionMeasure, runningMeasure, modelMeasure, fallbackMeasure, authMeasure, contextMeasure, cacheMeasure,
   quotaMeasure, planMeasure, taskRunsMeasure, trafficMeasure, telegramPluginPatchMeasure, errorLogMeasure, ALL_PLUGIN_PATCHES,
   claudeVersionMeasure, storageMeasure, getSystemStatus, liveBlockSpecs,
+  APV_PATCH_SOURCE, APV_SNAPSHOT_LINE, APV_CALL_LINE,
   type Measured,
 } from '../web/system-status.js'
+import { createHash } from 'node:crypto'
 import { projectSystemStatus, OPERATOR_HEALTH_ROWS } from '../web/routes/operator.js'
 import { initDatabase } from '../db.js'
 import { operatorFact, HEALTH_FACT_SCHEMA, RUN_BUCKETS, PLUGIN_PATCH_NAMES } from '../web/operator-health-facts.js'
@@ -157,7 +159,16 @@ function patchState(state: Record<string, unknown> | null, versions: Record<stri
   if (state) writeFileSync(file, JSON.stringify({ root, ...state }))
   return file
 }
-const BASE_MARKERS = ALL_PLUGIN_PATCHES.filter(p => p.name !== 'topics' && p.name !== 'react').map(p => p.marker)
+// card ff8723f2: the fork's apv patch (approval buttons) is judged by its BLOCK, not by its marker alone (345f34e2,
+// apvBlockCheck): a fixture that holds only the marker reads as "differs" and drops the fact. The apv element is the block
+// as the patcher writes it from the real module source, the same shape status-system.test.ts uses.
+const APV_M = 'MARVEEN-PATCH(345f34e2-apv)'
+const APV_RAW = readFileSync(APV_PATCH_SOURCE)
+const APV_FIXTURE = `\n// ${APV_M} BEGIN src-sha256:${createHash('sha256').update(APV_RAW).digest('hex').slice(0, 16)}\n` +
+  `${APV_RAW.toString('utf-8').replace(/^export /gm, '')}// ${APV_M} END\n${APV_SNAPSHOT_LINE}` +
+  `bot.on('callback_query:data', async ctx => {\n  const data = ctx.callbackQuery.data\n  ${APV_CALL_LINE}`
+const BASE_MARKERS = ALL_PLUGIN_PATCHES.filter(p => p.name !== 'topics' && p.name !== 'react')
+  .map(p => (p.marker === APV_M ? APV_FIXTURE : p.marker))
 const patchMarker = (name: string) => ALL_PLUGIN_PATCHES.find(p => p.name === name)!.marker
 CASES.push(
   { row: 'traffic', name: 'no traffic either way', m: trafficMeasure(null, null), hu: 'same' },

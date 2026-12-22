@@ -337,6 +337,8 @@ describe('every wired PreToolUse gate runs through the launcher', () => {
     'memory-frontmatter-bash-gate.py': 'the same check on Bash writes, non-blocking for the same reason',
     'googlechat-thread-guard.py': 'quality guard (a reply lands in the right thread), not a security gate',
     'channel-image-resize.sh': 'not a gate: it shrinks an image before Read',
+    // card ff8723f2: the fork's shadow observer ends in `; exit 0` on purpose, it never denies and has no verdict mark.
+    'egress-gate-shadow.mjs': 'shadow observer of the egress gate (the fork), fail-open by design',
   }
   const exempt = (c: string) => Object.keys(NON_BLOCKING).some((n) => c.includes(`/${n}`))
   const files = [join(REPO, 'templates', 'settings.json.template'), join(REPO, '.claude', 'settings.json')]

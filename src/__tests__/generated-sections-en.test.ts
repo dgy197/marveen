@@ -514,6 +514,9 @@ describe('the retired path of the English text (EGM review Major 2): per languag
 
 // STALENESS GUARD. A Hungarian body changed? Bring its English twin in src/web/agent-scaffold-en.ts along, then
 // update the hash here (the failing test prints the new one). The hash covers every branch combination above.
+// card ff8723f2: 'precompact-prompt' and 'message-close' keep the fork's own Hungarian text (the PreCompact prompt and the
+// signed agent-msg-close.sh recipe), so they stay at the fork's hashes; the English twins in agent-scaffold-en.ts already
+// follow that text (they are unchanged from before the v1.56.0 merge). The other hashes are the upstream ones.
 const HU_SOURCE_HASHES: Record<string, string> = {
   'agent-id-header': 'aecb1a3b1848214a',
   'api-helper': '8a10c6a3c36cd469',
@@ -524,11 +527,11 @@ const HU_SOURCE_HASHES: Record<string, string> = {
   'fleet-roster': '4849b0f0ec0dab70',
   'skill-section': 'ccb3df74b18e6c8f',
   'claude-md-prompt': '9a5f050b7135f72e',
-  'precompact-prompt': 'ba0d64daf27b1316',
+  'precompact-prompt': '3026cde46a81f154',
   'mcp-list-channel': 'a7ccf3ed2f0ca342',
   'mcp-list-channel-short': 'c1583023a1e8fec1',
   'memory-search-label': '35ce98c93381e101',
-  'message-close': 'e29b78836bf9a895',
+  'message-close': '28185348276183e4',
   'pane-at-escape': '81d1f7d930d89739',
   'skills-path-trap': '76b7632b730c8120',
   'strict-api': 'dc821dc824d6f22c',
