@@ -1174,7 +1174,11 @@ def content_anchor(env: dict) -> str:
     # HARDERMAILGATES1019: a harder-mail send names its account (the From), a
     # non-plain body_format and, for a reply, the original message; they join
     # the canon only when present, so every other anchor stays byte-identical.
-    for key in ("account", "reply_to", "body_format"):
+    # LEVELKAPUGOOGLE1201 (v1.56.0, 8fd1d3f2): a connector forward's original (message_id), a reply_all flag, the
+    # reply_all/forward tool (mcp_op), the Gmail MCP's inline images and its from/mimeType/threadId/inReplyTo fields
+    # join the canon the same way, only when present: every older anchor stays byte-identical.
+    for key in ("account", "reply_to", "body_format", "message_id", "reply_all", "mcp_op",
+                "inline_images", "from", "mime_type", "thread_id", "in_reply_to"):
         if env.get(key):
             fields[key] = env[key]
     if env.get("forward"):
@@ -2272,6 +2276,21 @@ def summarize(env: dict) -> str:
         extra += f" | Formatum: {shown_text(env['body_format'])}"
     if env.get("reply_to"):
         extra += f" | Valasz erre: {shown_text(env['reply_to'][0])} / uid {shown_text(env['reply_to'][1])}"
+    if env.get("inline_images"):
+        extra += " | Beagyazott kep: " + ", ".join(
+            f"cid:{shown_text(i['cid'])} {shown_text(i['name'])} ({i['sha256'][:16]})" for i in env["inline_images"])
+    for key, label in (("from", "Felado (from)"), ("mime_type", "mimeType"), ("thread_id", "Szal (threadId)"),
+                       ("in_reply_to", "Valasz erre (inReplyTo)")):
+        if env.get(key):
+            extra += f" | {label}: {shown_text(env[key])}"
+    if env.get("mcp_op"):
+        extra += f" | Muvelet: {shown_text(env['mcp_op'])}"
+    if env.get("message_id"):
+        extra += f" | Eredeti level (messageId): {shown_text(env['message_id'])}"
+    if env.get("reply_all") is not None:
+        # Only str(True) is a reply-all; any other value is shown raw (the anchor already tells them apart).
+        extra += (" | Valasz MINDENKINEK" if env["reply_all"] == "True"
+                  else f" | replyAll mezo: {shown_text(env['reply_all'])}")
     return f"Cimzett: {to} | CC: {cc} | Szoveg eleje: {head}{extra}"
 
 
@@ -2500,7 +2519,10 @@ def main():
     # keep their own, more precise messages; level 3 stays with the copy hook (our own condition kept).
     qa_before_consume = level == 2 and not env.get("unreadable_reason") and bool(str(env.get("text") or "").strip())
     res = authorize(env, mode, level_info=(level, note), bare_recipients=graph_mail,
-                    no_standing=bool(tool_input.get("messageId")) or gog_kind == "send",
+                    # LEVELKAPUGOOGLE1201 (c22d03ff): a reply_all/forward TOOL (mcp_op) and a call with replyAll set
+                    # (presence, not truthiness) reach more than the listed `to`: never a standing send.
+                    no_standing=(bool(tool_input.get("messageId")) or gog_kind == "send"
+                                 or bool(env.get("mcp_op")) or env.get("reply_all") is not None),
                     run_qa=qa_before_consume)
     reason, hit, anchor = res["reason"], res["standing"], res["anchor"]
     prefix = res["note"] or prefix

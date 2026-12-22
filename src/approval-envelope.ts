@@ -34,6 +34,15 @@ export interface EnvelopeAttachment {
   size: number
 }
 
+// LEVELKAPUGOOGLE1201 (v1.56.0 8fd1d3f2): the Gmail MCP's inlineImages item as email_extract.mcp_inline_images builds it.
+export interface EnvelopeInlineImage {
+  cid: string
+  name: string
+  sha256: string
+  size: number
+  content_type?: string
+}
+
 export interface EnvelopeV1 {
   envelope_v: 1
   to: string[]
@@ -55,6 +64,17 @@ export interface EnvelopeV1 {
   account?: string
   reply_to?: string[]
   body_format?: string
+  // LEVELKAPUGOOGLE1201: a connector forward's original (messageId, when `to` is also named), a replyAll value as the
+  // string Python makes of it, the reply_all/forward tool, the Gmail MCP inline images and its from/mimeType/threadId/
+  // inReplyTo fields. Each is present only when non-empty, exactly like the gate's env.get(...) tests.
+  message_id?: string
+  reply_all?: string
+  mcp_op?: string
+  inline_images?: EnvelopeInlineImage[]
+  from?: string
+  mime_type?: string
+  thread_id?: string
+  in_reply_to?: string
 }
 
 // What the anchor covers. EnvelopeV1 is assignable to it.
@@ -69,12 +89,25 @@ export interface AnchorFields {
   account?: string | null
   reply_to?: readonly string[] | null
   body_format?: string | null
+  message_id?: string | null
+  reply_all?: string | null
+  mcp_op?: string | null
+  inline_images?: readonly EnvelopeInlineImage[] | null
+  from?: string | null
+  mime_type?: string | null
+  thread_id?: string | null
+  in_reply_to?: string | null
 }
+
+// The optional plain-string keys the anchor adds from LEVELKAPUGOOGLE1201 on (Python: content_anchor's key loop).
+const CONNECTOR_STRING_KEYS = ['message_id', 'reply_all', 'mcp_op', 'from', 'mime_type', 'thread_id', 'in_reply_to'] as const
+const INLINE_IMAGE_KEYS = new Set(['cid', 'name', 'sha256', 'size', 'content_type'])
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
 const ENVELOPE_KEYS = new Set(['envelope_v', 'to', 'cc', 'bcc', 'text', 'subject', 'html_sha256', 'attachments',
-  'render', 'account', 'reply_to', 'body_format'])
+  'render', 'account', 'reply_to', 'body_format', 'message_id', 'reply_all', 'mcp_op', 'inline_images', 'from', 'mime_type',
+  'thread_id', 'in_reply_to'])
 const ATTACHMENT_KEYS = new Set(['name', 'sha256', 'size'])
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -103,6 +136,20 @@ function parseAttachment(v: unknown): EnvelopeAttachment | null {
   // A Python int prints as its decimal digits; beyond 2^53 a JS number does not.
   if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0) return null
   return { name, sha256, size }
+}
+
+function parseInlineImage(v: unknown): EnvelopeInlineImage | null {
+  if (!isPlainObject(v) || !onlyKeys(v, INLINE_IMAGE_KEYS)) return null
+  const { cid, name, sha256, size, content_type: contentType } = v
+  if (!isWellFormedString(cid) || !isWellFormedString(name)) return null
+  if (typeof sha256 !== 'string' || !SHA256_HEX_RE.test(sha256)) return null
+  if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0) return null
+  const img: EnvelopeInlineImage = { cid, name, sha256, size }
+  if (contentType !== undefined) {
+    if (!isWellFormedString(contentType)) return null
+    img.content_type = contentType
+  }
+  return img
 }
 
 /**
@@ -162,6 +209,24 @@ export function parseEnvelopePayload(raw: string | null | undefined): EnvelopeV1
     if (v === undefined || v === null) continue
     if (!isWellFormedString(v)) return null
     if (v !== '') env[k] = v
+  }
+  // LEVELKAPUGOOGLE1201: plain strings, an empty one is absent (the gate adds them only when truthy).
+  for (const k of CONNECTOR_STRING_KEYS) {
+    const v = obj[k]
+    if (v === undefined || v === null) continue
+    if (!isWellFormedString(v)) return null
+    if (v !== '') env[k] = v
+  }
+  const inlineImages = obj['inline_images']
+  if (inlineImages !== undefined && inlineImages !== null) {
+    if (!Array.isArray(inlineImages)) return null
+    const parsedImages: EnvelopeInlineImage[] = []
+    for (const i of inlineImages) {
+      const p = parseInlineImage(i)
+      if (!p) return null
+      parsedImages.push(p)
+    }
+    if (parsedImages.length > 0) env.inline_images = parsedImages
   }
   const replyTo = obj['reply_to']
   if (replyTo !== undefined && replyTo !== null) {
@@ -236,6 +301,15 @@ function isAnchorShape(env: AnchorFields): boolean {
   if (env.html_sha256 != null && typeof env.html_sha256 !== 'string') return false
   for (const s of [env.render, env.account, env.body_format]) if (s != null && typeof s !== 'string') return false
   if (env.reply_to != null && !isStringList(env.reply_to)) return false
+  for (const k of CONNECTOR_STRING_KEYS) if (env[k] != null && typeof env[k] !== 'string') return false
+  if (env.inline_images != null) {
+    if (!Array.isArray(env.inline_images)) return false
+    for (const i of env.inline_images as unknown[]) {
+      if (!isPlainObject(i) || !onlyKeys(i, INLINE_IMAGE_KEYS)) return false
+      if (typeof i['cid'] !== 'string' || typeof i['name'] !== 'string' || typeof i['sha256'] !== 'string') return false
+      if (typeof i['size'] !== 'number' || (i['content_type'] !== undefined && typeof i['content_type'] !== 'string')) return false
+    }
+  }
   if (env.attachments != null) {
     if (!Array.isArray(env.attachments)) return false
     for (const a of env.attachments as unknown[]) {
@@ -257,6 +331,9 @@ export function canonicalAnchorJson(env: AnchorFields): string | null {
   if (env.account) fields['account'] = env.account
   if (env.reply_to && env.reply_to.length > 0) fields['reply_to'] = env.reply_to
   if (env.body_format) fields['body_format'] = env.body_format
+  // LEVELKAPUGOOGLE1201: same keys, same only-when-truthy rule as the gate's content_anchor loop.
+  for (const k of CONNECTOR_STRING_KEYS) if (env[k]) fields[k] = env[k]
+  if (env.inline_images && env.inline_images.length > 0) fields['inline_images'] = env.inline_images
   return pyCanonical(fields)
 }
 
@@ -359,9 +436,35 @@ export function verifiedEnvelope(r: BindableApproval): MailEnvelope | null {
 // APPROVALTAGEN1108: the field labels in the post's language (the owner's copy round has the English list).
 const ENVELOPE_LABELS = {
   hu: { to: 'Címzett', cc: 'Másolat', bcc: 'Titkos másolat', account: 'Fiók', replyTo: 'Válasz erre', render: 'Megjelenítés',
-    format: 'Formátum', attachment: 'Csatolmány', text: 'Szöveg', anchor: 'Horgony (sha256)', none: '(nincs)', bytes: 'bájt' },
+    format: 'Formátum', attachment: 'Csatolmány', text: 'Szöveg', anchor: 'Horgony (sha256)', none: '(nincs)', bytes: 'bájt',
+    op: 'Művelet', messageId: 'Eredeti levél (messageId)', replyAll: 'Válasz mindenkinek', replyAllField: 'replyAll mező',
+    inlineImage: 'Beágyazott kép', from: 'Feladó (from)', mimeType: 'mimeType', threadId: 'Szál (threadId)',
+    inReplyTo: 'Válasz erre (inReplyTo)' },
   en: { to: 'To', cc: 'Cc', bcc: 'Bcc', account: 'Account', replyTo: 'Reply to', render: 'Rendering',
-    format: 'Format', attachment: 'Attachment', text: 'Text', anchor: 'Anchor (sha256)', none: '(none)', bytes: 'bytes' },
+    format: 'Format', attachment: 'Attachment', text: 'Text', anchor: 'Anchor (sha256)', none: '(none)', bytes: 'bytes',
+    op: 'Operation', messageId: 'Original message (messageId)', replyAll: 'Reply to all', replyAllField: 'replyAll field',
+    inlineImage: 'Inline image', from: 'From', mimeType: 'mimeType', threadId: 'Thread (threadId)', inReplyTo: 'In reply to (inReplyTo)' },
+}
+
+/** The connector fields (LEVELKAPUGOOGLE1201) as title/value pairs, for the text and the Teams card alike. A replyAll
+ * other than Python's str(True) is shown as the raw field, not as "reply to all": the owner reads what was sent. */
+export function connectorFacts(env: MailEnvelope, lang: 'hu' | 'en' = 'hu'): Array<{ title: string; value: string }> {
+  const l = ENVELOPE_LABELS[lang]
+  const out: Array<{ title: string; value: string }> = []
+  if (env.mcp_op) out.push({ title: l.op, value: env.mcp_op })
+  if (env.message_id) out.push({ title: l.messageId, value: env.message_id })
+  if (env.reply_all) {
+    out.push(env.reply_all === 'True' ? { title: l.replyAll, value: lang === 'hu' ? 'igen' : 'yes' }
+      : { title: l.replyAllField, value: env.reply_all })
+  }
+  if (env.from) out.push({ title: l.from, value: env.from })
+  if (env.mime_type) out.push({ title: l.mimeType, value: env.mime_type })
+  if (env.thread_id) out.push({ title: l.threadId, value: env.thread_id })
+  if (env.in_reply_to) out.push({ title: l.inReplyTo, value: env.in_reply_to })
+  if (env.inline_images && env.inline_images.length > 0) {
+    out.push({ title: l.inlineImage, value: env.inline_images.map(i => `cid:${i.cid} ${i.name} (sha256 ${i.sha256})`).join(', ') })
+  }
+  return out
 }
 
 /** The letter as the owner reads it before deciding: every field the anchor covers, the full text. */
@@ -371,6 +474,7 @@ export function envelopeText(env: MailEnvelope, contentHash: string, lang: 'hu' 
   if (env.bcc && env.bcc.length > 0) lines.push(`${l.bcc}: ${env.bcc.join(', ')}`)
   if (env.account) lines.push(`${l.account}: ${env.account}`)
   if (env.reply_to && env.reply_to.length > 0) lines.push(`${l.replyTo}: ${env.reply_to.join(' / ')}`)
+  for (const f of connectorFacts(env, lang)) lines.push(`${f.title}: ${f.value}`)
   if (env.render) lines.push(`${l.render}: ${env.render}`)
   if (env.body_format) lines.push(`${l.format}: ${env.body_format}`)
   if (env.html_sha256) lines.push(`HTML sha256: ${env.html_sha256}`)

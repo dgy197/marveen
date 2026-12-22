@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import {
   parseEnvelopePayload, computeContentAnchor, canonicalAnchorJson, envelopeBinding, isEnvelopeBound,
   contentAnchor, parseEnvelope, envelopeOfPayload, verifiedEnvelope, envelopeText, canonicalJson,
+  connectorFacts,
   type AnchorFields, type EnvelopeAttachment,
 } from '../approval-envelope.js'
 
@@ -474,5 +475,64 @@ describe('upstream surface (v1.46.1): envelopeText shows every field the anchor 
     const withBcc = parseEnvelope({ envelope_v: 1, ...UP_VECTORS['with_bcc']! })!
     expect(envelopeText(withBcc, 'h')).toContain('Titkos másolat: hidden@example.com')
     expect(envelopeText(parseEnvelope({ envelope_v: 1, ...UP_VECTORS['plain']! })!, 'h')).not.toContain('Titkos másolat')
+  })
+})
+
+// LEVELKAPUGOOGLE1201 (v1.56.0 8fd1d3f2, card ff8723f2 A6): the connector fields join the anchor on both sides.
+describe('connector anchor fields (message_id, reply_all, mcp_op, inline_images, Gmail MCP fields)', () => {
+  const IMG = { cid: 'i1', name: 'logo.png', sha256: H1, size: 12, content_type: 'image/png' }
+  const BASE: AnchorFields = { to: ['a@b.hu'], cc: [], text: 'Tovabbitom.' }
+  const VECTORS: { label: string; env: AnchorFields }[] = [
+    { label: 'forward m1', env: { ...BASE, message_id: 'm1', mcp_op: 'forward' } },
+    { label: 'forward m2', env: { ...BASE, message_id: 'm2', mcp_op: 'forward' } },
+    { label: 'reply_all', env: { to: ['messageId:m1'], cc: [], text: 'k', mcp_op: 'reply_all' } },
+    { label: 'reply with replyAll', env: { to: ['messageId:m1'], cc: [], text: 'k', reply_all: 'True' } },
+    { label: 'reply with replyAll=0 (flag value)', env: { to: ['messageId:m1'], cc: [], text: 'k', reply_all: '0' } },
+    { label: 'inline image', env: { ...BASE, inline_images: [IMG] } },
+    { label: 'MCP attachment', env: { ...BASE, attachments: [ATT_A] } },
+    { label: 'Gmail MCP fields', env: { ...BASE, from: 'x@y.hu', mime_type: 'text/html', thread_id: 't1', in_reply_to: '<m@y.hu>' } },
+  ]
+
+  it('Python and TS compute the same anchor on every vector', () => {
+    const py = pythonAnchors(VECTORS.map(v => v.env))
+    VECTORS.forEach((v, i) => expect(computeContentAnchor(v.env), v.label).toBe(py[i]))
+  })
+
+  it('an approval for forward m1 is not the anchor of forward m2; a reply is not a reply_all or a replyAll reply', () => {
+    const [m1, m2] = VECTORS.map(v => computeContentAnchor(v.env))
+    expect(m1).not.toBe(m2)
+    const reply = computeContentAnchor({ to: ['messageId:m1'], cc: [], text: 'k' })
+    expect(reply).not.toBe(computeContentAnchor(VECTORS[2]!.env))
+    expect(reply).not.toBe(computeContentAnchor(VECTORS[3]!.env))
+    expect(computeContentAnchor(VECTORS[4]!.env)).not.toBe(computeContentAnchor(VECTORS[3]!.env))
+  })
+
+  it('an attachment swap changes the anchor; an envelope without the new keys keeps the old anchor', () => {
+    expect(computeContentAnchor({ ...BASE, attachments: [ATT_A] })).not.toBe(computeContentAnchor({ ...BASE, attachments: [{ ...ATT_A, sha256: H2 }] }))
+    expect(computeContentAnchor({ ...BASE, message_id: null, reply_all: null, mcp_op: null, inline_images: null, from: null })).toBe(computeContentAnchor(BASE))
+    expect(computeContentAnchor({ ...BASE, message_id: '', reply_all: '', mcp_op: '', inline_images: [] })).toBe(computeContentAnchor(BASE))
+  })
+
+  it('parseEnvelope keeps the fields strictly: wrong types and unknown image keys are refused', () => {
+    const payload = { envelope_v: 1, ...BASE, message_id: 'm1', reply_all: 'True', mcp_op: 'forward', inline_images: [IMG], from: 'x@y.hu' }
+    const env = parseEnvelope(payload)!
+    expect(env.message_id).toBe('m1')
+    expect(env.inline_images).toEqual([IMG])
+    expect(computeContentAnchor(env)).toBe(computeContentAnchor(payload))
+    expect(parseEnvelope({ ...payload, message_id: 5 })).toBeNull()
+    expect(parseEnvelope({ ...payload, inline_images: [{ ...IMG, path: '/etc/passwd' }] })).toBeNull()
+    expect(parseEnvelope({ ...payload, inline_images: [{ ...IMG, sha256: 'zz' }] })).toBeNull()
+    expect(parseEnvelope({ ...payload, inline_images: 'x' })).toBeNull()
+  })
+
+  it('connectorFacts and envelopeText show what the anchor separates; a replyAll other than True is shown raw', () => {
+    const env = parseEnvelope({ envelope_v: 1, ...BASE, message_id: 'm1', reply_all: 'True', mcp_op: 'forward', inline_images: [IMG] })!
+    const titles = connectorFacts(env, 'en').map(f => f.title)
+    expect(titles).toEqual(['Operation', 'Original message (messageId)', 'Reply to all', 'Inline image'])
+    const text = envelopeText(env, 'h'.repeat(64), 'hu')
+    for (const s of ['Művelet: forward', 'Eredeti levél (messageId): m1', 'Válasz mindenkinek: igen', 'cid:i1 logo.png']) expect(text).toContain(s)
+    const raw = parseEnvelope({ envelope_v: 1, ...BASE, reply_all: '0' })!
+    expect(connectorFacts(raw, 'hu')).toEqual([{ title: 'replyAll mező', value: '0' }])
+    expect(connectorFacts(parseEnvelope({ envelope_v: 1, ...BASE })!)).toEqual([])
   })
 })

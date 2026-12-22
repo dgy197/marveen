@@ -2783,6 +2783,75 @@ with tempfile.TemporaryDirectory() as td:
           code == 2 and "KIMENO-SZOVEG" in err
           and not os.path.exists(os.path.join(store, "email-standing-sends.log")), f"exit={code} err={err[:200]!r}")
 
+# --- LEVELKAPUGOOGLE1201 (v1.56.0 8fd1d3f2 + c22d03ff, card ff8723f2 A6): the connector anchor names the
+# original of a forward, reply-all, the reply_all/forward tool and the MCP attachments. Each row: an approval
+# for one letter must not release the other one, and the other one's approval stays unconsumed.
+print("\nLEVELKAPUGOOGLE1201: a connector approval covers only its own letter")
+_CON = "mcp__claude_ai_Gmail__"
+_con_cases = [
+    ("forward m1 -> forward m2", {"tool_name": _CON + "forward", "tool_input": {"messageId": "m1", "to": ["a@b.hu"], "body": "Tovabbitom."}},
+     {"tool_name": _CON + "forward", "tool_input": {"messageId": "m2", "to": ["a@b.hu"], "body": "Tovabbitom."}}),
+    ("reply -> reply_all (same messageId and body)", {"tool_name": _CON + "reply", "tool_input": {"messageId": "m1", "body": "Koszonom."}},
+     {"tool_name": _CON + "reply_all", "tool_input": {"messageId": "m1", "body": "Koszonom."}}),
+    ("reply -> reply with replyAll", {"tool_name": _CON + "reply", "tool_input": {"messageId": "m1", "body": "Koszonom."}},
+     {"tool_name": _CON + "reply", "tool_input": {"messageId": "m1", "body": "Koszonom.", "replyAll": True}}),
+    ("reply_all m1 -> reply_all m2", {"tool_name": _CON + "reply_all", "tool_input": {"messageId": "m1", "body": "Koszonom."}},
+     {"tool_name": _CON + "reply_all", "tool_input": {"messageId": "m2", "body": "Koszonom."}}),
+]
+with tempfile.TemporaryDirectory() as td:
+    for i, (label, approved, other) in enumerate(_con_cases):
+        store = make_store(os.path.join(td, f"con{i}"), level=2)
+        approve(store, gate_anchor_of(approved))
+        check(f"LEVELKAPUGOOGLE1201: {label}: the two anchors differ",
+              gate_anchor_of(approved) != gate_anchor_of(other))
+        code, _, err = run_gate(store, other)
+        check(f"LEVELKAPUGOOGLE1201: {label}: the other letter is DENIED", code == 2, f"exit={code} err={err[:160]!r}")
+        check(f"LEVELKAPUGOOGLE1201: {label}: the approval stays UNCONSUMED", unconsumed_rows(store) == 1)
+        code, _, err = run_gate(store, approved)
+        check(f"LEVELKAPUGOOGLE1201: {label}: its own letter is released once", code == 0 and unconsumed_rows(store) == 0,
+              f"exit={code} err={err[:160]!r}")
+
+    # An MCP attachment is hashed: swapping the file's bytes after the approval is another letter.
+    att = os.path.join(td, "attachment.txt")
+    with open(att, "w", encoding="utf-8") as fh:
+        fh.write("first version")
+    send = {"tool_name": "mcp__server-gmail-autoauth-mcp__send_email",
+            "tool_input": {"to": ["a@b.hu"], "subject": "Teszt", "body": "Kedves Ügyfelünk! Csatolva.", "attachments": [att]}}
+    store = make_store(os.path.join(td, "att"), level=2)
+    approve(store, gate_anchor_of(send))
+    with open(att, "w", encoding="utf-8") as fh:
+        fh.write("second version")
+    code, _, err = run_gate(store, send)
+    check("LEVELKAPUGOOGLE1201: an MCP attachment swapped after the approval -> DENIED, approval unconsumed",
+          code == 2 and unconsumed_rows(store) == 1, f"exit={code} err={err[:160]!r}")
+    # A reference-form attachment object (a path/URL the MCP reads later) cannot be anchored: denied at once.
+    ref = {"tool_name": "mcp__server-gmail-autoauth-mcp__send_email",
+           "tool_input": {"to": ["a@b.hu"], "subject": "Teszt", "body": "Kedves Ügyfelünk! Csatolva.",
+                          "attachments": [{"filename": "x.txt", "path": att, "content": "QQ=="}]}}
+    store = make_store(os.path.join(td, "attref"), level=2)
+    code, _, err = run_gate(store, ref)
+    check("LEVELKAPUGOOGLE1201: a reference-form attachment object -> DENIED as unreadable", code == 2 and "nem inline" in err,
+          f"exit={code} err={err[:160]!r}")
+
+    # A reply_all/forward call with a key the anchor does not cover (an `id` naming the original) is unreadable.
+    unk = {"tool_name": _CON + "forward", "tool_input": {"id": "m1", "to": ["a@b.hu"], "body": "Tovabbitom."}}
+    store = make_store(os.path.join(td, "unk"), level=2)
+    approve(store, gate_anchor_of(_con_cases[0][1]))  # the readable forward the unanchored call would otherwise share an anchor with
+    code, _, err = run_gate(store, unk)
+    check("LEVELKAPUGOOGLE1201: a forward with an unanchored key -> DENIED, the forward approval stays unconsumed",
+          code == 2 and unconsumed_rows(store) == 1, f"exit={code} err={err[:160]!r}")
+
+    # A reply-all (or a reply_all/forward tool) never goes the standing-recipient route, whatever `to` says.
+    for label, call in (("reply_all tool", {"tool_name": _CON + "reply_all", "tool_input": {"to": ["dani@pelda.hu"], "body": "Koszonom."}}),
+                        ("reply with replyAll", {"tool_name": _CON + "reply", "tool_input": {"to": ["dani@pelda.hu"], "body": "Koszonom.", "replyAll": True}}),
+                        ("reply with an empty replyAll", {"tool_name": _CON + "reply", "tool_input": {"to": ["dani@pelda.hu"], "body": "Koszonom.", "replyAll": ""}})):
+        store = make_store(os.path.join(td, "st-" + label.replace(" ", "-")), level=2)
+        write_standing(store, {"recipients": ["dani@pelda.hu"]})
+        activate_standing(store, "dani@pelda.hu")
+        code, _, err = run_gate(store, call)
+        check(f"LEVELKAPUGOOGLE1201: {label} to a live standing recipient -> DENIED, no standing trace",
+              code == 2 and not os.path.exists(os.path.join(store, "email-standing-sends.log")), f"exit={code} err={err[:160]!r}")
+
 print()
 if failed:
     print(f"{len(failed)} FAILED: {failed}", file=sys.stderr)

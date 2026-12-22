@@ -183,6 +183,9 @@ def _payload_text(data: str, raw: str):
     return ("\n".join(got), None)
 
 
+_MCP_BODY_FIELDS = ("body", "text", "html", "htmlBody", "message", "subject", "content", "forwardText")
+
+
 def collect_mcp_body(tool_input: dict, tool_name: str = ""):
     # By NAME when the caller knows it (MS365MAIL1024 round 2): a non-Graph tool
     # with an object body keeps the flat read, and a Graph tool without a Graph
@@ -190,8 +193,7 @@ def collect_mcp_body(tool_input: dict, tool_name: str = ""):
     # callers that have no name (collect_email_envelope's Bash path passes "").
     if (is_ms365_tool(tool_name) if tool_name else is_ms365_shaped(tool_input)):
         return ms365_text(tool_input)
-    fields = ("body", "text", "html", "htmlBody", "message", "subject", "content", "forwardText")
-    got = [str(tool_input[f]) for f in fields if tool_input.get(f)]
+    got = [str(tool_input[f]) for f in _MCP_BODY_FIELDS if tool_input.get(f)]
     return "\n".join(got)
 
 # --- recipients (new in PR1; consumed by the PR2 approval gate) --------------
@@ -285,6 +287,144 @@ def collect_bash_attachments(cmd: str):
             atts.append({"name": os.path.basename(path), "sha256": digest, "size": len(data)})
     atts.sort(key=lambda a: (a["name"], a["sha256"]))
     return (html, atts, None)
+
+
+_MCP_INLINE_KEYS = frozenset({"filename", "mimeType", "content"})
+_MCP_ATTACH_MAX = 50 * 1024 * 1024  # above any mail provider's limit; a bigger "file" is not a letter
+_MCP_ATTACH_HINT = ("-- adj meg abszolut, olvashato fajlutat, vagy filename/mimeType/content objektumot "
+                    "a csatolmany tartalmaval")
+
+
+def mcp_attachments(value):
+    """(attachments, unreadable_reason) for an MCP tool's `attachments` field, in
+    the Bash path's {"name", "sha256", "size"} shape (LEVELKAPUGOOGLE1201, v1.56.0
+    8fd1d3f2). A dict item must be the inline form (keys within
+    filename/mimeType/content, a string content) and is hashed as canonical JSON,
+    so any field change re-anchors; a dict naming a path, URL or Drive id would
+    anchor the reference, not the bytes, and the file could be swapped after the
+    approval. A string item is an absolute path to a regular file, hashed by
+    content. Any other shape is not approximated -- the caller denies."""
+    if value in (None, [], ""):
+        return [], None
+    if not isinstance(value, list):
+        return [], f"az attachments nem lista ({type(value).__name__}) {_MCP_ATTACH_HINT}"
+    atts = []
+    for item in value:
+        if isinstance(item, dict):
+            if set(item) - _MCP_INLINE_KEYS or not isinstance(item.get("content"), str):
+                return [], f"a csatolmany-objektum nem inline alak (kulcsok: {sorted(item)[:6]}) {_MCP_ATTACH_HINT}"
+            data = json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            name = str(item.get("filename") or "")
+        elif isinstance(item, str) and os.path.isabs(os.path.expanduser(item)):
+            path = os.path.expanduser(item)
+            # isfile: a FIFO or /dev/zero would hang or exhaust the hook
+            if not os.path.isfile(path):
+                return [], f"a csatolmany nem letezo vagy nem kozonseges fajl ({path}) {_MCP_ATTACH_HINT}"
+            try:
+                if os.path.getsize(path) > _MCP_ATTACH_MAX:
+                    return [], f"a csatolmany tul nagy ({path}, > {_MCP_ATTACH_MAX} bajt)"
+                with open(path, "rb") as fh:
+                    data = fh.read()
+            except OSError as exc:
+                return [], f"a csatolmany nem olvashato ({path}: {exc}) {_MCP_ATTACH_HINT}"
+            name = os.path.basename(path)
+        else:
+            return [], f"a csatolmany nem abszolut ut es nem objektum ({str(item)[:60]!r}) {_MCP_ATTACH_HINT}"
+        atts.append({"name": name, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)})
+    atts.sort(key=lambda a: (a["name"], a["sha256"]))
+    return atts, None
+
+
+# vendor/gmail-mcp-fork InlineImageSchema (src/tools.ts): {cid, path | content, contentType?, filename?}.
+_MCP_IMAGE_KEYS = frozenset({"cid", "path", "content", "contentType", "filename"})
+_MCP_IMAGE_HINT = ("-- egy inlineImages elem: cid + abszolut fajlut (path), VAGY cid + base64 content + "
+                   "contentType, mas kulcs nelkul")
+
+
+def mcp_inline_images(value):
+    """(images, unreadable_reason) for the vendored Gmail MCP's `inlineImages`,
+    with the mcp_attachments rules: a `content` item is hashed as canonical JSON
+    (every field); a `path` item must be an absolute regular file, hashed by
+    content, the MCP attaching it as it is at send time. Each image is
+    {"cid", "name", "sha256", "size"} plus "content_type" when given: the cid is
+    the htmlBody reference it answers, the name the MCP's own default (filename,
+    else the path's basename, else the cid). Any other shape -> the caller denies."""
+    if value in (None, [], ""):
+        return [], None
+    if not isinstance(value, list):
+        return [], f"az inlineImages nem lista ({type(value).__name__}) {_MCP_IMAGE_HINT}"
+    imgs = []
+    for item in value:
+        if (not isinstance(item, dict) or set(item) - _MCP_IMAGE_KEYS
+                or not all(isinstance(v, str) for v in item.values()) or not item.get("cid")
+                or ("path" in item) == ("content" in item) or not (item.get("path") or item.get("content"))):
+            keys = sorted(item)[:6] if isinstance(item, dict) else type(item).__name__
+            return [], f"az inlineImages elem nem ismert alak ({keys}) {_MCP_IMAGE_HINT}"
+        if "content" in item:
+            data = json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            name = item.get("filename") or item["cid"]
+        else:
+            path = item["path"]  # no expanduser: the MCP (node fs) reads the string as is
+            if not os.path.isabs(path) or not os.path.isfile(path):
+                return [], f"az inlineImages path nem abszolut, letezo, kozonseges fajl ({path[:80]}) {_MCP_IMAGE_HINT}"
+            try:
+                if os.path.getsize(path) > _MCP_ATTACH_MAX:
+                    return [], f"az inlineImages fajl tul nagy ({path}, > {_MCP_ATTACH_MAX} bajt)"
+                with open(path, "rb") as fh:
+                    data = fh.read()
+            except OSError as exc:
+                return [], f"az inlineImages fajl nem olvashato ({path}: {exc}) {_MCP_IMAGE_HINT}"
+            name = item.get("filename") or os.path.basename(path)
+        img = {"cid": item["cid"], "name": name, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+        if item.get("contentType"):
+            img["content_type"] = item["contentType"]
+        imgs.append(img)
+    imgs.sort(key=lambda a: (a["cid"], a["name"], a["sha256"]))
+    return imgs, None
+
+
+# The send fields of vendor/gmail-mcp-fork's SendEmailSchema (src/tools.ts) beyond
+# to/cc/bcc/body/attachments, as their anchor key: each changes the letter (the
+# send-as alias, the content type, the thread it lands in).
+MCP_OPTIONAL_FIELDS = (("from", "from"), ("mimeType", "mime_type"),
+                       ("threadId", "thread_id"), ("inReplyTo", "in_reply_to"))
+
+
+def connector_anchor_extras(tool_name, ti: dict, to: list):
+    """(to, attachments, extras, unreadable_reason) for a connector send: what
+    LEVELKAPUGOOGLE1201 (v1.56.0 8fd1d3f2 + c22d03ff) adds to the anchor, each key
+    only when present, so every older letter's envelope stays byte-identical.
+    - a forward names its original (messageId) AND a `to`: the id is anchored as
+      message_id (with an empty `to` it is already the messageId:<id> recipient);
+    - replyAll (not None/False) -> reply_all, as a string like the other optional keys;
+    - the reply_all / forward TOOL -> mcp_op, so a reply approval does not cover reply_all;
+      such a call may carry only the fields the anchor knows (CONNECTOR_OP_FIELDS),
+      any other key is unreadable -> denied;
+    - attachments and inlineImages are hashed; from/mimeType/threadId/inReplyTo anchored."""
+    extras, reason, attachments = {}, None, []
+    if not to and ti.get("messageId"):
+        to = [f"messageId:{ti['messageId']}"]
+    elif ti.get("messageId"):
+        extras["message_id"] = str(ti["messageId"])
+    if ti.get("replyAll") is not None and ti.get("replyAll") is not False:
+        extras["reply_all"] = str(ti["replyAll"])
+    op = re.search(r"(reply_all|forward)$", str(tool_name).lower().replace("-", "_"))
+    if op:
+        extras["mcp_op"] = op.group(1)
+        unknown = sorted(k for k, v in ti.items() if k not in CONNECTOR_OP_FIELDS and v not in (None, ""))
+        if unknown:
+            reason = (f"a hivasban a horgony altal nem fedett mezo van ({', '.join(unknown)}) -- "
+                      "egy ilyen mezo a levelet a horgony valtozasa nelkul valtoztatna meg")
+    if not reason:
+        attachments, reason = mcp_attachments(ti.get("attachments"))
+    if not reason:
+        images, reason = mcp_inline_images(ti.get("inlineImages"))
+        if images:
+            extras["inline_images"] = images
+    for field, key in MCP_OPTIONAL_FIELDS:
+        if ti.get(field) not in (None, ""):
+            extras[key] = str(ti[field])
+    return to, attachments, extras, reason
 
 
 # The claude.ai Gmail connector's send-shaped tools (mcp__claude_ai_Gmail__*):
@@ -1819,6 +1959,15 @@ _HARDER_RENDER_TIMEOUT_S = 8
 # fail-closed until the anchor learns it.
 HARDER_SEND_FIELDS = frozenset(
     {"account", "to", "cc", "subject", "body", "reply_to_uid", "reply_folder", "body_format"})
+
+# The input fields the flat path anchors for a reply_all / forward TOOL (mcp_op),
+# including the Gmail MCP fields (MCP_OPTIONAL_FIELDS, inlineImages). Any other
+# key (an `id` naming the original) changes the letter without changing the
+# anchor, so its presence is fail-closed: an allow-list, because the claude.ai
+# connector's schema is not available locally (c22d03ff).
+CONNECTOR_OP_FIELDS = frozenset(
+    {"to", "cc", "bcc", "messageId", "replyAll", "attachments", "inlineImages", *_MCP_BODY_FIELDS,
+     *(field for field, _ in MCP_OPTIONAL_FIELDS)})
 
 
 def is_harder_mail_tool(tool_name) -> bool:
@@ -3622,10 +3771,13 @@ def collect_email_envelope(tool_name: str, tool_input: dict):
         # recipient is fixed by messageId, not by a `to` field, so the id is
         # the recipient anchor (GMAILCONNECTOR914). Same bytes-exact rule as
         # the addresses: an approval for one message cannot answer another.
-        if not to and ti.get("messageId"):
-            to = [f"messageId:{ti['messageId']}"]
+        # LEVELKAPUGOOGLE1201 (v1.56.0): the forward's original, replyAll, the reply_all/forward op,
+        # MCP attachments and inline images join the anchor; see connector_anchor_extras.
+        to, attachments, harder, extras_reason = connector_anchor_extras(tool_name, ti, to)
+        reason = reason or extras_reason
         if is_harder_mail_tool(tool_name):
-            to, reason, harder = _harder_send_envelope(ti, to, reason)
+            to, reason, extra = _harder_send_envelope(ti, to, reason)
+            harder.update(extra)
         # Card 4407c5bb (N2): same refusal as the Graph branch; runs after every other collector.
         reason = reason or header_injection_reason(tool_name, tool_input)
     elif mail_tool_action(tool_name, tool_input) == "send":
@@ -3638,6 +3790,14 @@ def collect_email_envelope(tool_name: str, tool_input: dict):
         to, cc, bcc, reason = collect_mcp_recipients(ti)
         if not to and ti.get("messageId"):
             to = [f"messageId:{ti['messageId']}"]
+        elif ti.get("messageId"):
+            # LEVELKAPUGOOGLE1201: the original is part of the letter when `to` is also named (card ff8723f2, A6).
+            harder["message_id"] = str(ti["messageId"])
+        if ti.get("replyAll") is not None and ti.get("replyAll") is not False:
+            harder["reply_all"] = str(ti["replyAll"])
+        op = re.search(r"(reply_all|forward)$", str(tool_name).lower().replace("-", "_"))
+        if op:
+            harder["mcp_op"] = op.group(1)
         reason = reason or _stored_content_reason(tool_name, ti)
         reason = reason or header_injection_reason(tool_name, tool_input)  # card 4407c5bb (N2)
         if mail_endpoint_call(tool_name, tool_input):
