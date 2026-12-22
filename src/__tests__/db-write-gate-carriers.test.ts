@@ -6,8 +6,10 @@
 import { describe, it, expect } from 'vitest'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { gateDecision, keychainLoginWrite, dashboardUserWrite } from '../../scripts/hooks/db-write-gate.mjs'
+// @ts-expect-error -- plain .mjs script, no types
+import { expandHome, isHomeWord } from '../../scripts/self-pace-gate.mjs'
 import { join } from 'node:path'
-import { tmpdir } from 'node:os'
+import { tmpdir, userInfo } from 'node:os'
 
 const L = ['Claude', 'Code-credentials'].join(' ') // the login's service, built from parts
 const root = join(tmpdir(), 'carriers-gate-root')
@@ -158,5 +160,31 @@ describe('the first readings keep denying (the rules only grew)', () => {
     for (const c of ['npm run dashboard-user -- totp:off admin', 'node dist/dashboard-user-cli.js reset-password admin', 'echo admin | xargs npm run dashboard-user -- totp:off']) {
       expect(dashboardUserWrite(c)).toBe(true)
     }
+  })
+})
+
+// card ff8723f2 (P1): `~<own user name>/...` is the home dir, as the shell reads it. Additive: another name keeps its reading.
+describe('the own-user tilde prefix reads as the home dir (P1)', () => {
+  const me = userInfo().username
+  const DENY = [
+    `echo x > ~${me}/.claude/.credentials.json`,
+    `tee ~${me}/.claude/.credentials.json`,
+    `cp a ~${me}/.claude/.credentials.json`,
+    `sed -i s/a/b/ ~${me}/.claude/.credentials.json`,
+    `echo x > ~${me}/.claude/settings.json`,
+  ]
+  it('a sub-agent write to a protected credential path in the ~name form is denied, like the ~/ form', () => {
+    expect(asSub('echo x > ~/.claude/.credentials.json').deny).toBe(true)
+    for (const c of DENY) expect([c, asSub(c).deny]).toEqual([c, true])
+  })
+  it('a read-only look at an ordinary folder under ~name stays free', () => {
+    for (const c of [`ls ~${me}/Documents`, `cat ~${me}/Documents/a.txt`]) expect([c, asSub(c).deny]).toEqual([c, false])
+  })
+  it('only the own name and only whole: ~<name>x and another name are not the home', () => {
+    expect(isHomeWord(`~${me}`)).toBe(true)
+    expect(isHomeWord(`~${me}/a`)).toBe(true)
+    for (const w of [`~${me}x/a`, '~someone-else/a', `a~${me}`]) expect([w, isHomeWord(w)]).toEqual([w, false])
+    expect(expandHome(`~someone-else/a`)).toBe('~someone-else/a')
+    expect(expandHome(`~${me}/a`)).toBe(expandHome('~/a'))
   })
 })

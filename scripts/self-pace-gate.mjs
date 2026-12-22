@@ -31,7 +31,7 @@
 
 import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
-import { homedir } from 'node:os'
+import { homedir, userInfo } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
@@ -1478,8 +1478,26 @@ function protectedPatternWord(text, ctx) {
   return false
 }
 
+// The own user's name, for the `~<name>` tilde prefix. null when the passwd entry cannot be read: then no `~<name>` word
+// reads as home (the reading before card ff8723f2).
+function ownUserName() {
+  try { return userInfo().username || null } catch { return null }
+}
+// Card ff8723f2 (P1): a word that starts with `~<own user name>` (exactly, then `/` or the end) is the home dir, as the
+// shell reads it: `~gyorgydecsi/.claude/.credentials.json`. Additive: another name, or a `~` that is not at the word
+// start, stays as it was, so no reading that denied before can stop denying.
+export function isHomeWord(w) {
+  if (typeof w !== 'string' || !w.startsWith('~')) return false
+  if (w === '~' || w.startsWith('~/')) return true
+  const own = ownUserName()
+  return own !== null && (w === `~${own}` || w.startsWith(`~${own}/`))
+}
 export function expandHome(p) {
-  return p.startsWith('~/') ? join(homedir(), p.slice(2)) : p
+  if (p.startsWith('~/')) return join(homedir(), p.slice(2))
+  const own = ownUserName()
+  if (own !== null && p.startsWith(`~${own}/`)) return join(homedir(), p.slice(own.length + 2))
+  if (own !== null && p === `~${own}`) return homedir()
+  return p
 }
 // The plain JS real path, or the path itself when it does not resolve. Kept for
 // fileToolTargetsProtectedStoreFile (c556a35a); the allowlist and extra-hooks checks

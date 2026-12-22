@@ -69,6 +69,7 @@ import {
   definiteAssignments,
   expandBraces,
   expandHome,
+  isHomeWord,
   globMatchesName,
   isReadOnlyFsCommand,
   laterRuns,
@@ -1138,7 +1139,8 @@ function isCandidate(word, ctx) {
 export function classifyWord(word, ctx) {
   const { list, rootKey } = installTargets(ctx.root, ctx.subAgent === true, ctx.projectDir, ctx.configDir)
   let w = expandCallerVars(String(word), ctx) // E4, here too: a redirect target reaches classifyWord directly
-  if (w === '~' || w.startsWith('~/')) w = expandHome(w === '~' ? '~/' : w)
+  // card ff8723f2 (P1): `~<own user name>/...` is the home too (isHomeWord); any other `~name` keeps its reading
+  if (isHomeWord(w)) w = expandHome(w === '~' ? '~/' : w)
   if (UNRESOLVED_RX.test(w)) {
     const tail = ('/' + w.split(UNRESOLVED_RX).pop()).replace(/\/+/g, '/').replace(/\/$/, '')
     for (const f of nameForms(tail)) {
