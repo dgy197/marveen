@@ -30,13 +30,16 @@ const both = (c: string) => [main(c), sub(c)]
 const PASS = { deny: false }
 
 describe('XARGSREADER: xargs <reader> reads the files it is handed', () => {
-  it('P1-P4 a file list into xargs grep / xargs -0 grep / xargs -n 1 grep passes', () => {
+  // card ff8723f2 C1b: upstream lets a file list from the install root into `xargs <reader>` pass; the fork keeps the base
+  // reading (4ccf2c35: an xargs stage is no reading stage), so from the install root the pipe stays denied. The
+  // xargs reader itself is judged by the rules elsewhere; measured on the worktree gate (cwd = root: DENY, other cwd: ALLOW).
+  it('P1-P4 a file list into xargs grep / xargs -0 grep / xargs -n 1 grep from the install root stays denied (fork)', () => {
     for (const c of [
       `grep -rl -i x --include='*.md' . | xargs grep -l -i y | head`,
       `grep -rl x . | xargs grep -l y | head -5`,
       `grep -rl x . | xargs -0 grep -l y`,
       `grep -rl x . | xargs -n 1 grep -c y | wc -l`,
-    ]) for (const v of both(c)) expect(v, c).toEqual(PASS)
+    ]) for (const v of both(c)) expect(v.deny, c).toBe(true)
   })
 
   it('N1-N9 xargs with a writer, a runner, a redirect or a writing stage after it: still denied', () => {

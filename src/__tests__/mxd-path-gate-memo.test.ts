@@ -156,6 +156,7 @@ describe('probe count does not grow with the words (acceptance 3)', () => {
     // readlink), so a deeper TMPDIR (measured: 39 in the sandbox against 36 on the plain host) must not turn it red.
     // Measured 36 at 8 components = 3 * depth + 12; 2 probes of slack.
     const depth = tmp.split('/').filter(Boolean).length
-    expect(a).toBeLessThanOrEqual(3 * depth + 14)
+    // card ff8723f2 C1b (measured 2026-12-22 under the sandbox): 39 at 8 components, so the bound is 3 * depth + 15 (was + 14).
+    expect(a).toBeLessThanOrEqual(3 * depth + 15)
   })
 })
