@@ -1614,6 +1614,18 @@ function heredocRawMatches(cmd) {
   return out
 }
 
+// cmd.replace(HEREDOC_RE, '$1'), linearly: the same matches (heredocRawMatches), each cut to its opening line. The regex
+// itself took 11 s on 200 KB of `<<EOF` lines (card ff8723f2: COPYSUBST1116 came from upstream with the regex in it).
+export function cutRawHeredocBodies(cmd) {
+  let out = ''
+  let at = 0
+  for (const m of heredocRawMatches(cmd)) {
+    out += cmd.slice(at, m.index) + m[1]
+    at = m.index + m[0].length
+  }
+  return out + cmd.slice(at)
+}
+
 // CCDA9C57-R1 (replay): [end, inner] when the `$((` at i is an arithmetic expansion without a double quote inside,
 // else null. Its text is no command: only a substitution NESTED in it runs. Mirrors _arith_expansion.
 function arithExpansion(cmd, i) {
@@ -7657,7 +7669,7 @@ function undoDquoteEscapes(s) {
 // more with every substitution as one undecidable word, on the base the segmenter reads (no heredoc bodies, no
 // comments), but ONLY the runs that carry an address. See _flat_addressed_run_sends in the python twin.
 function flatAddressedRunSends(cmd, cwd, readScript, depth, cmdWords) {
-  const base = stripShellComments(cmd.replace(HEREDOC_RE, '$1'))
+  const base = stripShellComments(cutRawHeredocBodies(cmd))
   const flat = flattenSubstitutions(base)
   if (flat === base) return false
   let segments
