@@ -108,3 +108,37 @@ describe('B3 (BE-3): the db-write-gate hook is a 15 s gate (timeout -k 1 13, lau
     expect(entries(s)).toHaveLength(1)
   })
 })
+
+// Review BE-5 (Brainy 20072): the watchdog exception holds for a literal perl only, never on piped input, never when the
+// command could change perl's environment. Every DENY row is a DENY on the fork's base (4c33925e) too.
+describe('BE-5: the perl watchdog exception is decided for the whole command', () => {
+  const ROOT = resolve(__dirname, '..', '..')
+  const main = { root: ROOT, cwd: ROOT, subAgent: false, projectDir: ROOT }
+  const deny = (command: string) => gateDecision('Bash', { command }, main).deny
+  const WD = `perl -e 'alarm 5; exec @ARGV'`
+  it('a perl from another folder, an exported or inline PERL5OPT, and piped input are denied', () => {
+    for (const c of [
+      `find . -name x | ./${WD} cat`,
+      `find . -name x | /tmp/${WD} cat`,
+      `export PERL5OPT=-Mx; find . -name x | ${WD} cat`,
+      `PERL5OPT=-Mx; export PERL5OPT; find . -name x | ${WD} cat`,
+      `declare -x PERL5LIB=/x; find . -name x | ${WD} cat`,
+      `find . -name x | PERL5OPT=-Mx ${WD} cat`,
+      `find . -name x | ${WD} cat`,
+      `find . -name x | { :; ${WD} cat; }`,
+      `find . -name x | 2>&1 ${WD} cat`,
+      `find . -name x |\n${WD} cat`,
+      `find . -name x | { echo }; ${WD} cat; }`,
+      `find . -name x | { echo done; ${WD} cat; }`,
+      `find . -name x | { case x in a) :;; esac; ${WD} cat; }`,
+      `find . -name x | time while :; do ${WD} cat; done`,
+    ]) expect([c, deny(c)]).toEqual([c, true])
+  })
+  it('the daily watchdog shape still passes, also piped on', () => {
+    for (const c of [
+      `perl -e 'alarm 300; exec @ARGV' npm ls -g --depth=0`,
+      `ls | head -3; perl -e 'alarm 300; exec @ARGV' npm ls 2>&1 | tail -2`,
+      `cd /tmp && /usr/bin/perl -e 'alarm 40; exec @ARGV or die' node --version 2>&1 | tail -5`,
+    ]) expect([c, deny(c)]).toEqual([c, false])
+  })
+})

@@ -1305,6 +1305,63 @@ const RUN_WRAPPERS = {
   env: ['-u', '--unset', '-C', '--chdir', '-S', '--split-string'],
 }
 const PERL_WATCHDOG_RX = /^\s*alarm\s+\d{1,6}\s*;\s*exec\s+@ARGV(?:\s+or\s+die)?\s*;?\s*$/
+// Card ff8723f2 (review BE-5, Brainy 20072): the exception above is decided once for the WHOLE command, not by listing the
+// shapes in front of it. It is off when a watchdog reads a pipe (watchdogFed), or
+// when the command could change what `perl` is or what it loads: PERL5* / PERL_* named, PATH set, a declaration, eval,
+// source, set -a, an alias or a function. Quotes and backslashes are dropped first, so a split name still counts.
+const WATCHDOG_ENV_RX = /PERL[5_]|(?:^|[\s;&|(){}`])(?:PATH\+?=|(?:export|declare|typeset|readonly|local|eval|source|alias|function)(?=\s)|set\s+-\w*a|set\s+-o\s+allexport|\.\s)|perl\s*\(\s*\)/i
+let perlWatchdogOk = false
+const WATCHDOG_CALL_RX = /(?:^|(?<=[\s;&|(){}`]))(?:\/usr\/bin\/)?perl\s+-e\s+(['"])\s*alarm\s+\d{1,6}\s*;\s*exec\s+@ARGV(?:\s+or\s+die)?\s*;?\s*\1/g
+const FED_TOKEN_RX = /\u0001|\|\||&&|\|&?|[;\n&(){}]|(?<![\w./=-])(?:while|until|for|if|case|select|done|fi|esac)(?![\w./=-])/g
+const FED_OPEN = { __proto__: null, '(': ')', '{': '}', while: 'done', until: 'done', for: 'done', select: 'done', if: 'fi', case: 'esac' }
+const FED_CLOSE = new Set([')', '}', 'done', 'fi', 'esac'])
+// Does some watchdog call read a pipe: directly, or inside a group, a subshell, a loop or an if that stands behind a `|`.
+// Quoted text is taken out first; when the reading is not certain (an unclosed or ANSI-C quote, a quote in a comment, a call
+// inside quotes or a substitution), the answer is yes.
+function watchdogFed(command) {
+  const bare = withoutHeredocs(command)
+  if (bare === null || bare.includes("$'") || /(?:^|\s)#[^\n]*['"`]/.test(bare)) return true
+  const calls = (bare.match(/@ARGV/g) ?? []).length
+  const marked = bare.replace(WATCHDOG_CALL_RX, '\u0001')
+  let code = ''
+  for (let i = 0; i < marked.length; i++) {
+    const ch = marked[i]
+    if (ch === '\\') { i++; code += 'x'; continue }
+    if (ch !== "'" && ch !== '"') { code += ch; continue }
+    let j = i + 1
+    while (j < marked.length && marked[j] !== ch) j += ch === '"' && marked[j] === '\\' ? 2 : 1
+    if (j >= marked.length) return true
+    code += 'x'
+    i = j
+  }
+  if ((code.match(/\u0001/g) ?? []).length !== calls) return true
+  // comments, expansions, brace lists and redirections hold no separator of their own; a line break after a pipe goes on
+  code = code.replace(/(^|\s)#[^\n]*/g, '$1').replace(/\$\{[^{}]*\}/g, 'x').replace(/\{[^\s{}]*\}/g, 'x')
+    .replace(/\d*[<>]&[\d-]*|&>>?/g, ' ').replace(/(\|&?)\s+/g, '$1 ')
+  // one level per open group, with the word that closes it; an opener counts anywhere (more levels only deny more), a
+  // closing word only at the start of a command, and a closer that does not fit its opener makes the answer yes
+  const levels = [{ end: '', fed: false }]
+  for (const m of code.matchAll(FED_TOKEN_RX)) {
+    const t = m[0]
+    const top = levels[levels.length - 1]
+    if (t === '\u0001') { if (levels.some((l) => l.fed)) return true; continue }
+    if (t === '|' || t === '|&') { top.fed = true; continue }
+    if (FED_OPEN[t]) { levels.push({ end: FED_OPEN[t], fed: false }); continue }
+    if (FED_CLOSE.has(t)) {
+      if (t === ')' && top.end === 'esac') continue // a case arm
+      if (t !== ')' && !/(?:^|[;\n&|(){}])\s*$/.test(code.slice(0, m.index))) continue // an argument
+      if (top.end !== t) return true
+      levels.pop()
+      continue
+    }
+    top.fed = false
+  }
+  return false
+}
+function watchdogCommand(command) {
+  const text = String(command ?? '')
+  return text.includes('@ARGV') && !WATCHDOG_ENV_RX.test(text.replace(/['"\\]/g, '')) && !watchdogFed(text)
+}
 const WRAPPER_CHDIR = { __proto__: null, env: ['-C', '--chdir'], sudo: ['-D', '--chdir'] }
 const RESERVED_RUN_LEAD = new Set(['do', 'then', 'else', '{', '!'])
 // A variable whose value a program reads code from at start-up (a file, or code naming one).
@@ -1333,7 +1390,7 @@ export function unwrapRun(words) {
     // Card ff8723f2 D1 (review B1): the exception holds only with NO assignment or env carrier (env -S) before it (PERL5OPT=-Mx
     // would make perl itself run code) and when the word after the code is a real program: not an assignment (`PATH=/x cat`)
     // and not a reserved lead word.
-    if (wordName(words[i]) === 'perl' && words[i + 1]?.value === '-e' && PERL_WATCHDOG_RX.test(String(words[i + 2]?.value ?? ''))
+    if (perlWatchdogOk && (words[i].value === 'perl' || words[i].value === '/usr/bin/perl') && words[i + 1]?.value === '-e' && PERL_WATCHDOG_RX.test(String(words[i + 2]?.value ?? ''))
       && assigns.length === 0 && splits.length === 0
       && !words[i + 2].dollar && !words[i + 2].dqDollar && words[i + 3] && !words[i + 3].dollar && !words[i + 3].dqDollar
       && !ASSIGN_RX.test(words[i + 3].value) && !RESERVED_RUN_LEAD.has(words[i + 3].value)
@@ -5602,6 +5659,7 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false) {
 // Pure decision; an exception inside it is a DENY.
 export function gateDecision(toolName, toolInput, opts = {}) {
   try {
+    perlWatchdogOk = watchdogCommand(toolInput?.command)
     return decide(toolName, toolInput, opts)
   } catch (err) {
     return { deny: true, error: String(err?.stack ?? err) }
