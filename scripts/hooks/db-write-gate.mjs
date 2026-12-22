@@ -2770,6 +2770,9 @@ function restOfPipeOnlyReads(segs, idx, sendersRead = false) {
     if (gm.compound) return false // an if / while / until body reads the pipe as its stdin: the condition word says nothing about it
     depth += gm.opens
     const w0 = shellWords(gm.body)
+    // Card ff8723f2 C1b: a command that CLOSES a group opened before the pipe (`f=$(ls a || find . | head -1)`: the segmenter
+    // cut the substitution at its `||`) is no plain reading stage; the base read `head -1)` as unparseable and denied it.
+    if (w0 && w0.length && gm.closes > depth) return false
     if (w0 && w0.length) {
       const w = unwrapRun(w0).rest
       const n = w.length ? commandName(w) : ''
