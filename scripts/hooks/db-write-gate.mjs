@@ -1304,6 +1304,7 @@ const RUN_WRAPPERS = {
   ionice: ['-c', '--class', '-n', '--classdata'], caffeinate: ['-t', '-w'],
   env: ['-u', '--unset', '-C', '--chdir', '-S', '--split-string'],
 }
+const PERL_WATCHDOG_RX = /^\s*alarm\s+\d{1,6}\s*;\s*exec\s+@ARGV(?:\s+or\s+die)?\s*;?\s*$/
 const WRAPPER_CHDIR = { __proto__: null, env: ['-C', '--chdir'], sudo: ['-D', '--chdir'] }
 const RESERVED_RUN_LEAD = new Set(['do', 'then', 'else', '{', '!'])
 // A variable whose value a program reads code from at start-up (a file, or code naming one).
@@ -1326,6 +1327,12 @@ export function unwrapRun(words) {
     if (i >= words.length) break
     // a compound command's leading reserved word (`do sh f`, `then sh f`, `{ sh f`, `! sh f`) starts no program
     if (RESERVED_RUN_LEAD.has(words[i].value)) { wrapped = true; i++; continue }
+    // Card ff8723f2 C1: the watchdog `perl -e 'alarm N; exec @ARGV [or die]' CMD ...` is a wrapper: its whole code is these
+    // statements and the program it runs is the next, literal word, which the rest of the gate then judges. Any other perl
+    // code (a different statement, a second -e, a variable or substitution as the program) stays a perl run.
+    if (wordName(words[i]) === 'perl' && words[i + 1]?.value === '-e' && PERL_WATCHDOG_RX.test(String(words[i + 2]?.value ?? ''))
+      && !words[i + 2].dollar && !words[i + 2].dqDollar && words[i + 3] && !words[i + 3].dollar && !words[i + 3].dqDollar
+      && !/[$`*?[{~]/.test(words[i + 3].value) && !words[i + 3].value.startsWith('-')) { wrapped = true; i += 3; continue }
     const name = wordName(words[i])
     const opts = RUN_WRAPPERS[name]
     if (!opts) break
@@ -2773,7 +2780,9 @@ function restOfPipeOnlyReads(segs, idx, sendersRead = false) {
   }
   return true
 }
-const stageReads = (w, n) => READERS.has(n) || isReadOnlyFsCommand(w, n) || (n === 'xargs' && xargsParse(w).readerCommand)
+// Card ff8723f2 C1: the fork does not take upstream's `xargs <reader>` as a reading stage (`find . -name x | xargs grep y`
+// run from the install root stays denied, as on the base); the xargs reader rules elsewhere judge the pipe consumer.
+const stageReads = (w, n) => READERS.has(n) || isReadOnlyFsCommand(w, n)
 // SENDERSTDIN: a sender (curl, gh, glab) reads its stdin as a request body, except a curl that reads its CONFIG from it
 // (-K - / --config - / /dev/stdin): a config line can name an output file (`output = x`)
 const STDIN_PATH_RX = /^(?:-|\/dev\/stdin|\/dev\/fd\/0)$/
@@ -3338,6 +3347,7 @@ function stdinConsumer(lead, n0, stdinNotPipe = false, rough = false) {
   if (n === 'parallel') return parallelParse(w)
   if (STDIN_SHELLS.has(n)) {
     let sFlag = false
+    let iFlag = false
     let stdinOperand = false
     const operands = []
     for (let i = 1; i < w.length; i++) {
@@ -3350,10 +3360,16 @@ function stdinConsumer(lead, n0, stdinNotPipe = false, rough = false) {
           return w.slice(i + 1).some((x) => /(?:^|[\s;&|(])(?:g?xargs|parallel)(?:\s|$)/.test(x.value)) ? { kind: 'shell', fileArg: false } : null
         }
         if (/^-[A-Za-z]*s/.test(v)) sFlag = true
+        if (/^-[A-Za-z]*i/.test(v)) iFlag = true
         continue
       }
       operands.push(v)
     }
+    // Card ff8723f2 C1: `bash <literal script> ... - < file` takes its program from the script operand; the `-` and the
+    // stdin are data for the script (the verdict is the base's). Not with -s / -i, a /dev/stdin operand, or an operand the
+    // shell builds at run time. `bash - < f`, `bash < f`, `bash -s < f` have no script operand and stay denied.
+    const literalScript = operands.length > 0 && !iFlag && !sFlag && !/[$`*?[\]{}~()\\'"<>|&;\s]/.test(operands[0]) && !/^\/dev\/(?:stdin|fd\/0)$/.test(operands[0])
+    if (literalScript) return null
     // no script operand, or -s / `-` / /dev/stdin: the shell reads its code from stdin
     if (sFlag || stdinOperand || !operands.length || operands.every((o) => /^\/dev\/(?:stdin|fd\/0)$/.test(o))) return { kind: 'shell', fileArg: false }
     return null // a script operand: the file is read by the gates that read scripts
@@ -4709,9 +4725,19 @@ function keychainCodeDeny(code, depth) {
   }
   return !proved // the call is built from pieces the gate cannot read
 }
+// Card ff8723f2 C1 (subagent-keychain, 11 rows): a python SCRIPT's own options (`python3 findings_log.py add --class security
+// --severity X`) are that script's arguments, not python's. When the options before the script operand are all understood,
+// the words after it are no part of the carrier read (python stops its own option parsing at the script).
+function carrierReadPyScript(words) {
+  const c = carrierRead(words)
+  if (!c.undecidable || !/^(?:python[\d.]*|pypy[\d.]*)$/.test(c.program)) return c
+  const r = getoptRead(c.words.slice(1), { ...GETOPT_SPECS.python, stopAtOperand: true })
+  if (r.undecidable || r.operandAt < 0 || r.dashdash) return c
+  return carrierRead(words.slice(0, words.length - c.words.length + 1 + r.operandAt + 1))
+}
 function keychainSegmentDeny(words, stdinFed, depth) {
   if (depth > SHELL_CODE_DEPTH) return true
-  const c = carrierRead(words)
+  const c = carrierReadPyScript(words)
   if (c.undecidable && words.some((w) => /security/i.test(String(w?.value ?? '')))) return true
   if (c.program === 'security' && securityCallVerdict(c.words.slice(1), { stdinFed }).deny) return true
   for (const t of c.texts) if (keychainLoginWrite(t, depth + 1)) return true
@@ -4860,13 +4886,25 @@ function dashboardUserStrictDeny(rest, stdinFed, named) {
   if (word.startsWith('-') || DASHBOARD_USER_PRELOAD_OPTS.has(prev)) return true
   return verbDeny(after)
 }
+// Card ff8723f2 C1 (dashboard-user, 1 row of the corpus): interpreter code that only prints or json-encodes a message naming
+// the CLI is data (`python3 -c 'import json;print(json.dumps({"content": "... dashboard-user ..."}))'`). It counts as data
+// only when the name stands inside plain string literals, the code has no f-string / escape / triple quote, imports nothing
+// but json, and uses nothing that runs, opens or evaluates anything. Everything else keeps the old reading (deny).
+function codeNamesOnlyInData(code) {
+  const s = String(code)
+  if (/(?<![\w])[fFbBuU][rR]?["']|"""|'''|\\|\u0000/.test(s)) return false
+  const bare = s.replace(/"[^"\n]*"|'[^'\n]*'/g, '""')
+  if (dashboardUserNamed(bare) || !/^[\w\s.,:;()[\]{}=+\-<>%"]*$/.test(bare)) return false
+  if (/\b(?:exec|eval|compile|open|getattr|setattr|globals|locals|vars|input|breakpoint|os|sys|subprocess|system|popen|require|process|import\w*|__\w+__)\b/.test(bare.replace(/\bimport\s+json\b/g, '').replace(/\bjson\b/g, ''))) return false
+  return [...bare.matchAll(/\b(?:import|from)\s+(\w+)/g)].every((m) => m[1] === 'json')
+}
 function dashboardUserSegmentDeny(words, stdinFed, named, depth) {
   if (depth > SHELL_CODE_DEPTH) return true
   const c = carrierRead(words)
   if (c.undecidable && words.some((w) => dashboardUserNamed(w?.value ?? ''))) return true
   if (dashboardUserStrictDeny(c.words, stdinFed, named)) return true
   for (const t of c.texts) if (dashboardUserWrite(t, depth + 1)) return true
-  for (const code of c.code) if (dashboardUserNamed(code)) return true
+  for (const code of c.code) if (dashboardUserNamed(code) && !codeNamesOnlyInData(code)) return true
   for (const inner of c.inner) if (dashboardUserSegmentDeny(inner.words, stdinFed || inner.stdinFed, named, depth + 1)) return true
   return false
 }
