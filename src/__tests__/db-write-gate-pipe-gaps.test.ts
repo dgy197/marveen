@@ -60,6 +60,9 @@ describe('PIPEGAPS1210 1: a compound piped on hands its reader output down the p
       `for d in ${H()}; do ls -d $d/*; done | xargs sed -i s/a/b/`,
       `case x in x) ls ${H()};; esac | xargs sed -i s/a/b/`,
       `ls -d ${H()}/* | xargs sed -i s/a/b/`,
+      // card ff8723f2 (C1 4ccf2c35): a listing of the install root piped to `xargs <reader>` is denied here, as in BASE
+      // (upstream lets this reader through); it moved out of the 'passes' list below.
+      `if true; then ls -d ${H()}/*; fi | xargs grep -l x`,
     ]) for (const v of [mainOut(c), subOut(c)]) expect(denied(v), c).toBe(true)
   })
 
@@ -67,7 +70,6 @@ describe('PIPEGAPS1210 1: a compound piped on hands its reader output down the p
     for (const c of [
       `if true; then ls ${H()}; fi | head -3`,
       `while true; do ls ${H()}; break; done | wc -l`,
-      `if true; then ls -d ${H()}/*; fi | xargs grep -l x`,
       `if true; then ls ${H()}; fi`,
       `if [ -d ${H()} ]; then echo yes; fi | cat`,
     ]) for (const v of [mainOut(c), subOut(c), main(c)]) expect(v, c).toEqual(PASS)

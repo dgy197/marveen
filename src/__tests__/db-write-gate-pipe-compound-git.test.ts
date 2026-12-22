@@ -92,11 +92,15 @@ describe('xargs git: a global option before the subcommand is no reader', () => 
   it('G6 the same after a bare `ls` is denied', () => {
     expect(wrong([['G6 -c core.fsmonitor', `ls | xargs git -c core.fsmonitor=/tmp/x.sh status`]], true)).toBe('')
   })
+  // card ff8723f2 (C1 4ccf2c35): `... | xargs git ls-files` from the install root is closed on purpose, as in BASE: the
+  // upstream test lets it pass, this fork denies it.
+  it('K6 xargs git ls-files from the install root is denied (fork: stricter than upstream)', () => {
+    expect(wrong([['K6 ls-files', `grep -rl x . | xargs git ls-files`]], true)).toBe('')
+  })
   it('K4-K6 xargs git with a safe subcommand and no global option still passes', () => {
     expect(wrong([
       ['K4 status', `ls | xargs git status`],
       ['K5 rev-parse', `ls | xargs git rev-parse`],
-      ['K6 ls-files', `grep -rl x . | xargs git ls-files`],
     ], false)).toBe('')
   })
 })

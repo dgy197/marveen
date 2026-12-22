@@ -453,6 +453,8 @@ describe('tmux typing lives only in the listed files', () => {
     'scripts/stuck-modal-guard.sh': 'C',
     'scripts/self-pace-gate.mjs': 'no typing: the gate that FORBIDS it matches on these words',
     'src/web/main-model.ts': 'no typing: one owner-facing sentence names the command',
+    // card ff8723f2 (v1.56.0): the shared command-carrier parser's tmux subcommand Set names send-keys; no tmux call
+    'scripts/hooks/lib/command-carriers.mjs': 'no typing: the carrier parser tmux subcommand set lists the names it reads',
     'scripts/email-send-gate.mjs': 'no typing: the mail gate\'s tmux command table names every subcommand it reads (card 6d637454)',
     'scripts/hooks/outgoing-copy-gate.py': 'no typing: the copy-gate twin of the same tmux command table (card 6d637454)',
   }
