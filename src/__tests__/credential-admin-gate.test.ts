@@ -146,7 +146,7 @@ const FEDERATION: Auth = { kind: 'federation', peer: 'peer-a' }
 
 interface Route { action: string; path: string; ok: number; body: () => Record<string, unknown> }
 const ROUTES: Route[] = [
-  { action: 'auth.users.create', path: '/api/auth/users', ok: 201, body: () => ({ username: 'newuser', password: NEW_PW }) },
+  { action: 'auth.users.create', path: '/api/auth/users', ok: 201, body: () => ({ username: 'newuser', password: NEW_PW, confirm_no_reset_path: true }) }, // card ff8723f2: v1.56.0 asks the owner to confirm a login with no reset route (428 otherwise)
   { action: 'auth.device_keys.create', path: '/api/auth/device-keys', ok: 201, body: () => ({ name: 'gate-test', expires_in_days: 30 }) },
   { action: 'auth.password.break_glass', path: '/api/auth/password', ok: 200, body: () => ({ username: OWNER, new_password: NEW_PW }) },
   { action: 'security.bridge_enroll', path: '/api/security/bridge-enroll', ok: 201, body: () => ({ key_line: 'ssh-ed25519 AAAAtest marveen-remote:x', name: 'Gate Phone' }) },

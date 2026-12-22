@@ -47,6 +47,8 @@ async function call(method: string, path: string, opts: { body?: unknown; auth?:
 }
 
 const TOKEN: RouteContext['auth'] = { kind: 'token' }
+// Card ff8723f2: the fork refuses a bare token creating the first login while BEARER_CREDENTIAL_ADMIN is off (upstream lets
+// it through), so the login-creation cases act as the owner session (mayActAsOwner), which is what the reset-path rule is about.
 const SESSION: RouteContext['auth'] = { kind: 'session', user: 'alice' }
 const PW = 'super-secret-pw'
 const NEW_PW = 'brand-new-password-1'
@@ -68,22 +70,22 @@ beforeEach(() => {
 
 describe('creating a login (POST /api/auth/users)', () => {
   it('with a route: created at once, no confirmation asked', async () => {
-    expect((await call('POST', '/api/auth/users', { auth: TOKEN, body: { username: 'alice', password: PW } })).status).toBe(201)
+    expect((await call('POST', '/api/auth/users', { auth: SESSION, body: { username: 'alice', password: PW } })).status).toBe(201)
     expect(ownerPrivateRoute).toHaveBeenCalledTimes(1)
   })
 
   it('without one: 428 with the reason and the fix, and NO login is created until the owner confirms', async () => {
     route.value = NO_ROUTE
-    const first = await call('POST', '/api/auth/users', { auth: TOKEN, body: { username: 'alice', password: PW } })
+    const first = await call('POST', '/api/auth/users', { auth: SESSION, body: { username: 'alice', password: PW } })
     expect(first.status).toBe(428)
     expect(first.body).toMatchObject({ code: 'no_reset_path', reason: 'several_private_chats' })
     expect(String(first.body.error)).toContain('több ember')
     expect(String(first.body.error)).toContain('OWNER_ALERT_CHAT_ID')
     expect(getDashboardUser('alice')).toBeUndefined()
     // only a literal true confirms
-    expect((await call('POST', '/api/auth/users', { auth: TOKEN, body: { username: 'alice', password: PW, confirm_no_reset_path: 'yes' } })).status).toBe(428)
+    expect((await call('POST', '/api/auth/users', { auth: SESSION, body: { username: 'alice', password: PW, confirm_no_reset_path: 'yes' } })).status).toBe(428)
     expect(getDashboardUser('alice')).toBeUndefined()
-    const confirmed = await call('POST', '/api/auth/users', { auth: TOKEN, body: { username: 'alice', password: PW, confirm_no_reset_path: true } })
+    const confirmed = await call('POST', '/api/auth/users', { auth: SESSION, body: { username: 'alice', password: PW, confirm_no_reset_path: true } })
     expect(confirmed.status).toBe(201)
     expect(getDashboardUser('alice')).toBeDefined()
   })
@@ -91,21 +93,21 @@ describe('creating a login (POST /api/auth/users)', () => {
   it('the text follows the dashboard language', async () => {
     route.value = { ok: false, reason: 'group_chat' }
     lang.value = 'en'
-    const r = await call('POST', '/api/auth/users', { auth: TOKEN, body: { username: 'alice', password: PW } })
+    const r = await call('POST', '/api/auth/users', { auth: SESSION, body: { username: 'alice', password: PW } })
     expect(r.status).toBe(428)
     expect(String(r.body.error)).toMatch(/^If you forget this password, a reset code cannot reach you\. A group/)
   })
 
   it('a bad password or a taken name is answered first: the check does not hide them', async () => {
     route.value = NO_ROUTE
-    expect((await call('POST', '/api/auth/users', { auth: TOKEN, body: { username: 'alice', password: 'x' } })).status).toBe(400)
+    expect((await call('POST', '/api/auth/users', { auth: SESSION, body: { username: 'alice', password: 'x' } })).status).toBe(400)
     expect(ownerPrivateRoute).not.toHaveBeenCalled()
   })
 })
 
 describe('changing the password (POST /api/auth/password)', () => {
   it('without a route: 428 and the old password stays; confirmed: changed', async () => {
-    expect((await call('POST', '/api/auth/users', { auth: TOKEN, body: { username: 'alice', password: PW } })).status).toBe(201)
+    expect((await call('POST', '/api/auth/users', { auth: SESSION, body: { username: 'alice', password: PW } })).status).toBe(201)
     route.value = NO_ROUTE
     const body = { current_password: PW, new_password: NEW_PW }
     const first = await call('POST', '/api/auth/password', { auth: SESSION, body })
@@ -118,7 +120,7 @@ describe('changing the password (POST /api/auth/password)', () => {
   })
 
   it('a wrong current password is still a 401, before the check', async () => {
-    expect((await call('POST', '/api/auth/users', { auth: TOKEN, body: { username: 'alice', password: PW } })).status).toBe(201)
+    expect((await call('POST', '/api/auth/users', { auth: SESSION, body: { username: 'alice', password: PW } })).status).toBe(201)
     route.value = NO_ROUTE
     vi.mocked(ownerPrivateRoute).mockClear()
     expect((await call('POST', '/api/auth/password', { auth: SESSION, body: { current_password: 'wrong-one-xx', new_password: NEW_PW } })).status).toBe(401)
@@ -128,7 +130,7 @@ describe('changing the password (POST /api/auth/password)', () => {
 
 describe('the reset-code request\'s 409', () => {
   it('names the reason and the fix, never a chat id', async () => {
-    expect((await call('POST', '/api/auth/users', { auth: TOKEN, body: { username: 'alice', password: PW } })).status).toBe(201)
+    expect((await call('POST', '/api/auth/users', { auth: SESSION, body: { username: 'alice', password: PW } })).status).toBe(201)
     for (const reason of ['several_private_chats', 'no_private_chat', 'group_chat', 'no_channel'] as const) {
       route.value = { ok: false, reason }
       getDb().exec('DELETE FROM config_change_log') // the 3-an-hour cap counts from it

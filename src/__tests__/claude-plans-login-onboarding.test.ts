@@ -41,7 +41,7 @@ vi.mock('../web/routes/onboarding.js', () => ({
   },
 }))
 
-const { initDatabase, getDb } = await import('../db.js')
+const { initDatabase, getDb, createDashboardUser } = await import('../db.js')
 const { _clearSessionCacheForTest } = await import('../web/auth-sessions.js')
 const { tryHandleAuth } = await import('../web/routes/auth.js')
 const { tryHandleClaudePlansLogin, setClaudePlanLoginDepsForTest } = await import('../web/routes/claude-plans-login.js')
@@ -169,7 +169,9 @@ describe('the gate of the wizard login (Samu 92036, condition 2)', () => {
   })
 
   it('(c) ... and with a dashboard login it is the owner\'s, as before', async () => {
-    await call('POST', '/api/auth/users', TOKEN_AUTH, { username: 'owner', password: 'super-secret-pw', confirm_no_reset_path: true }, tryHandleAuth)
+    // Card ff8723f2: the fork refuses a bare token creating the first login while BEARER_CREDENTIAL_ADMIN is off (upstream
+    // lets it through), so the login is inserted directly; the point of this case is the gate that follows it.
+    createDashboardUser('owner', 'not-a-real-hash')
     for (const body of [PLAN, ONB]) {
       const r = await call('POST', '/api/claude-plans/login/start', TOKEN_AUTH, body)
       expect(r.status).toBe(403)
