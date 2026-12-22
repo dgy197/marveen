@@ -4989,7 +4989,8 @@ export function buildScriptSendMsg(botName, ownerName) {
     'TILTVA (governance hard-gate): a futtatott szkript levelet kuldhet, vagy a kapu nem tudja elolvasni. ' +
     'Kuldesnek szamit, ha a szkript UTJA VALTOZOBOL JON, es a kapu nem tudja eldonteni, mi az erteke (ISSUE2582). ' +
     'Cimzettet vivo futasnal (--to/--cc/--bcc vagy e-mail-cim a parancsban), es egy cd $(...) utan mindig, kuldesnek ' +
-    'szamit az is, ha a szkript a futas pillanataban NEM LETEZIK, vagy ha egy cd / env -C celkonyvtara nem dontheto el. ' +
+    'szamit az is, ha a szkript a futas pillanataban NEM LETEZIK. ' +
+    'Kuldesnek szamit az is, ha egy cd / env -C celkonyvtara nem dontheto el, es utana relativ uttal fut szkript. ' +
     'Ha a szkriptnek nincs koze levelhez: ellenorizd, hogy a fajl letezik, es literalis uttal (vagy literalis cd utan) ' +
     'futtasd. Valtozoval is mehet, ha UGYANEBBEN a parancsban, blokkon kivul, egyszer, literalis ertekkel allitod be ' +
     '(D=/abszolut/ut; python3 $D/x.py), es nem $(...), $HOME vagy egy elozo hivas adja az erteket. ' +
@@ -6805,7 +6806,7 @@ function pythonModuleSends(module, cwd, readScript, cmdWords = [], addressed = f
   if (!/^[\w.]+$/.test(module)) return false
   const rel = module.split('.').join('/')
   const { bases, undecidable } = cdBases(cwd, cmdWords)
-  if (undecidable && addressed) return true // JSCDSEND1104: a cd that cannot be resolved: fail-closed when addressed
+  if (undecidable) return true // MAILGATEBASHC1209: a cd that cannot be resolved: a send, addressed or not (as on the main gate)
   // PERFMEMO502 (review E1): the candidates depend on (module, cwd, the command's cds) only: judged once per command and reader
   const mm = cmdWordsMemo(cmdWords)
   if (mm.moduleReader !== readScript) { mm.moduleReader = readScript; mm.module = new Map() }
@@ -6900,7 +6901,7 @@ function headRunsSenderScript(toks, cwd, readScript, depth, cmdWords = []) {
   } else if (SCRIPT_FILE.test(toks[0]) || toks[0].includes('/')) {
     // a directly executed file: its #! line picks the interpreter, else its extension; every candidate on its own
     const extKind = /\.py$/i.test(toks[0]) ? 'py' : SCRIPT_FILE.test(toks[0]) ? 'node' : null
-    if (addressed && relativeUnderUndecidableCd(toks[0], cwd, cmdWords)) return true
+    if (relativeUnderUndecidableCd(toks[0], cwd, cmdWords)) return true // MAILGATEBASHC1209: addressed or not
     const addr = addressFlagGiven(rest)
     // PERFMEMO502: which candidates are readable with a kind, and whether one of them sends, depend on the operand, the
     // cwd and the command's cds only: computed once per command and reader. Same verdict as the per-head loop it
@@ -6941,9 +6942,10 @@ function headRunsSenderScript(toks, cwd, readScript, depth, cmdWords = []) {
 function scriptOperandSends(script, prog, kind, cwd, readScript, cmdWords, addressed) {
   // ISSUE2582 (Samu 72403): an undecidable SCRIPT PATH (`python3 $X`, `node $D/x.js`, a variable the command does not
   // provably set) is a send on this gate too, addressed or not, as on the main gate. A TIGHTENING: before, an unaddressed
-  // one passed here, so `D=$(..); python3 $D/send.py` ran unread. An undecidable cd or -m keeps the older rule.
+  // one passed here, so `D=$(..); python3 $D/send.py` ran unread. An undecidable cd before a relative script or -m
+  // is a send on every run too (MAILGATEBASHC1209).
   if (UNDECIDABLE_PATH.test(script)) return true
-  if (addressed && relativeUnderUndecidableCd(script, cwd, cmdWords)) return true
+  if (relativeUnderUndecidableCd(script, cwd, cmdWords)) return true // MAILGATEBASHC1209: addressed or not
   let paths = resolveScriptPaths(script, cwd, cmdWords)
   if (['node', 'nodejs'].includes(prog.toLowerCase()) && !/\.[^/]*$/.test(basename(script))) { // M7a: nodejs is node
     // Samu 69538: node loads an extensionless script as X, X.js or X.json; a native X.node addon cannot be read here
