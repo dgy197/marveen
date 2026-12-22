@@ -7734,7 +7734,7 @@ _DENO_OPTS = _opt_table([
     ("ov", "--lock"),
     ("denyb", "--tunnel -t"),
     ("pre", "--preload --require --eval-file"),
-    ("code", "--eval"),
+    ("code", "--eval -e"),
 ])
 _BUN_OPTS = _opt_table([
     ("b", """--silent --workspaces --parallel --sequential --no-exit-on-error --watch --hot --no-clear-screen
