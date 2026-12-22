@@ -5642,6 +5642,47 @@ def _python_script_operand(rest):
     return a["script"], a["stdin"], a["stdin_redirect"]
 
 
+def _python_script_operand_legacy(rest):
+    """The pre-v1.56.0 reading (card ff8723f2 A5d): any other `-x` word is skipped as one flag, `-c...` / `-m...` end the
+    search. _python_args reads the options letter by letter and can name a different script (or none, as for
+    `-uc send.py`, where send.py is the code string); a caller that forbids on the script takes the union of both
+    readings, so the new reader never allows what the old one forbade."""
+    stdin_redirect = False
+    i = 0
+    while i < len(rest):
+        t = rest[i]
+        if t == "--":
+            return (rest[i + 1] if i + 1 < len(rest) else None), False, stdin_redirect
+        if t == "-":
+            return None, True, stdin_redirect
+        if re.match(r"^-[cm]", t):
+            return None, False, stdin_redirect
+        if t in _PY_OPT_WITH_ARG:
+            i += 2
+            continue
+        if t.startswith("<"):
+            stdin_redirect = True
+            i += 2 if t == "<" else 1
+            continue
+        if re.match(r"^[0-9]*>", t):
+            i += 2 if re.match(r"^[0-9]*>>?$", t) else 1
+            continue
+        if t.startswith("-") and len(t) > 1:
+            i += 1
+            continue
+        return t, False, stdin_redirect
+    return None, False, stdin_redirect
+
+
+def _python_script_operands(rest):
+    """The script words of both readings (new first, then the legacy one when it differs), None left out."""
+    out = []
+    for s in (_python_script_operand(rest)[0], _python_script_operand_legacy(rest)[0]):
+        if s is not None and s not in out:
+            out.append(s)
+    return out
+
+
 
 _FLAT_BREAK = " \t\n\r;&|(){}<>"
 
@@ -5721,9 +5762,11 @@ def flatten_substitutions(cmd: str) -> str:
 def _python_head_sends(rest) -> bool:
     recipient = any(_recipient_flag(t) for t in rest)
     script, stdin, stdin_redirect = _python_script_operand(rest)
-    if script is not None and _SENDPY.match(_basename(script)):
+    # card ff8723f2 A5d: the union of the new and the legacy script reading (see _python_script_operand_legacy)
+    scripts = _python_script_operands(rest)
+    if any(_SENDPY.match(_basename(s)) for s in scripts):
         return recipient
-    if script is not None and _UNDECIDABLE_PATH.search(script):
+    if any(_UNDECIDABLE_PATH.search(s) for s in scripts):
         return _undecidable_recipient_sends(rest)  # MAILGATEVARARGS1020, FLEETTOFLAG1025 v4
     if stdin or (script is None and stdin_redirect):
         return recipient
@@ -6195,9 +6238,9 @@ def _head_is_send(toks, depth: int, names=None) -> bool:
     # an interpreter or program that cannot be resolved statically ($PY, a glob,
     # a substitution) with a recipient flag: what runs is undecidable here
     # FLEETTOFLAG1025: the address rule -- but a send.py run by it (`$PY scripts/support-mail/send.py --to x`) keeps the bare flag rule
-    script = _python_script_operand(rest)[0]   # the script position (interpreter options, redirections skipped), not a data argument
+    scripts = _python_script_operands(rest)   # the script position (interpreter options, redirections skipped), not a data argument; both readings (card ff8723f2 A5d)
     if _UNDECIDABLE_PATH.search(toks[0]) and (_undecidable_recipient_sends(rest) or (
-            script is not None and _SENDPY.match(_basename(script)) and any(_recipient_flag(t) for t in rest))):
+            any(_SENDPY.match(_basename(s)) for s in scripts) and any(_recipient_flag(t) for t in rest))):
         return True
     # graph-mail kimeno alparanccsal (tsx/node runner utan is)
     if any(_GRAPHMAIL.match(_basename(t)) for t in toks) and "send" in rest:
@@ -8771,6 +8814,12 @@ def _head_runs_sender_script(toks, cwd, read_script, depth, cmd_words) -> bool:
             return True  # EMAILGATEOPT1207: an option this gate cannot read hides where the script is
         module = pa["module"]
         script = None if module else pa["script"]
+        # card ff8723f2 A5d: `-uc WORD` / `-Ic WORD` -- the legacy reading takes WORD for the script, the new one for the
+        # code string. Both are judged (the union): WORD is run as a file by the old reading, so it is also judged as one.
+        legacy = _python_script_operand_legacy(rest)[0]
+        if pa["code"] is not None and legacy is not None and legacy != script and legacy in rest:
+            if _head_runs_sender_script([toks[0], legacy] + list(rest[rest.index(legacy) + 1:]), cwd, read_script, depth, cmd_words):
+                return True
         if _address_flag_given(rest):
             # COPYGATEDRAFTFP1104: an address is a send (also under -m / -c, where no file is named), unless the script
             # file and everything it imports is visible here and the walk finds no send (_py_walk_verdict). A PYTHON*
@@ -9024,11 +9073,12 @@ def draft_isolation_hint(cmd: str, cwd, read_script=None) -> bool:
             if not _address_flag_given(rest) or _py_isolated(rest):
                 continue
             module = _python_module(rest)
-            script = None if module else _python_script_operand(rest)[0]
-            if not _address_run_judgeable(["-I", "-S"] + list(rest), module, script, cwd, cmd_words, h[0]):
-                continue
-            if not _py_address_run_sends(_resolve_script_paths(script, cwd, cmd_words), read_script, _cwd_candidate(script, cwd)):
-                return True
+            # card ff8723f2 A5d: judged for the script of each reading (new, legacy); a verdict on either one stands
+            for script in ([None] if module else (_python_script_operands(rest) or [None])):
+                if not _address_run_judgeable(["-I", "-S"] + list(rest), module, script, cwd, cmd_words, h[0]):
+                    continue
+                if not _py_address_run_sends(_resolve_script_paths(script, cwd, cmd_words), read_script, _cwd_candidate(script, cwd)):
+                    return True
     return False
 
 

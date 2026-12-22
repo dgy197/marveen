@@ -3219,7 +3219,13 @@ function readsProgramFromStdin(h) {
   }
   if (PYTHON.test(prog)) {
     if (codeStringExecsStdinHead(h)) return true // SENDGATESTDINEXEC1116
-    return !rest.some((t) => /^-[cm]/.test(t)) && noScriptEither(rest)
+    if (rest.some((t) => /^-[cm]/.test(t))) return false
+    // EMAILGATEOPT1207 (card ff8723f2 A5d): a code string or module named inside an option cluster (`-uc CODE`, `-Ic CODE`,
+    // `-um MOD`) is a program operand too; pythonArgs reports no script for it, so without this the old control
+    // `cat f.json | python3 -uc 'json.load(sys.stdin)'` (stdin is DATA) read as a stdin program. Twin: _reads_program_from_stdin.
+    const pa = pythonArgs(rest)
+    if (pa.code !== null || pa.module) return false
+    return noScriptEither(rest)
   }
   if (['node', 'nodejs'].includes(prog.toLowerCase())) {
     if (codeStringExecsStdinHead(h)) return true // SENDGATESTDINEXEC1116
@@ -7471,11 +7477,16 @@ export function writtenScripts(cmd, cwd) {
 // hook's 8 s alarm). The limit sits far above every measured legitimate command (see the perfmemo test).
 // The deny it gives carries kind 'script-send' like any other script send (Brainy 11918: no separate kind); about
 // 1000 distinct `bash -c "echo N"` lines (19 KB) already reach the cap, so such a batch is split or run as a file.
-// EXACTAPPROVALBIND (card 90a639ef; v1.54.0 card 31fbe508, Brainy 16066): the approval hook command exactly as the
-// scaffold writes it. Keep this byte-identical to EMAIL_APPROVAL_COMMAND in src/web/agent-scaffold.ts; the
-// approval command drift test pins the equality. A constant only: the upstream send-exception gate that reads it
-// (SENDAPPROVALBIND) is not taken here.
-export const EMAIL_APPROVAL_GATE_COMMAND = "if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 python3 -I -S \"$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py\"; elif command -v perl >/dev/null 2>&1; then perl -e 'use POSIX (); $SIG{ALRM}=\"DEFAULT\"; POSIX::sigprocmask(POSIX::SIG_UNBLOCK(), POSIX::SigSet->new(POSIX::SIGALRM())); alarm 8; exec @ARGV or die \"exec failed\\n\"' python3 -I -S \"$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py\"; else python3 -I -S \"$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py\"; fi; rc=$?; [ \"$rc\" = 0 ] || [ \"$rc\" = 2 ] || { echo \"governance-kapu (fail-closed): email-approval-gate.py: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent.\" >&2; exit 2; }; exit \"$rc\""
+// EXACTAPPROVALBIND (card 90a639ef; v1.54.0 card 31fbe508, Brainy 16066; ISSUE3426 / 7dffaea1, card ff8723f2 A5d): the
+// approval hook command exactly as the scaffold writes it, byte for byte: this install's gate and the gate-run.sh
+// launcher by absolute path (a sub-agent's $CLAUDE_PROJECT_DIR is agents/<name>, which has no scripts/), built from the
+// install root (this file's folder + ..), with this fork's perl alarm branch. Keep it identical to EMAIL_APPROVAL_COMMAND
+// in src/web/agent-scaffold.ts; the approval command drift test pins the equality. A constant only: the upstream
+// send-exception gate that reads it (SENDAPPROVALBIND) is not taken here. The perl branch's alarm text is a string the
+// gate never runs; it stays on the ONE line of emailApprovalGateCommand (hook-perl-deadline.test.ts exempts that line).
+const emailApprovalRun = (root) => `/bin/sh "${root}/scripts/hooks/gate-run.sh" gate=email-approval-gate.py mark 7 python3 -I -S "${join(root, 'scripts', 'hooks', 'email-approval-gate.py')}"`
+export const emailApprovalGateCommand = (root) => `if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 ${emailApprovalRun(root)}; elif command -v perl >/dev/null 2>&1; then perl -e 'use POSIX (); $SIG{ALRM}="DEFAULT"; POSIX::sigprocmask(POSIX::SIG_UNBLOCK(), POSIX::SigSet->new(POSIX::SIGALRM())); alarm 8; exec @ARGV or die "exec failed\\n"' ${emailApprovalRun(root)}; else ${emailApprovalRun(root)}; fi; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "governance-kapu (fail-closed): email-approval-gate.py: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent." >&2; exit 2; }; exit "$rc"`
+export const EMAIL_APPROVAL_GATE_COMMAND = emailApprovalGateCommand(join(dirname(fileURLToPath(import.meta.url)), '..'))
 
 export const SRS_WORK_LIMIT = 2_000_000
 const SRS_BUDGET = { budget: true }
