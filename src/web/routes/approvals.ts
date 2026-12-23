@@ -1060,7 +1060,8 @@ async function sendOwnerNotification(token: string, ownerChat: string, approval:
 
   let messageId: number | null
   try {
-    messageId = await sendButtonMessage(token, ownerChat, plan.message, approval.id, keyboard)
+    // Card 9f6ad95a: no link preview next to a GO: its title and picture would come from the requester's page.
+    messageId = await sendButtonMessage(token, ownerChat, plan.message, approval.id, keyboard, approval.category === RELAYED_GO_CATEGORY)
   } catch (err) {
     await sendPlainAfterFailure(token, ownerChat, approval)
     // The request carried the nonces: only a scrubbed message travels on.
@@ -1086,16 +1087,17 @@ export function telegramRetryAfterSeconds(err: unknown): number | null {
 // may have landed; repeating it would duplicate the message). The error travels
 // on unchanged; the caller scrubs it. Nothing here logs it.
 async function sendButtonMessage(
-  token: string, chatId: string, text: string, approvalId: string, keyboard: TelegramInlineKeyboard,
+  token: string, chatId: string, text: string, approvalId: string, keyboard: TelegramInlineKeyboard, noLinkPreview = false,
 ): Promise<number | null> {
+  const send = () => noLinkPreview ? sendTelegramMessage(token, chatId, text, keyboard, { noLinkPreview }) : sendTelegramMessage(token, chatId, text, keyboard)
   try {
-    return await sendTelegramMessage(token, chatId, text, keyboard)
+    return await send()
   } catch (err) {
     const waitS = telegramRetryAfterSeconds(err)
     if (waitS == null) throw err
     logger.warn({ approvalId, waitS }, 'approval notification hit the Telegram rate limit (429): one retry after the wait')
     await ownerNotificationSleep(waitS * 1000)
-    return await sendTelegramMessage(token, chatId, text, keyboard)
+    return await send()
   }
 }
 

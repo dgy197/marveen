@@ -4,7 +4,7 @@
 
 import { getApproval, getDb, isOwnerVerified } from '../../db.js'
 import { MAIN_AGENT_ID } from '../../config.js'
-import { resolveOwnerIdentity } from '../../owner-identity.js'
+import { resolveAlertOwnerChat } from '../../owner-chat.js'
 import type { AgentMessageCategory } from '../agent-message-wrap.js'
 import {
   OWNER_BUTTON_SENDER_AUTH, RELAYED_GO_CATEGORY, RELAYED_GO_RECIPIENT, relayedGoBinding, relayedGoMessageText,
@@ -29,7 +29,8 @@ export function ownerButtonGoFor(
     // The same two freshness rules as relayedGoFor (../relayed-go.ts): a stale GO is not granted.
     if (!freshness || freshness.redelivered !== false || (freshness.newerFromSameSender ?? 1) !== 0) return false
     if (!Number.isSafeInteger(row.id) || !Number.isFinite(nowS)) return false
-    const ownerId = resolveOwnerIdentity().chatId
+    // The same rule as the button press (telegramOwnerUserId in routes/approvals.ts): the id that was allowed to press.
+    const ownerId = resolveAlertOwnerChat().chatId
     // isOwnerVerified(id, undefined) would accept any owner, so a missing id stops here.
     if (!ownerId) return false
     // Status and the rest are checked below, not in SQL: a second row on the same ref, in any state, refuses.

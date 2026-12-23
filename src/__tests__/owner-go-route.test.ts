@@ -54,7 +54,7 @@ const BLOCKED_PORTS = new Set([18800, 18899, 18996])
 const LOOPBACK = new Set(['127.0.0.1', '::1', 'localhost'])
 const origConnect = net.Socket.prototype.connect
 
-type TgBody = { text: string; reply_markup?: { inline_keyboard: { callback_data: string }[][] } }
+type TgBody = { text: string; link_preview_options?: unknown; reply_markup?: { inline_keyboard: { callback_data: string }[][] } }
 let tgBodies: TgBody[] = []
 let decisions: any[] = []
 const fakeTelegram = async (_url: string, init: { body: string }) => {
@@ -162,17 +162,19 @@ describe('filing', () => {
     await filed()
     const shown = tgBodies.filter((b) => b.reply_markup)
     expect(shown).toHaveLength(1)
-    expect(shown[0]!.text).toContain('Mit szabad:\nmerge the branch\nthen test\n')
-    expect(shown[0]!.text).toContain('Mit nem:\nno deploy\n')
+    expect(shown[0]!.text).toContain('Mit szabad (Scope):\n| merge the branch\n| then test\n')
+    expect(shown[0]!.text).toContain('Mit nem szabad (Out of scope):\n| no deploy\n')
+    expect(shown[0]!.link_preview_options).toEqual({ is_disabled: true })
     expect(tgBodies.map((b) => b.text).join('\n')).not.toContain(FREE_TEXT)
     expect(goMessages()).toBe(0)
   })
 
   it('the largest allowed request gets its buttons and fits', async () => {
-    await filed(payloadText('s'.repeat(2000), 'o'.repeat(900)))
+    const lines = (ch: string, n: number) => 'x\n'.repeat(39) + ch.repeat(n - 78)
+    await filed(payloadText(lines('s', 2000), lines('o', 900)))
     const shown = tgBodies.find((b) => b.reply_markup)!
-    expect(shown.text).toContain('s'.repeat(2000))
-    expect(shown.text).toContain('o'.repeat(900))
+    expect(shown.text).toContain('s'.repeat(1922))
+    expect(shown.text).toContain('o'.repeat(822))
     expect(shown.text.length).toBeLessThanOrEqual(4096 - 300)
   })
 
@@ -212,6 +214,9 @@ describe('filing', () => {
     const id = await filed()
     expect(await post(createBody())).toMatchObject({ status: 409, body: { reason: 'relayed_go_pending', blocking_id: id } })
     expect(count('approvals')).toBe(1)
+    sql('UPDATE approvals SET timeout_at = ?', Math.floor(Date.now() / 1000) - 1)
+    expect((await post(createBody())).status).toBe(201)
+    await ownerNotificationsSettled()
   })
 
   it('refuses the seventh request within an hour with 429', async () => {
@@ -221,6 +226,9 @@ describe('filing', () => {
     }
     expect(await post(createBody())).toMatchObject({ status: 429, body: { reason: 'relayed_go_rate_limited' } })
     expect(count('approvals')).toBe(6)
+    sql('UPDATE approvals SET requested_at = requested_at - 3601')
+    expect((await post(createBody())).status).toBe(201)
+    await ownerNotificationsSettled()
   })
 })
 
@@ -233,6 +241,7 @@ describe('the button press', () => {
     expect(getApproval(id)!.consumed_at).not.toBeNull()
     await press(0)
     expect(goMessages()).toBe(1)
+    expect(decisions[1].outcome_text).toContain('A GO egyszer már elment, újra nem megy.')
   })
 
   it.each([

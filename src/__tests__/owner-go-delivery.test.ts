@@ -1,6 +1,7 @@
 import { describe, it, expect, afterAll, beforeEach, vi } from 'vitest'
 import { randomUUID } from 'node:crypto'
-import { rmSync } from 'node:fs'
+import { readFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
 
 // Card 9f6ad95a, node N2b: which delivered row earns the owner-button marking. The success row is made the real way
 // (button decision, consume); every negative case breaks exactly one thing. The DB is in memory, the owner is a test
@@ -38,6 +39,12 @@ vi.mock('../owner-chat.js', async (importOriginal) => {
     resolveOwnerChatId: vi.fn((_read?: unknown, configured?: string | null) => real.resolveOwnerChatId(read, configured)),
     resolveAlertOwnerChat: vi.fn((_read?: unknown, configured?: string | null) => real.resolveAlertOwnerChat(read, configured)),
   }
+})
+
+// An explicit command-owner setting that names somebody else: the press does not read it, so the delivery must not either.
+vi.mock('../owner-identity.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../owner-identity.js')>()
+  return { ...real, resolveOwnerIdentity: vi.fn(() => ({ chatId: '3000000003', source: 'setting' })) }
 })
 
 vi.mock('../channel-provider.js', async (importOriginal) => {
@@ -177,6 +184,15 @@ describe('ownerButtonGoFor', () => {
     const copy = createAgentMessage('marveen', 'fejleszto', row.content, null, null, { senderAuth: 'verified' })
     expect(ownerButtonGoFor(...argsFor(getAgentMessage(copy.id)!))).toBe(false)
   })
+})
+
+describe('the call sites', () => {
+  it.each([['web/message-router.ts', 2], ['web/resume-queue-drain.ts', 1], ['web/routes/agents.ts', 1]] as const)(
+    '%s asks for both markings with the same arguments, %i time(s)', (file, n) => {
+      const src = readFileSync(join(import.meta.dirname, '..', file), 'utf-8')
+      expect(src.match(/relayedGo: relayedGoFor\(([^()]+)\), ownerButtonGo: ownerButtonGoFor\(\1\)/g) ?? []).toHaveLength(n)
+      expect(src.match(/wrapAgentMessageForDelivery\(/g) ?? []).toHaveLength(n)
+    })
 })
 
 describe('wrapAgentMessageForDelivery: the owner-button marking', () => {

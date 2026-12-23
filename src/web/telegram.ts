@@ -124,13 +124,14 @@ export interface TelegramInlineKeyboard {
   inline_keyboard: { text: string; callback_data: string }[][]
 }
 
-export async function sendTelegramMessage(token: string, chatId: string, text: string, replyMarkup?: TelegramInlineKeyboard): Promise<number | null> {
+export async function sendTelegramMessage(token: string, chatId: string, text: string, replyMarkup?: TelegramInlineKeyboard, opts?: { noLinkPreview?: boolean }): Promise<number | null> {
   // Test-run marking happens HERE too, not only in notifyChannel: this path
   // reads its token from .env FILES (schedule-runner alerts), so blanking
   // CHANNEL_TOKEN/CHANNEL_CHAT_ID in a test's environment does not stop it.
-  // Without replyMarkup the request body is byte-for-byte what it always was.
+  // Without replyMarkup and opts the request body is byte-for-byte what it always was.
   const payload: Record<string, unknown> = { chat_id: chatId, text: markIfTestRun(text) }
   if (replyMarkup) payload.reply_markup = replyMarkup
+  if (opts?.noLinkPreview === true) payload.link_preview_options = { is_disabled: true }
   const resp = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

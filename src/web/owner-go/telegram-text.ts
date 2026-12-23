@@ -4,7 +4,7 @@
 // is ever cut and the requester's free description is never shown. Pure.
 
 import { CREDIT_GATE_CHANGED_OUTCOME } from '../approval-telegram-text.js'
-import { RELAYED_GO_RECIPIENT, type RelayedGoPayload } from './payload.js'
+import { RELAYED_GO_RECIPIENT, relayedGoSections, type RelayedGoPayload } from './payload.js'
 
 function when(epochSeconds: number): string {
   return new Date(epochSeconds * 1000).toLocaleString('hu-HU', { timeZone: 'Europe/Budapest' })
@@ -24,11 +24,7 @@ export function buildRelayedGoApprovalText(
     `Címzett: ${RELAYED_GO_RECIPIENT}`,
     `Érvényesség: ${payload.valid_minutes} perc a gombnyomástól`,
     '',
-    'Mit szabad:',
-    payload.scope,
-    '',
-    'Mit nem:',
-    payload.out_of_scope,
+    relayedGoSections(payload),
     '',
     `Kérés: ${visible(meta.shortId)}, tartalom-hash: ${visible(meta.hash16)}`,
     `Lejárat: ${meta.timeoutAt != null ? when(meta.timeoutAt) : 'nincs'}`,
@@ -41,8 +37,8 @@ export function buildRelayedGoPlainText(meta: { agentId: string; id: string; tim
   return [
     `[JÓVÁHAGYÁS KELL] ${visible(meta.agentId)} (önbevallott) | relayed_go`,
     `Gazda-GO kérés (id: ${visible(meta.id)}).`,
-    'Gomb nélkül ment ki, ezért így nem dönthető el: GO-t csak a gazda Telegram-gombja küld.',
-    'Új kéréshez ezt előbb el kell utasítani, vagy meg kell várni a lejáratát.',
+    'Gomb nélkül ment ki, ezért nem dönthető el: GO-t csak a gazda Telegram-gombja küld.',
+    'Új kérést csak a lejárata után lehet beadni.',
     `Lejárat: ${meta.timeoutAt != null ? when(meta.timeoutAt) : 'nincs'}`,
   ].join('\n')
 }

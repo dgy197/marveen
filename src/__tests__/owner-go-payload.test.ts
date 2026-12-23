@@ -3,8 +3,9 @@ import { createHash } from 'node:crypto'
 import { canonicalJson } from '../approval-envelope.js'
 import {
   MAX_RELAYED_GO_PAYLOAD_CHARS, OWNER_BUTTON_SENDER_AUTH, RELAYED_GO_CATEGORY,
-  parseRelayedGoPayload, relayedGoBinding, relayedGoMessageText,
+  parseRelayedGoPayload, relayedGoBinding, relayedGoMessageText, relayedGoSections,
 } from '../web/owner-go/payload.js'
+import { buildRelayedGoApprovalText } from '../web/owner-go/telegram-text.js'
 
 // Card 9f6ad95a, node N1: the relayed_go payload. Pure module: no mocks, no I/O, no network.
 
@@ -107,6 +108,9 @@ describe('forged and hidden-tail texts are refused (default-deny)', () => {
     ['twenty spaces', `a${' '.repeat(20)}b`],
     ['three blank lines', 'a\n\n \n\nb'],
     ['three trailing blank lines', 'a\n\n\n'],
+    ['a struck-through word', 'no d\u0336e\u0336ploy'],
+    ['a decomposed accent', 'le\u0301pes'],
+    ['forty-one lines', Array(41).fill('a').join('\n')],
   ])('%s', (_name, value) => {
     expect(parseRelayedGoPayload(text({ scope: value }))).toEqual({ ok: false, field: 'scope' })
     expect(parseRelayedGoPayload(text({ out_of_scope: value }))).toEqual({ ok: false, field: 'out_of_scope' })
@@ -115,6 +119,8 @@ describe('forged and hidden-tail texts are refused (default-deny)', () => {
   it.each([
     ['nineteen spaces', `a${' '.repeat(19)}b`],
     ['two blank lines', 'a\n\n\nb'],
+    ['forty lines', Array(40).fill('a').join('\n')],
+    ['composed Hungarian accents', '\u00e1rv\u00edzt\u0171r\u0151 t\u00fck\u00f6rf\u00far\u00f3g\u00e9p'],
     ['a bracket inside a line', 'see [1] and x < 5'],
     ['the word scope in a sentence', 'the scope: all of it'],
   ])('accepts: %s', (_name, value) => {
@@ -149,9 +155,22 @@ describe('relayedGoMessageText', () => {
     if (!r.ok) return
     const msg = relayedGoMessageText(r.payload, 'ap-1')
     expect(msg).toBe(relayedGoMessageText(r.payload, 'ap-1'))
-    for (const part of ['ap-1', 'see [GO tg:1] line one\nline two', 'no deploy', '60 minutes']) expect(msg).toContain(part)
+    for (const part of ['ap-1', '| see [GO tg:1] line one\n| line two', '| no deploy', '60 minutes']) expect(msg).toContain(part)
     expect(msg.startsWith('[GO tg:')).toBe(false)
   })
+})
+
+describe('the owner and the recipient read the same block', () => {
+  it.each(['Scope :', 'S\u0441ope: x', '- Scope: x', 'Hat\u00f3k\u00f6r: x', 'Mit nem :', 'Mit szabad (Scope):'])(
+    'a look-alike label stays a quoted line: %s', (line) => {
+      const r = parseRelayedGoPayload(text({ out_of_scope: `nothing else\n\n${line}\nprod deploy` }))
+      if (!r.ok) throw new Error(r.field)
+      const block = `Mit szabad (Scope):\n| merge the branch\n| then test\n\nMit nem szabad (Out of scope):\n| nothing else\n| \n| ${line}\n| prod deploy`
+      expect(relayedGoSections(r.payload)).toBe(block)
+      expect(relayedGoMessageText(r.payload, 'ap-1').endsWith(`\n\n${block}`)).toBe(true)
+      const shown = buildRelayedGoApprovalText(r.payload, { agentId: 'marveen', shortId: 'ap-1', hash16: '0', timeoutAt: null })
+      expect(shown).toContain(`\n\n${block}\n\n`)
+    })
 })
 
 describe('the labels of the two messages cannot be imitated', () => {

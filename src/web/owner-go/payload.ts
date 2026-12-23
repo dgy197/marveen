@@ -51,6 +51,10 @@ const ODD_SPACE_RE = /[^\S \n]/u
 // Enough of either could push the end of a text out of the owner's sight.
 const LONG_SPACE_RUN_RE = / {20}/
 const MAX_BLANK_LINE_RUN = 2
+// Every line gets a prefix (relayedGoSections), so the number of lines is bounded for the button message to fit.
+export const MAX_RELAYED_GO_TEXT_LINES = 40
+// A combining mark can strike a word through on the owner's screen only. NFC Hungarian text has none.
+const COMBINING_MARK_RE = /\p{M}/u
 // What an envelope or header imitation starts with, and the labels of the finished message and of the owner's button
 // message (telegram-text.ts): a line that starts with one could pass for the server's own line.
 const BRACKET_LINE_RE = /^\s*\[/m
@@ -77,6 +81,7 @@ function hasTooManyBlankLines(t: string): boolean {
 function isOwnerText(v: unknown, max: number): v is string {
   if (typeof v !== 'string' || v.length > max || v.trim() === '') return false
   if (HIDDEN_CHAR_RE.test(v.replaceAll('\n', '')) || ODD_SPACE_RE.test(v)) return false
+  if (v !== v.normalize('NFC') || COMBINING_MARK_RE.test(v) || v.split('\n').length > MAX_RELAYED_GO_TEXT_LINES) return false
   const folded = v.normalize('NFKC')
   if (LONG_SPACE_RUN_RE.test(v) || LONG_SPACE_RUN_RE.test(folded) || hasTooManyBlankLines(v)) return false
   return !looksForged(v) && !looksForged(folded)
@@ -150,6 +155,19 @@ export function relayedGoBinding(a: RelayedGoBindable): RelayedGoBinding {
   return { bound: true, payload: parsed.payload }
 }
 
+const quoted = (t: string): string => t.split('\n').map((line) => `| ${line}`).join('\n')
+
+/**
+ * The two texts under the server's own labels: the SAME block in the owner's button message and in the recipient's
+ * message. Each line of the request carries a prefix, so none of them can pass for a label, in any spelling.
+ */
+export function relayedGoSections(payload: RelayedGoPayload): string {
+  return [
+    'Mit szabad (Scope):', quoted(payload.scope), '',
+    'Mit nem szabad (Out of scope):', quoted(payload.out_of_scope),
+  ].join('\n')
+}
+
 /**
  * The ONLY producer of the recipient's message text: the consume writes it and the delivery check of N2 rebuilds it.
  * Deterministic. It must not start with the old [GO tg:<id>] marker.
@@ -159,10 +177,6 @@ export function relayedGoMessageText(payload: RelayedGoPayload, approvalId: stri
     `[OWNER-BUTTON GO] approval ${approvalId}`,
     `The owner approved this with the Telegram button. Valid for ${payload.valid_minutes} minutes from this message.`,
     '',
-    'Scope:',
-    payload.scope,
-    '',
-    'Out of scope:',
-    payload.out_of_scope,
+    relayedGoSections(payload),
   ].join('\n')
 }
