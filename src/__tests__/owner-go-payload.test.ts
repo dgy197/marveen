@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { createHash } from 'node:crypto'
 import { canonicalJson } from '../approval-envelope.js'
 import {
@@ -7,6 +7,9 @@ import {
 } from '../web/owner-go/payload.js'
 import { paneOneLine } from '../web/pane-text.js'
 import { buildRelayedGoApprovalText } from '../web/owner-go/telegram-text.js'
+
+// the expected texts are Budapest times (card a5756c0a)
+vi.mock('../config.js', async (orig) => ({ ...(await orig<typeof import('../config.js')>()), APP_TZ: 'Europe/Budapest' }))
 
 // Card 9f6ad95a, node N1: the relayed_go payload. Pure module: no mocks, no I/O, no network.
 

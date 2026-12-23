@@ -34,6 +34,7 @@ vi.mock('../config.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../config.js')>()
   return {
     ...real,
+    APP_TZ: 'Europe/Budapest', // the expected texts are Budapest times (card a5756c0a)
     MAIN_AGENT_ID: 'marveen',
     get PROJECT_ROOT() { return state.root },
     get TELEGRAM_BOT_TOKEN() { return state.token },

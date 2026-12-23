@@ -13,7 +13,11 @@ import { TEST_RUN_PREFIX } from '../test-run-marker.js'
 
 vi.mock('../config.js', async () => {
   const actual = await vi.importActual<typeof import('../config.js')>('../config.js')
-  return { ...actual, OLLAMA_URL: '' }
+  return {
+    ...actual,
+    APP_TZ: 'Europe/Budapest', // the expected texts are Budapest times (card a5756c0a)
+    OLLAMA_URL: '',
+  }
 })
 vi.mock('../logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() },

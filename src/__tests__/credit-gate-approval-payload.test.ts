@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import {
@@ -26,6 +26,9 @@ import {
   initDatabase, createApproval, getApproval, getDb,
   setApprovalCallbackNonceHashes, setApprovalTelegramMessageId, resolveApprovalFromTelegram,
 } from '../db.js'
+
+// the expected texts are Budapest times (card a5756c0a)
+vi.mock('../config.js', async (orig) => ({ ...(await orig<typeof import('../config.js')>()), APP_TZ: 'Europe/Budapest' }))
 
 // Credit gate, node N2b (card fec6335f, blueprint 3.7): the bound payloads of
 // the three credit_gate_* approvals. A payload is accepted only in its

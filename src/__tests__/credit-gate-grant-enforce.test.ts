@@ -22,7 +22,11 @@ const mocked = vi.hoisted(() => ({ allowedChatId: '' }))
 
 vi.mock('../config.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../config.js')>()
-  return { ...real, get ALLOWED_CHAT_ID() { return mocked.allowedChatId } }
+  return {
+    ...real,
+    APP_TZ: 'Europe/Budapest', // the expected texts are Budapest times (card a5756c0a)
+    get ALLOWED_CHAT_ID() { return mocked.allowedChatId },
+  }
 })
 
 import {
