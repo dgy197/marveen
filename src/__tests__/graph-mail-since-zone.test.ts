@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { makeCliRoot } from './graph-cli-root.js'
 
 // Card d2fed3b3: `graph-mail.ts list --since <day>` counts the day in the install zone (APP_TZ), and only that
@@ -48,6 +48,24 @@ function cli(root: string, args: string[]) {
   })
 }
 
+/** The repo files `entry` loads at start: static imports and re-exports, followed; type-only and dynamic ones not. */
+function staticImports(entry: string): Set<string> {
+  const seen = new Set<string>()
+  const queue = [join(ROOT, entry)]
+  while (queue.length > 0) {
+    const file = queue.pop()!
+    if (seen.has(file)) continue
+    seen.add(file)
+    const re = /^(?:import|export)\s+(?!type\b)(?:[^'";]*?\bfrom\s+)?['"](\.[^'"]+)['"]/gm
+    for (const m of readFileSync(file, 'utf-8').matchAll(re)) {
+      const target = join(dirname(file), m[1]).replace(/\.js$/, '.ts')
+      if (!existsSync(target)) throw new Error(`${relative(ROOT, file)}: cannot follow ${m[1]}`)
+      queue.push(target)
+    }
+  }
+  return new Set([...seen].map((f) => relative(ROOT, f)))
+}
+
 let zoned = ''
 let broken = ''
 beforeAll(() => {
@@ -81,4 +99,11 @@ describe('graph-mail.ts list --since: the install zone', () => {
     expect(fwd.stdout, fwd.stderr).toContain('STUB-FORWARDED')
     expect(fwd.status).toBe(0)
   }, 120_000)
+
+  // The stub root above sees the CLI's own import only; this one follows the real modules.
+  it('no static import of the CLI reaches config.ts', () => {
+    const files = staticImports('scripts/graph-mail.ts')
+    expect([...files]).toEqual(expect.arrayContaining(['src/graph-mail.ts', 'src/graph-send-authorize.ts', 'src/logger.ts']))
+    expect([...files]).not.toContain('src/config.ts')
+  })
 })
