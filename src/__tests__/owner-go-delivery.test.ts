@@ -172,8 +172,8 @@ describe('ownerButtonGoFor', () => {
     const { id, payload } = pending()
     const parsed = parseRelayedGoPayload(payload)
     if (!parsed.ok) throw new Error(parsed.field)
-    const msg = createAgentMessage('marveen', 'fejleszto', relayedGoMessageText(parsed.payload, id), null, null, { senderAuth: 'owner_button' })
     const now = Math.floor(Date.now() / 1000)
+    const msg = createAgentMessage('marveen', 'fejleszto', relayedGoMessageText(parsed.payload, id, now), null, null, { senderAuth: 'owner_button' })
     sql("UPDATE approvals SET status = 'approved', resolved_by = 'dashboard', resolved_at = ?, consumed_at = ?, consumed_ref = ? WHERE id = ?",
       now, now, String(msg.id), id)
     expect(ownerButtonGoFor(...argsFor(getAgentMessage(msg.id)!))).toBe(false)

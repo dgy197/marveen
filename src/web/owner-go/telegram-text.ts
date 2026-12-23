@@ -24,7 +24,7 @@ export function buildRelayedGoApprovalText(
     `Címzett: ${RELAYED_GO_RECIPIENT}`,
     `Érvényesség: ${payload.valid_minutes} perc a gombnyomástól`,
     '',
-    relayedGoSections(payload),
+    relayedGoSections(payload, meta.shortId),
     '',
     `Kérés: ${visible(meta.shortId)}, tartalom-hash: ${visible(meta.hash16)}`,
     `Lejárat: ${meta.timeoutAt != null ? when(meta.timeoutAt) : 'nincs'}`,

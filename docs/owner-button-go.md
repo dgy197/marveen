@@ -20,7 +20,7 @@ The main agent asks for a scope, the owner approves it with a Telegram button, t
 
 Payload file (all six keys, no others). `scope` is at most 2000 characters, `out_of_scope` at most 900, `valid_minutes` 1 to 1440; no hidden or control characters except newlines. Also refused in both texts: a line that starts with `[`, a `<` followed by a letter, `/` or `!`, a line that starts with one of the labels of the message itself (such as `Scope:`), white space other than a plain space, 20 spaces in a row, three empty lines in a row, more than 40 lines, combining marks or text that is not in NFC form.
 
-The owner and the recipient read the same block, written by the server: the labels `Mit szabad (Scope):` and `Mit nem szabad (Out of scope):`, and each line of the request after a `| ` prefix. Example payload:
+The owner and the recipient read the same block, written by the server: each section between an opening and a closing `=== <first 8 characters of the approval id>: ... ===` marker. The server makes the id at filing, so a request cannot contain it, and the sections hold even where the delivery turns line breaks into spaces. `===`, `(scope)` and `(out of scope)` are refused in both texts. The recipient's text names the absolute end of the validity. Example payload:
 
 ```json
 {"v": 1, "kind": "relayed_go", "recipient": "fejleszto", "scope": "Merge branch X after green tests.", "out_of_scope": "No deploy, no data changes.", "valid_minutes": 60}

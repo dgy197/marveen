@@ -45,7 +45,7 @@ export function ownerButtonGoFor(
     const binding = relayedGoBinding(approval)
     if (!binding.bound) return false
     if (isOwnerVerified(approval.id, ownerId) !== true) return false
-    if (row.content !== relayedGoMessageText(binding.payload, approval.id)) return false
+    if (row.content !== relayedGoMessageText(binding.payload, approval.id, consumedAt)) return false
     return nowS >= consumedAt - CLOCK_SKEW_S && nowS <= consumedAt + binding.payload.valid_minutes * 60
   } catch {
     return false

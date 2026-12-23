@@ -174,7 +174,7 @@ describe('consumeRelayedGoApproval', () => {
     if (!parsed.ok) return
     expect(rows[0]).toMatchObject({
       id: r.messageId, from_agent: 'marveen', to_agent: 'fejleszto', sender_auth: 'owner_button', status: 'pending',
-      content: relayedGoMessageText(parsed.payload, id),
+      content: relayedGoMessageText(parsed.payload, id, getApproval(id)!.consumed_at!),
     })
     expect(verifyRowSig(rows[0])).toEqual({ ok: true, version: 'v2' })
     const ref = String(r.messageId)

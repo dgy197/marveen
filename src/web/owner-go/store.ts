@@ -118,7 +118,7 @@ export function consumeRelayedGoApproval(p: {
     if (changes !== 1) return refuse('already_consumed')
     // From here on the only non-throwing exit is success.
     const message = createAgentMessage(
-      MAIN_AGENT_ID, binding.payload.recipient, relayedGoMessageText(binding.payload, id), null, null,
+      MAIN_AGENT_ID, binding.payload.recipient, relayedGoMessageText(binding.payload, id, now), null, null,
       { senderAuth: OWNER_BUTTON_SENDER_AUTH },
     )
     const ref = String(message.id)

@@ -63,8 +63,11 @@ const OWN_LABELS: readonly string[] = [
   'scope:', 'out of scope:', 'mit szabad:', 'mit nem:', 'c\u00edmzett:', '\u00e9rv\u00e9nyess\u00e9g:', 'k\u00e9r\u00e9s:', 'lej\u00e1rat:',
 ]
 
+// The shape of the section markers and their section names, anywhere in a text.
+const MARKER_RE = /={3}|\((?:out of )?scope\)/i
+
 function looksForged(t: string): boolean {
-  return BRACKET_LINE_RE.test(t) || TAG_OPEN_RE.test(t)
+  return MARKER_RE.test(t) || BRACKET_LINE_RE.test(t) || TAG_OPEN_RE.test(t)
     || t.split('\n').some((line) => OWN_LABELS.some((l) => line.trim().toLowerCase().startsWith(l)))
 }
 
@@ -158,25 +161,29 @@ export function relayedGoBinding(a: RelayedGoBindable): RelayedGoBinding {
 const quoted = (t: string): string => t.split('\n').map((line) => `| ${line}`).join('\n')
 
 /**
- * The two texts under the server's own labels: the SAME block in the owner's button message and in the recipient's
- * message. Each line of the request carries a prefix, so none of them can pass for a label, in any spelling.
+ * The two texts between the server's own marker lines: the SAME block in the owner's button message and in the
+ * recipient's message. The delivery types a message as ONE line (pane-text.ts), so a line start marks nothing there.
+ * What marks a section is the approval id in its markers: the server makes it at filing, after the text is fixed,
+ * so no request can contain it. The "| " prefix only helps the owner's eye.
  */
-export function relayedGoSections(payload: RelayedGoPayload): string {
+export function relayedGoSections(payload: RelayedGoPayload, approvalId: string): string {
+  const tag = approvalId.slice(0, 8)
   return [
-    'Mit szabad (Scope):', quoted(payload.scope), '',
-    'Mit nem szabad (Out of scope):', quoted(payload.out_of_scope),
+    `=== ${tag}: Mit szabad (Scope) ===`, quoted(payload.scope), `=== ${tag}: Scope vége ===`, '',
+    `=== ${tag}: Mit nem szabad (Out of scope) ===`, quoted(payload.out_of_scope), `=== ${tag}: Out of scope vége ===`,
   ].join('\n')
 }
 
 /**
- * The ONLY producer of the recipient's message text: the consume writes it and the delivery check of N2 rebuilds it.
- * Deterministic. It must not start with the old [GO tg:<id>] marker.
+ * The ONLY producer of the recipient's message text: the consume writes it and the delivery check of N2 rebuilds it
+ * from the stored consumed_at. Deterministic. It must not start with the old [GO tg:<id>] marker.
  */
-export function relayedGoMessageText(payload: RelayedGoPayload, approvalId: string): string {
+export function relayedGoMessageText(payload: RelayedGoPayload, approvalId: string, consumedAtS: number): string {
+  const until = new Date((consumedAtS + payload.valid_minutes * 60) * 1000).toLocaleString('sv-SE', { timeZone: 'Europe/Budapest' })
   return [
     `[OWNER-BUTTON GO] approval ${approvalId}`,
-    `The owner approved this with the Telegram button. Valid for ${payload.valid_minutes} minutes from this message.`,
+    `The owner approved this with the Telegram button. Valid until ${until} (Europe/Budapest).`,
     '',
-    relayedGoSections(payload),
+    relayedGoSections(payload, approvalId),
   ].join('\n')
 }
