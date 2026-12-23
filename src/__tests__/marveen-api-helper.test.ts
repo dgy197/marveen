@@ -695,6 +695,15 @@ describe('marveen-api.sh: a recipe payload file is sent once', () => {
       expect(body.action_payload).toBe(expected)
     })
 
+    it('relayed_go (card 9f6ad95a): canonical text and its sha256', async () => {
+      const go = { valid_minutes: 60, v: 1, scope: 'merge the branch: árvíztűrő', recipient: 'fejleszto', out_of_scope: 'no deploy', kind: 'relayed_go' }
+      const r = await run(['approval-request', 'dani', 'relayed_go', '900', file('rg.txt', 'GO'), '--payload-file', file('rg.json', JSON.stringify(go, null, 4))])
+      expect(r.code).toBe(0)
+      const body = JSON.parse(seen.at(-1)!.body)
+      expect(body.action_payload).toBe(canonicalJson(go))
+      expect(body.content_hash).toBe(sha(body.action_payload))
+    })
+
     it('other categories get the canonical text but no computed content_hash (email_send keeps its own anchor)', async () => {
       const r = await run(['approval-request', 'dani', 'email_send', '900', file('es.txt', 'Levél'), '--payload-file', file('es.json', messy)])
       expect(r.code).toBe(0)

@@ -722,7 +722,8 @@ def build_request(verb, args):
             # content_hash they need is the sha256 of exactly that text.
             canonical = json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
             body['action_payload'] = canonical
-            if category in ('prod_merge', 'payment') or category.startswith('credit_gate_'):
+            # Card 9f6ad95a: relayed_go (owner-button GO) is bound the same way.
+            if category in ('prod_merge', 'payment', 'relayed_go') or category.startswith('credit_gate_'):
                 try:
                     canonical_hash = hashlib.sha256(canonical.encode('utf-8')).hexdigest()
                 except UnicodeEncodeError:

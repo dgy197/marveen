@@ -1,14 +1,63 @@
-// Card 9f6ad95a (owner-button GO), section A, node N1: the single-use consume of
-// a relayed_go approval, which writes the recipient's message in the same
-// transaction. Modelled on consumeProdMergeApproval (web/owner-merge/store.ts).
-// Nothing calls it yet; N2 binds it to the owner's button.
+// Card 9f6ad95a (owner-button GO), section A: the capped filing of a relayed_go
+// approval and its single-use consume, which writes the recipient's message in the
+// same transaction. Modelled on web/owner-merge/store.ts. The consume is called
+// from one place only: the owner's button press (routes/approvals.ts).
 
-import { createAgentMessage, getApproval, getDb, isOwnerVerified, type Approval } from '../../db.js'
+import { createAgentMessage, createApproval, getApproval, getDb, isOwnerVerified, type Approval } from '../../db.js'
 import { MAIN_AGENT_ID } from '../../config.js'
 import { logger } from '../../logger.js'
 import {
   OWNER_BUTTON_SENDER_AUTH, RELAYED_GO_CATEGORY, relayedGoBinding, relayedGoMessageText, type RelayedGoPayload,
 } from './payload.js'
+
+export const RELAYED_GO_RATE_LIMIT = 6
+export const RELAYED_GO_RATE_WINDOW_S = 3600
+
+export type RelayedGoCreateResult =
+  | { ok: true; approval: Approval }
+  | { ok: false; reason: 'relayed_go_pending'; blockingId: string }
+  | { ok: false; reason: 'relayed_go_rate_limited' }
+
+/**
+ * File one relayed_go approval, in ONE BEGIN IMMEDIATE transaction: no other
+ * pending, unexpired one may exist, and fewer than RELAYED_GO_RATE_LIMIT rows
+ * (any status) were made in the last RELAYED_GO_RATE_WINDOW_S. The caller has
+ * already validated the requester, the payload and the hash.
+ */
+export function createRelayedGoApproval(p: {
+  id: string
+  agentId: string
+  actionDescription: string
+  actionPayload: string
+  contentHash: string
+  timeoutAt: number
+  nowS?: number
+}): RelayedGoCreateResult {
+  const db = getDb()
+  return db.transaction((): RelayedGoCreateResult => {
+    const now = p.nowS ?? Math.floor(Date.now() / 1000)
+    const blocking = db.prepare(`
+      SELECT id FROM approvals
+       WHERE category = ? AND status = 'pending' AND (timeout_at IS NULL OR timeout_at > ?)
+       ORDER BY requested_at ASC, id ASC LIMIT 1
+    `).get(RELAYED_GO_CATEGORY, now) as { id: string } | undefined
+    if (blocking) return { ok: false, reason: 'relayed_go_pending', blockingId: blocking.id }
+    const recent = db.prepare('SELECT COUNT(*) AS n FROM approvals WHERE category = ? AND requested_at > ?')
+      .get(RELAYED_GO_CATEGORY, now - RELAYED_GO_RATE_WINDOW_S) as { n: number }
+    if (recent.n >= RELAYED_GO_RATE_LIMIT) return { ok: false, reason: 'relayed_go_rate_limited' }
+    const approval = createApproval({
+      id: p.id,
+      agent_id: p.agentId,
+      category: RELAYED_GO_CATEGORY,
+      action_description: p.actionDescription,
+      action_payload: p.actionPayload,
+      timeout_at: p.timeoutAt,
+      content_hash: p.contentHash,
+      for_agent: null,
+    })
+    return { ok: true, approval }
+  }).immediate()
+}
 
 // An approval is consumable for 15 minutes after the owner's press.
 export const RELAYED_GO_CONSUME_WINDOW_S = 900

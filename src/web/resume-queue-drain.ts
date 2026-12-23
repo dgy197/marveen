@@ -27,6 +27,7 @@ import { MAIN_AGENT_ID } from '../config.js'
 import { getPendingMessages, markMessageDelivered, countNewerMessagesFromSameSender, deliveryVerdict, type AgentMessage } from '../db.js'
 import { classifyAgentMessage, wrapAgentMessageForDelivery } from './agent-message-wrap.js'
 import { relayedGoFor } from './relayed-go.js'
+import { ownerButtonGoFor } from './owner-go/delivery.js'
 import { isUrgentDelivery } from './message-router-window.js'
 import { batchInjectCapFor, composeBatchInjection, type BatchInjectItem } from './batch-inject.js'
 import { sendSystemDirective } from './system-directive.js'
@@ -126,7 +127,7 @@ export async function sendResumeWithDrain(
       // E6: a v1 signature does not cover origin_note, so the note is not shown.
       verdict.version === 'v2' ? row.origin_note : null,
       freshness,
-      { urgent: row.urgent === 1, relayedGo: relayedGoFor(row, verdict, cls.category, freshness) },
+      { urgent: row.urgent === 1, relayedGo: relayedGoFor(row, verdict, cls.category, freshness), ownerButtonGo: ownerButtonGoFor(row, verdict, cls.category, freshness) },
     )
     items.push({ prefix, wrapped })
   }

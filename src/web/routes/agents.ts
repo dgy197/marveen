@@ -27,6 +27,7 @@ import { deriveAgentStatus, AGENT_STATUS_THRESHOLDS } from '../agent-status.js'
 import type { AgentStatusSignals, AgentStatusRow } from '../agent-status.js'
 import { classifyAgentMessage, wrapAgentMessageForDelivery } from '../agent-message-wrap.js'
 import { relayedGoFor } from '../relayed-go.js'
+import { ownerButtonGoFor } from '../owner-go/delivery.js'
 import { refuseUndeliverableRow } from '../delivery-refusal.js'
 import { ensureFederationClaudeMdSection } from '../federation/onboarding.js'
 import { atomicWriteFileSync, writeMcpJsonFile } from '../atomic-write.js'
@@ -2961,7 +2962,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
         newerFromSameSender: countNewerMessagesFromSameSender(msg.from_agent, msg.to_agent, msg.id),
         redelivered: msg.redelivered_at != null,
       }
-      const { prefix, wrapped } = wrapAgentMessageForDelivery(cls.category, cls.safeFrom, msg.from_agent, msg.content, msg.id, verdict.version === 'v2' ? msg.origin_note : null, freshness, { relayedGo: relayedGoFor(msg, verdict, cls.category, freshness) })
+      const { prefix, wrapped } = wrapAgentMessageForDelivery(cls.category, cls.safeFrom, msg.from_agent, msg.content, msg.id, verdict.version === 'v2' ? msg.origin_note : null, freshness, { relayedGo: relayedGoFor(msg, verdict, cls.category, freshness), ownerButtonGo: ownerButtonGoFor(msg, verdict, cls.category, freshness) })
       blocks.push(prefix + wrapped)
     }
     // The rows are still pending: HMACINBOUND1125's signed delivery is counted by the ACK (acknowledgeInboxForAgent),

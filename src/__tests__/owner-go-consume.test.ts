@@ -273,12 +273,12 @@ describe('no other path', () => {
     expect(count('agent_messages')).toBe(0)
   })
 
-  it.each([RELAYED_GO_CATEGORY, ` ${RELAYED_GO_CATEGORY} `])('POST files no %j row', async (category) => {
+  it.each([` ${RELAYED_GO_CATEGORY} `, `${RELAYED_GO_CATEGORY} `, 'Relayed_Go'])('POST files no %j row', async (category) => {
     const p = payloadText()
     const out = await route('POST', '/api/approvals', {
       agent_id: 'marveen', category, action_description: 'go', action_payload: p, content_hash: relayedGoContentHash(p),
     })
-    expect(out).toEqual({ status: 400, body: { error: 'relayed_go_not_available' } })
+    expect(out).toEqual({ status: 400, body: { error: 'category must be exactly relayed_go', field: 'category' } })
     expect(count('approvals')).toBe(0)
   })
 

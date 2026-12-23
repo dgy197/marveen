@@ -46,6 +46,7 @@ import { detectPaneState, detectQuotaWall, detectsBlockingMenu, detectsFirstRunG
 import { setLastInboundModality } from './voice-modality.js'
 import { classifyAgentMessage, wrapAgentMessageForDelivery } from './agent-message-wrap.js'
 import { relayedGoFor } from './relayed-go.js'
+import { ownerButtonGoFor } from './owner-go/delivery.js'
 import { refuseUndeliverableRow, sanitizeRefusalId } from './delivery-refusal.js'
 import { shouldNotifySenderOfFailure as baseShouldNotifySenderOfFailure } from './requeue-notice.js'
 import { composeBatchInjection, batchInjectCapFor } from './batch-inject.js'
@@ -1424,7 +1425,7 @@ export async function runMessageRouterTick(): Promise<void> {
         const freshness = isChannelInbound
           ? { redelivered: msg.redelivered_at != null }
           : { ageMs, newerFromSameSender: countNewerMessagesFromSameSender(msg.from_agent, msg.to_agent, msg.id), redelivered: msg.redelivered_at != null }
-        const { prefix, wrapped } = wrapAgentMessageForDelivery(category, safeFromAgent, msg.from_agent, content, msg.id, shownOriginNote, freshness, { urgent: msg.urgent === 1, relayedGo: relayedGoFor(msg, verdict, category, freshness) })
+        const { prefix, wrapped } = wrapAgentMessageForDelivery(category, safeFromAgent, msg.from_agent, content, msg.id, shownOriginNote, freshness, { urgent: msg.urgent === 1, relayedGo: relayedGoFor(msg, verdict, category, freshness), ownerButtonGo: ownerButtonGoFor(msg, verdict, category, freshness) })
         // What the recipient inherits as trace context after this delivery:
         // the head's, unless a multi-envelope batch below ends on a later row.
         let traceCtxToRecord: { trace_id: string; span_id: string } | null = traceCtx
@@ -1640,7 +1641,7 @@ function collectBatchMates(
       ? { trace_id: m.trace_id, span_id: m.span_id }
       : stampTraceOnMessage(m, now)
     const freshness = { ageMs: now - m.created_at * 1000, newerFromSameSender: countNewerMessagesFromSameSender(m.from_agent, m.to_agent, m.id), redelivered: m.redelivered_at != null }
-    const { prefix, wrapped } = wrapAgentMessageForDelivery(cls.category, cls.safeFrom, m.from_agent, m.content, m.id, mateVerdict.version === 'v2' ? m.origin_note : null, freshness, { relayedGo: relayedGoFor(m, mateVerdict, cls.category, freshness) })
+    const { prefix, wrapped } = wrapAgentMessageForDelivery(cls.category, cls.safeFrom, m.from_agent, m.content, m.id, mateVerdict.version === 'v2' ? m.origin_note : null, freshness, { relayedGo: relayedGoFor(m, mateVerdict, cls.category, freshness), ownerButtonGo: ownerButtonGoFor(m, mateVerdict, cls.category, freshness) })
     items.push({ prefix, wrapped })
     rows.push(m)
     if (effective) lastTraceCtx = effective

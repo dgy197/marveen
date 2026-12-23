@@ -63,7 +63,12 @@ import { consumeProdMergeApproval, listOwnerMergeEvents, type ProdMergeConsumeRe
 import { runProdMerge, type ProdMergeOutcome } from '../owner-merge/executor.js'
 import { currentBranch, diffSummary, head, revCount } from '../owner-merge/repo-state.js'
 import { isStrictOwnerCategory } from '../owner-merge/strict-owner.js'
-import { RELAYED_GO_CATEGORY } from '../owner-go/payload.js'
+import { RELAYED_GO_CATEGORY, relayedGoBinding, type RelayedGoUnboundReason } from '../owner-go/payload.js'
+import { createRelayedGoRequest } from '../owner-go/create.js'
+import { consumeRelayedGoApproval } from '../owner-go/store.js'
+import {
+  buildRelayedGoApprovalText, buildRelayedGoPlainText, formatRelayedGoOutcomeText, formatRelayedGoAlreadyResolvedText,
+} from '../owner-go/telegram-text.js'
 import {
   ARTICLE_PUBLISH_CATEGORY, articlePublishBinding, articlePublishDescriptionTail, type ArticlePublishUnboundReason,
 } from '../articles/publish-payload.js'
@@ -230,6 +235,9 @@ export function buildOwnerApprovalText(approval: Approval, lang: ApprovalLang = 
     }
     if (approval.category === ARTICLE_PUBLISH_CATEGORY) {
       return buildArticlePublishPlainText({ agentId: approval.agent_id, id: approval.id, timeoutAt: approval.timeout_at })
+    }
+    if (approval.category === RELAYED_GO_CATEGORY) {
+      return buildRelayedGoPlainText({ agentId: approval.agent_id, id: approval.id, timeoutAt: approval.timeout_at })
     }
     return buildCreditGatePlainText({
       agentId: approval.agent_id, category: approval.category, id: approval.id, timeoutAt: approval.timeout_at,
@@ -659,6 +667,7 @@ export type ApprovalButtonsWithheld =
   | ProdMergeUnboundReason | 'repo_unreadable' | 'branch_moved' | 'head_moved'
   // card fe3ed181 (B2): an article_publish request whose payload does not bind, or whose server-worded headline does not name it
   | ArticlePublishUnboundReason | 'headline_unbound'
+  | RelayedGoUnboundReason
 
 // The everyday reasons (not an email, or a requester that sent no envelope)
 // ride on the "sent" line; everything else is a misconfiguration, a payload
@@ -945,7 +954,24 @@ function planArticlePublishButtons(approval: Approval, sendToken: string, ownerC
   return { ok: true, message }
 }
 
+// Card 9f6ad95a (N2a): a relayed_go request shows the owner the whole scope and out_of_scope of the payload its
+// content_hash approves, never the requester's free text; a message that would not fit is withheld, never cut.
+function planRelayedGoButtons(approval: Approval, sendToken: string, ownerChat: string): ButtonPlan {
+  const binding = relayedGoBinding(approval)
+  if (!binding.bound) return { ok: false, reason: binding.reason }
+  if (!APPROVAL_ID_RE.test(approval.id)) return { ok: false, reason: 'bad_id' }
+  if (approval.agent_id !== MAIN_AGENT_ID) return { ok: false, reason: 'bad_agent_id' }
+  const refusal = buttonPreconditionRefusal(sendToken, ownerChat)
+  if (refusal) return { ok: false, reason: refusal }
+  const message = buildRelayedGoApprovalText(binding.payload, {
+    agentId: approval.agent_id, shortId: approval.id.slice(0, 8), hash16: (approval.content_hash ?? '').slice(0, 16), timeoutAt: approval.timeout_at,
+  })
+  if (message.length + APPROVAL_OUTCOME_RESERVE > TELEGRAM_TEXT_LIMIT - TEST_RUN_PREFIX.length) return { ok: false, reason: 'too_long' }
+  return { ok: true, message }
+}
+
 async function planButtonNotification(approval: Approval, sendToken: string, ownerChat: string): Promise<ButtonPlan> {
+  if (approval.category === RELAYED_GO_CATEGORY) return planRelayedGoButtons(approval, sendToken, ownerChat)
   if (approval.category === PROD_MERGE_CATEGORY) return planProdMergeButtons(approval, sendToken, ownerChat)
   if (approval.category === ARTICLE_PUBLISH_CATEGORY) return planArticlePublishButtons(approval, sendToken, ownerChat)
   if (isCreditGateCategory(approval.category)) return planCreditGateButtons(approval, sendToken, ownerChat)
@@ -1450,6 +1476,16 @@ function alreadyResolvedOutcomeText(a: Approval, ownerId: string, nowS: number):
       changed: a.status === 'rejected' && a.resolved_by === PAYLOAD_MISMATCH_RESOLVER,
     })
   }
+  // Card 9f6ad95a (N2a): a second press never consumes again; it only says what happened.
+  if (a.category === RELAYED_GO_CATEGORY) {
+    return formatRelayedGoAlreadyResolvedText({
+      status: a.status,
+      resolvedAt: a.resolved_at,
+      byButton: a.status === 'approved' ? isOwnerVerified(a.id, ownerId) : byButton,
+      consumed: a.consumed_at != null,
+      changed: a.status === 'rejected' && a.resolved_by === PAYLOAD_MISMATCH_RESOLVER,
+    })
+  }
   // Card fe3ed181 (B2): article_publish, the same shape as the prod_merge line.
   if (a.category === ARTICLE_PUBLISH_CATEGORY) {
     return formatArticlePublishAlreadyResolvedText({
@@ -1523,10 +1559,28 @@ function handleTelegramDecision(res: RouteContext['res'], rawId: string, body: u
     const approval = result.approval ?? getApproval(id)
     const resolvedAt = approval?.resolved_at ?? Math.floor(Date.now() / 1000)
     logger.info({ id, status }, 'Approval resolved from the owner\'s Telegram button')
+    // Card 9f6ad95a (N2a): the ONE place where a relayed_go is consumed, on the owner's own press and before
+    // the answer, so the outcome line says what really happened.
+    let goOutcome: string | undefined
+    if (approval?.category === RELAYED_GO_CATEGORY) {
+      let sent = false
+      let reason: string | undefined
+      if (status === 'approved') {
+        const go = consumeRelayedGoApproval({ id, ownerId: fromId, consumer: 'owner-go' })
+        sent = go.ok
+        if (!go.ok) {
+          reason = go.reason
+          logger.warn({ id, reason }, 'relayed_go approved but not consumed: no GO sent')
+        }
+      }
+      goOutcome = formatRelayedGoOutcomeText({ status, resolvedAt, sent, reason })
+    }
     json(res, {
       ok: true,
-      approval,
-      outcome_text: approval?.category === PROD_MERGE_CATEGORY
+      approval: goOutcome === undefined ? approval : getApproval(id),
+      outcome_text: goOutcome !== undefined
+        ? goOutcome
+        : approval?.category === PROD_MERGE_CATEGORY
         ? formatProdMergeOutcomeText(status, resolvedAt)
         : approval?.category === ARTICLE_PUBLISH_CATEGORY
           ? formatArticlePublishOutcomeText(status, resolvedAt)
@@ -1919,9 +1973,9 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
       json(res, { error: 'category article_publish is filed by the server only (POST /api/articles/:key/approve)' }, 403)
       return true
     }
-    // Card 9f6ad95a (N1): the filing path of relayed_go comes with N2; until then no caller can file such a row.
-    if (category.trim() === RELAYED_GO_CATEGORY) {
-      json(res, { error: 'relayed_go_not_available' }, 400)
+    // Card 9f6ad95a (N2a): relayed_go is accepted only in its exact spelling; a look-alike never reaches another branch.
+    if (category !== RELAYED_GO_CATEGORY && category.trim().toLowerCase() === RELAYED_GO_CATEGORY) {
+      json(res, { error: 'category must be exactly relayed_go', field: 'category' }, 400)
       return true
     }
     if (typeof action_description !== 'string' || !action_description.trim()) {
@@ -2121,6 +2175,24 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
         json(res, { error: `content_hash is not the sha256 of the action_payload for ${cat}`, field: 'content_hash' }, 400)
         return true
       }
+    }
+    // Card 9f6ad95a (N2a): a relayed_go request has its own capped creation (web/owner-go/create.ts).
+    if (cat === RELAYED_GO_CATEGORY) {
+      const made = createRelayedGoRequest({
+        agentId: agent_id.trim(), actionDescription: action_description.trim(), actionPayload: action_payload,
+        contentHash: content_hash, timeoutSeconds: timeout_seconds, forAgent: for_agent,
+        ownerApprovedMessageId: owner_approved_message_id, auth: ctx.auth,
+      })
+      if (!made.ok) {
+        logger.warn({ agent_id, category: cat, status: made.status, reason: made.body.reason ?? null, field: made.body.field ?? null }, 'relayed_go request refused')
+        json(res, made.body, made.status)
+        return true
+      }
+      notifyOwner(made.approval)
+      notifyMainAgent(made.approval)
+      logger.info({ id: made.approval.id, agent_id, category: cat }, 'Approval request created')
+      json(res, made.approval, 201)
+      return true
     }
     // Card 4e0013c8 (N3): a prod_merge request has its own capped, repo-checked creation (web/owner-merge/create.ts).
     if (cat === PROD_MERGE_CATEGORY) {

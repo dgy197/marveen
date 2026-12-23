@@ -46,8 +46,40 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
+// Any white space other than a plain space or newline. Tested on the RAW text: NFKC would turn NBSP into a space.
+const ODD_SPACE_RE = /[^\S \n]/u
+// Enough of either could push the end of a text out of the owner's sight.
+const LONG_SPACE_RUN_RE = / {20}/
+const MAX_BLANK_LINE_RUN = 2
+// What an envelope or header imitation starts with, and the labels of the finished message and of the owner's button
+// message (telegram-text.ts): a line that starts with one could pass for the server's own line.
+const BRACKET_LINE_RE = /^\s*\[/m
+const TAG_OPEN_RE = /<[\p{L}/!]/u
+const OWN_LABELS: readonly string[] = [
+  'scope:', 'out of scope:', 'mit szabad:', 'mit nem:', 'c\u00edmzett:', '\u00e9rv\u00e9nyess\u00e9g:', 'k\u00e9r\u00e9s:', 'lej\u00e1rat:',
+]
+
+function looksForged(t: string): boolean {
+  return BRACKET_LINE_RE.test(t) || TAG_OPEN_RE.test(t)
+    || t.split('\n').some((line) => OWN_LABELS.some((l) => line.trim().toLowerCase().startsWith(l)))
+}
+
+function hasTooManyBlankLines(t: string): boolean {
+  let run = 0
+  for (const line of t.split('\n')) {
+    run = line.trim() === '' ? run + 1 : 0
+    if (run > MAX_BLANK_LINE_RUN) return true
+  }
+  return false
+}
+
+// Default-deny: the forgery rules are applied to the raw text and to its NFKC form (full-width brackets and colons).
 function isOwnerText(v: unknown, max: number): v is string {
-  return typeof v === 'string' && v.length <= max && v.trim() !== '' && !HIDDEN_CHAR_RE.test(v.replaceAll('\n', ''))
+  if (typeof v !== 'string' || v.length > max || v.trim() === '') return false
+  if (HIDDEN_CHAR_RE.test(v.replaceAll('\n', '')) || ODD_SPACE_RE.test(v)) return false
+  const folded = v.normalize('NFKC')
+  if (LONG_SPACE_RUN_RE.test(v) || LONG_SPACE_RUN_RE.test(folded) || hasTooManyBlankLines(v)) return false
+  return !looksForged(v) && !looksForged(folded)
 }
 
 /** The first missing key, else the first extra key (by name), else null. */
