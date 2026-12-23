@@ -11,9 +11,10 @@
 import { CREDIT_GATE_APPROVAL_CATEGORIES, creditGateBinding, isCreditGateCategory } from '../credit-gate/approval-payload.js'
 import { PROD_MERGE_CATEGORY, prodMergeBinding } from './approval-payload.js'
 import { ARTICLE_PUBLISH_CATEGORY, articlePublishBinding } from '../articles/publish-payload.js'
+import { RELAYED_GO_CATEGORY, relayedGoBinding } from '../owner-go/payload.js'
 
 // Card fe3ed181 (B2): article_publish joins them, bound like prod_merge (web/articles/publish-payload.ts).
-export const STRICT_OWNER_CATEGORIES: readonly string[] = Object.freeze([...CREDIT_GATE_APPROVAL_CATEGORIES, PROD_MERGE_CATEGORY, ARTICLE_PUBLISH_CATEGORY])
+export const STRICT_OWNER_CATEGORIES: readonly string[] = Object.freeze([...CREDIT_GATE_APPROVAL_CATEGORIES, PROD_MERGE_CATEGORY, ARTICLE_PUBLISH_CATEGORY, RELAYED_GO_CATEGORY])
 
 export function isStrictOwnerCategory(c: unknown): boolean {
   return typeof c === 'string' && STRICT_OWNER_CATEGORIES.includes(c)
@@ -41,6 +42,10 @@ export function strictOwnerBinding(a: StrictOwnerBindable): StrictOwnerBinding {
   }
   if (a.category === ARTICLE_PUBLISH_CATEGORY) {
     const b = articlePublishBinding(a)
+    return b.bound ? { bound: true } : { bound: false, reason: b.reason }
+  }
+  if (a.category === RELAYED_GO_CATEGORY) {
+    const b = relayedGoBinding(a)
     return b.bound ? { bound: true } : { bound: false, reason: b.reason }
   }
   return { bound: false, reason: 'not_strict_owner' }

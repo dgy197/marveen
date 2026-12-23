@@ -63,6 +63,7 @@ import { consumeProdMergeApproval, listOwnerMergeEvents, type ProdMergeConsumeRe
 import { runProdMerge, type ProdMergeOutcome } from '../owner-merge/executor.js'
 import { currentBranch, diffSummary, head, revCount } from '../owner-merge/repo-state.js'
 import { isStrictOwnerCategory } from '../owner-merge/strict-owner.js'
+import { RELAYED_GO_CATEGORY } from '../owner-go/payload.js'
 import {
   ARTICLE_PUBLISH_CATEGORY, articlePublishBinding, articlePublishDescriptionTail, type ArticlePublishUnboundReason,
 } from '../articles/publish-payload.js'
@@ -1918,6 +1919,11 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
       json(res, { error: 'category article_publish is filed by the server only (POST /api/articles/:key/approve)' }, 403)
       return true
     }
+    // Card 9f6ad95a (N1): the filing path of relayed_go comes with N2; until then no caller can file such a row.
+    if (category.trim() === RELAYED_GO_CATEGORY) {
+      json(res, { error: 'relayed_go_not_available' }, 400)
+      return true
+    }
     if (typeof action_description !== 'string' || !action_description.trim()) {
       json(res, { error: 'action_description is required' }, 400)
       return true
@@ -2404,6 +2410,13 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
     if (status !== 'timeout' && getApproval(idMatch[1])?.category === PROD_MERGE_CATEGORY) {
       logger.warn({ id: APPROVAL_ID_RE.test(idMatch[1]) ? idMatch[1] : null, status, reason: 'prod_merge_owner_button_only' }, 'Approval PATCH refused: a prod_merge is decided only by the owner button')
       json(res, { error: 'prod_merge_owner_button_only' }, 403)
+      return true
+    }
+
+    // Card 9f6ad95a: a relayed_go is decided only by the owner's Telegram button, like a prod_merge.
+    if (status !== 'timeout' && getApproval(idMatch[1])?.category === RELAYED_GO_CATEGORY) {
+      logger.warn({ id: APPROVAL_ID_RE.test(idMatch[1]) ? idMatch[1] : null, status, reason: 'relayed_go_owner_button_only' }, 'Approval PATCH refused: a relayed_go is decided only by the owner button')
+      json(res, { error: 'relayed_go_owner_button_only' }, 403)
       return true
     }
 

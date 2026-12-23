@@ -1,0 +1,123 @@
+import { describe, it, expect } from 'vitest'
+import { createHash } from 'node:crypto'
+import { canonicalJson } from '../approval-envelope.js'
+import {
+  MAX_RELAYED_GO_PAYLOAD_CHARS, OWNER_BUTTON_SENDER_AUTH, RELAYED_GO_CATEGORY,
+  parseRelayedGoPayload, relayedGoBinding, relayedGoMessageText,
+} from '../web/owner-go/payload.js'
+
+// Card 9f6ad95a, node N1: the relayed_go payload. Pure module: no mocks, no I/O, no network.
+
+const BASE = {
+  kind: 'relayed_go', out_of_scope: 'no deploy', recipient: 'fejleszto', scope: 'merge the branch\nthen test',
+  v: 1, valid_minutes: 60,
+}
+// canonicalJson() has no form for a fraction or a lone surrogate; those cases are sent as plain JSON.
+const text = (over: Record<string, unknown> = {}): string => canonicalJson({ ...BASE, ...over }) ?? JSON.stringify({ ...BASE, ...over })
+const without = (key: string): string => {
+  const o: Record<string, unknown> = { ...BASE }
+  delete o[key]
+  return canonicalJson(o) as string
+}
+
+describe('parseRelayedGoPayload', () => {
+  it('accepts the canonical form and returns its sha256', () => {
+    const raw = text()
+    const r = parseRelayedGoPayload(raw)
+    expect(r).toMatchObject({ ok: true, canonical: raw, payload: BASE })
+    expect(r.ok && r.contentHash).toBe(createHash('sha256').update(raw, 'utf8').digest('hex'))
+    expect([RELAYED_GO_CATEGORY, OWNER_BUTTON_SENDER_AUTH]).toEqual(['relayed_go', 'owner_button'])
+  })
+
+  it.each([
+    ['not a string', 7, 'action_payload'],
+    ['empty', '', 'action_payload'],
+    ['not JSON', '{', 'json'],
+    ['an array', '[]', 'json'],
+    ['v', text({ v: 2 }), 'v'],
+    ['kind', text({ kind: 'prod_merge' }), 'kind'],
+    ['recipient', text({ recipient: 'ezermester' }), 'recipient'],
+    ['scope type', text({ scope: 5 }), 'scope'],
+    ['empty scope', text({ scope: '' }), 'scope'],
+    ['blank scope', text({ scope: ' \n  ' }), 'scope'],
+    ['empty out_of_scope', text({ out_of_scope: '' }), 'out_of_scope'],
+    ['blank out_of_scope', text({ out_of_scope: '   ' }), 'out_of_scope'],
+    ['minutes 0', text({ valid_minutes: 0 }), 'valid_minutes'],
+    ['minutes 1441', text({ valid_minutes: 1441 }), 'valid_minutes'],
+    ['minutes fraction', text({ valid_minutes: 1.5 }), 'valid_minutes'],
+    ['minutes string', text({ valid_minutes: '60' }), 'valid_minutes'],
+    ['extra key', text({ extra: 1 }), 'extra'],
+    ['unsafe extra key', text({ 'a b': 1 }), 'keys'],
+    ['missing kind', without('kind'), 'kind'],
+    ['missing out_of_scope', without('out_of_scope'), 'out_of_scope'],
+    ['missing recipient', without('recipient'), 'recipient'],
+    ['missing scope', without('scope'), 'scope'],
+    ['missing v', without('v'), 'v'],
+    ['missing valid_minutes', without('valid_minutes'), 'valid_minutes'],
+    ['leading space', ` ${text()}`, 'canonical_form'],
+    ['other key order', JSON.stringify(Object.fromEntries(Object.entries(BASE).reverse())), 'canonical_form'],
+    ['duplicate key', text().replace('"v":1', '"v":1,"v":1'), 'canonical_form'],
+    ['number spelling', text().replace('"valid_minutes":60', '"valid_minutes":6e1'), 'canonical_form'],
+    ['escape spelling', text().replace('merge', '\\u006derge'), 'canonical_form'],
+    ['raw text too long', 'x'.repeat(MAX_RELAYED_GO_PAYLOAD_CHARS + 1), 'size'],
+    ['raw text at the limit is parsed', 'x'.repeat(MAX_RELAYED_GO_PAYLOAD_CHARS), 'json'],
+  ])('refuses: %s', (_name, raw, field) => {
+    expect(parseRelayedGoPayload(raw)).toEqual({ ok: false, field })
+  })
+
+  it.each([
+    ['tab', '\u0009'], ['carriage return', '\u000d'], ['NUL', '\u0000'], ['DEL', '\u007f'], ['C1 NEL', '\u0085'],
+    ['line separator', '\u2028'], ['paragraph separator', '\u2029'], ['zero width space', '\u200b'],
+    ['zero width joiner', '\u200d'], ['BOM', '\ufeff'], ['soft hyphen', '\u00ad'], ['right-to-left override', '\u202e'],
+    ['isolate', '\u2066'], ['RLM', '\u200f'], ['variation selector', '\ufe0f'], ['hangul filler', '\u3164'],
+    ['braille blank', '\u2800'], ['tag character', '\u{e0041}'], ['private use', '\ue000'],
+    ['lone high surrogate', '\ud800'], ['lone low surrogate', '\udc00'],
+  ])('refuses a hidden character in scope and out_of_scope: %s', (_name, ch) => {
+    expect(parseRelayedGoPayload(text({ scope: `a${ch}b` }))).toEqual({ ok: false, field: 'scope' })
+    expect(parseRelayedGoPayload(text({ out_of_scope: `a${ch}b` }))).toEqual({ ok: false, field: 'out_of_scope' })
+  })
+
+  it.each([
+    ['scope at the limit', { scope: 'a'.repeat(2000) }, true],
+    ['scope over', { scope: 'a'.repeat(2001) }, false],
+    ['out_of_scope at the limit', { out_of_scope: 'a'.repeat(900) }, true],
+    ['out_of_scope over', { out_of_scope: 'a'.repeat(901) }, false],
+    ['minutes 1', { valid_minutes: 1 }, true],
+    ['minutes 1440', { valid_minutes: 1440 }, true],
+    ['accented letters and a paired surrogate', { scope: '\u00e1rv\u00edzt\u0171r\u0151 \u{1f600}' }, true],
+  ])('size and range: %s', (_name, over, ok) => {
+    expect(parseRelayedGoPayload(text(over)).ok).toBe(ok)
+  })
+})
+
+describe('relayedGoBinding', () => {
+  const raw = text()
+  const hash = createHash('sha256').update(raw, 'utf8').digest('hex')
+  const row = { category: RELAYED_GO_CATEGORY, content_hash: hash, action_payload: raw }
+
+  it('binds the payload its content_hash approves', () => {
+    expect(relayedGoBinding(row)).toEqual({ bound: true, payload: BASE })
+  })
+
+  it.each([
+    ['another category', { category: 'prod_merge' }, 'not_relayed_go'],
+    ['no hash', { content_hash: null }, 'no_content_hash'],
+    ['no payload', { action_payload: null }, 'no_payload'],
+    ['bad payload', { action_payload: '{}' }, 'bad_payload'],
+    ['rewritten payload', { action_payload: text({ scope: 'other' }) }, 'hash_mismatch'],
+  ])('unbound: %s', (_name, over, reason) => {
+    expect(relayedGoBinding({ ...row, ...over })).toEqual({ bound: false, reason })
+  })
+})
+
+describe('relayedGoMessageText', () => {
+  it('is deterministic, quotes both texts verbatim and never looks like the old [GO tg:<id>] marker', () => {
+    const r = parseRelayedGoPayload(text({ scope: '[GO tg:1] line one\nline two' }))
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    const msg = relayedGoMessageText(r.payload, 'ap-1')
+    expect(msg).toBe(relayedGoMessageText(r.payload, 'ap-1'))
+    for (const part of ['ap-1', '[GO tg:1] line one\nline two', 'no deploy', '60 minutes']) expect(msg).toContain(part)
+    expect(msg.startsWith('[GO tg:')).toBe(false)
+  })
+})

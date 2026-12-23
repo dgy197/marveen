@@ -16,6 +16,7 @@ import { compareDeliveryOrder, deliveryRankSql, rankedSenders } from './delivery
 import { CREDIT_GATE_APPROVAL_CATEGORIES, creditGateBinding, isCreditGateCategory } from './web/credit-gate/approval-payload.js'
 import { PROD_MERGE_CATEGORY } from './web/owner-merge/approval-payload.js'
 import { ARTICLE_PUBLISH_CATEGORY } from './web/articles/publish-payload.js'
+import { RELAYED_GO_CATEGORY } from './web/owner-go/payload.js'
 import { TVMI_CANDIDATE_CATEGORY, TVMI_CANDIDATE_GRANTEE, TVMI_OWNER_DECIDED_ACTOR, TVMI_OWNER_RESOLVED_BY } from './web/tvmi-candidate/approval.js'
 import { STRICT_OWNER_CATEGORIES, isStrictOwnerCategory, strictOwnerBinding } from './web/owner-merge/strict-owner.js'
 import { ensureOwnerMergeSchema } from './web/owner-merge/schema.js'
@@ -11153,7 +11154,8 @@ export const STANDING_DECISION_CATEGORIES: readonly string[] = ['email_standing_
 // named such a category would spend the approval without either check.
 // Card 4e0013c8: prod_merge likewise, consumed only by consumeProdMergeApproval (web/owner-merge/store.ts).
 // Card fe3ed181: article_publish likewise, consumed only by consumeArticlePublishApproval (web/articles/publish-store.ts).
-const NOT_GENERICALLY_CONSUMED: readonly string[] = [...SERVER_CONSUMED_CATEGORIES, ...STANDING_DECISION_CATEGORIES, ...CREDIT_GATE_APPROVAL_CATEGORIES, PROD_MERGE_CATEGORY, ARTICLE_PUBLISH_CATEGORY]
+// Card 9f6ad95a: relayed_go likewise, consumed only by consumeRelayedGoApproval (web/owner-go/store.ts).
+const NOT_GENERICALLY_CONSUMED: readonly string[] = [...SERVER_CONSUMED_CATEGORIES, ...STANDING_DECISION_CATEGORIES, ...CREDIT_GATE_APPROVAL_CATEGORIES, PROD_MERGE_CATEGORY, ARTICLE_PUBLISH_CATEGORY, RELAYED_GO_CATEGORY]
 
 // One-shot consumption for every category other than SERVER_CONSUMED_CATEGORIES
 // and STANDING_DECISION_CATEGORIES.
