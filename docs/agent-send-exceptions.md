@@ -1,7 +1,9 @@
 # Named-script send exceptions
 
-> Note for this fork: the exception is not wired into the gates, and the config
-> file has no effect on them. The rest of this page describes upstream.
+> Note for this fork: the exception is not wired into the gates, so the config
+> file never lets a send through. Its one effect: the scaffold also binds the
+> email approval gate for an agent listed under `agents`, which only tightens.
+> The rest of this page describes upstream.
 
 ## What opens
 

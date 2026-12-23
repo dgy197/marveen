@@ -4,11 +4,12 @@
 // The name is deliberately not email-send-gate-*: the differential test reads the texts of those files.
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest'
 import { createHash } from 'node:crypto'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 // after node:os / node:path / node:url on purpose: importing node:fs runs the vi.mock factory below
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import corpus from './fixtures/agent-send-exception-cases.json' with { type: 'json' }
 
 // Same fs mock shape as the two upstream files: nothing counts as writable, and the files a grant depends on
@@ -121,10 +122,16 @@ describe('the absence stays visible', () => {
     expect(FEATURE_EXPORTS.filter(name => name in gate), ARRIVED).toEqual([])
   })
 
-  it('vitest.config.ts excludes exactly the two upstream files, and both exist', () => {
-    const repo = join(fileURLToPath(import.meta.url), '..', '..', '..')
-    const config = String(readFileSync(join(repo, 'vitest.config.ts'), 'utf-8'))
-    expect([...config.matchAll(/'(src\/[^']+)'/g)].map(m => m[1])).toEqual(EXCLUDED)
-    for (const path of EXCLUDED) expect(existsSync(join(repo, path)), path).toBe(true)
+  // The real config object and the runner's own matcher, over the test files on disk: a wider pattern, a third
+  // entry and a renamed file all show here. Computed specifier and createRequire: see vitest-excludes-build-output.test.ts.
+  it('vitest.config.ts takes exactly the two upstream files out of src/__tests__', async () => {
+    const { default: config } = await import(new URL('../../vitest.config.ts', import.meta.url).href) as {
+      default: { test: { exclude: string[] } }
+    }
+    const picomatch = createRequire(import.meta.url)('picomatch') as (globs: string[]) => (path: string) => boolean
+    const isExcluded = picomatch(config.test.exclude)
+    const files = readdirSync(join(fileURLToPath(import.meta.url), '..'))
+      .filter(f => f.endsWith('.test.ts')).map(f => `src/__tests__/${f}`)
+    expect(files.filter(f => isExcluded(f)).sort()).toEqual(EXCLUDED)
   })
 })
