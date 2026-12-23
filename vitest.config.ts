@@ -32,7 +32,14 @@ export default defineConfig({
     // 'claude-code/testing', which exists only under `claude plugin test`
     // (the engine supplies it); under vitest they cannot even load. They are
     // run with `claude plugin test plugins/<mod>` (MODSTERMEK1005).
-    exclude: [...configDefaults.exclude, 'dist/**', 'tests/smoke/**', 'tests/browser/**', 'vendor/**', 'plugins/*/tests/**'],
+    // email-send-gate-script-exception / -self-gated: upstream tests of the named-script send exception, a feature
+    // deliberately absent from this fork (card ff8723f2), so they are all red here. The absence is pinned by
+    // send-exception-not-in-fork.test.ts. If the feature is ever taken, take both entries out.
+    exclude: [
+      ...configDefaults.exclude, 'dist/**', 'tests/smoke/**', 'tests/browser/**', 'vendor/**', 'plugins/*/tests/**',
+      'src/__tests__/email-send-gate-script-exception.test.ts',
+      'src/__tests__/email-send-gate-self-gated.test.ts',
+    ],
     // vitest 4 enforces the 5s default testTimeout on tests that vitest 2 let
     // run long. Measured 2026-09-04 on the v2->v4 bump: three subprocess-spawning
     // tests (send-honesty-final, send-honesty-round2) took 15-30s, because they

@@ -1,5 +1,8 @@
 # Named-script send exceptions
 
+> Note for this fork: the exception is not wired into the gates, and the config
+> file has no effect on them. The rest of this page describes upstream.
+
 ## What opens
 
 An owner can grant a sub-agent a fixed Bash invocation of an external script

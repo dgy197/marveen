@@ -38,6 +38,11 @@ def main():
         store.mkdir()
         gate_path = install / 'scripts/hooks/email-approval-gate.py'
         gate = load_gate(gate_path)
+        # Card 17dc01f6: the send exception is deliberately not in this fork (card ff8723f2). Exit 77 = SKIP,
+        # see src/__tests__/setup/suite-outcome.ts.
+        if not hasattr(gate, 'script_source_loads_only_builtins'):
+            print('SKIP (control unmet): the approval gate has no named-script send exception in this fork', flush=True)
+            sys.exit(77)
         # Test-only subprocess wrapper; production has no bypass switch.
         wrapper = install / 'run-gate.py'
         wrapper.write_text(
