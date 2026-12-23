@@ -5,6 +5,7 @@
 
 import { createHash } from 'node:crypto'
 import { canonicalJson } from '../../approval-envelope.js'
+import { APP_TZ } from '../../config.js'
 
 export const RELAYED_GO_CATEGORY = 'relayed_go'
 
@@ -179,10 +180,10 @@ export function relayedGoSections(payload: RelayedGoPayload, approvalId: string)
  * from the stored consumed_at. Deterministic. It must not start with the old [GO tg:<id>] marker.
  */
 export function relayedGoMessageText(payload: RelayedGoPayload, approvalId: string, consumedAtS: number): string {
-  const until = new Date((consumedAtS + payload.valid_minutes * 60) * 1000).toLocaleString('sv-SE', { timeZone: 'Europe/Budapest' })
+  const until = new Date((consumedAtS + payload.valid_minutes * 60) * 1000).toLocaleString('sv-SE', { timeZone: APP_TZ })
   return [
     `[OWNER-BUTTON GO] approval ${approvalId}`,
-    `The owner approved this with the Telegram button. Valid until ${until} (Europe/Budapest).`,
+    `The owner approved this with the Telegram button. Valid until ${until} (${APP_TZ}).`,
     '',
     relayedGoSections(payload, approvalId),
   ].join('\n')

@@ -18,6 +18,7 @@ import {
   type CalibrationPayload, type CanaryPayload, type CreditGatePayload, type EnforcePayload, type IncidentClearPayload,
   type ReservationVoidPayload, type SourceRevalidatePayload,
 } from './credit-gate/approval-payload.js'
+import { formatInstallTime, installZoneLabel } from './install-time.js'
 import type { ProdMergePayload } from './owner-merge/approval-payload.js'
 import type { DiffSummary, ModeEntry } from './owner-merge/repo-state.js'
 
@@ -63,10 +64,6 @@ export interface BoundMessageOpts {
 export type BoundApprovalMessages = { chunks: string[]; final: string } | { unfit: true }
 
 const HASH_PREFIX_LEN = 16
-
-function formatBudapest(epochSeconds: number): string {
-  return new Date(epochSeconds * 1000).toLocaleString('hu-HU', { timeZone: 'Europe/Budapest' })
-}
 
 // Control, format and line/paragraph-separator characters (bidi overrides,
 // zero-width, C0/C1, U+2028/U+2029) must not reach the owner's screen raw in
@@ -154,7 +151,7 @@ function identityLines(view: EnvelopeView, meta: BoundApprovalMeta): string[] {
 }
 
 function tailLines(meta: BoundApprovalMeta): string[] {
-  const expires = meta.timeoutAt != null ? formatBudapest(meta.timeoutAt) : 'nincs'
+  const expires = meta.timeoutAt != null ? formatInstallTime(meta.timeoutAt) : 'nincs'
   return [
     `Lejárat: ${expires}`,
     `Jóváhagyás után ${meta.windowMinutes} percig, egyszer küldhető el.`,
@@ -331,16 +328,16 @@ function cgVisible(s: string): string {
   return out
 }
 
-function budapestOfStamp(stamp: string): string | null {
+function installTimeOfStamp(stamp: string): string | null {
   const ms = Date.parse(stamp)
-  return Number.isFinite(ms) ? formatBudapest(Math.floor(ms / 1000)) : null
+  return Number.isFinite(ms) ? formatInstallTime(Math.floor(ms / 1000)) : null
 }
 
 function calibrationLines(p: CalibrationPayload): string[] {
-  const local = budapestOfStamp(p.captured_at_lb)
+  const local = installTimeOfStamp(p.captured_at_lb)
   const lines = [
     'Kredit-kapu: Console-leolvasás (kalibráció) jóváhagyása',
-    `A képernyőkép legkorábbi ideje: ${cgVisible(p.captured_at_lb)}${local ? ` (Budapest: ${local})` : ''}`,
+    `A képernyőkép legkorábbi ideje: ${cgVisible(p.captured_at_lb)}${local ? ` (${installZoneLabel()}: ${local})` : ''}`,
     `Team-grantok (${p.grants.length} db):`,
   ]
   p.grants.forEach((g, i) => {
@@ -397,7 +394,7 @@ function grantModelLines(view: EnforceConfigView | null | undefined): string[] {
   return [
     `Grant összege: ${cgVisible(view.grantUsd)} USD`,
     `Grant napjai (a hónap napja): ${cgVisible(view.grantDays.join(', '))}`,
-    `Mostani periódus (Budapest): ${formatBudapest(Math.floor(view.periodLbMs / 1000))} - ${formatBudapest(Math.floor(view.periodExpiresMs / 1000))}`,
+    `Mostani periódus (${installZoneLabel()}): ${formatInstallTime(Math.floor(view.periodLbMs / 1000))} - ${formatInstallTime(Math.floor(view.periodExpiresMs / 1000))}`,
     `Periódushatár előrehozása: ${cgVisible(String(view.boundaryLeadH))} óra`,
     `Szorzó: ${view.multiplier === null ? 'nincs helyreállított blokk' : cgVisible(view.multiplier)}`,
     `Hézag-terhelés: ${view.gapChargeUsd === null ? 'nincs helyreállított blokk' : `${cgVisible(view.gapChargeUsd)} USD`}`,
@@ -435,7 +432,7 @@ function incidentClearLines(p: IncidentClearPayload, incident: CreditGateInciden
   if (incident) {
     lines.push(
       `Az INCIDENT oka: ${cgVisible(incident.reason)}`,
-      `Az INCIDENT kezdete: ${utcStampOfMs(incident.atMs)} (Budapest: ${formatBudapest(Math.floor(incident.atMs / 1000))})`,
+      `Az INCIDENT kezdete: ${utcStampOfMs(incident.atMs)} (${installZoneLabel()}: ${formatInstallTime(Math.floor(incident.atMs / 1000))})`,
     )
   } else {
     lines.push('Az INCIDENT oka és kezdete: nem található a kapu eseménysorában')
@@ -459,13 +456,13 @@ const GATE_ROW_REASON_RE = /^[a-z0-9_]{1,40}$/
 function reservationVoidLines(p: ReservationVoidPayload, view: ReservationVoidView | null | undefined): string[] {
   const r = p.reservation
   const a = p.authority
-  const createdLocal = formatBudapest(Math.floor(Number(r.created_at_ms) / 1000))
+  const createdLocal = formatInstallTime(Math.floor(Number(r.created_at_ms) / 1000))
   const lines = [
     'Kredit-kapu: foglalás érvénytelenítése (void)',
     `Foglalás azonosító: ${cgVisible(p.reservation_id)}`,
     `Összeg: ${microToUsd6(r.amount_micro)} USD`,
     `Hívó: ${cgVisible(r.caller)}, fajta: ${cgVisible(r.kind)}`,
-    `Létrehozva (Budapest): ${createdLocal}`,
+    `Létrehozva (${installZoneLabel()}): ${createdLocal}`,
     `A kérő állítása, a kapu NEM ellenőrizte (RAG gyökér-hatóság főkönyve): kísérlet ${cgVisible(a.attempts)}, terhelt ${cgVisible(a.charged_micro)}, foglalt ${cgVisible(a.reserved_micro)}`,
     `A kérő szerint ehhez a futáshoz tartozik: ${cgVisible(a.run_id)}, főkönyv-fej: ${cgVisible(a.head)}. A kapu ezt nem tudja összekötni.`,
     `A kérő szerinti főkönyv sha256: ${cgVisible(a.ledger_sha256)}`,
@@ -552,7 +549,7 @@ export function buildCreditGateApprovalText(payload: CreditGatePayload, meta: Cr
           : payload.kind === 'credit_gate_reservation_void' ? reservationVoidLines(payload, meta.reservationVoid)
             : payload.kind === 'credit_gate_source_revalidate' ? sourceRevalidateLines(payload, meta.sourceRevalidate)
               : incidentClearLines(payload, meta.incident)
-  const expires = meta.timeoutAt != null ? formatBudapest(meta.timeoutAt) : 'nincs'
+  const expires = meta.timeoutAt != null ? formatInstallTime(meta.timeoutAt) : 'nincs'
   return [
     `[JÓVÁHAGYÁS KELL] ${cgVisible(meta.agentId)} | ${cgVisible(meta.category)}`,
     body[0] as string,
@@ -569,7 +566,7 @@ export function buildCreditGateApprovalText(payload: CreditGatePayload, meta: Cr
  * exists for it (the gate accepts only owner:telegram:), so it says so.
  */
 export function buildCreditGatePlainText(meta: { agentId: string; category: string; id: string; timeoutAt: number | null }): string {
-  const expires = meta.timeoutAt != null ? formatBudapest(meta.timeoutAt) : 'nincs'
+  const expires = meta.timeoutAt != null ? formatInstallTime(meta.timeoutAt) : 'nincs'
   return [
     `[JÓVÁHAGYÁS KELL] ${cgVisible(meta.agentId)} | ${cgVisible(meta.category)}`,
     `Kredit-kapu jóváhagyás (id: ${cgVisible(meta.id)}).`,
@@ -580,9 +577,9 @@ export function buildCreditGatePlainText(meta: { agentId: string; category: stri
 
 /** The outcome line under a decided credit-gate button message. */
 export function formatCreditGateOutcomeText(status: 'approved' | 'rejected', resolvedAt: number): string {
-  const when = formatBudapest(resolvedAt)
-  if (status === 'approved') return `✅ Jóváhagyva: ${when} (Budapest). A kredit-kapu dolgozza fel, egyszer.`
-  return `❌ Elutasítva: ${when} (Budapest).`
+  const when = formatInstallTime(resolvedAt)
+  if (status === 'approved') return `✅ Jóváhagyva: ${when} (${installZoneLabel()}). A kredit-kapu dolgozza fel, egyszer.`
+  return `❌ Elutasítva: ${when} (${installZoneLabel()}).`
 }
 
 // --- prod_merge (card 4e0013c8, N5; spec D6, B2, B5) ---------------------------------------
@@ -666,7 +663,7 @@ function prodMergeTextWithCap(
   payload: ProdMergePayload, summary: ProdMergeTextSummary, requester: ProdMergeRequester, meta: ProdMergeTextMeta, cap: number,
 ): string {
   const d = summary.diff
-  const expires = meta.timeoutAt != null ? formatBudapest(meta.timeoutAt) : 'nincs'
+  const expires = meta.timeoutAt != null ? formatInstallTime(meta.timeoutAt) : 'nincs'
   const lines = [
     `[JÓVÁHAGYÁS KELL] ${cgVisible(requester.agentId)} | prod_merge`,
     'Éles merge: csak fast-forward, az élő repó célágára',
@@ -714,7 +711,7 @@ export function buildProdMergeApprovalText(
  * one cannot be decided validly; it still holds the single pending slot (D8).
  */
 export function buildProdMergePlainText(meta: { agentId: string; id: string; timeoutAt: number | null }): string {
-  const expires = meta.timeoutAt != null ? formatBudapest(meta.timeoutAt) : 'nincs'
+  const expires = meta.timeoutAt != null ? formatInstallTime(meta.timeoutAt) : 'nincs'
   return [
     `[JÓVÁHAGYÁS KELL] ${cgVisible(meta.agentId)} | prod_merge`,
     `Éles merge kérés (id: ${cgVisible(meta.id)}).`,
@@ -726,9 +723,9 @@ export function buildProdMergePlainText(meta: { agentId: string; id: string; tim
 
 /** The outcome line under a prod_merge button message the owner just decided. */
 export function formatProdMergeOutcomeText(status: 'approved' | 'rejected', resolvedAt: number): string {
-  const when = formatBudapest(resolvedAt)
-  if (status === 'approved') return `✅ Jóváhagyva: ${when} (Budapest). A merge indul, az eredményről külön üzenet jön.`
-  return `❌ Elutasítva: ${when} (Budapest).`
+  const when = formatInstallTime(resolvedAt)
+  if (status === 'approved') return `✅ Jóváhagyva: ${when} (${installZoneLabel()}). A merge indul, az eredményről külön üzenet jön.`
+  return `❌ Elutasítva: ${when} (${installZoneLabel()}).`
 }
 
 /**
@@ -745,13 +742,13 @@ export function formatProdMergeAlreadyResolvedText(a: {
   changed: boolean
 }): string {
   if (a.changed) return CREDIT_GATE_CHANGED_OUTCOME
-  const when = formatBudapest(a.resolvedAt)
+  const when = formatInstallTime(a.resolvedAt)
   const lead = a.byButton ? '' : 'Már eldöntve, nem gombbal: '
-  if (a.status === 'rejected') return `${lead}❌ Elutasítva: ${when} (Budapest).`
-  if (!a.byButton) return `${lead}✅ Jóváhagyva: ${when} (Budapest). Merge-et csak a gazda gombja indít, ez a jóváhagyás nem indítja.`
+  if (a.status === 'rejected') return `${lead}❌ Elutasítva: ${when} (${installZoneLabel()}).`
+  if (!a.byButton) return `${lead}✅ Jóváhagyva: ${when} (${installZoneLabel()}). Merge-et csak a gazda gombja indít, ez a jóváhagyás nem indítja.`
   return a.consumed
-    ? `✅ Jóváhagyva: ${when} (Budapest). A merge egyszer már elindult, újra nem indul.`
-    : `✅ Jóváhagyva: ${when} (Budapest). A jóváhagyás még nincs felhasználva; ha a merge nem indult el, új kérés kell.`
+    ? `✅ Jóváhagyva: ${when} (${installZoneLabel()}). A merge egyszer már elindult, újra nem indul.`
+    : `✅ Jóváhagyva: ${when} (${installZoneLabel()}). A jóváhagyás még nincs felhasználva; ha a merge nem indult el, új kérés kell.`
 }
 
 // --- article_publish (card fe3ed181, B2) ----------------------------------------------------
@@ -762,7 +759,7 @@ export function formatProdMergeAlreadyResolvedText(a: {
 
 /** The one button message of a bound article_publish approval. */
 export function buildArticlePublishApprovalText(headline: string, meta: ProdMergeTextMeta): string {
-  const expires = meta.timeoutAt != null ? formatBudapest(meta.timeoutAt) : 'nincs'
+  const expires = meta.timeoutAt != null ? formatInstallTime(meta.timeoutAt) : 'nincs'
   return [
     '[JÓVÁHAGYÁS KELL] lapszabasz | article_publish',
     cgVisible(headline),
@@ -774,7 +771,7 @@ export function buildArticlePublishApprovalText(headline: string, meta: ProdMerg
 
 /** The plain notification of an article_publish approval that goes out WITHOUT buttons: no payload, no free text. */
 export function buildArticlePublishPlainText(meta: { agentId: string; id: string; timeoutAt: number | null }): string {
-  const expires = meta.timeoutAt != null ? formatBudapest(meta.timeoutAt) : 'nincs'
+  const expires = meta.timeoutAt != null ? formatInstallTime(meta.timeoutAt) : 'nincs'
   return [
     `[JÓVÁHAGYÁS KELL] ${cgVisible(meta.agentId)} | article_publish`,
     `Cikk-élesítési kérés (id: ${cgVisible(meta.id)}).`,
@@ -785,9 +782,9 @@ export function buildArticlePublishPlainText(meta: { agentId: string; id: string
 
 /** The outcome line under an article_publish button message the owner just decided. */
 export function formatArticlePublishOutcomeText(status: 'approved' | 'rejected', resolvedAt: number): string {
-  const when = formatBudapest(resolvedAt)
-  if (status === 'approved') return `✅ Jóváhagyva: ${when} (Budapest). Lapszabász egyszer, ezzel a committal élesítheti a cikket.`
-  return `❌ Elutasítva: ${when} (Budapest).`
+  const when = formatInstallTime(resolvedAt)
+  if (status === 'approved') return `✅ Jóváhagyva: ${when} (${installZoneLabel()}). Lapszabász egyszer, ezzel a committal élesítheti a cikket.`
+  return `❌ Elutasítva: ${when} (${installZoneLabel()}).`
 }
 
 /** The outcome line for a press on an article_publish request that was ALREADY decided (same inputs as the prod_merge one). */
@@ -799,13 +796,13 @@ export function formatArticlePublishAlreadyResolvedText(a: {
   changed: boolean
 }): string {
   if (a.changed) return CREDIT_GATE_CHANGED_OUTCOME
-  const when = formatBudapest(a.resolvedAt)
+  const when = formatInstallTime(a.resolvedAt)
   const lead = a.byButton ? '' : 'Már eldöntve, nem gombbal: '
-  if (a.status === 'rejected') return `${lead}❌ Elutasítva: ${when} (Budapest).`
-  if (!a.byButton) return `${lead}✅ Jóváhagyva: ${when} (Budapest). Élesítést csak a gazda gombja engedélyez, ez a jóváhagyás nem használható.`
+  if (a.status === 'rejected') return `${lead}❌ Elutasítva: ${when} (${installZoneLabel()}).`
+  if (!a.byButton) return `${lead}✅ Jóváhagyva: ${when} (${installZoneLabel()}). Élesítést csak a gazda gombja engedélyez, ez a jóváhagyás nem használható.`
   return a.consumed
-    ? `✅ Jóváhagyva: ${when} (Budapest). Az engedélyt már felhasználták, újra nem használható.`
-    : `✅ Jóváhagyva: ${when} (Budapest). Az engedély még nincs felhasználva, rövid ideig érvényes.`
+    ? `✅ Jóváhagyva: ${when} (${installZoneLabel()}). Az engedélyt már felhasználták, újra nem használható.`
+    : `✅ Jóváhagyva: ${when} (${installZoneLabel()}). Az engedély még nincs felhasználva, rövid ideig érvényes.`
 }
 
 // Outcome line the server returns and the plugin appends under the buttons'
@@ -815,9 +812,9 @@ export function formatOutcomeText(
   resolvedAt: number,
   windowMinutes = 30,
 ): string {
-  const when = formatBudapest(resolvedAt)
+  const when = formatInstallTime(resolvedAt)
   if (status === 'approved') {
-    return `✅ Jóváhagyva: ${when} (Budapest). A levél ${windowMinutes} percen belül, egyszer küldhető el.`
+    return `✅ Jóváhagyva: ${when} (${installZoneLabel()}). A levél ${windowMinutes} percen belül, egyszer küldhető el.`
   }
-  return `❌ Elutasítva: ${when} (Budapest).`
+  return `❌ Elutasítva: ${when} (${installZoneLabel()}).`
 }

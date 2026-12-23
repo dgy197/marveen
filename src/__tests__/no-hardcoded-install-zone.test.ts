@@ -8,15 +8,20 @@ import { join, relative } from 'node:path'
 // that grep, so live Europe/Budapest literals survived in the macOS helper
 // plists, the heartbeat header, the approval text, the dashboard, two scripts
 // and the agent template. This is that grep: a CODE line (not a comment) that
-// names Europe/Budapest fails, unless it is on the allow-list below with its
-// reason.
+// names Budapest fails, unless it is on the allow-list below with its reason.
+// The bare word counts too (card a5756c0a): a fixed "(Budapest)" label next to
+// a time is as wrong as a fixed zone, on an install in another zone it names the
+// wrong one.
 
 const ROOT = join(__dirname, '..', '..')
 const LITERAL = 'Europe/Budapest'
+// covers both the zone name 'Europe/Budapest' and the label "(Budapest)"
+const HARDCODED = /\bBudapest\b/
 
 // path (or path prefix ending in '/') -> why a literal is allowed there
 const ALLOWED: Record<string, string> = {
   'src/config-registry.ts': 'SCHEDULER_TZ: the settings valueSet and the help text example',
+  'scripts/hooks/mail-tool-action-cases.json': 'test data of the mail gates, not a displayed time',
   'web/lang/en.js': 'SCHEDULER_TZ help text example',
   'web/lang/hu.js': 'SCHEDULER_TZ help text example',
   'src/web/schedule-runner.ts': 'an example zone in the "invalid SCHEDULER_TZ" error message',
@@ -51,6 +56,10 @@ function codePart(line: string, file: string): string {
   return line
 }
 
+function namesTheZone(line: string, file: string): boolean {
+  return HARDCODED.test(codePart(line, file))
+}
+
 function offenders(): string[] {
   const files: string[] = []
   for (const d of SCAN_DIRS) walk(join(ROOT, d), files)
@@ -60,15 +69,22 @@ function offenders(): string[] {
     const rel = relative(ROOT, f)
     if (Object.keys(ALLOWED).some((a) => (a.endsWith('/') ? rel.startsWith(a) : rel === a))) continue
     readFileSync(f, 'utf-8').split('\n').forEach((line, i) => {
-      if (codePart(line, rel).includes(LITERAL)) out.push(`${rel}:${i + 1}: ${line.trim().slice(0, 120)}`)
+      if (namesTheZone(line, rel)) out.push(`${rel}:${i + 1}: ${line.trim().slice(0, 120)}`)
     })
   }
   return out
 }
 
-describe('no hardcoded Europe/Budapest outside the allow-list (ISSUE1895)', () => {
+describe('no hardcoded Budapest zone or label outside the allow-list (ISSUE1895)', () => {
   it('every human-facing time and instruction uses the install zone', () => {
     expect(offenders()).toEqual([])
+  })
+
+  it('the line matcher flags the zone name and the label, not identifiers or comments', () => {
+    expect(namesTheZone("const tz = 'Europe/Budapest'", 'a.ts')).toBe(true)
+    expect(namesTheZone('return `${when} (Budapest).`', 'a.ts')).toBe(true)
+    expect(namesTheZone('const ts = toBudapestTs(row)', 'a.ts')).toBe(false)
+    expect(namesTheZone('  // shown in Europe/Budapest', 'a.ts')).toBe(false)
   })
 
   it('the scan is not vacuous: it sees the allowed literals it skips', () => {

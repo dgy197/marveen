@@ -4,11 +4,8 @@
 // is ever cut and the requester's free description is never shown. Pure.
 
 import { CREDIT_GATE_CHANGED_OUTCOME } from '../approval-telegram-text.js'
+import { formatInstallTime, installZoneLabel } from '../install-time.js'
 import { RELAYED_GO_RECIPIENT, relayedGoSections, type RelayedGoPayload } from './payload.js'
-
-function when(epochSeconds: number): string {
-  return new Date(epochSeconds * 1000).toLocaleString('hu-HU', { timeZone: 'Europe/Budapest' })
-}
 
 // Identifying fields only: nothing in them may forge a line.
 function visible(s: string): string {
@@ -27,7 +24,7 @@ export function buildRelayedGoApprovalText(
     relayedGoSections(payload, meta.shortId),
     '',
     `Kérés: ${visible(meta.shortId)}, tartalom-hash: ${visible(meta.hash16)}`,
-    `Lejárat: ${meta.timeoutAt != null ? when(meta.timeoutAt) : 'nincs'}`,
+    `Lejárat: ${meta.timeoutAt != null ? formatInstallTime(meta.timeoutAt) : 'nincs'}`,
     'A Jóváhagyás gomb azonnal elküldi a GO-t.',
   ].join('\n')
 }
@@ -39,7 +36,7 @@ export function buildRelayedGoPlainText(meta: { agentId: string; id: string; tim
     `Gazda-GO kérés (id: ${visible(meta.id)}).`,
     'Gomb nélkül ment ki, ezért nem dönthető el: GO-t csak a gazda Telegram-gombja küld.',
     'Új kérést csak a lejárata után lehet beadni.',
-    `Lejárat: ${meta.timeoutAt != null ? when(meta.timeoutAt) : 'nincs'}`,
+    `Lejárat: ${meta.timeoutAt != null ? formatInstallTime(meta.timeoutAt) : 'nincs'}`,
   ].join('\n')
 }
 
@@ -50,7 +47,7 @@ export function formatRelayedGoOutcomeText(a: {
   sent: boolean
   reason?: string | undefined
 }): string {
-  const at = `${when(a.resolvedAt)} (Budapest)`
+  const at = `${formatInstallTime(a.resolvedAt)} (${installZoneLabel()})`
   if (a.status === 'rejected') return `❌ Elutasítva: ${at}. GO nem ment el.`
   if (a.sent) return `✅ Jóváhagyva: ${at}. A GO elment (címzett: ${RELAYED_GO_RECIPIENT}).`
   return `⚠️ Jóváhagyva: ${at}. A GO NEM ment el (ok: ${a.reason ?? 'ismeretlen'}). Új kérés kell.`
@@ -65,7 +62,7 @@ export function formatRelayedGoAlreadyResolvedText(a: {
   changed: boolean
 }): string {
   if (a.changed) return CREDIT_GATE_CHANGED_OUTCOME
-  const at = `${when(a.resolvedAt)} (Budapest)`
+  const at = `${formatInstallTime(a.resolvedAt)} (${installZoneLabel()})`
   const lead = a.byButton ? '' : 'Már eldöntve, nem gombbal: '
   if (a.status === 'rejected') return `${lead}❌ Elutasítva: ${at}.`
   if (!a.byButton) return `${lead}✅ Jóváhagyva: ${at}. GO-t csak a gazda gombja küld, ez a jóváhagyás nem küld.`

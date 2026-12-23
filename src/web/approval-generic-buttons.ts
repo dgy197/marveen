@@ -30,6 +30,7 @@
 import { createHash } from 'node:crypto'
 import type { Approval, MemoryRow } from '../db.js'
 import { OWNER_TEXT, formatExpiry, type ApprovalLang } from './approval-texts.js'
+import { formatInstallTime, installZoneLabel } from './install-time.js'
 import { TEST_RUN_PREFIX } from '../test-run-marker.js'
 
 // The categories a generic button may decide (Brainy S3, v1, exact; payment
@@ -265,10 +266,6 @@ export const GENERIC_TOO_LONG_LINE: Readonly<Record<ApprovalLang, string>> = Obj
   en: 'The request is too long for button approval (it does not fit one message); decide on the dashboard.',
 })
 
-function formatBudapest(epochSeconds: number): string {
-  return new Date(epochSeconds * 1000).toLocaleString('hu-HU', { timeZone: 'Europe/Budapest' })
-}
-
 /**
  * The outcome line the server returns and the plugin appends under a decided
  * generic button message. A data_delete is consumed by the memory DELETE within
@@ -281,10 +278,10 @@ export function formatGenericOutcomeText(
   resolvedAt: number,
   windowMinutes: number,
 ): string {
-  const when = formatBudapest(resolvedAt)
-  if (status === 'rejected') return `❌ Elutasítva: ${when} (Budapest).`
+  const when = formatInstallTime(resolvedAt)
+  if (status === 'rejected') return `❌ Elutasítva: ${when} (${installZoneLabel()}).`
   if (category === 'data_delete') {
-    return `✅ Jóváhagyva: ${when} (Budapest). A törlés ${windowMinutes} percen belül, egyszer futhat le.`
+    return `✅ Jóváhagyva: ${when} (${installZoneLabel()}). A törlés ${windowMinutes} percen belül, egyszer futhat le.`
   }
-  return `✅ Jóváhagyva: ${when} (Budapest). A kérő egyszer használhatja fel.`
+  return `✅ Jóváhagyva: ${when} (${installZoneLabel()}). A kérő egyszer használhatja fel.`
 }

@@ -73,6 +73,7 @@ import {
   ARTICLE_PUBLISH_CATEGORY, articlePublishBinding, articlePublishDescriptionTail, type ArticlePublishUnboundReason,
 } from '../articles/publish-payload.js'
 import { approverScopeFor, mayApprove } from '../approver-access.js'
+import { formatInstallTime, installZoneLabel } from '../install-time.js'
 import type { RouteContext } from './types.js'
 import { fileAgentSpecRequest, AGENT_CREATE_CATEGORY } from '../agent-create-approval.js'
 import { fileScheduleChange, scheduleChangeOutcome, SCHEDULE_CHANGE_CATEGORY } from '../schedule-change-approval.js'
@@ -1454,10 +1455,6 @@ function parseTelegramDecision(id: string, raw: unknown): TelegramDecisionReques
   }
 }
 
-function budapestTime(epochSeconds: number): string {
-  return new Date(epochSeconds * 1000).toLocaleString('hu-HU', { timeZone: 'Europe/Budapest' })
-}
-
 // The outcome line for a press on an approval that was ALREADY decided. Unlike
 // a fresh decision, the "send within 30 minutes" sentence would be stale here:
 // the window runs from resolved_at, so the line states where it actually is
@@ -1504,9 +1501,9 @@ function alreadyResolvedOutcomeText(a: Approval, ownerId: string, nowS: number):
   const windowLine = a.consumed_at != null
     ? 'A jóváhagyást egy küldés már felhasználta.'
     : nowS >= until
-      ? `A küldési ablak lejárt (${budapestTime(until)}).`
-      : `A levél ${budapestTime(until)}-ig, egyszer küldhető el.`
-  return `${lead}✅ Jóváhagyva: ${budapestTime(a.resolved_at)} (Budapest). ${windowLine}`
+      ? `A küldési ablak lejárt (${formatInstallTime(until)}).`
+      : `A levél ${formatInstallTime(until)}-ig, egyszer küldhető el.`
+  return `${lead}✅ Jóváhagyva: ${formatInstallTime(a.resolved_at)} (${installZoneLabel()}). ${windowLine}`
 }
 
 // fec6335f N2b: the credit gate has no send window. An approval that is not the
@@ -1516,15 +1513,15 @@ function alreadyResolvedOutcomeText(a: Approval, ownerId: string, nowS: number):
 // changed says that (LOW-2).
 function creditGateAlreadyResolvedText(a: Approval, ownerId: string): string {
   if (a.status === 'rejected' && a.resolved_by === PAYLOAD_MISMATCH_RESOLVER) return CREDIT_GATE_CHANGED_OUTCOME
-  const when = budapestTime(a.resolved_at as number)
+  const when = formatInstallTime(a.resolved_at as number)
   const byButton = a.status === 'approved'
     ? isOwnerVerified(a.id, ownerId)
     : a.resolved_by === `${TELEGRAM_OWNER_PREFIX}${ownerId}`
   const lead = byButton ? '' : 'Már eldöntve, nem gombbal: '
-  if (a.status === 'rejected') return `${lead}❌ Elutasítva: ${when} (Budapest).`
-  if (!byButton) return `${lead}✅ Jóváhagyva: ${when} (Budapest). A kredit-kapu a nem gombos jóváhagyást nem fogadja el.`
+  if (a.status === 'rejected') return `${lead}❌ Elutasítva: ${when} (${installZoneLabel()}).`
+  if (!byButton) return `${lead}✅ Jóváhagyva: ${when} (${installZoneLabel()}). A kredit-kapu a nem gombos jóváhagyást nem fogadja el.`
   return a.consumed_at != null
-    ? `✅ Jóváhagyva: ${when} (Budapest). A kredit-kapu már feldolgozta.`
+    ? `✅ Jóváhagyva: ${when} (${installZoneLabel()}). A kredit-kapu már feldolgozta.`
     : formatCreditGateOutcomeText('approved', a.resolved_at as number)
 }
 
@@ -1750,10 +1747,10 @@ function genericAlreadyResolvedText(a: Approval, ownerId: string, nowS: number):
   if ((a.status !== 'approved' && a.status !== 'rejected') || a.resolved_at == null) return undefined
   const lead = a.resolved_by === `${TELEGRAM_OWNER_PREFIX}${ownerId}` ? '' : 'Már eldöntve, nem gombbal: '
   if (a.status === 'approved' && a.consumed_at != null) {
-    return `${lead}✅ Jóváhagyva: ${budapestTime(a.resolved_at)} (Budapest). A jóváhagyást már felhasználták.`
+    return `${lead}✅ Jóváhagyva: ${formatInstallTime(a.resolved_at)} (${installZoneLabel()}). A jóváhagyást már felhasználták.`
   }
   if (a.status === 'approved' && a.category === 'data_delete' && nowS >= a.resolved_at + approvalWindowSeconds()) {
-    return `${lead}✅ Jóváhagyva: ${budapestTime(a.resolved_at)} (Budapest). A törlési ablak lejárt.`
+    return `${lead}✅ Jóváhagyva: ${formatInstallTime(a.resolved_at)} (${installZoneLabel()}). A törlési ablak lejárt.`
   }
   return `${lead}${formatGenericOutcomeText(a.category, a.status, a.resolved_at, Math.floor(approvalWindowSeconds() / 60))}`
 }
