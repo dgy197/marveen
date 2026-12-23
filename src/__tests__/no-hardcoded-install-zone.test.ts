@@ -26,6 +26,7 @@ const ALLOWED: Record<string, string> = {
   'web/lang/hu.js': 'SCHEDULER_TZ help text example',
   'src/web/schedule-runner.ts': 'an example zone in the "invalid SCHEDULER_TZ" error message',
   'src/web/time-section-retired.ts': 'the oldest shipped agent time section, kept as match text to recognize it unedited, never rendered (SCAFFOLDTZBLOCK1206)',
+  'scripts/hooks/standing_templates.py': 'mail gate: the day a standing template expires, i.e. until when a letter may leave without approval. It must not follow SCHEDULER_TZ, which any agent can change with the shared token (card d2fed3b3); exactly one line, pinned below',
   'scripts/systemd/': 'placeholder unit templates; install-linux.sh writes its own units with the host zone (#118)',
 }
 
@@ -85,6 +86,13 @@ describe('no hardcoded Budapest zone or label outside the allow-list (ISSUE1895)
     expect(namesTheZone('return `${when} (Budapest).`', 'a.ts')).toBe(true)
     expect(namesTheZone('const ts = toBudapestTs(row)', 'a.ts')).toBe(false)
     expect(namesTheZone('  // shown in Europe/Budapest', 'a.ts')).toBe(false)
+  })
+
+  it('the standing-template expiry zone is the only literal in its file', () => {
+    // the allow-list works per file, so this keeps a second literal in the mail gate from hiding behind it
+    const rel = 'scripts/hooks/standing_templates.py'
+    const lines = readFileSync(join(ROOT, rel), 'utf-8').split('\n').filter((l) => namesTheZone(l, rel))
+    expect(lines).toEqual(['TZ_NAME = "Europe/Budapest"'])
   })
 
   it('the scan is not vacuous: it sees the allowed literals it skips', () => {

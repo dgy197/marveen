@@ -629,7 +629,7 @@ describe('graph-mail CLI + stub authorizer', () => {
     const cmd = sentItemsCheckCommand(new Date('2026-11-13T10:00:30.456Z'))
     expect(cmd).toBe('npx tsx scripts/graph-mail.ts list --folder sentitems --since 2026-11-13T09:58:30Z')
     const since = SENT_ITEMS_RE.exec(cmd)![1]
-    expect(parseSince(since)).toBe('2026-11-13T09:58:30.000Z')
+    expect(parseSince(since, 'UTC')).toBe('2026-11-13T09:58:30.000Z')
   })
 
   it('send abort after an approval allow: exit 3, exactly one sendmail POST, one consume helper call before it, CONSUMED line, Sent Items command', () => {
@@ -646,7 +646,7 @@ describe('graph-mail CLI + stub authorizer', () => {
     expect(r.stderr).toMatch(/approval was CONSUMED/)
     // the printed command is a real, read-only `list` the CLI itself accepts
     const since = SENT_ITEMS_RE.exec(sentItemsLine(r.stderr))![1]
-    const sinceMs = Date.parse(parseSince(since))
+    const sinceMs = Date.parse(parseSince(since, 'UTC'))
     expect(sinceMs).toBeLessThanOrEqual(Date.now() - 2 * 60_000 + 1000)
     expect(sinceMs).toBeGreaterThan(t0 - 2 * 60_000 - 10_000)
     expect(sentItemsLine(r.stderr)).not.toContain(TO)

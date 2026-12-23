@@ -247,10 +247,10 @@ const LIST_PAGE_SIZE = 50
 const SINCE_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/
 const SINCE_TIME_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?(Z|[+-]\d{2}:\d{2})$/
 
-/** Offset of Europe/Budapest from UTC, in minutes, at the given instant. */
-function budapestOffsetMinutes(at: Date): number {
+/** Offset of the zone `tz` from UTC, in minutes, at the given instant. */
+function zoneOffsetMinutes(at: Date, tz: string): number {
   const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Europe/Budapest',
+    timeZone: tz,
     hourCycle: 'h23',
     year: 'numeric',
     month: 'numeric',
@@ -279,10 +279,12 @@ export function sentItemsCheckCommand(sendStartedAt: Date): string {
  * Parse the `--since` value into a UTC ISO string. Accepts ONLY `YYYY-MM-DD`
  * or `YYYY-MM-DDTHH:MM[:SS]` followed by `Z`, `+HH:MM` or `-HH:MM`; anything
  * else (and impossible dates such as 2026-02-30, checked by round-trip) throws.
- * A bare date means 00:00 Europe/Budapest of that day (DST-aware, computed via
- * Intl, independent of the process time zone).
+ * A bare date means 00:00 of that day in `tz` (DST-aware, computed via Intl,
+ * independent of the process time zone). The caller passes the install zone
+ * (APP_TZ): this module does not import config.ts, so a send or a forward never
+ * depends on it.
  */
-export function parseSince(raw: string): string {
+export function parseSince(raw: string, tz: string): string {
   const bad = (): Error => new Error(`graph-mail: invalid --since (want YYYY-MM-DD or ISO time with Z/+HH:MM): ${JSON.stringify(String(raw).slice(0, 60))}`)
   const d = SINCE_DATE_RE.exec(raw)
   if (d) {
@@ -290,8 +292,8 @@ export function parseSince(raw: string): string {
     const probe = new Date(Date.UTC(y, mo - 1, da))
     if (probe.getUTCFullYear() !== y || probe.getUTCMonth() !== mo - 1 || probe.getUTCDate() !== da) throw bad()
     // Offset at local midnight: guess with the offset at UTC midnight, then re-measure once.
-    const guess = new Date(probe.getTime() - budapestOffsetMinutes(probe) * 60000)
-    const off = budapestOffsetMinutes(guess)
+    const guess = new Date(probe.getTime() - zoneOffsetMinutes(probe, tz) * 60000)
+    const off = zoneOffsetMinutes(guess, tz)
     return new Date(probe.getTime() - off * 60000).toISOString()
   }
   const t = SINCE_TIME_RE.exec(raw)

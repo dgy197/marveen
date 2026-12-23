@@ -8,18 +8,38 @@ function msgs(n: number, tag: string): GraphMessage[] {
   return Array.from({ length: n }, (_, i) => ({ id: `${tag}-${i}` }))
 }
 
+const BUD = 'Europe/Budapest'
+
 describe('parseSince', () => {
   it('reads a bare date as 00:00 Europe/Budapest (summer, CEST)', () => {
-    expect(parseSince('2026-07-15')).toBe('2026-07-14T22:00:00.000Z')
+    expect(parseSince('2026-07-15', BUD)).toBe('2026-07-14T22:00:00.000Z')
   })
   it('reads a bare date as 00:00 Europe/Budapest (winter, CET)', () => {
-    expect(parseSince('2026-11-05')).toBe('2026-11-04T23:00:00.000Z')
+    expect(parseSince('2026-11-05', BUD)).toBe('2026-11-04T23:00:00.000Z')
+  })
+  it.each([
+    ['America/New_York', '2026-07-15', '2026-07-15T04:00:00.000Z'],
+    ['America/New_York', '2026-11-05', '2026-11-05T05:00:00.000Z'],
+    ['Asia/Tokyo', '2026-07-15', '2026-07-14T15:00:00.000Z'],
+    ['UTC', '2026-07-15', '2026-07-15T00:00:00.000Z'],
+    // the days the clock changes, and the day after: midnight has the offset valid at midnight
+    ['Europe/Budapest', '2026-03-29', '2026-03-28T23:00:00.000Z'],
+    ['Europe/Budapest', '2026-03-30', '2026-03-29T22:00:00.000Z'],
+    ['Europe/Budapest', '2026-10-25', '2026-10-24T22:00:00.000Z'],
+    ['Europe/Budapest', '2026-10-26', '2026-10-25T23:00:00.000Z'],
+    ['America/New_York', '2026-11-01', '2026-11-01T04:00:00.000Z'],
+    ['America/New_York', '2026-11-02', '2026-11-02T05:00:00.000Z'],
+  ])('reads a bare date as 00:00 of the given zone: %s %s', (tz, day, iso) => {
+    expect(parseSince(day, tz)).toBe(iso)
+  })
+  it('a time with its own offset does not depend on the zone', () => {
+    expect(parseSince('2026-11-05T10:00:00+02:00', 'America/New_York')).toBe('2026-11-05T08:00:00.000Z')
   })
   it('accepts Z, +HH:MM and -HH:MM times, with or without seconds', () => {
-    expect(parseSince('2026-11-05T10:00:00Z')).toBe('2026-11-05T10:00:00.000Z')
-    expect(parseSince('2026-11-05T10:00Z')).toBe('2026-11-05T10:00:00.000Z')
-    expect(parseSince('2026-11-05T10:00:00+02:00')).toBe('2026-11-05T08:00:00.000Z')
-    expect(parseSince('2026-11-05T10:00-05:30')).toBe('2026-11-05T15:30:00.000Z')
+    expect(parseSince('2026-11-05T10:00:00Z', BUD)).toBe('2026-11-05T10:00:00.000Z')
+    expect(parseSince('2026-11-05T10:00Z', BUD)).toBe('2026-11-05T10:00:00.000Z')
+    expect(parseSince('2026-11-05T10:00:00+02:00', BUD)).toBe('2026-11-05T08:00:00.000Z')
+    expect(parseSince('2026-11-05T10:00-05:30', BUD)).toBe('2026-11-05T15:30:00.000Z')
   })
   it.each([
     '2026-02-30',
@@ -29,7 +49,7 @@ describe('parseSince', () => {
     "2026-11-05' or 1 eq 1",
     '',
   ])('rejects %j with a named error', (raw) => {
-    expect(() => parseSince(raw)).toThrowError(/graph-mail: invalid --since/)
+    expect(() => parseSince(raw, BUD)).toThrowError(/graph-mail: invalid --since/)
   })
 })
 

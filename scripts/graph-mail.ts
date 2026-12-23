@@ -911,9 +911,12 @@ async function main(): Promise<number> {
         }
         folder = id
       }
+      const sinceArg = flag('since')
+      // The install zone is loaded here only: send and forward must not depend on config.ts.
+      const since = sinceArg ? parseSince(sinceArg, (await import('../src/config.js')).APP_TZ) : undefined
       const msgs = await listMessages({
         top: flag('top') ? Number(flag('top')) : undefined,
-        since: flag('since') ? parseSince(flag('since')!) : undefined,
+        since,
         folder,
         unreadOnly: has('unread'),
       })
