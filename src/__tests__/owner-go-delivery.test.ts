@@ -17,7 +17,7 @@ const state = await vi.hoisted(async () => {
   fs.mkdirSync(dir, { recursive: true })
   fs.writeFileSync(path.join(dir, 'agent-config.json'), '{}')
   fs.writeFileSync(path.join(dir, 'CLAUDE.md'), 'x')
-  return { scratch, owner: '1000000001' }
+  return { scratch, owner: '1000000001', tz: 'Europe/Budapest' }
 })
 
 vi.mock('../config.js', async (importOriginal) => {
@@ -28,6 +28,7 @@ vi.mock('../config.js', async (importOriginal) => {
     get PROJECT_ROOT() { return state.scratch },
     get TELEGRAM_BOT_TOKEN() { return '' },
     get ALLOWED_CHAT_ID() { return state.owner },
+    get APP_TZ() { return state.tz },
   }
 })
 
@@ -71,6 +72,7 @@ const OWNER = '1000000001'
 afterAll(() => rmSync(state.scratch, { recursive: true, force: true }))
 beforeEach(() => {
   state.owner = OWNER
+  state.tz = 'Europe/Budapest'
   initDatabase(':memory:')
 })
 
@@ -166,6 +168,16 @@ describe('ownerButtonGoFor', () => {
     for (const [nowS, want] of [[at - 61, false], [at - 60, true], [at + 3600, true], [at + 3601, false]] as const) {
       expect(ownerButtonGoFor(...args, nowS), String(nowS - at)).toBe(want)
     }
+  })
+
+  // Card a5756c0a: the delivery check rebuilds the text in the install zone, so a zone changed in between fails closed.
+  it('refuses a row consumed under another install zone, and grants it again in the same zone', () => {
+    const { row } = granted()
+    const args = argsFor(row)
+    state.tz = 'America/New_York'
+    expect(ownerButtonGoFor(...args)).toBe(false)
+    state.tz = 'Europe/Budapest'
+    expect(ownerButtonGoFor(...args)).toBe(true)
   })
 
   it('refuses an approval set approved without the button (the PATCH shape)', () => {
