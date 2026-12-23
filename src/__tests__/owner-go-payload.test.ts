@@ -11,7 +11,7 @@ import { buildRelayedGoApprovalText } from '../web/owner-go/telegram-text.js'
 // the expected texts are Budapest times (card a5756c0a)
 vi.mock('../config.js', async (orig) => ({ ...(await orig<typeof import('../config.js')>()), APP_TZ: 'Europe/Budapest' }))
 
-// Card 9f6ad95a, node N1: the relayed_go payload. Pure module: no mocks, no I/O, no network.
+// Card 9f6ad95a, node N1: the relayed_go payload. Pure module: no I/O, no network; only the zone is pinned by a mock.
 
 const BASE = {
   kind: 'relayed_go', out_of_scope: 'no deploy', recipient: 'fejleszto', scope: 'merge the branch\nthen test',
