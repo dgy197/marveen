@@ -29,6 +29,9 @@ describe('parseSince', () => {
     ['Europe/Budapest', '2026-10-26', '2026-10-25T23:00:00.000Z'],
     ['America/New_York', '2026-11-01', '2026-11-01T04:00:00.000Z'],
     ['America/New_York', '2026-11-02', '2026-11-02T05:00:00.000Z'],
+    // the change falls between local and UTC midnight here: the offset at UTC midnight alone is wrong
+    ['Pacific/Auckland', '2026-09-27', '2026-09-26T12:00:00.000Z'],
+    ['Pacific/Auckland', '2026-09-28', '2026-09-27T11:00:00.000Z'],
   ])('reads a bare date as 00:00 of the given zone: %s %s', (tz, day, iso) => {
     expect(parseSince(day, tz)).toBe(iso)
   })
