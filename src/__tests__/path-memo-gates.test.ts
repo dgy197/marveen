@@ -63,7 +63,7 @@ describe('withPathMemo changes no path key', () => {
   })
 })
 
-describe.runIf(process.platform === 'darwin')('a macOS magic root: its parents do not resolve, a link below them does', () => {
+describe.runIf(process.platform === 'darwin')('a macOS magic root: the memo changes nothing under it', () => {
   const rows: Array<[string, () => string]> = [
     ['/.vol/<dev>/<ino>', () => { const st = statSync(tmp); return `/.vol/${st.dev}/${st.ino}` }],
     ['/.resolve/1', () => `/.resolve/1${tmp}`],
@@ -75,14 +75,17 @@ describe.runIf(process.platform === 'darwin')('a macOS magic root: its parents d
     let up = root
     const ups = [root]
     while (up.lastIndexOf('/') > 0) ups.push(up = up.slice(0, up.lastIndexOf('/')))
-    const plain = pathKey(deep)
+    // card 6a315ce5: a /.vol path throws (a file named by number), a /.resolve one has the key of the ordinary name
+    const read = (p: string) => { try { return pathKey(p) } catch (e) { return (e as Error).message } }
+    const plain = read(deep)
     withPathMemo(() => {
-      for (const p of ups.reverse()) pathKey(p) // the missing parents are asked first
-      expect(pathKey(deep)).toStrictEqual(plain)
+      for (const p of ups.reverse()) read(p) // the missing parents are asked first
+      expect(read(deep)).toStrictEqual(plain)
     })
     if (root.startsWith('/.')) { // the row is live: the link is seen and followed
       expect(lstatSync(deep).isSymbolicLink()).toBe(true)
-      expect(plain).toStrictEqual(pathKey(join(tmp, 'dir')))
+      if (root.startsWith('/.vol')) expect(plain).toContain('MACALIAS1225')
+      else expect(plain).toStrictEqual(pathKey(join(tmp, 'dir')))
     }
   })
 })

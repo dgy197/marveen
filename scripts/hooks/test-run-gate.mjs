@@ -58,7 +58,7 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join, resolve, basename, isAbsolute } from 'node:path'
 import { homedir } from 'node:os'
 import { shellWords, commandIndex, liftSubstitutions, functionDefs, subshellParens } from './bash-egress-parser.mjs'
-import { maskInertLiterals } from '../self-pace-gate.mjs'
+import { aliasFree, maskInertLiterals } from '../self-pace-gate.mjs'
 import { joinShellLines } from '../shell-line-join.mjs'
 
 // Derive the live root from this script's location (scripts/hooks/test-run-gate.mjs).
@@ -815,9 +815,10 @@ function underVolumes(p, volumesRoot) {
   const roots = [volumesRoot]
   const rr = realOrNull(volumesRoot)
   if (rr) roots.push(rr)
-  const cands = [p]
-  const real = realOrNull(p)
-  if (real) cands.push(real)
+  const free = aliasFree(p) // MACALIAS1225: /System/Volumes/Data/..., /.nofollow/... are second names of the same path
+  const cands = [p, free]
+  const real = realOrNull(free)
+  if (real) cands.push(aliasFree(real))
   return cands.some((c) => roots.some((r) => isUnder(c, r)))
 }
 

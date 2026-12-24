@@ -37,7 +37,7 @@ import { fileURLToPath } from 'node:url'
 import { commandIndex, functionDefs, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
 import { joinShellLines } from '../shell-line-join.mjs'
 import {
-  expandBraces, expandHome, globMatchesName, isHomeWord, nameForms, newPathMemo, normalizePathSegments, realDeepMemo, shellSegments,
+  aliasFree, expandBraces, expandHome, globMatchesName, isHomeWord, nameForms, newPathMemo, normalizePathSegments, realDeepMemo, shellSegments,
   splitSegments, underKey, __probeStats, __resetProbeStats,
 } from '../self-pace-gate.mjs'
 
@@ -136,10 +136,11 @@ export const RESOLVE_BUDGET_MS = 5000
 // the next round and read as null (gateDecisionAsync then denies, card ff8723f2: an unresolved path is never allowed).
 function realKey(p, resolver, memo) {
   if (!resolver) return memoPathKey(p, memo)
-  const real = resolver.done.get(p)
-  if (real !== undefined) return nameForms(real)
-  if (resolver.closed) resolver.unresolved.add(p)
-  else resolver.pending.add(p)
+  const q = aliasFree(p) // MACALIAS1225: the child's realpath does not fold the macOS second names back
+  const real = resolver.done.get(q)
+  if (real !== undefined) return nameForms(aliasFree(real))
+  if (resolver.closed) resolver.unresolved.add(q)
+  else resolver.pending.add(q)
   return null
 }
 

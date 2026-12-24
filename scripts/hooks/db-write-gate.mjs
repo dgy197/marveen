@@ -67,6 +67,7 @@ import {
   substituteDefiniteCommand,
   dataResidue,
   definiteAssignments,
+  aliasReadings,
   expandBraces,
   expandHome,
   isHomeWord,
@@ -86,6 +87,7 @@ import {
   shellWords,
   splitSegments,
   underKey,
+  VOL_ROOT_RX,
   withPathMemo,
 } from '../self-pace-gate.mjs'
 import { claudeInvocations } from './child-claude-channel-guard.mjs'
@@ -1142,6 +1144,7 @@ export function classifyWord(word, ctx) {
   let w = expandCallerVars(String(word), ctx) // E4, here too: a redirect target reaches classifyWord directly
   // card ff8723f2 (P1): `~<own user name>/...` is the home too (isHomeWord); any other `~name` keeps its reading
   if (isHomeWord(w)) w = expandHome(w === '~' ? '~/' : w)
+  if (VOL_ROOT_RX.test(w.replace(/^\/+\.nofollow(?=\/)/i, ''))) return 'unresolved' // MACALIAS1225: a file named by number
   if (UNRESOLVED_RX.test(w)) {
     const tail = ('/' + w.split(UNRESOLVED_RX).pop()).replace(/\/+/g, '/').replace(/\/$/, '')
     for (const f of nameForms(tail)) {
@@ -1156,7 +1159,7 @@ export function classifyWord(word, ctx) {
     const exps = /[{}]/.test(w) ? expandBraces(w, 1024) : [w]
     if (!exps) return 'unresolved' // too many expansions to prove harmless
     let best = null
-    for (const e of exps) {
+    for (const e of exps.flatMap(aliasReadings)) {
       const abs = e.startsWith('/') ? e : (ctx.cwd ? resolve(ctx.cwd, e) : null)
       if (!abs) continue
       const W = normalizePathSegments(abs)

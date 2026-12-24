@@ -1557,7 +1557,43 @@ export function expandHome(p) {
 // fileToolTargetsProtectedStoreFile (c556a35a); the allowlist and extra-hooks checks
 // use pathKey below.
 function realOrSelf(p) {
-  try { return realpathSync(p) } catch { return p }
+  const q = aliasFree(p)
+  try { return aliasFree(realpathSync(q)) } catch { return q }
+}
+
+// MACALIAS1225 (card 6a315ce5): macOS reaches every file under a second name that realpath(3) does NOT fold back
+// (measured on 26.x): /System/Volumes/Data/<path> (the firmlinks) and /.nofollow/<path> come back as written,
+// /.resolve/<n>/<path> fails with EINVAL. aliasFree(p) is the ordinary spelling of such a path; the prefixes are dropped
+// in a loop, since they combine (/.nofollow/System/Volumes/Data/...). Purely lexical and on every platform: a Linux path
+// never starts so. /.vol/<dev>/<ino> names a file by NUMBER: it cannot be turned into a name here, so it throws, which
+// every gate answers with a deny.
+const ALIAS_ROOT_RX = /^\/+(?:\.\/+)*(?:\.nofollow|\.resolve\/+\d+|system\/+volumes\/+data)(?=\/|$)/i
+export const VOL_ROOT_RX = /^\/+(?:\.\/+)*\.vol(?=\/|$)/i
+export function aliasFree(p) {
+  let s = String(p)
+  for (let m; (m = ALIAS_ROOT_RX.exec(s)); ) s = s.slice(m[0].length) || '/'
+  if (VOL_ROOT_RX.test(s) && /\d/.test(s)) {
+    throw new Error('a /.vol/<dev>/<ino> path names a file by number, the gate cannot tell which one: write the ordinary path (MACALIAS1225)')
+  }
+  return s
+}
+// The readings of a glob word: as written, and without the /System/Volumes/Data prefix when its first three segments
+// can match it (a glob never matches the hidden roots, they are in no directory listing).
+export function aliasReadings(word) {
+  const seg = word.startsWith('/') ? normalizePathSegments(word) : []
+  const isData = seg.length > 3 && ['system', 'volumes', 'data'].every((n, i) => globMatchesName(seg[i + 1].toLowerCase(), n))
+  return isData ? [word, '/' + seg.slice(4).join('/')] : [word]
+}
+// One real-path walk behind the aliases: the word may start with one, and so may what a symlink on the way leads to.
+function throughAliases(p, walk) {
+  let cur = aliasFree(p)
+  for (let i = 0; i < 4; i++) {
+    const real = walk(cur)
+    const free = aliasFree(real)
+    if (free === real) return real
+    cur = free
+  }
+  return cur
 }
 
 // The real path of `p` even when it does not exist yet (a Write creates it): the deepest
@@ -1567,7 +1603,9 @@ function realOrSelf(p) {
 // case it was given, and a missing file has no real path at all (review #2001). A
 // dangling symlink is followed to where a write through it would land.
 function realDeep(p) {
-  if (activeMemo) return realDeepMemo(p, activeMemo)
+  return activeMemo ? realDeepMemo(p, activeMemo) : throughAliases(p, realWalk)
+}
+function realWalk(p) {
   const tail = []
   let cur = p
   for (let hops = 0; ; ) {
@@ -1622,6 +1660,9 @@ function knownMissing(cur, memo) {
 }
 
 export function realDeepMemo(p, memo) {
+  return throughAliases(p, (q) => realWalkMemo(q, memo))
+}
+function realWalkMemo(p, memo) {
   const done = memo.deep.get(p)
   if (done !== undefined) return done
   const tail = []
@@ -3992,6 +4033,13 @@ export function normalizePathSegments(word) {
     if (seg === '.' || (seg === '' && out.length)) continue
     if (seg === '..' && out.length && out[out.length - 1] !== '..' && out[out.length - 1] !== '') { out.pop(); continue }
     out.push(seg)
+  }
+  // MACALIAS1225: an absolute path without the prefix that is only a second name of the root
+  for (; out[0] === '' && out.length > 1; ) {
+    const [a, b, c] = out.slice(1, 4).map((x) => x.toLowerCase())
+    const n = a === '.nofollow' ? 1 : a === '.resolve' && /^\d+$/.test(b ?? '') ? 2 : a === 'system' && b === 'volumes' && c === 'data' ? 3 : 0
+    if (!n) break
+    out.splice(1, n)
   }
   return out
 }

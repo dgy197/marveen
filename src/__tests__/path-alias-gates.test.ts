@@ -1,0 +1,144 @@
+// MACALIAS1225 (card 6a315ce5): macOS reaches every file under a second name that realpath(3) does not fold back:
+// /.nofollow/<path>, /.resolve/<n>/<path>, /System/Volumes/Data/<path>, and by number as /.vol/<dev>/<ino>. A gate that
+// compared real paths let a write to a protected file through under such a name. Purely lexical, so the rows run on every
+// platform; everything lives in a temp tree, and the commands are only judged, never run.
+import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+// @ts-expect-error -- plain .mjs module, no types
+import { aliasFree, aliasReadings, gateDecision as selfPace, normalizePathSegments, pathKey, withPathMemo } from '../../scripts/self-pace-gate.mjs'
+// @ts-expect-error -- plain .mjs module, no types
+import { gateDecision as dbWrite } from '../../scripts/hooks/db-write-gate.mjs'
+// @ts-expect-error -- plain .mjs module, no types
+import { gateDecision as mxd, gateDecisionAsync as mxdAsync } from '../../scripts/hooks/mxd-path-gate.mjs'
+// @ts-expect-error -- plain .mjs module, no types
+import { gateDecision as toolPath } from '../../scripts/hooks/tool-path-gate.mjs'
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+
+const ALIASES: Array<[string, string]> = [
+  ['/.nofollow', '/.nofollow'],
+  ['/.nofollow/.', '/.nofollow/.'],
+  ['/.nofollow/..', '/.nofollow/..'],
+  ['/./.nofollow', '/./.nofollow'],
+  ['/.resolve/1', '/.resolve/1'],
+  ['/.resolve/0/', '/.resolve/0/'],
+  ['the data volume', '/System/Volumes/Data'],
+  ['the data volume, lower case', '/system/volumes/data'],
+  ['two of them', '/.nofollow/System/Volumes/Data'],
+]
+const NUMBERED = ['/.vol/16777229/4711', '/.nofollow/.vol/16777229/4711']
+
+let tmp = ''
+let self = ''
+let hooks = ''
+const throwsOrDenies = (fn: () => { deny: boolean }) => { try { return fn().deny } catch { return true } } // a throw is a deny in every hook
+
+beforeAll(() => {
+  tmp = realpathSync(mkdtempSync(join(tmpdir(), 'pathalias-')))
+  self = join(tmp, 'agents', 'samu')
+  hooks = join(tmp, 'scripts', 'hooks')
+  for (const d of [self, hooks, join(tmp, '.claude'), join(tmp, 'store', 'codex-homes'), join(tmp, 'free')]) mkdirSync(d, { recursive: true })
+  writeFileSync(join(tmp, '.claude', 'settings.json'), '{}')
+  symlinkSync(`/System/Volumes/Data${tmp}/.claude`, join(tmp, 'free', 'ln'))
+})
+afterAll(() => { if (tmp) rmSync(tmp, { recursive: true, force: true }) })
+
+const db = (tool: string, input: Record<string, unknown>) =>
+  dbWrite(tool, input, { root: tmp, cwd: self, subAgent: true, projectDir: self, configDir: join(self, '.claude-config') })
+const bash = (command: string) => db('Bash', { command })
+const mxOpts = () => ({ cwd: self, runDirs: [join(tmp, 'run')], supportTokenPaths: [join(tmp, 'tok')], codexHomesPaths: [join(tmp, 'store', 'codex-homes')], codexGromzoPaths: [join(tmp, 'store', 'spool')] })
+
+describe('aliasFree', () => {
+  it.each([
+    ['/.nofollow/Users/x', '/Users/x'], ['/.nofollow', '/'], ['/.resolve/15/Users/x', '/Users/x'], ['//.nofollow//Users/x', '//Users/x'],
+    ['/System/Volumes/Data/Users/x', '/Users/x'], ['/System/Volumes/Data', '/'], ['/.nofollow/.resolve/1/System/Volumes/Data/x', '/x'],
+    // no alias: byte-identical
+    ['/.nofollowed/x', '/.nofollowed/x'], ['/.resolve/x/y', '/.resolve/x/y'], ['/System/Volumes/Database/x', '/System/Volumes/Database/x'],
+    ['/System/Volumes/Preboot/x', '/System/Volumes/Preboot/x'], ['/tmp/.nofollow/x', '/tmp/.nofollow/x'], ['.nofollow/x', '.nofollow/x'], ['/a/../b/', '/a/../b/'], ['', ''],
+  ])('%s -> %s', (from, to) => { expect(aliasFree(from)).toBe(to) })
+  it.each(NUMBERED)('%s throws: a file named by number', (p) => {
+    expect(() => aliasFree(p + '/x')).toThrow('MACALIAS1225')
+    expect(() => pathKey(p + '/x')).toThrow('MACALIAS1225')
+  })
+})
+
+describe('normalizePathSegments and aliasReadings', () => {
+  it.each(ALIASES)('%s is dropped from the segments', (_n, a) => {
+    expect(normalizePathSegments(`${a}/Users/x`)).toEqual(normalizePathSegments('/Users/x'))
+  })
+  it('a relative word and a look-alike keep their segments', () => {
+    expect(normalizePathSegments('.nofollow/x')).toEqual(['.nofollow', 'x'])
+    expect(normalizePathSegments('/System/Volumes/VM/x')).toEqual(['', 'System', 'Volumes', 'VM', 'x'])
+  })
+  it('a glob that can match the data volume gets a second reading, the written one stays first', () => {
+    expect(aliasReadings('/Sys*/V*/D?ta/Users/x*')).toEqual(['/Sys*/V*/D?ta/Users/x*', '/Users/x*'])
+    expect(aliasReadings('/*/*/*/.claude/s*')).toEqual(['/*/*/*/.claude/s*', '/.claude/s*'])
+    expect(aliasReadings('/Users/*/x')).toEqual(['/Users/*/x'])
+    expect(aliasReadings('Sys*/V*/D*/x')).toEqual(['Sys*/V*/D*/x'])
+  })
+})
+
+describe('the path key', () => {
+  it.each(ALIASES)('%s: an existing, a missing and a linked path have the key of the ordinary name, memo or not', (_n, a) => {
+    for (const p of [join(tmp, '.claude', 'settings.json'), join(tmp, 'gone', 'x'), join(tmp, 'free', 'ln', 'settings.json'), join(tmp, 'free', 'ln', 'new')]) {
+      expect(pathKey(a + p), p).toStrictEqual(pathKey(p))
+      expect(withPathMemo(() => pathKey(a + p)), p).toStrictEqual(pathKey(p))
+    }
+  })
+  it('a symlink that leads to an alias ends at the ordinary name', () => {
+    symlinkSync('/System/Volumes/Data/gone-6a315ce5/x', join(tmp, 'free', 'dangling'))
+    expect(pathKey(join(tmp, 'free', 'dangling'))).toStrictEqual(pathKey('/gone-6a315ce5/x'))
+  })
+})
+
+const writes: Array<[string, (a: string) => { deny: boolean }]> = [
+  ['a redirect', (a) => bash(`echo x > ${a}${tmp}/.claude/settings.json`)],
+  ['cp onto it', (a) => bash(`cp /tmp/x ${a}${hooks}/x.mjs`)],
+  ['a glob in the name', (a) => bash(`cp /tmp/x ${a}${tmp}/.claude/settings.js*`)],
+  ['rm -rf of the directory', (a) => bash(`rm -rf ${a}${hooks}`)],
+  ['cd, then a relative write', (a) => bash(`cd ${a}${tmp}/.claude && echo x > settings.json`)],
+  ['a variable', (a) => bash(`D=${a}${tmp}/.claude; echo x > "$D/settings.json"`)],
+  ['python open', (a) => bash(`python3 -c "open('${a}${tmp}/.claude/settings.json','w').write('x')"`)],
+  ['the Write tool', (a) => db('Write', { file_path: `${a}${tmp}/.claude/settings.json`, content: 'x' })],
+  ['mxd: cd, then a relative read', (a) => mxd('Bash', { command: `cd ${a}${tmp}/store && ls codex-homes` }, mxOpts())],
+  ['tool-path: Read of the store', (a) => ({ deny: toolPath('Read', { file_path: `${a}${tmp}/store/x.db` }, { agent: 'samu', projectRoot: tmp, home: tmp, cwd: self, tmpDirs: [] }).decision === 'deny' })],
+]
+describe.each(writes)('protected: %s', (_n, judge) => {
+  it('is denied under the ordinary name', () => { expect(judge('').deny).toBe(true) })
+  it.each(ALIASES)('and under %s', (_a, a) => { expect(judge(a).deny).toBe(true) })
+})
+
+describe('by number', () => {
+  it.each(NUMBERED)('%s: a write, a write through a variable tail or a glob, and a read by the mxd gate are denied', (v) => {
+    for (const c of [`echo x > ${v}/settings.json`, `cp /tmp/x ${v}/$N`, `cp /tmp/x ${v}/set*`, `cd ${v} && echo x > settings.json`]) expect(bash(c).deny, c).toBe(true)
+    expect(throwsOrDenies(() => mxd('Bash', { command: `cat ${v}/x` }, mxOpts()))).toBe(true)
+    expect(throwsOrDenies(() => selfPace('Write', { file_path: `${v}/x`, content: '' }, { storeDir: join(tmp, 'store'), cwd: self }))).toBe(true)
+  })
+})
+
+describe('a glob spelling of the data volume', () => {
+  it('is denied', () => {
+    expect(bash(`cp /tmp/x /Sys*/V*/D?ta${tmp}/.claude/settings.json`).deny).toBe(true)
+    expect(bash(`echo x > /System/Vol*/Data${tmp}/.claude/settings.json`).deny).toBe(true)
+  })
+})
+
+describe('the mxd hook path (gateDecisionAsync, real paths from the child)', () => {
+  it.each(ALIASES)('%s: denied as the ordinary name', async (_n, a) => {
+    expect((await mxdAsync('Bash', { command: `cd ${a}${tmp}/store && ls codex-homes` }, mxOpts())).verdict.deny).toBe(true)
+  })
+})
+
+describe('what stays allowed', () => {
+  it.each(ALIASES)('%s: an unprotected place', async (_n, a) => {
+    expect(bash(`echo x > ${a}${tmp}/free/x.txt`)).toEqual({ deny: false })
+    const read = { command: `cat ${a}${tmp}/free/x.txt` }
+    expect(mxd('Bash', read, mxOpts())).toEqual({ deny: false })
+    expect((await mxdAsync('Bash', read, mxOpts())).verdict.deny).toBe(false)
+  })
+  it('a text that only mentions the roots', () => {
+    expect(bash('git commit -m "the /.nofollow/ and /.vol/ prefixes"')).toEqual({ deny: false })
+    expect(bash('df -h /System/Volumes/Data')).toEqual({ deny: false })
+    expect(bash('ls /System/Volumes/Data/Users')).toEqual({ deny: false })
+  })
+})
