@@ -2,6 +2,7 @@
 // The owner's voice (channel-inbound) and the STOP / urgent / priority / unblock flags count only on a row the server
 // wrote and signed, and only once per delivery the server granted. Real SQLite file, real key file, temp store.
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest'
+import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -450,9 +451,11 @@ describe('guards on the source', () => {
       expect(sp.inboundSigKeyBashSegmentAllowed(cmd), cmd).toBe(true)
     }
     // DOCUMENTED PASSES, the same as upstream (a string built inside an interpreter; the stated limit in self-pace-gate.mjs)
-    for (const cmd of [`awk 'BEGIN{system("cat store/.inb*")}'`, `awk 'BEGIN{while((getline l < "store/.inbound-sig-k" "ey")>0) print l}'`]) {
+    for (const cmd of [`awk 'BEGIN{while((getline l < "store/.inbound-sig-k" "ey")>0) print l}'`]) {
       expect(sp.inboundSigKeyBashSegmentAllowed(cmd), cmd).toBe(true)
     }
+    // ours only since card 2f7a4237 (a documented pass before): the text has a brace, so the glob is read as a piece of its own
+    expect(sp.inboundSigKeyBashSegmentAllowed(`awk 'BEGIN{system("cat store/.inb*")}'`)).toBe(false)
   })
 
   it('the delivery log is a security table of the db-write-gate', async () => {
@@ -543,13 +546,17 @@ describe('the tvmi receipt key Bash rule', () => {
     r`cat x/{a\},.inb*}`, r`cat x/{\},.inb*}`, "cat x/{'}',.inb*}", 'cat x/{"}",.inb*}', "cat x/{$'}',.inb*}", r`cat x/{\{,.inb*}`, "cat x/{'{',.inb*}",
     "cat x/.inbound-sig-k{'}',ey}", "rg {-g,} '*sig-key' store", "rg {,-g} '*sig-key' store", "find x {-name,} '*sig-key'",
     'cat x/{$(echo a),.inb*}', 'cat x/{`echo a`,.inb*}', 'cat x/{${y:-a b},.inb*}', 'cat x/{$(echo $(echo a b)),.inb*}',
+    // review round 2: the fragment reading
+    'cat x/{$((1 + 2)),.inb*}', 'cat x/{$(echo a; (echo b)),.inb*}', 'cat x/{<(echo a b),.inb*}', 'cat x/{$(echo ")" b),.inb*}',
+    r`sh -c "cat x/{\},.inb*}"`, r`sh -c 'cat x/{\},.inb*}'`, 'echo $(cat x/{y,.inb*})', 'echo $(cat x/{y,.inbound-{sig,z}-key})',
     "find . -name {y,'*sig-key'}", 'rg {-g,*sig-key} .', "sh -c 'rg {-g,*sig-key} .'", 'rg {-g,*sig-key}>o', "sh -c 'cat x/{y,.inb*}'", 'cat x/{{a,.inb*},{1..5000}}',
   ])('2f7a4237: inbound key behind braces, denies %s', async (cmd) => {
     expect((await gate()).inboundSigKeyBashSegmentAllowed(cmd), cmd).toBe(false)
   })
   it.each(['cat x/{.tvmi-r*,y}>o', 'cat x/{.tvmi-r*,y}', 'cat {x/.tvmi-r*,y}', 'cat x/{a,{.tvmi-r*,b}}', 'cat x/.tvmi-{receipt,z}-key', 'cat x/.tvmi-r{eceipt-key,z}',
     'cat x/{.tvmi-receipt,z}-key', 'cat x/.tvmi-receipt{,-key}', 'cat x/{y,.tvmi-h*}', 'cat x/.tvmi-{high,z}water', 'npx tsx scripts/{tvmi*,y}',
-    'npx tsx {scripts/tvmi-h*,y}', r`cat x/{a\},.tvmi-r*}`, r`cat x/{\{,.tvmi-r*}`, 'cat x/{$(echo a),.tvmi-r*}', r`ls ~/Library/Application\ Support/Mar{'}',veen}`, 'npx tsx scripts/tvmi-high{water,z}-reconcile.ts', 'npx tsx scripts/tvmi-highwater-{reconcile,z}.ts',
+    'npx tsx {scripts/tvmi-h*,y}', r`cat x/{a\},.tvmi-r*}`, r`cat x/{\{,.tvmi-r*}`, 'cat x/{$(echo a),.tvmi-r*}', r`ls ~/Library/App*/Mar{'}',veen}`,
+    'cat x/{$((1 + 2)),.tvmi-r*}', 'cat x/{$((1 + 2)),.tvmi-h*}', r`sh -c "cat x/{\},.tvmi-r*}"`, 'npx tsx scripts/tvmi-high{water,z}-reconcile.ts', 'npx tsx scripts/tvmi-highwater-{reconcile,z}.ts',
     'rg {-g,*receipt-key}>o', "sh -c 'rg {-g,*receipt-key} .'", r`ls ~/Lib{rary,x}/Application\ Support/Marveen`, r`ls ~/Library/Application\ Support/Mar{veen,x}`,
     r`ls ~/{Library/Application\ Support/Marveen,x}`, // denied on base too
   ])('2f7a4237: tvmi key, high-water record, script and key dir behind braces, deny %s', async (cmd) => {
@@ -575,10 +582,18 @@ describe('the tvmi receipt key Bash rule', () => {
       expect(sp.gateDecision('Bash', { command: cmd }, opts), cmd).toMatchObject({ deny: true, reason })
     }
   })
+  it('2f7a4237: the deny message tells a wrongly stopped agent to write the path out, only when there is a brace', () => {
+    for (const [command, hinted] of [['cat x/{y,.inb*}', true], ['cat x/{y,.tvmi-r*}', true], ['cat x/.inb*', false]] as const) {
+      const r = spawnSync(process.execPath, [join(process.cwd(), 'scripts', 'self-pace-gate.mjs')], {
+        input: JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: tmpdir() }), encoding: 'utf-8', timeout: 30_000 })
+      const out = JSON.parse(r.stdout).hookSpecificOutput
+      expect([out.permissionDecision, out.permissionDecisionReason.includes('ird ki beture a teljes utat')], command).toEqual(['deny', hinted])
+    }
+  })
   it.each(["awk '{print $1}' f", "awk '{a[$1]++} END {for (k in a) print k, a[k]}' f", "git diff -- '*.{ts,mjs}'", 'ls src/{web,hooks}/*.ts', 'touch f{1..5}',
     'mkdir -p a/{b,c}/{d,e}', "rg -g '*.{ts,mjs}' foo src", "grep -E 'x{2,3}' f", 'cp a.{txt,bak} x', "find . -name '*.{ts,js}'", '{ ls; ls src/*.ts; }',
     "node -e 'const {a,b} = x; f({c, d: [1,2]})'", 'git add src/__tests__/{tvmi-highwater-reconcile,inbound-sig}.test.ts', "jq '{a, b: .c[]}' f",
-    'cat .{git,npm}ignore', 'cat .{env,nvmrc}', 'ls .{a,b}*', 'ls /Library/{Fonts,Audio}/*', "expect(dec('Glob', { pattern: '**/*', path: own }).decision).toBe('allow')",
+    "sed -E 's/{(.*)}/x/' f", "grep -E '^{.*,.*}$' f", 'cat .{git,npm}ignore', 'cat .{env,nvmrc}', 'ls .{a,b}*', 'ls /Library/{Fonts,Audio}/*', "expect(dec('Glob', { pattern: '**/*', path: own }).decision).toBe('allow')",
   ])('2f7a4237: benign braces stay allowed %s', async (cmd) => {
     const sp = await gate()
     expect([sp.inboundSigKeyBashSegmentAllowed(cmd), sp.tvmiReceiptKeyBashSegmentAllowed(cmd)], cmd).toEqual([true, true])

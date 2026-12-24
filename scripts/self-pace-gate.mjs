@@ -571,7 +571,7 @@ export function inboundSigKeyBashSegmentAllowed(seg, definite) {
   if (INBOUND_SIG_KEY_MENTION_RX.test(raw) || INBOUND_SIG_KEY_MENTION_RX.test(unquoted)) return false
   const braced = braceReadings(raw, unquoted)
   if (!braced || braced.flat().some((w) => INBOUND_SIG_KEY_MENTION_RX.test(w))) return false
-  return [unquoted.split(/\s+/), shellCutWords(raw, unquoted), ...braced].every((words) =>
+  return [unquoted.split(/\s+/), shellCutWords(raw, unquoted), braceFragments(unquoted), ...braced].every((words) =>
     keyNameGlobsAllowed(words, INBOUND_SIG_KEY_NAME) && inboundSigFileOptGlobsAllowed(words))
 }
 
@@ -599,6 +599,12 @@ function braceExpansions(word) {
   for (const i of open) cs[i] = '('
   const w = cs.join('').replace(/\{(-?\w+\.\.-?\w+)\.\.-?\d+\}/g, '{$1}').replace(/\{-?\d+\.\.-?\d+\}/g, '0')
   return w.includes('{') ? expandBraces(w, BRACE_EXPANSION_CAP)?.reverse() ?? null : [w] // the shell's order (`rg {-g,X}`)
+}
+/** Review round 2: expansion imitates the shell and always misses a rarer form (`{$((1 + 2)),<glob>}`, an escaped brace in
+ *  `sh -c` text). So in a text with a brace every piece between braces, commas and metachars is a word too, deny-only.
+ *  A bare `.*` piece is left out: it names no file, and it is everyday regex text. */
+function braceFragments(unquoted) {
+  return unquoted.includes('{') ? unquoted.split(/[\s{},;|&<>()`]+/).filter((w) => !/(?:^|\/)\.[*?]+\/*$/.test(w)) : []
 }
 /** The expanded readings, each a word list; null = the shell would expand past the cap. */
 function braceReadings(raw, unquoted) {
@@ -668,6 +674,8 @@ export function tvmiReceiptKeyBashSegmentAllowed(seg, definite) {
   if (TVMI_RECEIPT_KEY_MENTION_RX.test(raw) || TVMI_RECEIPT_KEY_MENTION_RX.test(unquoted)) return false
   const cut = shellCutWords(raw, unquoted), braced = braceReadings(raw, unquoted)
   if (!braced || braced.flat().some((w) => TVMI_RECEIPT_KEY_MENTION_RX.test(w))) return false
+  const pieces = braceFragments(unquoted)
+  if (!keyNameGlobsAllowed(pieces, TVMI_RECEIPT_KEY_NAME) || !keyNameGlobsAllowed(pieces, TVMI_HIGHWATER_NAME)) return false
   for (const words of [unquoted.split(/\s+/), cut, ...braced]) {
     if (!keyNameGlobsAllowed(words, TVMI_RECEIPT_KEY_NAME) || !inboundSigFileOptGlobsAllowed(words, TVMI_RECEIPT_KEY_NAME)) return false
     if (!keyNameGlobsAllowed(words, TVMI_HIGHWATER_NAME) || !inboundSigFileOptGlobsAllowed(words, TVMI_HIGHWATER_NAME) || words.some(tvmiReconcileGlob)) return false
@@ -6579,6 +6587,11 @@ const INBOUND_SIG_KEY_GATE_MSG =
   'masolni nem szabad, egyetlen paranccsal sem. Csak a dashboard-szerver es a csatorna-koordinator olvassa. Ha az ' +
   'alairassal gond van (sig_ok false, untrusted gazda-sor), szolj a fo agensnek (inter-agent uzenet), ne a fajlt nezd meg.'
 
+// Card 2f7a4237: the brace readings only deny, so an agent stopped by mistake is told how to go on.
+const BRACE_NAME_HINT =
+  ' A megallitas oka: a parancs kapcsos zarojeles reszebol egy vedett fajl neve is kijohet. Ha nem azt celzod, a zarojel es ' +
+  'a csillag helyett ird ki beture a teljes utat (literalis ut, fajlonkent kulon), es futtasd ujra.'
+
 const PROTECTED_STORE_GATE_MSG =
   'Vedett store-fajl TILTOTT (governance hard-gate). Sub-agentkent NEM irhatod a ' +
   'store/egress-vendor-hosts.json, store/egress-vendor-hosts-<agent>.json, store/config-overrides.json, store/bash-sandbox-write-paths.json, store/bash-sandbox-hosts.json, ' +
@@ -6677,11 +6690,12 @@ if (!isMainThread && workerData?.selfPaceGateWorker) {
     const verdict = await decideInWorker(payload?.tool_name, payload?.tool_input, { cwd: payload?.cwd, selfAgent, projectDir: process.env.CLAUDE_PROJECT_DIR || null })
     if (verdict.error) deny(FAIL_CLOSED_MSG(verdict.error.split('\n')[0]))
     if (verdict.deny) {
-      deny(verdict.reason === 'egress-allowlist' ? ALLOWLIST_GATE_MSG
+      const hint = /^(?:inbound-sig|tvmi-receipt)-key$/.test(verdict.reason) && String(payload?.tool_input?.command ?? '').includes('{') ? BRACE_NAME_HINT : ''
+      deny((verdict.reason === 'egress-allowlist' ? ALLOWLIST_GATE_MSG
         : verdict.reason === 'dynamic-command' ? DYNAMIC_COMMAND_GATE_MSG
         : verdict.reason === 'protected-store-file' ? PROTECTED_STORE_GATE_MSG
         : verdict.reason === 'inbound-sig-key' ? INBOUND_SIG_KEY_GATE_MSG
-        : String(verdict.reason ?? '').startsWith('mcp-') ? MCP_GATE_MSG : GATE_MSG)
+        : String(verdict.reason ?? '').startsWith('mcp-') ? MCP_GATE_MSG : GATE_MSG) + hint)
     }
     allow()
   } catch (err) {
