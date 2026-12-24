@@ -535,6 +535,50 @@ describe('the tvmi receipt key Bash rule', () => {
     expect([sp.inboundSigKeyBashSegmentAllowed(cmd), sp.tvmiReceiptKeyBashSegmentAllowed(cmd), sp.gateDecision('Bash', { command: cmd }, opts)?.deny ?? false], cmd)
       .toEqual([true, true, false])
   })
+  // Card 2f7a4237: the rules also read the words after the shell's brace expansion (each row passed on base 896a3e81,
+  // but for the two marked ones).
+  it.each(['cat x/{y,.inb*}', 'cat {x/.inb*,y}>o', 'cat x/.inbound-{sig,z}-key', 'cat x/.inbound-sig-ke{x..z}', 'cat x/.inbound-sig-ke{x..z..1}',
+    "rg -g '{.inb*,y}' . store", 'rg -g {y,.inb*} . store', "rg -g '{*sig-key,y z}' . store", "rg --glob='{y,.inbound-sig-k*}' . store" /* denied on base */,
+    "find . -name {y,'*sig-key'}", 'rg {-g,*sig-key} .', "sh -c 'cat x/{y,.inb*}'", 'cat x/{{a,.inb*},{1..5000}}',
+  ])('2f7a4237: inbound key behind braces, denies %s', async (cmd) => {
+    expect((await gate()).inboundSigKeyBashSegmentAllowed(cmd), cmd).toBe(false)
+  })
+  it.each(['cat x/{.tvmi-r*,y}>o', 'cat x/{.tvmi-r*,y}', 'cat {x/.tvmi-r*,y}', 'cat x/{a,{.tvmi-r*,b}}', 'cat x/.tvmi-{receipt,z}-key', 'cat x/.tvmi-r{eceipt-key,z}',
+    'cat x/{.tvmi-receipt,z}-key', 'cat x/.tvmi-receipt{,-key}', 'cat x/{y,.tvmi-h*}', 'cat x/.tvmi-{high,z}water', 'npx tsx scripts/{tvmi*,y}',
+    'npx tsx {scripts/tvmi-h*,y}', 'npx tsx scripts/tvmi-high{water,z}-reconcile.ts', 'npx tsx scripts/tvmi-highwater-{reconcile,z}.ts',
+    r`ls ~/Lib{rary,x}/Application\ Support/Marveen`, r`ls ~/Library/Application\ Support/Mar{veen,x}`,
+    r`ls ~/{Library/Application\ Support/Marveen,x}`, // denied on base too
+  ])('2f7a4237: tvmi key, high-water record, script and key dir behind braces, deny %s', async (cmd) => {
+    expect((await gate()).tvmiReceiptKeyBashSegmentAllowed(cmd), cmd).toBe(false)
+  })
+  it('2f7a4237: more words than the cap: denied when the shell itself expands them, quoted text stays readable', async () => {
+    const sp = await gate()
+    const json = JSON.stringify(Array.from({ length: 40 }, (_, id) => ({ id, a: 'x', b: ['y'], c: { d: 1, e: 2 } })))
+    for (const [cmd, ok] of [[`echo ${'{a,b}'.repeat(11)}`, false], [`echo '${'{a,b}'.repeat(11)}'`, true], [`curl -d '${json}' localhost`, true], ['touch f{1..5000}', true]] as const) {
+      expect([sp.inboundSigKeyBashSegmentAllowed(cmd), sp.tvmiReceiptKeyBashSegmentAllowed(cmd)], cmd.slice(0, 60)).toEqual([ok, ok])
+    }
+  })
+  it('2f7a4237: unclosed braces are read in linear time', async () => {
+    const sp = await gate()
+    const t = performance.now()
+    expect(sp.tvmiReceiptKeyBashSegmentAllowed(`echo '${'{a,'.repeat(12000)}'`)).toBe(true)
+    expect(performance.now() - t).toBeLessThan(2000) // 10 s when the expander rescans every unclosed brace
+  })
+  it('2f7a4237: wired into the gate decision, one row per rule', async () => {
+    const sp = await gate()
+    for (const [cmd, reason] of [['cat x/{y,.inb*}', 'inbound-sig-key'], ['cat x/{.tvmi-r*,y}>o', 'tvmi-receipt-key'],
+      ['npx tsx scripts/{tvmi*,y}', 'tvmi-receipt-key'], [r`ls ~/Library/Application\ Support/Mar{veen,x}`, 'tvmi-receipt-key']]) {
+      expect(sp.gateDecision('Bash', { command: cmd }, opts), cmd).toMatchObject({ deny: true, reason })
+    }
+  })
+  it.each(["awk '{print $1}' f", "awk '{a[$1]++} END {for (k in a) print k, a[k]}' f", "git diff -- '*.{ts,mjs}'", 'ls src/{web,hooks}/*.ts', 'touch f{1..5}',
+    'mkdir -p a/{b,c}/{d,e}', "rg -g '*.{ts,mjs}' foo src", "grep -E 'x{2,3}' f", 'cp a.{txt,bak} x', "find . -name '*.{ts,js}'", '{ ls; ls src/*.ts; }',
+    "node -e 'const {a,b} = x; f({c, d: [1,2]})'", 'git add src/__tests__/{tvmi-highwater-reconcile,inbound-sig}.test.ts', "jq '{a, b: .c[]}' f",
+    'cat .{git,npm}ignore', 'cat .{env,nvmrc}', 'ls .{a,b}*', 'ls /Library/{Fonts,Audio}/*', "echo \"dec('Glob', { pattern: '**/*', path: own })\"",
+  ])('2f7a4237: benign braces stay allowed %s', async (cmd) => {
+    const sp = await gate()
+    expect([sp.inboundSigKeyBashSegmentAllowed(cmd), sp.tvmiReceiptKeyBashSegmentAllowed(cmd)], cmd).toEqual([true, true])
+  })
   it('is wired into the gate decision (reason tvmi-receipt-key), also through a definite assignment', async () => {
     const sp = await gate()
     for (const cmd of [r`ls ~/Library/Application\ Support/Marveen`, r`D=Marveen; ls ~/Library/Application\ Support/$D`]) {
