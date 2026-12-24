@@ -22,9 +22,9 @@
 #     (not one that decided) lets the call through instead of blocking it, and every such pass is
 #     logged. It never switches a gate off: exit 2 and a deny on stdout still block.
 #
-# ROLLOUT. The new path is on only while store/.gate-run-v2 exists. Without it the launcher execs the
-# gate exactly as before. Both markers sit on the db-write-gate's protected list: an agent cannot
-# create or remove them.
+# ROLLOUT. The new path is on only while store/.gate-run-v2 exists. Without it the launcher only execs the
+# gate (no env -i, no watchdog, no verdict check), with the interpreter resolved as below. Both markers sit
+# on the db-write-gate's protected list: an agent cannot create or remove them.
 #
 # The inline tail stays around this launcher as the outer net: a missing or broken launcher exits
 # with something other than 0 (a shell syntax error is 2, a missing file 127), and either blocks.
@@ -62,27 +62,20 @@ case $deadline in
   ''|*[!0-9]*) echo "governance-kapu (fail-closed): gate-run.sh: ervenytelen hatarido ($deadline). A hivas TILTVA." >&2; exit 2 ;;
 esac
 
-if [ ! -f "$root/store/.gate-run-v2" ]; then
-  exec "$@"
-fi
-
 log() {
   printf '%s [gate-run] %s: %s\n' "$(/bin/date '+%Y-%m-%dT%H:%M:%S%z')" "$label" "$1" >>"$root/store/hook-errors.log" 2>/dev/null
 }
 
-# While the owner's emergency switch is on, every gate run says so in the log, not only a failed one, so the
-# switch cannot stay on unnoticed (the heartbeat reports it as well).
-[ -f "$root/store/.gate-crash-failopen" ] && log "VESZ-KAPCSOLO BE (store/.gate-crash-failopen): egy hibazo kapu hivasa atmegy"
-
-# A bare interpreter name is resolved here, never on the agent's PATH: a "python3" planted in a writable
+# A bare interpreter name is resolved here, in BOTH modes, never on the agent's PATH: a "python3" planted in a writable
 # directory early on that PATH would otherwise run instead of the gate, exit 0 and allow. The dashboard records
 # its own node (store/.dashboard-node) and the python3 it found (store/.hook-python) at start, both protected;
-# without a usable record the usual system locations are tried, and with none the call is denied.
-interp() { # $1 = python3 | node -> prints an absolute path or nothing
+# without a usable record the usual system locations are tried, and with none the call is denied. bash has no record.
+interp() { # $1 = python3 | node | bash -> prints an absolute path or nothing
   r=
   case $1 in
     python3) f="$root/store/.hook-python"; set -- /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3 ;;
     node) f="$root/store/.dashboard-node"; set -- /opt/homebrew/bin/node /usr/local/bin/node /usr/bin/node ;;
+    bash) f=; set -- /bin/bash /usr/bin/bash /usr/local/bin/bash ;;
     *) return 0 ;;
   esac
   [ -f "$f" ] && IFS= read -r r <"$f"
@@ -93,7 +86,7 @@ interp() { # $1 = python3 | node -> prints an absolute path or nothing
   printf '%s' "$r"
 }
 case $1 in
-  python3|node)
+  python3|node|bash)
     abs=$(interp "$1")
     if [ -z "$abs" ]; then
       log "fail-closed: no $1 interpreter"
@@ -104,6 +97,14 @@ case $1 in
     set -- "$abs" "$@"
     ;;
 esac
+
+if [ ! -f "$root/store/.gate-run-v2" ]; then
+  exec "$@"
+fi
+
+# While the owner's emergency switch is on, every gate run says so in the log, not only a failed one, so the
+# switch cannot stay on unnoticed (the heartbeat reports it as well).
+[ -f "$root/store/.gate-crash-failopen" ] && log "VESZ-KAPCSOLO BE (store/.gate-crash-failopen): egy hibazo kapu hivasa atmegy"
 
 d=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/gate-run.XXXXXXXX" 2>/dev/null) || d=
 [ -n "$d" ] && [ -d "$d" ] && : >"$d/verdict" || d=

@@ -469,19 +469,24 @@ export function pythonHookCommand(scriptPath: string, args: readonly string[] = 
 // The tail keeps 0 and 2 as they are and turns every other status into 2, with the reason on stderr
 // after whatever the interpreter itself printed; the gate's stdout (a deny JSON on exit 0) is untouched.
 //
-// The deadline: where the host has coreutils `timeout`, the gate runs under it, two seconds inside the
+// The deadline: where the host has /usr/bin/timeout, the gate runs under it, two seconds inside the
 // hook's own timeout, so a hung gate ends here with 124 (or 137 after the one-second kill grace) and
 // blocks, instead of being cut off by Claude Code's timeout, whose outcome this wrapper does not
-// control. Without `timeout` (a stock macOS has neither `timeout` nor `gtimeout`) the same deadline is
-// set by perl: `alarm` survives `exec`, and the gates install no SIGALRM handler, so the gate dies with
+// control. Without it (a stock macOS has neither `timeout` nor `gtimeout`) the same deadline is
+// set by /usr/bin/perl: `alarm` survives `exec`, and the gates install no SIGALRM handler, so the gate dies with
 // 142 at the deadline and the rc check below turns that into a deny. Measured on Claude Code 2.1.319:
 // a hook that outlives its own timeout is FAIL-OPEN, so without this a slow input (a long run of
 // unbalanced "(", a long backtick or heredoc body) let the call through. The `or die` after the exec
-// is required: perl's exec of a non-executable path runs nothing and returns 0. Without `timeout` AND
-// without `perl` the gate runs bare, as before, and only that case stays with Claude Code. The
-// `test -x` / `command -v` interpreter probe before it is unchanged and still blocks with its own
-// message.
+// is required: perl's exec of a non-executable path runs nothing and returns 0. Without either of the two
+// the gate runs bare, and only that case stays with Claude Code.
+//
+// Both are fixed absolute paths tested with `-x`, never looked up on the PATH: the PATH holds a folder the
+// user can write (/opt/homebrew/bin), and a `timeout` or `perl` planted there ran INSTEAD of the gate,
+// exited 0 and let the call through. The `test -x` / `command -v` interpreter probe before this is unchanged:
+// it only ever denies (when the name is missing), the launcher picks the interpreter that runs.
 export const GATE_FAIL_CLOSED_TAG = 'governance-kapu (fail-closed)'
+export const GATE_TIMEOUT_BIN = '/usr/bin/timeout'
+export const GATE_PERL_BIN = '/usr/bin/perl'
 
 /** The gate's deadline inside a hook whose timeout is `hookTimeoutSec`: two seconds earlier, at least one. */
 export function gateDeadlineSec(hookTimeoutSec: number): number {
@@ -500,8 +505,9 @@ function gateInvocation(interpreter: string, scriptPath: string, args: readonly 
 
 // HOOKFAILCLOSED1202: the gate itself runs through scripts/hooks/gate-run.sh, which adds what this tail
 // cannot: a deadline without coreutils `timeout`, a clean `env -i` environment, a log line per denial
-// and the owner's emergency switch (all behind store/.gate-run-v2; without it the launcher execs the
-// gate as before). The tail stays the outer net: a missing or broken launcher exits non-0/2 and blocks.
+// and the owner's emergency switch (all behind store/.gate-run-v2; without it the launcher only execs the
+// gate). In both modes the launcher resolves a bare python3 / node / bash to an absolute path itself.
+// The tail stays the outer net: a missing or broken launcher exits non-0/2 and blocks.
 // The launcher's own deadline sits one second inside the `timeout` one, so its logged denial comes first.
 export const GATE_LAUNCHER_REL = 'scripts/hooks/gate-run.sh'
 
@@ -532,8 +538,8 @@ export function failClosedGateRun(invocation: string, label: string, hookTimeout
   const mark = opts.verdictMark === false ? '' : 'mark '
   const run = `/bin/sh "${launcherRoot}/${GATE_LAUNCHER_REL}" gate=${label} ${mark}${gateLauncherDeadlineSec(hookTimeoutSec)} ${invocation}`
   const fail = `${GATE_FAIL_CLOSED_TAG}: ${label}: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent.`
-  const perlRun = `perl -e 'use POSIX (); $SIG{ALRM}="DEFAULT"; POSIX::sigprocmask(POSIX::SIG_UNBLOCK(), POSIX::SigSet->new(POSIX::SIGALRM())); alarm ${t}; exec @ARGV or die "exec failed\\n"' ${run}`
-  return `if command -v timeout >/dev/null 2>&1; then timeout -k 1 ${t} ${run}; elif command -v perl >/dev/null 2>&1; then ${perlRun}; else ${run}; fi; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "${fail}" >&2; exit 2; }; exit "$rc"`
+  const perlRun = `${GATE_PERL_BIN} -e 'use POSIX (); $SIG{ALRM}="DEFAULT"; POSIX::sigprocmask(POSIX::SIG_UNBLOCK(), POSIX::SigSet->new(POSIX::SIGALRM())); alarm ${t}; exec @ARGV or die "exec failed\\n"' ${run}`
+  return `if [ -x ${GATE_TIMEOUT_BIN} ]; then ${GATE_TIMEOUT_BIN} -k 1 ${t} ${run}; elif [ -x ${GATE_PERL_BIN} ]; then ${perlRun}; else ${run}; fi; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "${fail}" >&2; exit 2; }; exit "$rc"`
 }
 
 /**
@@ -2216,13 +2222,25 @@ function forkPerlTailBeforeLauncher(invocation: string, label: string, hookTimeo
   return `if command -v timeout >/dev/null 2>&1; then timeout -k 1 ${t} ${invocation}; elif command -v perl >/dev/null 2>&1; then ${perlRun}; else ${invocation}; fi; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "${fail}" >&2; exit 2; }; exit "$rc"`
 }
 
+// The launcher form with the PATH-looked-up `timeout` / `perl`, frozen as it was before the absolute paths: what the
+// sub-agents (root = this install) and the tracked project settings (root = $CLAUDE_PROJECT_DIR) carried.
+function pathLookupLauncherForm(root: string, gatePath: string): string {
+  return forkPerlTailBeforeLauncher(
+    `/bin/sh "${root}/scripts/hooks/gate-run.sh" gate=email-approval-gate.py mark 7 python3 -I -S "${gatePath}"`,
+    'email-approval-gate.py', 10,
+  )
+}
+
 export const LEGACY_EMAIL_APPROVAL_COMMANDS: readonly string[] = [
   'if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; else python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; fi; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "governance-kapu (fail-closed): email-approval-gate.py: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent." >&2; exit 2; }; exit "$rc"',
   // Card ff8723f2: this fork's pre-launcher form (perl alarm fallback)
   forkPerlTailBeforeLauncher('python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"', 'email-approval-gate.py', 10),
   // HOOKFAILCLOSED1202 (the launcher without the verdict mark)
   'if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 /bin/sh "$CLAUDE_PROJECT_DIR/scripts/hooks/gate-run.sh" gate=email-approval-gate.py 7 python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; else /bin/sh "$CLAUDE_PROJECT_DIR/scripts/hooks/gate-run.sh" gate=email-approval-gate.py 7 python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"; fi; rc=$?; [ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "governance-kapu (fail-closed): email-approval-gate.py: a kapu nem 0-val vagy 2-vel lepett ki (rc=$rc: betoltesi hiba, hianyzo fajl, jel vagy idotullepes). A hivas ezert TILTVA. Javitas: a kapu fajlja vagy egy fuggosege hibas, a hibauzenet fent." >&2; exit 2; }; exit "$rc"',
-  // ISSUE3426 (the $CLAUDE_PROJECT_DIR form with the verdict mark; still the tracked main-agent form)
+  // ISSUE3426 with the verdict mark, `timeout` / `perl` still from the PATH: both roots
+  pathLookupLauncherForm('$CLAUDE_PROJECT_DIR', '$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py'),
+  pathLookupLauncherForm(PROJECT_ROOT, join(PROJECT_ROOT, 'scripts', 'hooks', 'email-approval-gate.py')),
+  // ISSUE3426 (the current $CLAUDE_PROJECT_DIR form; the tracked main-agent form)
   failClosedGateRun(
     'python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/email-approval-gate.py"', 'email-approval-gate.py', 10, '$CLAUDE_PROJECT_DIR',
   ),

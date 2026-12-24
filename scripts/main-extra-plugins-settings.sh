@@ -80,8 +80,8 @@ if policy:
     miss = ("governance-kapu: a hook interpretere nem talalhato (python3 nincs a PATH-on). A kapu ezert "
             "BLOKKOL. Javitas: telepitsd a python3-at, vagy inditsd ujra a dashboardot.")
     command = ('command -v python3 >/dev/null 2>&1 || { echo "%s" >&2; exit 2; }; '
-               'if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 %s; '
-               'elif command -v perl >/dev/null 2>&1; then perl -e \'use POSIX (); $SIG{ALRM}="DEFAULT"; POSIX::sigprocmask(POSIX::SIG_UNBLOCK(), POSIX::SigSet->new(POSIX::SIGALRM())); alarm 8; exec @ARGV or die "exec failed\\n"\' %s; '
+               'if [ -x /usr/bin/timeout ]; then /usr/bin/timeout -k 1 8 %s; '
+               'elif [ -x /usr/bin/perl ]; then /usr/bin/perl -e \'use POSIX (); $SIG{ALRM}="DEFAULT"; POSIX::sigprocmask(POSIX::SIG_UNBLOCK(), POSIX::SigSet->new(POSIX::SIGALRM())); alarm 8; exec @ARGV or die "exec failed\\n"\' %s; '
                'else %s; fi; rc=$?; '
                '[ "$rc" = 0 ] || [ "$rc" = 2 ] || { echo "%s" >&2; exit 2; }; exit "$rc"' % (miss, run, run, run, fail))
     data["hooks"] = {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": command, "timeout": 10, "onFailure": "block"}]}]}
