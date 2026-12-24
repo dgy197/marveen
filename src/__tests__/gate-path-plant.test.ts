@@ -110,9 +110,14 @@ describe('the shipped gate commands name no PATH-looked-up deadline tool', () =>
         expect(c).not.toMatch(/(?<![/\w])timeout -k/)
         expect(c).not.toMatch(/(?<![/\w])perl -e/)
       }
+      // Each gate's run-and-map tail is byte for byte what the builder emits around the same invocation.
+      const root = rel.startsWith('templates/') ? '{{PROJECT_ROOT}}' : '$CLAUDE_PROJECT_DIR'
       for (const c of gates) {
-        expect(c).toContain('if [ -x /usr/bin/timeout ]; then /usr/bin/timeout -k 1 ')
-        expect(c).toContain('; elif [ -x /usr/bin/perl ]; then /usr/bin/perl -e ')
+        const m = c.match(/(if \[ -x \/usr\/bin\/timeout \]; then \/usr\/bin\/timeout -k 1 (\d+) \/bin\/sh "([^"]+)\/scripts\/hooks\/gate-run\.sh" gate=(\S+) (mark )?\d+ (.+?); elif .*)$/)
+        expect(m, c.slice(0, 160)).not.toBeNull()
+        const [, tail, t, launcherRoot, label, mark, invocation] = m!
+        expect(launcherRoot).toBe(root)
+        expect(tail).toBe(failClosedGateRun(invocation, label, Number(t) + 2, root, { verdictMark: mark !== undefined }))
       }
     })
   }
