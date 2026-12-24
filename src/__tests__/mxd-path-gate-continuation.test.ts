@@ -68,6 +68,17 @@ describe('DENY: a protected name or place, broken at every position', () => {
     expect(bash(`bash -c "cat x/${half}\\\\\n${rest}"`)).toEqual({ deny: true, reason: 'support-token' })
   })
 
+  it.each([
+    ['python -c, the env name', `python3 -c 'import os; os.environ["MXD_${BR}AGENT"] = "x"'`],
+    ['a quoted python heredoc, the env name', `python3 - <<'E'\nimport os\nos.environ["MXD_AG${BR}ENT"] = "x"\nE`],
+    ['node -e, the entry point', `node -e 'require("/x/gromzo-${BR}channel/dist/server.js")'`],
+    ['a quoted node heredoc, the entry point', `node - <<'E'\nrequire("/x/gromzo-channel/dist/ser${BR}ver.js")\nE`],
+  ])('a name broken inside a code string: %s', (_n, command) => {
+    expect(bash(command.replace(BR, '')).deny).toBe(true)
+    expect(bash(command).deny).toBe(true)
+    expect(bash(`ls ${BR} -l; ${command}`).deny).toBe(true)
+  })
+
   it('where the lexer loses the context (a case pattern in a substitution), every continuation is joined too', () => {
     const cmd = `echo "$(case x in a) echo "don't"; cd /run; cat marveen-${BR}mxd/agent.sock;; esac)"`
     expect(bash(cmd).deny).toBe(true)

@@ -377,14 +377,19 @@ const isLauncher = (cmd) => JS_RUNNERS.has(cmd) || INTERPRETERS.has(cmd) || /^py
 // patches, and that source is full of them -- measured).
 const SPAWN_RX = /\bsubprocess\b|\bos\.(?:system|popen|exec\w*|spawn\w*|posix_spawn\w*)\s*\(|\bpty\.spawn\b|\bchild_process\b|\bOpen3\b|\bIPC::Open\d\b|\bBun\.spawn\b|\bDeno\.(?:run|Command)\b/
 function codeStartsEntry(code, jsRunner) {
-  return namesEntryPoint(code) && (jsRunner || SPAWN_RX.test(String(code)))
+  return codeReadings(code).some((s) => namesEntryPoint(s) && (jsRunner || SPAWN_RX.test(s)))
 }
 // Code that sets an MXD env name: an environ / process.env / ENV / %ENV write, putenv / setenv, or (with a process
 // spawn in the same code) the name as a key or an assignment (`env={..., "MXD_AGENT": "x"}`, `"MXD_AGENT=x node"`).
 const ENV_WRITE_RX = /(?:environ|process\.env|\bENV|\$ENV)\s*(?:\[\s*['"]?|\{\s*['"]?|\.)MXD_AGENT(?:_TOKEN_FILE)?['"]?\s*[\]}]?\s*(?:\|\|)?=(?!=)|(?:putenv|setenv|setdefault|update)\s*\(\s*['"]?MXD_AGENT(?:_TOKEN_FILE)?\b/
 function codeSetsMxdEnv(code) {
+  return codeReadings(code).some((s) => ENV_WRITE_RX.test(s) || (SPAWN_RX.test(s) && setsMxdEnv(s)))
+}
+// A code text as written, and as python and JS read a string literal broken by a backslash-newline: whole (card
+// 6bca30c5, BE B1). The shell keeps that pair in single quotes and in a quoted heredoc body.
+function codeReadings(code) {
   const s = String(code ?? '')
-  return ENV_WRITE_RX.test(s) || (SPAWN_RX.test(s) && setsMxdEnv(s))
+  return s.includes('\\\n') ? [s, s.replaceAll('\\\n', '')] : [s]
 }
 
 // Readers that walk a tree: rooted at a run dir's ancestor they read the token files without naming them.
