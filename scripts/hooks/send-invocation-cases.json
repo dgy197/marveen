@@ -20237,6 +20237,46 @@
       "name": "9593e4c5 (T1): control: python3 -c without a code word, the here-string is data",
       "cmd": "python3 -c <<< \"$P\"",
       "expected": false
+    },
+    {
+      "name": "9593e4c5 (T6, BE-1 B1): python2 earlier on the line does not make a tsx body Python",
+      "cmd": "python2 a.py; tsx - <<'EOF'\nimport {execSync} from 'child_process'\nexecSync(`sendmail a@example.invalid < m`)\nEOF",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T6, BE-1 B1): pypy3 earlier on the line does not make a bun body Python",
+      "cmd": "pypy3 a.py && bun run - <<'EOF'\nimport {execSync} from 'child_process'\nexecSync(`sendmail a@example.invalid < m`)\nEOF",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T6, BE-1 B1): python2.7 earlier on the line does not make a node body Python",
+      "cmd": "python2.7 a.py; node - <<'EOF'\nimport {execSync} from 'child_process'\nexecSync(`sendmail a@example.invalid < m`)\nEOF",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T6, BE-1 B1): pypy3 earlier in the pipe does not make a tsx body Python",
+      "cmd": "cat <<'EOF' | pypy3 a.py | tsx -\nimport {execSync} from 'child_process'\nexecSync(`sendmail a@example.invalid < m`)\nEOF",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T6): pypy3 behind a wrapper after the pipe",
+      "cmd": "cat <<'EOF' | caffeinate pypy3 -\nimport smtplib\ns = smtplib.SMTP(\"h\")\ns.connect(\"h\", 25)\nEOF",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T6): the pipe ends the opener with a comment, pypy3 after the body",
+      "cmd": "cat <<'EOF' | # c\nimport smtplib\ns = smtplib.SMTP(\"h\")\ns.connect(\"h\", 25)\nEOF\n\npypy3 -",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T6): control: pypy3 before a heredoc that cat writes",
+      "cmd": "pypy3 a.py; cat > out.txt <<'EOF'\nhello world\nEOF",
+      "expected": false
+    },
+    {
+      "name": "9593e4c5 (T6): control: a heredoc piped into python2.7 only prints",
+      "cmd": "cat <<'EOF' | python2.7 | sort\nprint(1)\nEOF",
+      "expected": false
     }
   ]
 }

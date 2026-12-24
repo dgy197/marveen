@@ -5144,14 +5144,18 @@ const heredocBodySendsRaw = (body, lang = null) => {
 // (`bash-egress-parser.mjs`, `bash.sh`, `bash2`). `source F` / `. F` read a heredoc the same way when F is stdin.
 const HEREDOC_SHELL = /(?:^|[\s;&|(])['"]*(?:\S*\/)?(?:bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)(?![\w.+-])[^\n]*$/i
 const HEREDOC_SOURCE = /(?:^|[;&|(])[ \t]*(?:source|\.)[ \t]+[^\n]*$/
-const HEREDOC_INTERP = /(?:^|[\s;&|(])(?:\S*\/)?(python3?(?:\.\d+)?|python2(?:\.[0-9]+)?|pypy[23]?(?:\.[0-9]+)?|node(?:js)?|tsx|ts-node|deno|bun|zx)\b[^\n<]*$/i
+const HEREDOC_INTERP = /(?:^|[\s;&|(])(?:\S*\/)?(python3?(?:\.\d+)?|node(?:js)?|tsx|ts-node|deno|bun|zx)\b[^\n<]*$/i
+// 9593e4c5 (T6, BE-1 B1): python2 / pypy are a SECOND reading, never a name in the two patterns that pick the body's language: there
+// `python2 a.py; tsx - <<EOF` read the JS body as Python and lost the base's deny. HEREDOC_INTERP_PY2 / HEREDOC_PIPE_PY2 only add a send.
+const HEREDOC_INTERP_PY2 = /(?:^|[\s;&|(])(?:\S*\/)?(?:python2(?:\.[0-9]+)?|pypy[23]?(?:\.[0-9]+)?)\b[^\n<]*$/i
 // s6 (s4a review F4/F5), s7 (s6 review N1-N4): group or subshell opener, exec / command / env / sudo / doas / nice /
 // nohup / time / timeout / stdbuf with options, assignment prefix, quoted or escaped consumer word, `$SHELL`; explicit
 // classes identical to the Python twin, no prefix item crosses a `|`, past 16 prefix items a shell (fail-closed).
 // s7-r1: the consumer's path prefix stops only at a bash blank (space, tab, newline) or a `|`, as bash keeps U+FEFF,
 // \x1c-\x1f, \x85 and the other Unicode spaces inside a word; its first character is no separator (linear).
 // Mirrors _HEREDOC_PIPE / _HEREDOC_PIPE_VAR / _HEREDOC_PIPE_OVER / _heredoc_pipe.
-const HEREDOC_PIPE = /\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}(?:(?:[^\s\x1c-\x1f\x85\ufeff|][^ \t\n|]*)?\/)?(python3?(?:\.[0-9]+)?|python2(?:\.[0-9]+)?|pypy[23]?(?:\.[0-9]+)?|node(?:js)?|tsx|ts-node|deno|bun|zx|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish|at|batch|su|ksu|runuser)(?![A-Za-z0-9_])/i
+const HEREDOC_PIPE = /\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}(?:(?:[^\s\x1c-\x1f\x85\ufeff|][^ \t\n|]*)?\/)?(python3?(?:\.[0-9]+)?|node(?:js)?|tsx|ts-node|deno|bun|zx|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish|at|batch|su|ksu|runuser)(?![A-Za-z0-9_])/i
+const HEREDOC_PIPE_PY2 = /\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}(?:(?:[^\s\x1c-\x1f\x85\ufeff|][^ \t\n|]*)?\/)?(python2(?:\.[0-9]+)?|pypy[23]?(?:\.[0-9]+)?)(?![A-Za-z0-9_])/i
 const HEREDOC_PIPE_VAR = /\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}\$(?:SHELL(?![A-Za-z0-9_])|\{SHELL\})/
 const HEREDOC_PIPE_OVER = /\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){17}/i
 const heredocPipe = (src) => {
@@ -5488,7 +5492,7 @@ function heredocHeadConsumer(head) {
 }
 // The match and the line of the first pipe segment of `s` whose consumer consumerWalk finds, as the text
 // `| PROGRAM ARGS...` the callers read (the arguments are the line after the consumer, as in the $SHELL branch).
-function heredocPipeWalk(s) {
+function heredocPipeWalk(s, name = HEREDOC_PIPE) {
   let pos = s.indexOf('|')
   while (pos >= 0) {
     const start = s[pos + 1] === '&' ? pos + 2 : pos + 1
@@ -5499,10 +5503,10 @@ function heredocPipeWalk(s) {
       const texts = ws.map((x) => x.text)
       if (end < s.length && (s[end] === '<' || s[end] === '>') && fdGlued(texts, s.slice(start, end))) texts.pop() // BE B2: `| sudo -s 2>/dev/null`
       const found = consumerWalk(texts)
-      if (found && HEREDOC_PIPE.exec('| ' + found[0])) { // a program the pattern does not name (npx) must not rescan the line
+      if (found && name.exec('| ' + found[0])) { // a program the pattern does not name (npx) must not rescan the line
         const [prog, k] = found
         const t = '| ' + prog + ' ' + s.slice(k < texts.length ? ws[k].index : end).replace(/["'\\]/g, '')
-        const m = HEREDOC_PIPE.exec(t)
+        const m = name.exec(t)
         if (m) return [m, t]
       }
     }
@@ -5510,6 +5514,8 @@ function heredocPipeWalk(s) {
   }
   return [null, s]
 }
+// 9593e4c5 (BE-1 B1): the body is piped into python2 / pypy (`cat <<EOF | pypy3 -`), judged in addition to heredocPipe.
+const heredocPipePy2 = (src) => HEREDOC_PIPE_PY2.test(src.replace(/["'\\]/g, '')) || heredocPipeWalk(src, HEREDOC_PIPE_PY2)[0] !== null
 // M-1 (b): an opening line that ends in a pipe (a trailing comment allowed), and what may sit between the closing
 // marker and the consumer (blank lines, comment lines, a group opener, a backslash-newline). Mirrors _HEREDOC_PIPE_EOL / _HEREDOC_AFTER.
 const HEREDOC_PIPE_EOL = /(?<![|>])\|&?(?:[ \t]*#[^\n]*)?[ \t]*$/
@@ -5692,6 +5698,15 @@ function heredocProgramSends(cmd, depth = 0, names = null) {
         if (depth >= 3 || bodySends(pbody, depth, names, data)) return true
       } else if (heredocBodySends(pbody, langOf(piped[1]))) return true
     }
+    // 9593e4c5 (BE-1 B1): the same line, or the line after the body when the pipe ends the opener, read for python2 / pypy
+    let py2 = heredocPipePy2(m[1])
+    if (!py2 && HEREDOC_PIPE_EOL.test(m[1])) {
+      HEREDOC_AFTER.lastIndex = m.index + m[0].length
+      HEREDOC_AFTER.exec(cmd)
+      const eol = cmd.indexOf('\n', HEREDOC_AFTER.lastIndex)
+      py2 = heredocPipePy2('| ' + cmd.slice(HEREDOC_AFTER.lastIndex, eol < 0 ? cmd.length : eol))
+    }
+    if (py2 && heredocBodySends(cmd.slice(m.index + m[1].length + 1, m.index + m[0].length - m[2].length), 'py')) return true
     if (HEREDOC_PIPE_EOL.test(m[1])) {
       // card 99a5dd62 (R3b): the consumer after the body read over its backslash-newlines with the escape-aware runner words
       // (`EOF` NL `A=a\ \` NL `#x \` NL `at \` NL `now`), in addition to the one-line reading above
@@ -5725,6 +5740,7 @@ function heredocProgramSends(cmd, depth = 0, names = null) {
     for (const head of heads) {
       const interp = HEREDOC_INTERP.exec(head)
       if (interp && heredocBodySends(body, langOf(interp[1]))) return true
+      if (HEREDOC_INTERP_PY2.test(head) && heredocBodySends(body, 'py')) return true // 9593e4c5 (BE-1 B1)
       // CCDA9C57-R1 (A1, A5): a shell, `source` or `.` reads the body as a program (unless it runs a script
       // file); at the depth bound the body is out of sight: a send (fail-closed). Judged IN ADDITION to the
       // interpreter reading: an interpreter word anywhere earlier on the line (`echo python3; bash <<EOF`)

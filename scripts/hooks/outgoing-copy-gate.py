@@ -6457,8 +6457,11 @@ def _lang_of(prog: str):
 _HEREDOC_SHELL = re.compile(r"(?:^|[\s;&|(])['\"]*(?:\S*/)?(?:bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)(?![\w.+-])[^\n]*$", re.I)
 _HEREDOC_SOURCE = re.compile(r"(?:^|[;&|(])[ \t]*(?:source|\.)[ \t]+[^\n]*$")
 _HEREDOC_INTERP = re.compile(
-    r"(?:^|[\s;&|(])(?:\S*/)?(python3?(?:\.\d+)?|python2(?:\.[0-9]+)?|pypy[23]?(?:\.[0-9]+)?|node(?:js)?|tsx|ts-node|deno|bun|zx)\b[^\n<]*$", re.I
+    r"(?:^|[\s;&|(])(?:\S*/)?(python3?(?:\.\d+)?|node(?:js)?|tsx|ts-node|deno|bun|zx)\b[^\n<]*$", re.I
 )
+# 9593e4c5 (T6, BE-1 B1): python2 / pypy are a SECOND reading, never a name in the two patterns that pick the body's language: there
+# `python2 a.py; tsx - <<EOF` read the JS body as Python and lost the base's deny. _HEREDOC_INTERP_PY2 / _HEREDOC_PIPE_PY2 only add a send.
+_HEREDOC_INTERP_PY2 = re.compile(r"(?:^|[\s;&|(])(?:\S*/)?(?:python2(?:\.[0-9]+)?|pypy[23]?(?:\.[0-9]+)?)\b[^\n<]*$", re.I)
 
 
 # s6 (s4a review F4/F5), s7 (s6 review N1-N4): the consumer after the pipe may sit in a group or subshell opened on the
@@ -6470,7 +6473,8 @@ _HEREDOC_INTERP = re.compile(
 # bash blank (space, tab, newline) or a `|`, because bash keeps U+FEFF, \x1c-\x1f, \x85 and the other Unicode spaces
 # inside a word (`| /x<U+FEFF>/bash` runs a shell); its first character is no separator, which keeps it linear.
 # More than 16 prefix items is read as a shell (fail-closed: past the bound the consumer is out of sight). Built from one source string; mirrored in email-send-gate.mjs.
-_HEREDOC_PIPE = re.compile(r"\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}(?:(?:[^\s\x1c-\x1f\x85\ufeff|][^ \t\n|]*)?/)?(python3?(?:\.[0-9]+)?|python2(?:\.[0-9]+)?|pypy[23]?(?:\.[0-9]+)?|node(?:js)?|tsx|ts-node|deno|bun|zx|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish|at|batch|su|ksu|runuser)(?![A-Za-z0-9_])", re.I)
+_HEREDOC_PIPE = re.compile(r"\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}(?:(?:[^\s\x1c-\x1f\x85\ufeff|][^ \t\n|]*)?/)?(python3?(?:\.[0-9]+)?|node(?:js)?|tsx|ts-node|deno|bun|zx|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish|at|batch|su|ksu|runuser)(?![A-Za-z0-9_])", re.I)
+_HEREDOC_PIPE_PY2 = re.compile(r"\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}(?:(?:[^\s\x1c-\x1f\x85\ufeff|][^ \t\n|]*)?/)?(python2(?:\.[0-9]+)?|pypy[23]?(?:\.[0-9]+)?)(?![A-Za-z0-9_])", re.I)
 _HEREDOC_PIPE_VAR = re.compile(r"\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}\$(?:SHELL(?![A-Za-z0-9_])|\{SHELL\})")
 _HEREDOC_PIPE_OVER = re.compile(r"\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){17}", re.I)
 _HEREDOC_UNQUOTE = re.compile(r"[\"'\\]")
@@ -6889,7 +6893,7 @@ def _heredoc_head_consumer(head: str):
     return None
 
 
-def _heredoc_pipe_walk(s: str):
+def _heredoc_pipe_walk(s: str, name=_HEREDOC_PIPE):
     """The match and the line of the first pipe segment of `s` whose consumer _consumer_walk finds, as the text
     `| PROGRAM ARGS...` the callers read (the arguments are the line after the consumer, as in the $SHELL branch)."""
     pos = s.find("|")
@@ -6903,14 +6907,19 @@ def _heredoc_pipe_walk(s: str):
             if end < len(s) and s[end] in "<>" and _fd_glued(texts, s[start:end]):
                 texts.pop()   # BE B2: `| sudo -s 2>/dev/null`
             found = _consumer_walk(texts)
-            if found and _HEREDOC_PIPE.search("| " + found[0]):   # a program the pattern does not name (npx) must not rescan the line
+            if found and name.search("| " + found[0]):   # a program the pattern does not name (npx) must not rescan the line
                 prog, k = found
                 t = "| " + prog + " " + _HEREDOC_UNQUOTE.sub("", s[ws[k][0] if k < len(texts) else end:])
-                m = _HEREDOC_PIPE.search(t)
+                m = name.search(t)
                 if m:
                     return m, t
         pos = s.find("|", plain_end if plain_end > pos else pos + 1)
     return None, s
+
+
+def _heredoc_pipe_py2(src: str) -> bool:
+    """9593e4c5 (BE-1 B1): the body is piped into python2 / pypy (`cat <<EOF | pypy3 -`), judged in addition to _heredoc_pipe."""
+    return bool(_HEREDOC_PIPE_PY2.search(_HEREDOC_UNQUOTE.sub("", src)) or _heredoc_pipe_walk(src, _HEREDOC_PIPE_PY2)[0])
 
 
 # M-1 (b): an opening line that ends in a pipe (a trailing comment allowed), and what may sit between the closing
@@ -7120,6 +7129,14 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
                     return True
             elif _heredoc_body_sends(pbody, _lang_of(piped.group(1))):
                 return True
+        # 9593e4c5 (BE-1 B1): the same line, or the line after the body when the pipe ends the opener, read for python2 / pypy
+        py2 = _heredoc_pipe_py2(m.group(1))
+        if not py2 and _HEREDOC_PIPE_EOL.search(m.group(1)):
+            at = _HEREDOC_AFTER.match(cmd, m.end()).end()
+            eol = cmd.find("\n", at)
+            py2 = _heredoc_pipe_py2("| " + cmd[at:len(cmd) if eol < 0 else eol])
+        if py2 and _heredoc_body_sends(cmd[m.end(1) + 1:m.end() - len(m.group(2))], "py"):
+            return True
         if _HEREDOC_PIPE_EOL.search(m.group(1)):
             # card 99a5dd62 (R3b): the consumer after the body read over its backslash-newlines with the escape-aware runner
             # words (`EOF` NL `A=a\ \` NL `#x \` NL `at \` NL `now`), in addition to the one-line reading above
@@ -7160,6 +7177,8 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
         for head in heads:
             interp = _HEREDOC_INTERP.search(head)
             if interp and _heredoc_body_sends(body, _lang_of(interp.group(1))):
+                return True
+            if _HEREDOC_INTERP_PY2.search(head) and _heredoc_body_sends(body, "py"):   # 9593e4c5 (BE-1 B1)
                 return True
             # CCDA9C57-R1 (A1, A5): a shell, `source` or `.` reads the body as a program (unless it runs a script
             # file); at the depth bound the body is out of sight: a send (fail-closed). Judged IN ADDITION to the
