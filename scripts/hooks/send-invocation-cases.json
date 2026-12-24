@@ -20462,6 +20462,11 @@
       "name": "276b9996 (E3 eval): expansion plus a mail provider host",
       "cmd": "eval \"$X https://api.mailgun.net/v3/x\"",
       "expected": true
+    },
+    {
+      "name": "276b9996 (E3 ansi-c): a special parameter as the local part before a hex at",
+      "cmd": "tool $*$'\\x40'example.invalid",
+      "expected": true
     }
   ]
 }

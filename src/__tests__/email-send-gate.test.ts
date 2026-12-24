@@ -805,3 +805,25 @@ describe('email-send-gate: a bare @domain next to an ANSI-C string is no address
     expect(gateModule.isSendInvocation(line('a@app.route'))).toBe(true)
   })
 })
+
+// Card 276b9996: brace words bash does not expand. The python twin has no quote model and denies them (pinned, Brainy 15965),
+// so these are not rows of the shared table. The quoted url itself is in curlrc-default-cases.json (B1g).
+describe('email-send-gate: brace words bash leaves alone (card 276b9996)', () => {
+  const S = 'send' + 'mail'
+  it.each([
+    ['an escaped interval in a grep pattern', 'grep -n "x\\{2,3\\}" src/graph-mail.ts', false],
+    ['an escaped brace', `\\{${S},-t} < m`, false],
+    ['an escaped backslash, then a brace word', `x \\\\{a,b}; {${S},-t} < m`, true],
+    ['the same words read again by eval', `eval \\{${S},-t}`, true],
+  ])('%s', (_n, cmd, want) => {
+    expect(gateModule.isSendInvocation(cmd)).toBe(want)
+  })
+
+  it('only a url that is one whole quoted word is passed over', () => {
+    const u = (l: string, r: string) => `curl -g -X POST ${l}https://{graph.microsoft.com,x.example.invalid}/v1.0/me/sendMail${r} -d x`
+    expect(gateModule.isSendInvocation(u('"', '"'))).toBe(false)
+    expect(gateModule.isSendInvocation(u("'", "'"))).toBe(false)
+    for (const [l, r] of [['', ''], ['""', ''], ['""', '""'], ['"', '""']]) expect(gateModule.isSendInvocation(u(l, r))).toBe(true)
+    expect(gateModule.isSendInvocation(`eval ${u('"', '"')}`)).toBe(true)
+  })
+})

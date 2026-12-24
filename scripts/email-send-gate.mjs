@@ -5911,14 +5911,14 @@ function isSendInvocationImpl(cmd, depth = 0, inheritedNames = null) {
 // held stricter than bash, so a program text hidden inside one still counts. Every scan is a plain search or anchored.
 const ANSI_C_ADDRESS_FLAG = /--(?:to?|cc?|b(?:cc?)?)(?![\w-])/
 const EMAIL_TAIL = /[\w-]+(?:\.[\w-]+)+/y
-const LOCAL_PART = /[\w.+-]/
-const LOCAL_PART_OR_EXPANSION = /[\w.+\-})`]/ // the end of `${U}`, `$(..)` or a backtick pair is a local part too
+const LOCAL_PART = /[\w.+-]$/
+const LOCAL_PART_OR_EXPANSION = /(?:[\w.+\-})`]|\$[*@?!$])$/ // the end of `${U}`, `$(..)`, a backtick pair or `$*` is one too
 const ANSI_C_STRIP = /["'\\#]/g
 // The python twin's _FALLBACK_LITERALS.
 const FALLBACK_LITERALS = /send\.py|api\.resend\.com|\bsendmail\b|\bmsmtp\b|\bswaks\b|\bsmtplib\b|\bsendMail\s*\(|\bforwardMail\s*\(|\bgraph-mail\b/i
 function hasEmailShape(s, localPart = LOCAL_PART) {
   for (let i = s.indexOf('@'); i >= 0; i = s.indexOf('@', i + 1)) {
-    if (i === 0 || !localPart.test(s[i - 1])) continue
+    if (!localPart.test(s.slice(Math.max(0, i - 2), i))) continue
     EMAIL_TAIL.lastIndex = i + 1
     if (EMAIL_TAIL.test(s)) return true
   }
@@ -5958,20 +5958,32 @@ function ansiCViews(flat) {
 // JS's: \x1c-\x1f and \x85 end a brace word here as there, \ufeff does not.
 const BRACE_CLOSE = /\{([^\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000'"{}]*)\}/g
 const BRACE_STOP = ' \t\n\r\'"'
+// Two brace words bash leaves alone, and python (no quote model) expands: an escaped `\{`, and a url that is one quoted
+// word (`curl -g "https://{a,b}/x"`, pinned for this twin by Brainy 15965). Not where the words are read by a shell again.
+const READ_AGAIN = /\b(?:eval|ssh|watch|parallel|emulate|su)\b/
+const BRACE_URL = /^https?:\/\//i
 
 // Every `{a,b}` word expanded as bash does, prefix and suffix kept (`x{a,b}y` -> `xay xby`). Linear: the prefix walks
 // back no further than the cursor, the suffix forward to a blank or quote and the cursor jumps over it. budget =
 // [bytes left, words left], checked before a group is joined; a group over it stays as written and capped is true.
 function braceExpandOnce(cmd, budget) {
-  const out = []
+  const out = [], literal = !READ_AGAIN.test(cmd)
   let cur = 0
   for (const m of cmd.matchAll(BRACE_CLOSE)) {
     if (m.index < cur || !m[1].includes(',')) continue
+    if (literal && cmd[m.index - 1] === '\\' && cmd[m.index - 2] !== '\\') continue
     let a = m.index
     while (a > cur && !BRACE_STOP.includes(cmd[a - 1]) && cmd[a - 1] !== '{' && cmd[a - 1] !== '}') a--
     const end = m.index + m[0].length
     let b = end
     while (b < cmd.length && !BRACE_STOP.includes(cmd[b])) b++
+    const q = cmd[a - 1]
+    if (literal && (q === '"' || q === "'") && cmd[b] === q && BRACE_URL.test(cmd.slice(a, a + 8))
+      && (a === 1 || /\s/.test(cmd[a - 2])) && (b + 1 === cmd.length || /[\s;|&)<>]/.test(cmd[b + 1]))) {
+      out.push(cmd.slice(cur, b)) // the whole word is passed over, so a run of groups in it is read once
+      cur = b
+      continue
+    }
     const alts = m[1].split(',')
     const grew = m[1].length + alts.length * (m.index - a + b - end) - (b - a)
     if (alts.length > budget[1] || grew > budget[0]) {
