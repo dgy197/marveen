@@ -409,6 +409,54 @@
    "file": "sib.py",
    "expected": true,
    "body": "import requests\nrequests.post('https://api.sendinblue.com/v3/smtp/email', json=m, headers=h)\n"
+  },
+  {
+   "name": "Amazon SES, a botocore session create_client",
+   "file": "ses_session.py",
+   "expected": true,
+   "body": "import botocore.session\nses = botocore.session.get_session().create_client(\"ses\", region_name=\"eu-west-1\")\nses.send_email(Source=\"a\", Destination={}, Message={})\n"
+  },
+  {
+   "name": "Amazon SES, service_name after another argument",
+   "file": "ses_kwarg.py",
+   "expected": true,
+   "body": "import boto3\nses = boto3.client(region_name=\"eu-west-1\", service_name=\"ses\")\nses.send_email(Source=\"a\", Destination={}, Message={})\n"
+  },
+  {
+   "name": "Amazon SES, a custom verification email",
+   "file": "ses_verify.py",
+   "expected": true,
+   "body": "import boto3\nses = boto3.client(\"ses\")\nses.send_custom_verification_email(EmailAddress=\"a\", TemplateName=\"t\")\n"
+  },
+  {
+   "name": "Brevo, the client imported under another name",
+   "file": "brevo_wrapper.cjs",
+   "expected": true,
+   "body": "const { api } = require(\"./brevo-client\")\napi.sendTransacEmail({ subject: \"s\" })\n"
+  },
+  {
+   "name": "Brevo python, a client without the old package name",
+   "file": "brevo_new.py",
+   "expected": true,
+   "body": "from brevo import Brevo\nBrevo(api_key=\"k\").transactional_emails.send_transac_email(subject=\"s\")\n"
+  },
+  {
+   "name": "Mailjet, the US host",
+   "file": "mailjet_us.py",
+   "expected": true,
+   "body": "import requests\nrequests.post(\"https://api.us.mailjet.com/v3.1/send\", json={})\n"
+  },
+  {
+   "name": "Amazon SES, reading the send statistics is no send",
+   "file": "ses_stats.py",
+   "expected": false,
+   "body": "import boto3\nprint(boto3.client(region_name=\"eu-west-1\", service_name=\"ses\").get_send_statistics())\n"
+  },
+  {
+   "name": "Brevo, reading the event report is no send",
+   "file": "brevo_report.py",
+   "expected": false,
+   "body": "import requests\nprint(requests.get(\"https://api.brevo.com/v3/smtp/emails\").json())\n"
   }
  ],
  "inline_comment": "MAILCURLSEND1118: an HTTP mail API send written inline on the command line (curl, wget, httpie, xh) is judged like the same send in a script. Each `inline` cmd runs through is_send_invocation / isSendInvocation in both twins' tests (scripts/__tests__/mail-api-send-cases.test.py, src/__tests__/mail-api-send-cases.test.ts). On a literal mail-only API host (normalised host and path) only a known read passes (GET or HEAD without a body on that provider's API path); Graph, which is not mail-only, sends on its send paths; a host that is not literal is decided by the provider send paths (or a mail API host elsewhere in the line), a send unless a plain read. The boundary is written out at _inline_mail_api_sends in outgoing-copy-gate.py.",

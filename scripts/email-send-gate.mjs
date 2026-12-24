@@ -791,14 +791,14 @@ const MAIL_API_RULES = [
       String.raw`|\.sendEmail(?:Batch|WithTemplate|BatchWithTemplates)?\s*\(|\.emails\.send(?:_batch|_with_template)?\s*\(`, 'i')],
   // Amazon SES: the REST host (FIPS too), a boto3 SES client, the node packages or the old SDK's SES class; the
   // outbound paths, boto3's send calls, or the node send commands and method family.
-  [/email(?:-fips)?\.[a-z0-9-]{1,40}\.amazonaws\.com|\bclient\s*\(\s*(?:service_name\s*=\s*)?['"]ses(?:v2)?['"]|['"]@aws-sdk\/client-ses(?:v2)?['"]|\bAWS\.SES(?:V2)?\b|['"]aws-sdk\/clients\/ses(?:v2)?['"]/i,
+  [/email(?:-fips)?\.[a-z0-9-]{1,40}\.amazonaws\.com|(?:\b|_)client\s*\(\s*['"]ses(?:v2)?['"]|\bservice_name\s*=\s*['"]ses(?:v2)?['"]|['"]@aws-sdk\/client-ses(?:v2)?['"]|\bAWS\.SES(?:V2)?\b|['"]aws-sdk\/clients\/ses(?:v2)?['"]/i,
     new RegExp(String.raw`\/v2\/email\/outbound-(?:bulk-)?emails` + ACTION_END +
-      String.raw`|\.send_(?:(?:raw|templated|bulk|bulk_templated)_)?email\s*\(|\bSend[A-Za-z]{0,30}Email[A-Za-z]{0,10}Command\b|\.send(?:Raw|Templated|Bulk|BulkTemplated)?Email\s*\(`, 'i')],
+      String.raw`|\.send_(?:(?:raw|templated|bulk|bulk_templated|custom_verification)_)?email\s*\(|\bSend[A-Za-z]{0,30}Email[A-Za-z]{0,10}Command\b|\.send(?:Raw|Templated|Bulk|BulkTemplated|CustomVerification)?Email\s*\(`, 'i')],
   // Mailjet: the send paths on the API host, or the node and python clients' send call.
-  [/api\.mailjet\.com|['"]node-mailjet['"]|\bmailjet_rest\b/i,
-    new RegExp(String.raw`api\.mailjet\.com\/v3(?:\.1)?\/send` + ACTION_END + String.raw`|\.send\.create\s*\(|\.post\s*\(\s*['"]send['"]`, 'i')],
+  [/api\.(?:us\.)?mailjet\.com|['"]node-mailjet['"]|\bmailjet_rest\b/i,
+    new RegExp(String.raw`api\.(?:us\.)?mailjet\.com\/v3(?:\.1)?\/send` + ACTION_END + String.raw`|\.send\.create\s*\(|\.post\s*\(\s*['"]send['"]`, 'i')],
   // Brevo (formerly Sendinblue): the transactional path on either API host, or the clients' send call.
-  [/api\.(?:brevo|sendinblue)\.com|['"]@getbrevo\/brevo['"]|['"]sib-api-v3-sdk['"]|\bsib_api_v3_sdk\b|\bbrevo_python\b/i,
+  [/api\.(?:brevo|sendinblue)\.com|['"]@getbrevo\/brevo['"]|['"]sib-api-v3-sdk['"]|\bsib_api_v3_sdk\b|\.send_?transac_?email\b/i,
     new RegExp(String.raw`api\.(?:brevo|sendinblue)\.com\/v3\/smtp\/email` + ACTION_END + String.raw`|\.sendTransacEmail\s*\(|\.send_transac_email\s*\(`, 'i')],
 ]
 const mailApiSends = (text) => {
