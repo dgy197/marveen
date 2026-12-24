@@ -550,6 +550,9 @@ describe('the tvmi receipt key Bash rule', () => {
     'cat x/{$((1 + 2)),.inb*}', 'cat x/{$(echo a; (echo b)),.inb*}', 'cat x/{<(echo a b),.inb*}', 'cat x/{$(echo ")" b),.inb*}',
     r`sh -c "cat x/{\},.inb*}"`, r`sh -c 'cat x/{\},.inb*}'`, 'echo $(cat x/{y,.inb*})', 'echo $(cat x/{y,.inbound-{sig,z}-key})',
     "find . -name {y,'*sig-key'}", 'rg {-g,*sig-key} .', "sh -c 'rg {-g,*sig-key} .'", 'rg {-g,*sig-key}>o', "sh -c 'cat x/{y,.inb*}'", 'cat x/{{a,.inb*},{1..5000}}',
+    // the name breaks at the group border, so only the expansion spells it (no piece does)
+    "rg -g '{y,.in}b*'>o store", "rg -g '{a b,.in}b*' store", "rg {-g,} '{*sig-k,a}ey' store",
+    'cat x/{$(echo a),.in}b*', 'cat x/{$(echo $(echo a b)),.in}b*', 'echo $(cat x/{y,.in}b*)',
   ])('2f7a4237: inbound key behind braces, denies %s', async (cmd) => {
     expect((await gate()).inboundSigKeyBashSegmentAllowed(cmd), cmd).toBe(false)
   })
