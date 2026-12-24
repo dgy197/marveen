@@ -20422,6 +20422,46 @@
       "name": "276b9996 (E3 builtin): control: command -v",
       "cmd": "command -v mail",
       "expected": false
+    },
+    {
+      "name": "276b9996 (E3 brace): the prefix belongs to every alternative",
+      "cmd": "ms{mtp,} a@example.invalid < m",
+      "expected": true
+    },
+    {
+      "name": "276b9996 (E3 brace): the second alternative is a word too",
+      "cmd": "{env,sendmail} a@example.invalid < m",
+      "expected": true
+    },
+    {
+      "name": "276b9996 (E3 brace): control: no comma, bash keeps the braces",
+      "cmd": "{sendmail} a@example.invalid < m",
+      "expected": false
+    },
+    {
+      "name": "276b9996 (E3 ansi-c): a $ before a closing quote hides the next one in place",
+      "cmd": "tool \"a$'\" $'\\x2d\\x2dto' x",
+      "expected": true
+    },
+    {
+      "name": "276b9996 (E3 eval): a backtick plus an address",
+      "cmd": "eval `cat f` a@example.invalid",
+      "expected": true
+    },
+    {
+      "name": "276b9996 (E3 eval): expansion plus a quoted address flag",
+      "cmd": "eval \"$X --t'o' y\"",
+      "expected": true
+    },
+    {
+      "name": "276b9996 (E3 eval): expansion plus an address flag",
+      "cmd": "eval \"$X --to y\"",
+      "expected": true
+    },
+    {
+      "name": "276b9996 (E3 eval): expansion plus a mail provider host",
+      "cmd": "eval \"$X https://api.mailgun.net/v3/x\"",
+      "expected": true
     }
   ]
 }

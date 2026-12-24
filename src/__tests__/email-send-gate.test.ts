@@ -795,3 +795,13 @@ describe('Microsoft Graph (ms365) mail tools', () => {
     expect(d).toMatchObject({ deny: true, kind: 'unparseable-recipient' })
   })
 })
+
+// Card 276b9996: an intended difference from the python twin, so it cannot be a row of send-invocation-cases.json. Next to a
+// $'...' python counts a bare `@domain.tld`; this twin wants a local part in front, or a decorator in a heredoc is a denial.
+describe('email-send-gate: a bare @domain next to an ANSI-C string is no address (card 276b9996)', () => {
+  it('a decorator in a heredoc passes, the same line with a local part is a send', () => {
+    const line = (at: string) => `cat > app.py <<'EOF'\n${at}('/x')\nEOF\nprintf $'ok\\n'`
+    expect(gateModule.isSendInvocation(line('@app.route'))).toBe(false)
+    expect(gateModule.isSendInvocation(line('a@app.route'))).toBe(true)
+  })
+})
