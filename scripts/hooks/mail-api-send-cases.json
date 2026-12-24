@@ -343,6 +343,72 @@
    "file": "gnatread.py",
    "expected": false,
    "body": "import requests\nrequests.get('https://graph.microsoft.us/v1.0/me/messages', headers=h)\n"
+  },
+  {
+   "name": "an S3 upload with boto3",
+   "file": "s3up.py",
+   "expected": false,
+   "body": "import boto3\ns3 = boto3.client('s3')\ns3.upload_file(path, bucket, key)\n"
+  },
+  {
+   "name": "a Mailjet contact read",
+   "file": "mjread.py",
+   "expected": false,
+   "body": "import requests\nrequests.get('https://api.mailjet.com/v3/REST/contact', auth=a)\n"
+  },
+  {
+   "name": "a Brevo contacts GET",
+   "file": "bvread.py",
+   "expected": false,
+   "body": "import requests\nrequests.get('https://api.brevo.com/v3/contacts', headers=h)\n"
+  },
+  {
+   "name": "a Graph calendar read in another cloud",
+   "file": "gcal.py",
+   "expected": false,
+   "body": "import requests\nrequests.get('https://graph.microsoft.de/v1.0/me/calendar/events', headers=h)\n"
+  },
+  {
+   "name": "provider names next to an unrelated send",
+   "file": "names.mjs",
+   "expected": false,
+   "body": "const ws = new WebSocket(url)\nws.send(JSON.stringify({ a: 'mailjet', b: 'brevo', c: 'sendinblue', d: 'ses' }))\n"
+  },
+  {
+   "name": "a Graph send on the global cloud, python requests",
+   "file": "gcom.py",
+   "expected": true,
+   "body": "import requests\nrequests.post('https://graph.microsoft.com/v1.0/me/sendMail', json=msg, headers=h)\n"
+  },
+  {
+   "name": "a Graph send on the global cloud, node fetch",
+   "file": "gcom.mjs",
+   "expected": true,
+   "body": "await fetch('https://graph.microsoft.com/v1.0/me/sendMail', { method: 'POST', body })\n"
+  },
+  {
+   "name": "ses boto3 send_raw_email",
+   "file": "ses_raw.py",
+   "expected": true,
+   "body": "import boto3\nc = boto3.client('ses')\nc.send_raw_email(RawMessage=m)\n"
+  },
+  {
+   "name": "ses with the old aws-sdk class",
+   "file": "ses_v2sdk.js",
+   "expected": true,
+   "body": "const AWS = require('aws-sdk')\nnew AWS.SES().sendEmail(params).promise()\n"
+  },
+  {
+   "name": "brevo python client send_transac_email",
+   "file": "bv_client.py",
+   "expected": true,
+   "body": "import sib_api_v3_sdk\napi = sib_api_v3_sdk.TransactionalEmailsApi(c)\napi.send_transac_email(msg)\n"
+  },
+  {
+   "name": "brevo REST send on the sendinblue host",
+   "file": "sib.py",
+   "expected": true,
+   "body": "import requests\nrequests.post('https://api.sendinblue.com/v3/smtp/email', json=m, headers=h)\n"
   }
  ],
  "inline_comment": "MAILCURLSEND1118: an HTTP mail API send written inline on the command line (curl, wget, httpie, xh) is judged like the same send in a script. Each `inline` cmd runs through is_send_invocation / isSendInvocation in both twins' tests (scripts/__tests__/mail-api-send-cases.test.py, src/__tests__/mail-api-send-cases.test.ts). On a literal mail-only API host (normalised host and path) only a known read passes (GET or HEAD without a body on that provider's API path); Graph, which is not mail-only, sends on its send paths; a host that is not literal is decided by the provider send paths (or a mail API host elsewhere in the line), a send unless a plain read. The boundary is written out at _inline_mail_api_sends in outgoing-copy-gate.py.",
@@ -1157,6 +1223,7 @@
    "name": "a stdin config holding an auth header next to another API's URL",
    "class": "undecidable",
    "expected": false,
+   "ours_stricter": true,
    "cmd": "curl -s -K - https://api.example.com/v1/items <<'EOF'\nheader = \"Authorization: Bearer x\"\nEOF",
    "files": {}
   },
@@ -1164,6 +1231,7 @@
    "name": "a piped config next to another API's URL",
    "class": "undecidable",
    "expected": false,
+   "ours_stricter": true,
    "cmd": "printf 'header = \"Authorization: Bearer %s\"\\n' \"$TOK\" | curl -s -K - https://api.example.com/x",
    "files": {}
   },
@@ -1171,6 +1239,7 @@
    "name": "a missing config file next to another API's URL",
    "class": "undecidable",
    "expected": false,
+   "ours_stricter": true,
    "cmd": "curl -K missing-b.cfg https://api.example.com/x",
    "files": {}
   },
@@ -1178,6 +1247,7 @@
    "name": "a config file from a variable next to another API's URL",
    "class": "undecidable",
    "expected": false,
+   "ours_stricter": true,
    "cmd": "curl -K \"$CFG\" https://api.example.com/x",
    "files": {}
   },
@@ -1194,6 +1264,7 @@
    "name": "a config file holding only an auth header next to another API's URL",
    "class": "allow",
    "expected": false,
+   "ours_stricter": true,
    "cmd": "curl -K auth.cfg https://api.example.com/x",
    "files": {
     "auth.cfg": "header = \"Authorization: Bearer x\"\n"
@@ -1203,6 +1274,7 @@
    "name": "a config file holding only an auth header next to a provider read path",
    "class": "allow",
    "expected": false,
+   "ours_stricter": true,
    "cmd": "curl -s -K auth.cfg https://gmail.googleapis.com/gmail/v1/users/me/labels",
    "files": {
     "auth.cfg": "header = \"Authorization: Bearer x\"\n"
@@ -1212,6 +1284,7 @@
    "name": "a config file holding a provider read URL",
    "class": "allow",
    "expected": false,
+   "ours_stricter": true,
    "cmd": "curl -K read.cfg",
    "files": {
     "read.cfg": "# list\nurl = \"https://gmail.googleapis.com/gmail/v1/users/me/messages?q=is%3Aunread\"\n"
@@ -1221,6 +1294,7 @@
    "name": "a config file with a quoted escape and another API",
    "class": "allow",
    "expected": false,
+   "ours_stricter": true,
    "cmd": "curl -K esc.cfg -X POST -d x",
    "files": {
     "esc.cfg": "url = \"https://api.example.com/a\\\"b\"\n"

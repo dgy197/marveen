@@ -76,7 +76,9 @@ try:
             with open(os.path.join(cwd, name), "w", encoding="utf-8") as fh:
                 fh.write(body)
         got = ocg.is_send_invocation(c["cmd"].replace("{dir}", cwd), cwd=cwd)
-        check(f"url file ({c['class']}): {c['name']}", got == c["expected"], f"got {got}")
+        # ours_stricter: upstream calls the row no send, our gate denies it on purpose
+        want = c["expected"] or c.get("ours_stricter", False)
+        check(f"url file ({c['class']}): {c['name']}", got == want, f"got {got}")
 finally:
     shutil.rmtree(td, ignore_errors=True)
 

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 // @ts-expect-error -- plain .mjs hook script, no types
-import { isSendInvocation, scriptRunSends } from '../../scripts/email-send-gate.mjs'
+import { gateDecision, isSendInvocation, scriptRunSends } from '../../scripts/email-send-gate.mjs'
 
 // MAILGATEHTTPAPI1027: an HTTP mail API send (Gmail REST or client, Resend, SendGrid,
 // Mailgun, Postmark) in a script file or a -e / -c code string is a send. The case list
@@ -12,7 +12,7 @@ import { isSendInvocation, scriptRunSends } from '../../scripts/email-send-gate.
 
 type Case = { name: string; file: string; body: string; expected: boolean; helpers?: Record<string, string>; file_only?: boolean }
 type InlineCase = { name: string; cmd: string; expected: boolean }
-type UrlFileCase = InlineCase & { class: 'send' | 'allow' | 'undecidable'; files: Record<string, string> }
+type UrlFileCase = InlineCase & { class: 'send' | 'allow' | 'undecidable'; files: Record<string, string>; ours_stricter?: boolean }
 const { cases, inline, url_file: urlFile } = JSON.parse(
   readFileSync(join(__dirname, '..', '..', 'scripts', 'hooks', 'mail-api-send-cases.json'), 'utf-8'),
 ) as { cases: Case[]; inline: InlineCase[]; url_file: UrlFileCase[] }
@@ -70,6 +70,10 @@ describe('HTTP mail API sends whose URL comes from a file the line names (MAILUR
       mkdirSync(dirname(join(cwd, name)), { recursive: true })
       writeFileSync(join(cwd, name), body)
     }
-    expect(isSendInvocation(c.cmd.replaceAll('{dir}', cwd), 0, cwd)).toBe(c.expected)
+    // ours_stricter: upstream calls the row no send, our gate denies it on purpose.
+    // The gate decision is judged: isSendInvocation's third parameter is not a cwd in this fork.
+    const command = c.cmd.replaceAll('{dir}', cwd)
+    const deny = Boolean(gateDecision('Bash', { command }, () => true, cwd).deny)
+    expect(deny).toBe(c.expected || c.ours_stricter === true)
   })
 })
