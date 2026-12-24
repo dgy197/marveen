@@ -457,6 +457,54 @@
    "file": "brevo_report.py",
    "expected": false,
    "body": "import requests\nprint(requests.get(\"https://api.brevo.com/v3/smtp/emails\").json())\n"
+  },
+  {
+   "name": "Amazon SES, the version 1 node client",
+   "file": "ses_v1.cjs",
+   "expected": true,
+   "body": "const { SESClient, SendEmailCommand } = require(\"@aws-sdk/client-ses\")\nnew SESClient({}).send(new SendEmailCommand({}))\n"
+  },
+  {
+   "name": "Amazon SES, the old SDK's own SES module",
+   "file": "ses_old_module.cjs",
+   "expected": true,
+   "body": "const SES = require(\"aws-sdk/clients/ses\")\nnew SES().sendRawEmail({}, () => {})\n"
+  },
+  {
+   "name": "Amazon SES, the FIPS host, bulk path",
+   "file": "ses_fips.py",
+   "expected": true,
+   "body": "import requests\nrequests.post(\"https://email-fips.us-east-1.amazonaws.com/v2/email/outbound-bulk-emails\", json={})\n"
+  },
+  {
+   "name": "Amazon SES, service_name first, templated",
+   "file": "ses_templated.py",
+   "expected": true,
+   "body": "import boto3\nses = boto3.client(service_name=\"sesv2\")\nses.send_templated_email(Template=\"t\")\n"
+  },
+  {
+   "name": "Amazon SES, bulk templated",
+   "file": "ses_bulk.py",
+   "expected": true,
+   "body": "import boto3\nses = boto3.client(\"ses\")\nses.send_bulk_templated_email(Template=\"t\")\n"
+  },
+  {
+   "name": "Mailjet, the version 3 send path",
+   "file": "mailjet_v3.py",
+   "expected": true,
+   "body": "import requests\nrequests.post(\"https://api.mailjet.com/v3/send\", json={})\n"
+  },
+  {
+   "name": "Brevo, the old node package",
+   "file": "sib_node.cjs",
+   "expected": true,
+   "body": "const Sib = require(\"sib-api-v3-sdk\")\nnew Sib.TransactionalEmailsApi().sendTransacEmail({})\n"
+  },
+  {
+   "name": "Microsoft Graph, the US DoD cloud",
+   "file": "graph_dod.py",
+   "expected": true,
+   "body": "import requests\nrequests.post(\"https://dod-graph.microsoft.us/v1.0/me/sendMail\", json={})\n"
   }
  ],
  "inline_comment": "MAILCURLSEND1118: an HTTP mail API send written inline on the command line (curl, wget, httpie, xh) is judged like the same send in a script. Each `inline` cmd runs through is_send_invocation / isSendInvocation in both twins' tests (scripts/__tests__/mail-api-send-cases.test.py, src/__tests__/mail-api-send-cases.test.ts). On a literal mail-only API host (normalised host and path) only a known read passes (GET or HEAD without a body on that provider's API path); Graph, which is not mail-only, sends on its send paths; a host that is not literal is decided by the provider send paths (or a mail API host elsewhere in the line), a send unless a plain read. The boundary is written out at _inline_mail_api_sends in outgoing-copy-gate.py.",
