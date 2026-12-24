@@ -1567,6 +1567,7 @@ function realOrSelf(p) {
 // case it was given, and a missing file has no real path at all (review #2001). A
 // dangling symlink is followed to where a write through it would land.
 function realDeep(p) {
+  if (activeMemo) return realDeepMemo(p, activeMemo)
   const tail = []
   let cur = p
   for (let hops = 0; ; ) {
@@ -1587,6 +1588,87 @@ function realDeep(p) {
       cur = up
     }
   }
+}
+// The per-call path memo (cards c76a84ce, 7a5f3ca7). realDeep probes realpath + lstat once per level of a missing tail,
+// and the gates call it once per word x cwd. On macOS a missing name under /home goes to the automounter (~7-10 ms per
+// probe, ENOENT included), so a text with a few dozen /home paths ran past the decision deadline and was denied.
+// realDeepMemo(p, memo) returns EXACTLY what realDeep(p) does (it mirrors it step by step) and only skips probes whose
+// answer is already known in this call:
+//   - realpath successes and final results are cached per exact path string;
+//   - a path whose realpath AND lstat both threw is "missing". Soundness: lstat(A) failing means A, or a component
+//     above it, does not resolve, and ENOENT / ENOTDIR / EACCES / ELOOP / ENAMETOOLONG then hold for every path
+//     below A as well, so realDeep would walk up through each of them without finding anything (it only follows a
+//     symlink found by lstat). The same exact path is skipped on any spelling; paths below a missing ancestor only
+//     when the path is normalized (cur === resolve(cur)), because `/a/missing/../b` is lexically below
+//     /a/missing and is not missing. The walk, its hop counter and its tail are unchanged, only the syscalls are
+//     skipped, so the hop cap and `return p` at the root behave as in realDeep.
+export const __probeStats = { realpath: 0, lstat: 0, readlink: 0 } // tests only: syscalls issued by realDeepMemo
+export function __resetProbeStats() { __probeStats.realpath = 0; __probeStats.lstat = 0; __probeStats.readlink = 0 }
+
+export function newPathMemo() {
+  return { real: new Map(), missing: new Set(), deep: new Map() }
+}
+
+function knownMissing(cur, memo) {
+  if (memo.missing.has(cur)) return true
+  if (!memo.missing.size || cur !== resolve(cur)) return false
+  for (let d = dirname(cur); ; ) {
+    if (memo.missing.has(d)) return true
+    const up = dirname(d)
+    if (up === d) return false
+    d = up
+  }
+}
+
+export function realDeepMemo(p, memo) {
+  const done = memo.deep.get(p)
+  if (done !== undefined) return done
+  const tail = []
+  let cur = p
+  for (let hops = 0; ; ) {
+    if (!knownMissing(cur, memo)) {
+      let real = memo.real.get(cur)
+      if (real === undefined) {
+        try {
+          __probeStats.realpath++
+          real = realpathSync.native(cur)
+          memo.real.set(cur, real)
+        } catch { /* not resolvable: look at the link itself */ }
+      }
+      if (real !== undefined) {
+        const out = tail.length ? join(real, ...tail.reverse()) : real
+        memo.deep.set(p, out)
+        return out
+      }
+      let st = null
+      if (hops < 40) {
+        try {
+          __probeStats.lstat++
+          st = lstatSync(cur)
+        } catch { memo.missing.add(cur) }
+      }
+      if (st && st.isSymbolicLink()) {
+        hops++
+        try {
+          __probeStats.readlink++
+          cur = resolve(dirname(cur), readlinkSync(cur))
+          continue
+        } catch { /* walk up */ }
+      }
+    }
+    const up = dirname(cur)
+    if (up === cur) { memo.deep.set(p, p); return p }
+    tail.push(basename(cur))
+    cur = up
+  }
+}
+// One decision, one memo: every realDeep inside fn() (synchronous) shares it, and it is dropped at the end, so a tree
+// that changes between calls is never read stale. A nested call keeps the outer memo.
+let activeMemo = null
+export function withPathMemo(fn) {
+  const outer = activeMemo
+  activeMemo ??= newPathMemo()
+  try { return fn() } finally { activeMemo = outer }
 }
 // The key every protected-path comparison uses, in the file-tool AND the Bash branch:
 // the nameForms() of the real path. Two keys are the same path if any form matches its
@@ -5036,7 +5118,7 @@ function scanDequoted(command, inherited) {
 // be read as "nothing to block" (see also the hook entry below).
 export function gateDecision(toolName, toolInput, opts = {}) {
   try {
-    return decide(toolName, toolInput, opts)
+    return withPathMemo(() => decide(toolName, toolInput, opts))
   } catch (err) {
     return { deny: true, error: String(err?.stack ?? err) }
   }
