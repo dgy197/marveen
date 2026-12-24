@@ -815,6 +815,8 @@ describe('email-send-gate: brace words bash leaves alone (card 276b9996)', () =>
     ['an escaped brace', `\\{${S},-t} < m`, false],
     ['an escaped backslash, then a brace word', `x \\\\{a,b}; {${S},-t} < m`, true],
     ['the same words read again by eval', `eval \\{${S},-t}`, true],
+    ['... by a shell -c', `sh -c \\{${S},-t}`, true],
+    ['... by a shell behind a pipe', `echo \\{${S},-t} | /bin/sh`, true],
   ])('%s', (_n, cmd, want) => {
     expect(gateModule.isSendInvocation(cmd)).toBe(want)
   })

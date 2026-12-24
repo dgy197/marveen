@@ -5960,7 +5960,7 @@ const BRACE_CLOSE = /\{([^\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\
 const BRACE_STOP = ' \t\n\r\'"'
 // Two brace words bash leaves alone, and python (no quote model) expands: an escaped `\{`, and a url that is one quoted
 // word (`curl -g "https://{a,b}/x"`, pinned for this twin by Brainy 15965). Not where the words are read by a shell again.
-const READ_AGAIN = /\b(?:eval|ssh|watch|parallel|emulate|su)\b/
+const READ_AGAIN = /\b(?:eval|ssh|watch|parallel|emulate|su)\b|\s-[A-Za-z]*c\b|\|\s*(?:[\w.\/-]*\/)?(?:ba|da|k|z)?sh\b/
 const BRACE_URL = /^https?:\/\//i
 
 // Every `{a,b}` word expanded as bash does, prefix and suffix kept (`x{a,b}y` -> `xay xby`). Linear: the prefix walks
