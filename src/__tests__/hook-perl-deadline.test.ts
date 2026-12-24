@@ -102,11 +102,15 @@ describe.skipIf(!HAVE_PERL)('the checked-in main settings carry exactly what the
     const wrapped = entries.filter((h) => h.command.includes(GATE_FAIL_CLOSED_TAG))
     // card ff8723f2: 23 fail-closed gates in the fork's settings (upstream 22 counts shell-rescan-guard but has no test-run-gate).
     expect(wrapped.length).toBe(23)
+    expect(entries.filter((h) => h.command.includes('gate-run.sh'))).toEqual(wrapped)
     for (const h of wrapped) {
       // The builder adds the launcher itself, so the invocation is what follows the launcher's deadline.
       const m = h.command.match(/(if \[ -x \/usr\/bin\/timeout \]; then \/usr\/bin\/timeout -k 1 (\d+) \/bin\/sh "\$CLAUDE_PROJECT_DIR\/scripts\/hooks\/gate-run\.sh" gate=(\S+) (mark )?\d+ (.+?); elif .*)$/)
       expect(m, h.command.slice(0, 120)).not.toBeNull()
       const [, tail, t, label, mark, invocation] = m!
+      // Every shipped gate is a marked one, labelled with the file it runs (not with whatever the text says).
+      expect(mark, h.command.slice(0, 120)).toBe('mark ')
+      expect(label).toBe(invocation.match(/\/([^"/]+)"$/)?.[1])
       expect(Number(t)).toBe(h.timeout - 2)
       expect(tail).toBe(failClosedGateRun(invocation, label, h.timeout, '$CLAUDE_PROJECT_DIR', { verdictMark: mark !== undefined }))
     }

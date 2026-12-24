@@ -4,7 +4,9 @@
 # Deliberately tiny: no interpreter, no parsing, one file test. The dashboard
 # owns the switch (POST /api/fleet/freeze, /api/fleet/unfreeze); see
 # docs/fleet-freeze.md. FLEET_FREEZE_FILE overrides the path (tests only).
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+# Builtins only: a `dirname` planted on the PATH moved the root, and the frozen fleet was let through.
+ROOT=$(CDPATH= cd -P -- "${0%/*}/../.." 2>/dev/null && pwd -P) || ROOT=
+if [ -z "$ROOT" ]; then echo "FLOTTA-FAGYASZTAS (fail-closed): a telepites gyokere nem allapithato meg, a hivas TILTVA." >&2; exit 2; fi
 # HOOKVERDICT1202: the main branch ran. Only into the launcher's own empty verdict file (gate-verdict.mjs has the why).
 case ${GATE_VERDICT_FILE-} in
   */gate-run.*/verdict) [ -f "$GATE_VERDICT_FILE" ] && [ ! -L "$GATE_VERDICT_FILE" ] && [ ! -s "$GATE_VERDICT_FILE" ] && printf 'entered %s\n' "${GATE_VERDICT_NONCE-}" >>"$GATE_VERDICT_FILE" ;;

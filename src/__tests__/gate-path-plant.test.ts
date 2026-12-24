@@ -98,6 +98,55 @@ for (const v2 of [false, true]) {
   })
 }
 
+// The freeze gate finds store/ from its own path: a `dirname` from the PATH sent it to a folder with no freeze file.
+describe('the freeze gate takes its root from no PATH program', () => {
+  const GATE = 'fleet-freeze-gate.sh'
+  let frozenFile: string
+  let gateEnv: NodeJS.ProcessEnv
+
+  beforeAll(() => {
+    const bin = join(base, 'planted-dirname')
+    const decoy = join(base, 'decoy', 'scripts', 'hooks')
+    for (const d of [bin, decoy]) mkdirSync(d, { recursive: true })
+    writeFileSync(join(bin, 'dirname'), `#!/bin/sh\n: > "${join(hits, 'dirname')}"\necho "${decoy}"\n`)
+    chmodSync(join(bin, 'dirname'), 0o755)
+    copyFileSync(join(REPO, 'scripts', 'hooks', GATE), join(inst, 'scripts', 'hooks', GATE))
+    frozenFile = join(inst, 'store', 'fleet-freeze.json')
+    gateEnv = { ...env, PATH: `${bin}:${env.PATH}` }
+    delete gateEnv.FLEET_FREEZE_FILE
+  })
+  afterAll(() => { rmSync(frozenFile, { force: true }) })
+
+  const freeze = (on: boolean) => {
+    if (on) writeFileSync(frozenFile, '{}')
+    else rmSync(frozenFile, { force: true })
+  }
+
+  for (const v2 of [false, true]) {
+    for (const frozen of [true, false]) {
+      it(`${frozen ? 'frozen: denies' : 'not frozen: allows'}, launcher switch ${v2 ? 'on' : 'off'}`, () => {
+        marker(v2)
+        freeze(frozen)
+        clearHits()
+        const command = failClosedGateRun(`bash "${hook(GATE)}"`, GATE, 10, inst, { verdictMark: true })
+        const r = spawnSync('/bin/sh', ['-c', command], { input: '{}', env: gateEnv, encoding: 'utf-8', timeout: 30_000 })
+        marker(false)
+        expect(readdirSync(hits)).toEqual([])
+        expect(r.status, r.stderr).toBe(frozen ? 2 : 0)
+        if (frozen) expect(r.stderr).toContain('FLOTTA FAGYASZTVA')
+      })
+    }
+  }
+
+  it('run without a slash in $0 it denies, it does not look in the current folder', () => {
+    freeze(true)
+    clearHits()
+    const r = spawnSync('/bin/bash', [GATE], { cwd: join(inst, 'scripts', 'hooks'), input: '{}', env: gateEnv, encoding: 'utf-8', timeout: 30_000 })
+    expect(readdirSync(hits)).toEqual([])
+    expect(r.status, r.stderr).toBe(2)
+  })
+})
+
 describe('the shipped gate commands name no PATH-looked-up deadline tool', () => {
   for (const rel of ['.claude/settings.json', 'templates/settings.json.template']) {
     it(rel, () => {
@@ -109,6 +158,18 @@ describe('the shipped gate commands name no PATH-looked-up deadline tool', () =>
         expect(c).not.toMatch(/command -v (timeout|perl)\b/)
         expect(c).not.toMatch(/(?<![/\w])timeout -k/)
         expect(c).not.toMatch(/(?<![/\w])perl -e/)
+      }
+      // Every launcher call carries `mark` and is labelled with the file it runs, read from the script path.
+      const launched = commands.filter((c) => c.includes('gate-run.sh'))
+      expect(launched.length).toBeGreaterThan(3)
+      for (const c of launched) {
+        const calls = c.split('gate-run.sh" ').slice(1).map((s) => s.split(';')[0]!)
+        expect(calls.length, c.slice(0, 160)).toBeGreaterThan(0)
+        for (const call of calls) {
+          const script = call.match(/"[^"]*\/([^"/]+)"$/)?.[1]
+          expect(script, call).toBeDefined()
+          expect(call.startsWith(`gate=${script} mark `), call).toBe(true)
+        }
       }
       // Each gate's run-and-map tail is byte for byte what the builder emits around the same invocation.
       const root = rel.startsWith('templates/') ? '{{PROJECT_ROOT}}' : '$CLAUDE_PROJECT_DIR'
