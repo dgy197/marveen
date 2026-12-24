@@ -35,6 +35,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { commandIndex, functionDefs, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
+import { joinShellLines } from '../shell-line-join.mjs'
 import {
   expandBraces, expandHome, globMatchesName, isHomeWord, nameForms, normalizePathSegments, shellSegments, splitSegments, underKey,
 } from '../self-pace-gate.mjs'
@@ -326,12 +327,15 @@ function keyAncestorOfRun(key, table) {
 
 // The readings of a text the substring rule looks at: as written, with quotes and backslashes removed (so
 // `"/run/marv"'een-mxd'` and `\/run\/marveen-mxd` read whole), and with `//` and `/./` squeezed. Each in every
-// nameForms() fold, lower-cased.
+// nameForms() fold, lower-cased. A name broken by a line continuation is one name to the shell, at any quoting depth,
+// so the unquoted reading is also taken with every backslash-newline removed (card 6bca30c5).
 function rawReadings(text) {
   const s = String(text ?? '')
-  const unquoted = s.replace(/\$(?=['"])/g, '').replace(/['"\\]/g, '')
+  const unquote = (v) => v.replace(/\$(?=['"])/g, '').replace(/['"\\]/g, '')
+  const readings = [s, unquote(s)]
+  if (s.includes('\\\n')) readings.push(unquote(s.replaceAll('\\\n', '')))
   const out = new Set()
-  for (const v of [s, unquoted]) {
+  for (const v of readings) {
     for (const f of nameForms(v)) {
       const low = f.toLowerCase()
       out.add(low)
@@ -704,12 +708,18 @@ function bashVerdict(command, table, ctx) {
   const seen = new Set()
   const read = []
   while (queue.length) {
-    const { text, depth } = queue.shift()
-    if (seen.has(text)) continue
-    seen.add(text)
+    const { text: written, depth } = queue.shift()
+    if (seen.has(written)) continue
+    seen.add(written)
     if (seen.size > MAX_TEXTS || depth > MAX_DEPTH) throw new BudgetExceeded('texts')
     // (a) the substring rule reads EVERY text, data included (Dani 71573: an accepted price)
-    if (namesRunDir(text, table)) return { deny: true, reason: 'run-dir' }
+    if (namesRunDir(written, table)) return { deny: true, reason: 'run-dir' }
+    // The parser reads joined lines only and throws on a text that still holds a line continuation, so every
+    // multi-line `cmd \` call was denied (card 6bca30c5). Where the lexer is not sure of the context, the text with
+    // EVERY continuation joined is read as well.
+    const joinInfo = {}
+    const text = joinShellLines(written, joinInfo)
+    if (!joinInfo.exact && written.includes('\\\n')) queue.push({ text: written.replace(/(?<!\\)((?:\\\\)*)\\\n/g, '$1'), depth })
     const lift = liftSubstitutions(text)
     for (const inner of lift.inners) queue.push({ text: inner, depth: depth + 1 })
     for (const d of functionDefs(lift.stripped)) queue.push({ text: lift.stripped.slice(d.bodyStart, d.bodyEnd), depth: depth + 1 })
