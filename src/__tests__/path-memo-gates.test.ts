@@ -1,10 +1,12 @@
-// Card 7a5f3ca7: the self-pace gate decides inside withPathMemo (self-pace-gate.mjs), so a missing directory
+// Card 7a5f3ca7: the self-pace and db-write gates decide inside withPathMemo (self-pace-gate.mjs), so a missing directory
 // is asked from the disk once per decision, not once per word x cwd. On macOS a missing name under /home costs ~10 ms a
 // probe (the automounter), and a text with a few dozen of them ran past the deadline and was denied. The memo must change
 // no path key, must not outlive its decision, and the probe COUNT (not wall-clock) must not grow with the words.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 // @ts-expect-error -- plain .mjs module, no types
 import { gateDecision as selfPace, pathKey, withPathMemo, __probeStats, __resetProbeStats } from '../../scripts/self-pace-gate.mjs'
+// @ts-expect-error -- plain .mjs module, no types
+import { gateDecision as dbWrite } from '../../scripts/hooks/db-write-gate.mjs'
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -42,10 +44,12 @@ const total = () => __probeStats.realpath + __probeStats.lstat + __probeStats.re
 type Run = (command: string, tool?: string, input?: Record<string, unknown>) => { deny: boolean }
 const gates: Array<[string, Run]> = [
   ['self-pace', (command, tool = 'Bash', input = { command }) => selfPace(tool, input, { storeDir: store, allowlistPath: join(store, 'egress-allowlist.json'), cwd: self })],
+  ['db-write', (command, tool = 'Bash', input = { command }) => dbWrite(tool, input, { root: tmp, cwd: self, subAgent: true, projectDir: self, configDir: null })],
 ]
 // what each gate protects in the temp tree: a directory, and a file name in it
 const target: Record<string, () => [string, string]> = {
   'self-pace': () => [store, GATE_FILE],
+  'db-write': () => [join(tmp, '.claude', 'skills', 'x'), 'SKILL.md'],
 }
 
 describe('withPathMemo changes no path key', () => {

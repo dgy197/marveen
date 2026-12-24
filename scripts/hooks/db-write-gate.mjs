@@ -86,6 +86,7 @@ import {
   shellWords,
   splitSegments,
   underKey,
+  withPathMemo,
 } from '../self-pace-gate.mjs'
 import { claudeInvocations } from './child-claude-channel-guard.mjs'
 import { mcpFileTargets } from './mcp-file-targets.mjs'
@@ -5672,7 +5673,7 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false) {
 export function gateDecision(toolName, toolInput, opts = {}) {
   try {
     perlWatchdogOk = watchdogCommand(toolInput?.command)
-    return decide(toolName, toolInput, opts)
+    return withPathMemo(() => decide(toolName, toolInput, opts)) // one path memo per decision (card 7a5f3ca7)
   } catch (err) {
     return { deny: true, error: String(err?.stack ?? err) }
   }
