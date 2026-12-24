@@ -7,7 +7,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { gateDecision as selfPace, pathKey, withPathMemo, __probeStats, __resetProbeStats } from '../../scripts/self-pace-gate.mjs'
 // @ts-expect-error -- plain .mjs module, no types
 import { gateDecision as dbWrite } from '../../scripts/hooks/db-write-gate.mjs'
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdtempSync, mkdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -59,6 +59,30 @@ describe('withPathMemo changes no path key', () => {
       withPathMemo(() => {
         for (const p of [...order, ...order]) expect(pathKey(p), p).toStrictEqual(plain.get(p))
       })
+    }
+  })
+})
+
+describe.runIf(process.platform === 'darwin')('a macOS magic root: its parents do not resolve, a link below them does', () => {
+  const rows: Array<[string, () => string]> = [
+    ['/.vol/<dev>/<ino>', () => { const st = statSync(tmp); return `/.vol/${st.dev}/${st.ino}` }],
+    ['/.resolve/1', () => `/.resolve/1${tmp}`],
+    ['a link to /.vol/<dev>', () => { const st = statSync(tmp), l = join(tmp, 'vol'); symlinkSync(`/.vol/${st.dev}`, l); return `${l}/${st.ino}` }],
+  ]
+  it.each(rows)('%s', (_name, at) => {
+    const root = at()
+    const deep = `${root}/link`
+    let up = root
+    const ups = [root]
+    while (up.lastIndexOf('/') > 0) ups.push(up = up.slice(0, up.lastIndexOf('/')))
+    const plain = pathKey(deep)
+    withPathMemo(() => {
+      for (const p of ups.reverse()) pathKey(p) // the missing parents are asked first
+      expect(pathKey(deep)).toStrictEqual(plain)
+    })
+    if (root.startsWith('/.')) { // the row is live: the link is seen and followed
+      expect(lstatSync(deep).isSymbolicLink()).toBe(true)
+      expect(plain).toStrictEqual(pathKey(join(tmp, 'dir')))
     }
   })
 })

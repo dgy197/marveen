@@ -1600,7 +1600,8 @@ function realDeep(p) {
 //     below A as well, so realDeep would walk up through each of them without finding anything (it only follows a
 //     symlink found by lstat). The same exact path is skipped on any spelling; paths below a missing ancestor only
 //     when the path is normalized (cur === resolve(cur)), because `/a/missing/../b` is lexically below
-//     /a/missing and is not missing. The walk, its hop counter and its tail are unchanged, only the syscalls are
+//     /a/missing and is not missing, and never under a macOS magic root (/.vol/<dev>/<ino>, /.resolve/<n>/...), where
+//     /.vol/<dev> does not resolve and the names below it do (measured, card 7a5f3ca7). The walk, its hop counter and its tail are unchanged, only the syscalls are
 //     skipped, so the hop cap and `return p` at the root behave as in realDeep.
 export const __probeStats = { realpath: 0, lstat: 0, readlink: 0 } // tests only: syscalls issued by realDeepMemo
 export function __resetProbeStats() { __probeStats.realpath = 0; __probeStats.lstat = 0; __probeStats.readlink = 0 }
@@ -1611,7 +1612,7 @@ export function newPathMemo() {
 
 function knownMissing(cur, memo) {
   if (memo.missing.has(cur)) return true
-  if (!memo.missing.size || cur !== resolve(cur)) return false
+  if (!memo.missing.size || cur !== resolve(cur) || cur.startsWith('/.')) return false
   for (let d = dirname(cur); ; ) {
     if (memo.missing.has(d)) return true
     const up = dirname(d)
