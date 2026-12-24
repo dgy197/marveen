@@ -20277,6 +20277,151 @@
       "name": "9593e4c5 (T6): control: a heredoc piped into python2.7 only prints",
       "cmd": "cat <<'EOF' | python2.7 | sort\nprint(1)\nEOF",
       "expected": false
+    },
+    {
+      "name": "276b9996 (E3 brace): prog suffix",
+      "cmd": "send{mail,} a@example.invalid < m",
+      "expected": true
+    },
+    {
+      "name": "276b9996 (E3 brace): whole command",
+      "cmd": "{sendmail,-t} < m",
+      "expected": true
+    },
+    {
+      "name": "276b9996 (E3 brace): path",
+      "cmd": "/usr/sbin/{sendmail,} a@example.invalid < m",
+      "expected": true
+    },
+    {
+      "name": "276b9996 (E3 brace): nested",
+      "cmd": "{send{mail,x},-t} < m",
+      "expected": true
+    },
+    {
+      "name": "276b9996 (E3 brace): behind sudo",
+      "cmd": "sudo {sendmail,-t} < m",
+      "expected": true
+    },
+    {
+      "name": "276b9996 (E3 brace): in sh -c",
+      "cmd": "sh -c '{sendmail,-t} < m'",
+      "expected": true
+    },
+    {
+      "name": "276b9996 (E3 brace): heredoc shell",
+      "cmd": "bash <<'EOF'\n{sendmail,-t} < m\nEOF",
+      "expected": true
+    },
+    {
+      "name": "276b9996 (E3 brace): pipe",
+      "cmd": "cat m | {sendmail,-t}",
+      "expected": true
+    },
+    {
+      "name": "276b9996 (E3 brace): control: cp",
+      "cmd": "cp src/a.{ts,js} dist/",
+      "expected": false
+    },
+    {
+      "name": "276b9996 (E3 brace): control: mkdir",
+      "cmd": "mkdir -p out/{mail,logs}",
+      "expected": false
+    },
+    {
+      "name": "276b9996 (E3 brace): control: echo",
+      "cmd": "echo {sendmail,x}",
+      "expected": false
+    },
+    {
+      "name": "276b9996 (E3 brace): control: quoted",
+      "cmd": "echo '{sendmail,-t}'",
+      "expected": false
+    },
+    {
+      "name": "276b9996 (E3 brace): control: json",
+      "cmd": "curl -s localhost:3420/x -d '{\"a\":1,\"b\":2}'",
+      "expected": false
+    },
+    {
+      "name": "276b9996 (E3 brace): control: node -e",
+      "cmd": "node -e 'const {a,b} = require(\"./x\"); console.log(a, b)'",
+      "expected": false
+    },
+    {
+      "name": "276b9996 (E3 brace): a chained word over the byte budget is a deny",
+      "cmd": "echo {a,b,c,d,e,f,g,h}{a,b,c,d,e,f,g,h}{a,b,c,d,e,f,g,h}{a,b,c,d,e,f,g,h}",
+      "expected": true
+    },
+    {
+      "name": "276b9996 (E3 ansi-c): hex flag",
+      "cmd": "tool $'\\x2d\\x2dto' x",
+      "expected": true
+    },
+    {
+      "name": "276b9996 (E3 ansi-c): octal flag",
+      "cmd": "tool $'\\055\\055to' x",
+      "expected": true
+    },
+    {
+      "name": "276b9996 (E3 ansi-c): split",
+      "cmd": "tool $'\\x2d'$'\\x2dto' x",
+      "expected": true
+    },
+    {
+      "name": "276b9996 (E3 ansi-c): hex at",
+      "cmd": "tool $'a\\x40example.invalid'",
+      "expected": true
+    },
+    {
+      "name": "276b9996 (E3 ansi-c): expansion as the local part before a hex at",
+      "cmd": "tool ${U}$'\\x40'example.invalid",
+      "expected": true
+    },
+    {
+      "name": "276b9996 (E3 ansi-c): control: tab",
+      "cmd": "printf $'a\\tb\\n' | cut -f1",
+      "expected": false
+    },
+    {
+      "name": "276b9996 (E3 ansi-c): control: IFS",
+      "cmd": "IFS=$'\\n' read -r x < f",
+      "expected": false
+    },
+    {
+      "name": "276b9996 (E3 ansi-c): control: grep for a hex at",
+      "cmd": "grep $'\\x40media' style.css",
+      "expected": false
+    },
+    {
+      "name": "276b9996 (E3 eval): expansion plus an address",
+      "cmd": "eval \"$X a@example.invalid\"",
+      "expected": true
+    },
+    {
+      "name": "276b9996 (E3 eval): expansion plus a sender literal",
+      "cmd": "eval \"$X\" sendmail",
+      "expected": true
+    },
+    {
+      "name": "276b9996 (E3 eval): control: expansion plus --verbose",
+      "cmd": "eval \"$X\" --verbose",
+      "expected": false
+    },
+    {
+      "name": "276b9996 (E3 builtin): command -p -- before a client",
+      "cmd": "command -p -- mail -s x a@example.invalid < m",
+      "expected": true
+    },
+    {
+      "name": "276b9996 (E3 builtin): builtin -- command before a client",
+      "cmd": "builtin -- command mail -s x a@example.invalid < m",
+      "expected": true
+    },
+    {
+      "name": "276b9996 (E3 builtin): control: command -v",
+      "cmd": "command -v mail",
+      "expected": false
     }
   ]
 }

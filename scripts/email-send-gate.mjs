@@ -4987,6 +4987,10 @@ function headIsSend(toks, depth, names = null) {
     if (depth >= 3 || isSendInvocation(rest.join(' '), depth + 1, names)) return true
     // EVALXARGSMAIL1126: `eval -- STR` ends the options; the string is what follows
     if (rest[0] === '--' && rest.length > 1 && isSendInvocation(rest.slice(1).join(' '), depth + 1, names)) return true
+    // KNOWNLIMITS1127 (card 276b9996, mirrors the python twin): an eval whose words hold an expansion runs text made
+    // at run time; it is a send when the words also carry a send mark (quote / backslash / # characters taken out too)
+    const ej = rest.join(' ')
+    if ((ej.includes('$') || ej.includes('`')) && (sendMarkText(ej) || sendMarkText(ej.replace(ANSI_C_STRIP, '')))) return true
   }
   // MEDIUM-2: zsh's `emulate [-LR] SHELL -c STR` evaluates STR like eval does
   if (prog === 'emulate' && rest.length) {
@@ -5885,7 +5889,15 @@ function isSendInvocationImpl(cmd, depth = 0, inheritedNames = null) {
   if (!prevMua) muaCtx = { texts: [] }
   muaCtx.texts.push({ t: cmd, input: undefined, first: undefined })
   try {
-    return isSendInvocationLine(cmd, depth, inheritedNames)
+    if (isSendInvocationLine(cmd, depth, inheritedNames)) return true
+    // KNOWNLIMITS1127 (card 276b9996, mirrors the python twin): the same line with its simple brace words expanded is
+    // one more reading (`{a,b}` is two words); a send in it counts. Judged one level down, so line state only tightens.
+    if (depth === 0 && cmd.includes('{')) {
+      const [exp, capped] = braceExpand(cmd)
+      if (capped) return true // a brace word that cannot be read in full is a deny, not a pass
+      if (exp !== cmd) return isSendInvocation(exp, 1, inheritedNames)
+    }
+    return false
   } finally {
     curlrcCtx = prevCurlrc
     if (prevMua) muaCtx.texts.length = muaDepth
@@ -5899,9 +5911,14 @@ function isSendInvocationImpl(cmd, depth = 0, inheritedNames = null) {
 // held stricter than bash, so a program text hidden inside one still counts. Every scan is a plain search or anchored.
 const ANSI_C_ADDRESS_FLAG = /--(?:to?|cc?|b(?:cc?)?)(?![\w-])/
 const EMAIL_TAIL = /[\w-]+(?:\.[\w-]+)+/y
-function hasEmailShape(s) {
+const LOCAL_PART = /[\w.+-]/
+const LOCAL_PART_OR_EXPANSION = /[\w.+\-})`]/ // the end of `${U}`, `$(..)` or a backtick pair is a local part too
+const ANSI_C_STRIP = /["'\\#]/g
+// The python twin's _FALLBACK_LITERALS.
+const FALLBACK_LITERALS = /send\.py|api\.resend\.com|\bsendmail\b|\bmsmtp\b|\bswaks\b|\bsmtplib\b|\bsendMail\s*\(|\bforwardMail\s*\(|\bgraph-mail\b/i
+function hasEmailShape(s, localPart = LOCAL_PART) {
   for (let i = s.indexOf('@'); i >= 0; i = s.indexOf('@', i + 1)) {
-    if (i === 0 || !/[\w.+-]/.test(s[i - 1])) continue
+    if (i === 0 || !localPart.test(s[i - 1])) continue
     EMAIL_TAIL.lastIndex = i + 1
     if (EMAIL_TAIL.test(s)) return true
   }
@@ -5912,8 +5929,78 @@ function ansiCSendMark(cmd) {
   // `${d}'...` with d=$ is a $' the shell builds at runtime (G08x): a braced reference closed right before a quote counts too
   if (!flat.includes("$'") && !(flat.includes('${') && flat.includes("}'"))) return false
   const bare = flat.replace(/["'\\]/g, '')
-  return ANSI_C_ADDRESS_FLAG.test(bare) || hasEmailShape(bare)
+  if (ANSI_C_ADDRESS_FLAG.test(bare) || hasEmailShape(bare)) return true
+  // card 276b9996: the decoded views. Intended difference from the python twin, which takes a bare `@domain.tld`: a
+  // local part is wanted here, so `@app.route` in a heredoc next to a `$'\n'` is not a false deny for a sub-agent.
+  return flat.includes("$'") && ansiCViews(flat).some((t) => ANSI_C_ADDRESS_FLAG.test(t) || hasEmailShape(t, LOCAL_PART_OR_EXPANSION))
 }
+
+// The texts a mark is looked for in (mirrors _ansi_c_views): as written, quote / backslash / # characters taken out,
+// each $'...' decoded on its own (up to its own closing quote) with the pieces joined, and the line with them in place.
+function ansiCViews(flat) {
+  const each = [], inplace = []
+  let cur = 0, starts = 0
+  for (let i = flat.indexOf("$'"); i >= 0 && starts < 128; i = flat.indexOf("$'", i + 2)) {
+    starts++
+    const e = ansiCEnd(flat, i)
+    const body = ansiCDecode(flat.slice(i + 2, e >= 0 ? e : flat.length))
+    each.push(body)
+    if (i >= cur) {
+      inplace.push(flat.slice(cur, i), body)
+      cur = e >= 0 ? e + 1 : flat.length
+    }
+  }
+  inplace.push(flat.slice(cur))
+  return [flat, ...[flat, each.join(' '), inplace.join('')].map((t) => t.replace(ANSI_C_STRIP, ''))]
+}
+
+// Whole-line brace expansion (mirrors _brace_expand_once / _brace_expand). The class spells out python's `\s` and not
+// JS's: \x1c-\x1f and \x85 end a brace word here as there, \ufeff does not.
+const BRACE_CLOSE = /\{([^\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000'"{}]*)\}/g
+const BRACE_STOP = ' \t\n\r\'"'
+
+// Every `{a,b}` word expanded as bash does, prefix and suffix kept (`x{a,b}y` -> `xay xby`). Linear: the prefix walks
+// back no further than the cursor, the suffix forward to a blank or quote and the cursor jumps over it. budget =
+// [bytes left, words left], checked before a group is joined; a group over it stays as written and capped is true.
+function braceExpandOnce(cmd, budget) {
+  const out = []
+  let cur = 0
+  for (const m of cmd.matchAll(BRACE_CLOSE)) {
+    if (m.index < cur || !m[1].includes(',')) continue
+    let a = m.index
+    while (a > cur && !BRACE_STOP.includes(cmd[a - 1]) && cmd[a - 1] !== '{' && cmd[a - 1] !== '}') a--
+    const end = m.index + m[0].length
+    let b = end
+    while (b < cmd.length && !BRACE_STOP.includes(cmd[b])) b++
+    const alts = m[1].split(',')
+    const grew = m[1].length + alts.length * (m.index - a + b - end) - (b - a)
+    if (alts.length > budget[1] || grew > budget[0]) {
+      out.push(cmd.slice(cur))
+      return [out.join(''), true]
+    }
+    budget[0] -= grew
+    budget[1] -= alts.length
+    const pre = cmd.slice(a, m.index), suf = cmd.slice(end, b)
+    out.push(cmd.slice(cur, a), alts.map((alt) => pre + alt + suf).join(' '))
+    cur = b
+  }
+  out.push(cmd.slice(cur))
+  return [out.join(''), false]
+}
+
+// [the text with its brace words expanded, whether the bound was hit]
+function braceExpand(cmd) {
+  const budget = [4 * cmd.length + 4096, 4096]
+  for (let round = 0; round < 4; round++) { // nested or chained words: a few rounds
+    const [next, capped] = braceExpandOnce(cmd, budget)
+    if (capped) return [next, true]
+    if (next === cmd) break
+    cmd = next
+  }
+  return [cmd, false]
+}
+
+const sendMarkText = (t) => ANSI_C_ADDRESS_FLAG.test(t) || hasEmailShape(t, LOCAL_PART_OR_EXPANSION) || FALLBACK_LITERALS.test(t) || CURL_ANY_HOST.test(t)
 
 function isSendInvocationLine(cmd, depth = 0, inheritedNames = null) {
   if (ansiCSendMark(cmd)) return true // ANSICQUOTE1127
