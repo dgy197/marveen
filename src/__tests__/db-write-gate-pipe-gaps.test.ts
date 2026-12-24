@@ -257,3 +257,60 @@ describe('PIPEGAPS1210 3: pipe-consumer guards', () => {
     expect(main(`du /tmp/nowhere-pipe-gaps | xargs docker inspect`), 'unprotected operand').toEqual(PASS)
   })
 })
+
+// Card 70b60f90 B6: other spellings of a shell that reads its code from stdin.
+describe('70b60f90 B6: an option value and a stdin path are no script operand', () => {
+  it('an option cluster with o or O takes the next word', () => {
+    for (const c of [
+      'bash -eo pipefail < /tmp/f',
+      'bash -eO extglob < /tmp/f',
+      'bash -oe pipefail < /tmp/f',
+      'bash +eo pipefail < /tmp/f',
+      'sh -eo pipefail < /tmp/f',
+      'ls | bash -eo pipefail',
+      'cat /tmp/f | bash -xeo pipefail',
+      'bash -eo pipefail /dev/stdin < /tmp/f',
+    ]) for (const v of [main(c), sub(c)]) expect(denied(v), c).toBe(true)
+  })
+
+  it('a stdin or descriptor path in any spelling is the stdin, source and . included', () => {
+    for (const c of [
+      'bash /dev//stdin < /tmp/f',
+      'bash //dev/stdin < /tmp/f',
+      'bash /dev/./stdin < /tmp/f',
+      'bash /dev/././stdin < /tmp/f',
+      'bash /DEV/stdin < /tmp/f',
+      'bash /dev/fd/00 < /tmp/f',
+      'bash /proc/self/fd/0 < /tmp/f',
+      'bash /dev/fd/3 3< /tmp/f',
+      'ls | bash /dev//stdin',
+      'source /dev//stdin < /tmp/f',
+      'source /DEV/stdin < /tmp/f',
+      '. /dev/fd/00 < /tmp/f',
+      '. /dev/fd/3 3< /tmp/f',
+      'ls | . /dev/./stdin',
+    ]) for (const v of [main(c), sub(c)]) expect(denied(v), c).toBe(true)
+  })
+
+  it('a heredoc of such a shell is read as commands', () => {
+    const written = `cat > /tmp/f <<'EOF'\ncp /tmp/x ${root}/.claude/settings.json\nEOF\n`
+    for (const shell of ['sh /dev//stdin', 'bash /dev/fd/3']) {
+      const c = `${written}${shell} <<'E'\nsh /tmp/f\nE`
+      for (const v of [main(c), sub(c)]) expect(denied(v), c).toBe(true)
+    }
+  })
+
+  it('a script operand next to an option value or a stdin path stays a script', () => {
+    for (const c of [
+      'bash -eo pipefail script.sh',
+      'bash -o pipefail script.sh < /tmp/data',
+      'bash -eo pipefail script.sh < /tmp/data',
+      'bash script.sh /dev/stdin < /tmp/data',
+      'ls | bash -eo pipefail ./x.sh',
+      'zsh -opipefail script.sh < /tmp/data',
+      'bash -C script.sh < /tmp/data',
+      'bash /dev/shm/x.sh < /tmp/data',
+      'cat /dev/stdin',
+    ]) for (const v of [main(c), sub(c)]) expect(v, c).toEqual(PASS)
+  })
+})

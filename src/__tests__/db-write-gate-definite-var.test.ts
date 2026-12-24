@@ -280,6 +280,30 @@ describe('VARDEFDB1121: a definite literal variable is read as its value', () =>
   })
 })
 
+// Card 70b60f90 B7: the literal-cd reading also reads `cd --`, a cd behind `!` and `"${D%/}"`. The writers here name a
+// relative file, which an unknown directory lets through: only the literal reading can deny them.
+describe('70b60f90 B7: a cd to a definite literal in its other spellings', () => {
+  const forms = (d: string, w: string) => [
+    `d=${d}; cd -- "$d" && ${w}`,
+    `d=${d}; pushd -- "$d" && ${w}`,
+    `d=${d}; ! cd "$d" || ${w}`,
+    `d=${d}; ! cd "$d"; ${w}`,
+    `d=${d}; cd "\${d%/}" && ${w}`,
+    `d=${d}/; cd "\${d%/}" && ${w}`,
+    `d=${d}; cd "\${d%/}/." && ${w}`,
+    `d=${d}; ! cd -- "\${d%/}"; ${w}`,
+  ]
+  const writers = ['cp /tmp/e.mjs a.mjs', 'echo x > a.mjs']
+
+  it('into the install hooks: denied, sub-agent or not', () => {
+    for (const w of writers) for (const c of forms(join(root, 'scripts', 'hooks'), w)) for (const v of both(c)) expect(v, c).toMatchObject({ deny: true })
+  })
+
+  it('a literal outside the install passes in the same forms', () => {
+    for (const w of writers) for (const c of forms(join(sp, 'wt'), w)) for (const v of both(c)) expect(v, c).toEqual(PASS)
+  })
+})
+
 // B1 (review of GitHub #3063): a name either shell treats as SPECIAL is never read as its assigned literal. zsh 5.9 has 115
 // special parameters outside the LC_* prefix (four of them only when set in the environment), and several accept the assignment, keep running and hold ANOTHER value: KEYBOARD_HACK keeps one
 // character, HISTCHARS/histchars three, USERNAME its old value. The denylist is not grown name by name: every special name

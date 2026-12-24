@@ -2129,7 +2129,11 @@ const IMPLICIT_WRITER_RX = /(?:^|[\s;&|(/`"'])(?:tar|bsdtar|gtar|unzip|patch|cpi
 // -S/--split-string. The program word counts by its last path part (any path: fail closed). An extract word is looked for with the quotes and backslashes taken off (`t"a"r`, `un''zip`, `ta\r`).
 const SHELLS_ALL = new Set([...SHELL_RUNNERS, 'fish', 'mksh', 'ash', 'tcsh', 'csh'])
 const FIND_EXEC = new Set(['-exec', '-execdir', '-ok', '-okdir'])
-const STDIN_SCRIPTS = new Set(['/dev/stdin', '/dev/fd/0', '/proc/self/fd/0'])
+// A shell operand that is the stdin or an open descriptor (any number). The path is normalised (`//`, `/./`) and its case
+// ignored: the macOS disk is case-insensitive.
+const isStdinPath = (v) => v.startsWith('/') && /^\/(?:dev\/(?:stdin|fd\/\d+)|proc\/self\/fd\/\d+)$/i.test(resolve(v))
+// An option cluster that takes the next word as its value (`-o pipefail`, `-eo pipefail`, `-oe pipefail`, `-eO extglob`).
+const takesValue = (v) => /^[-+][A-Za-z]*[oO][A-Za-z]*$/.test(v)
 // GATEPIPERUNNER1202 (review, Samu): a shell reads its stdin as the script unless it has a script operand (-c's code takes
 // that place, so it is one). An option's value (a cluster with o, O or C, --rcfile, --init-file, --init-command) is not an
 // operand; with -s the operands are arguments; an operand that is the stdin, or an expansion that may name it, counts as
@@ -2137,7 +2141,7 @@ const STDIN_SCRIPTS = new Set(['/dev/stdin', '/dev/fd/0', '/proc/self/fd/0'])
 function shellStdinIsCode(rest) {
   const words = rest.slice(1).map((w) => w.value)
   let s = false
-  const stdinOp = (v) => v === undefined || s || STDIN_SCRIPTS.has(v) || /[$`]/.test(v) || v.includes(SUBST_MARK)
+  const stdinOp = (v) => v === undefined || s || isStdinPath(v) || /[$`]/.test(v) || v.includes(SUBST_MARK)
   for (let i = 0; i < words.length; i++) {
     const v = words[i]
     if (v === '--' || v === '-') return stdinOp(words[i + 1])
@@ -2145,7 +2149,7 @@ function shellStdinIsCode(rest) {
     if (v.startsWith('--')) continue
     if (/^[-+][A-Za-z]+$/.test(v)) {
       if (v[0] === '-' && v.includes('s')) s = true
-      if (/[oOC]/.test(v)) i++
+      if (takesValue(v) || v.includes('C')) i++
       continue
     }
     return stdinOp(v)
@@ -2279,17 +2283,20 @@ function literalCdSegments(cmd, segs, active = false) {
   segs.forEach((seg, i) => {
     const known = defs[i]
     if (!known || !known.size || split.segs[i] !== withoutHeredocs(String(seg.own))?.trim()) return
-    const w = shellWords(seg.own)
+    const { body } = subshellParts(seg.own) // `! cd "$D"`: the command behind a leading word, as the main loop reads it
+    const w = shellWords(body)
     if (!w || !w.length || !['cd', 'pushd'].includes(w[0].value)) return
-    const arg = w.slice(1).find((x) => !/^-[LPe@]+$/.test(x.value))
+    const arg = w.slice(1).find((x) => !/^(?:-[LPe@]+|--)$/.test(x.value))
     // `dollar` marks an UNQUOTED expansion; a double-quoted one (`cd "$D"`) is read too, but a segment with a single quote or a
     // backslash may hold the literal text `$D` (`cd '$D'`, `cd \$D`): left unknown. Only the text after the command word counts: the
     // word itself may be written `c\d`, `\cd`, `'cd'` (ESCAPEDCD1210), the shell reads each as cd
-    if (!arg || (!arg.dollar && /['\\]/.test(String(seg.own).replace(/^\s*\S+/, '')))) return
-    const m = /^\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))((?:\/[^$`*?[\]{}~\s'"\\]*)?)$/.exec(arg.value)
-    const v = m ? known.get(m[1] ?? m[2]) : undefined
+    if (!arg || (!arg.dollar && /['\\]/.test(body.replace(/^\s*\S+/, '')))) return
+    // `${D%/}` is D without one trailing slash (`/` becomes empty: left unknown)
+    const m = /^\$(?:\{([A-Za-z_]\w*)(%\/)?\}|([A-Za-z_]\w*))((?:\/[^$`*?[\]{}~\s'"\\]*)?)$/.exec(arg.value)
+    let v = m ? known.get(m[1] ?? m[3]) : undefined
+    if (m?.[2]) v = v?.replace(/\/$/, '')
     if (v === undefined || !v.startsWith('/') || /[\s'"\\$`*?[\]{}~]/.test(v)) return
-    out.set(i, `${w[0].value} '${v}${m[3]}'`)
+    out.set(i, `${w[0].value} '${v}${m[4]}'`)
   })
   return out
 }
@@ -3435,6 +3442,8 @@ function stdinConsumer(lead, n0, stdinNotPipe = false, rough = false) {
         }
         if (/^-[A-Za-z]*s/.test(v)) sFlag = true
         if (/^-[A-Za-z]*i/.test(v)) iFlag = true
+        // the option name after a cluster like -eo is no operand; only a plain name is skipped, any other word is still read
+        if (takesValue(v) && /^[A-Za-z_][\w-]*$/.test(w[i + 1]?.value ?? '')) i++
         continue
       }
       operands.push(v)
@@ -3442,13 +3451,13 @@ function stdinConsumer(lead, n0, stdinNotPipe = false, rough = false) {
     // Card ff8723f2 C1: `bash <literal script> ... - < file` takes its program from the script operand; the `-` and the
     // stdin are data for the script (the verdict is the base's). Not with -s / -i, a /dev/stdin operand, or an operand the
     // shell builds at run time. `bash - < f`, `bash < f`, `bash -s < f` have no script operand and stay denied.
-    const literalScript = operands.length > 0 && !iFlag && !sFlag && !/[$`*?[\]{}~()\\'"<>|&;\s]/.test(operands[0]) && !/^\/dev\/(?:stdin|fd\/0)$/.test(operands[0])
+    const literalScript = operands.length > 0 && !iFlag && !sFlag && !/[$`*?[\]{}~()\\'"<>|&;\s]/.test(operands[0]) && !isStdinPath(operands[0])
     if (literalScript) return null
     // no script operand, or -s / `-` / /dev/stdin: the shell reads its code from stdin
-    if (sFlag || stdinOperand || !operands.length || operands.every((o) => /^\/dev\/(?:stdin|fd\/0)$/.test(o))) return { kind: 'shell', fileArg: false }
+    if (sFlag || stdinOperand || !operands.length || operands.every(isStdinPath)) return { kind: 'shell', fileArg: false }
     return null // a script operand: the file is read by the gates that read scripts
   }
-  if ((n === 'source' || n === '.') && w.length > 1 && /^\/dev\/(?:stdin|fd\/0)$/.test(w[1].value)) return { kind: 'shell', fileArg: false }
+  if ((n === 'source' || n === '.') && w.length > 1 && isStdinPath(w[1].value)) return { kind: 'shell', fileArg: false }
   if (AWKS.has(n)) return awkRunsNames(w)
   if (rough) return null
   if (/^g?sed$/.test(n)) return sedRunsNames(w)
@@ -4060,7 +4069,7 @@ function installFileDenyReading(command, opts = {}, literalCd = false) {
         // the stdin is the code: no script word, or -s (its positional words are arguments), or a script word that is the stdin
         const lead = rest.slice(1)
         const elso = lead.find((w) => !w.value.startsWith('-'))
-        if (!elso || lead.some((w) => /^-[A-Za-z]*s[A-Za-z]*$/.test(w.value)) || STDIN_SCRIPTS.has(elso.value)) code = stdinCode
+        if (!elso || lead.some((w) => /^-[A-Za-z]*s[A-Za-z]*$/.test(w.value)) || isStdinPath(elso.value)) code = stdinCode
       }
       return tovabb(code)
     }
