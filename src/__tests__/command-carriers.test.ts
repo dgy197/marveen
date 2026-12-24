@@ -106,6 +106,49 @@ describe('carrierRead: what a command hands on', () => {
   })
 })
 
+// card 70b60f90: forms that hid the command. They only ADD to texts, code, inner and undecidable.
+describe('carrierRead: forms that hid the command', () => {
+  const read = (words: string[]) => {
+    const r = carrierRead(words)
+    return { inner: r.inner.map((i: any) => `${i.via}: ${i.words.map((w: any) => w.value ?? w).join(' ')}`), code: r.code, undecidable: r.undecidable }
+  }
+  const WD = 'alarm 5; exec @ARGV'
+  // [label, words, inner, code, undecidable]
+  const ROWS: Array<[string, string[], string[], string[], boolean]> = [
+    ['env -S: the words left on the line follow the split text', ['env', '-S', 'npm run', 'x'], ['env -S: env npm run x'], [], false],
+    ['env -S glued', ['env', '-Snpm', 'run'], ['env -S: env npm run'], [], false],
+    ['env -iS', ['env', '-iS', 'npm', 'run'], ['env -S: env npm run'], [], false],
+    ['env --split-string with a word', ['genv', '--split-string', 'npm', 'run'], ['env -S: env npm run'], [], false],
+    ['env --split-string=', ['env', '--split-string=npm', 'run'], ['env -S: env npm run'], [], false],
+    ['env -S with quoting and words after is undecidable', ['env', '-S', 'np"m"', 'run'], ['env -S: env np"m" run'], [], true],
+    ['env -S with quoting and nothing after stays text only', ['env', '-S', 'grep "x" f'], [], [], false],
+    ['caffeinate', ['caffeinate', '-i', '-t', '60', 'npm', 'run'], ['caffeinate: npm run'], [], false],
+    ['caffeinate alone runs nothing', ['caffeinate', '-d'], [], [], false],
+    ['arch with a single-dash architecture', ['arch', '-arm64', 'brew', 'list'], ['arch: brew list'], [], false],
+    ['arch -arch, -e and -d take a value', ['arch', '-arch', 'x86_64', '-e', 'A=1', '-d', 'B', '-c', 'prog'], ['arch: prog'], [], false],
+    ['the perl watchdog runs the words after its code', ['perl', '-e', WD, 'xargs', 'x'], ['perl: xargs x'], [WD], false],
+    ['other perl code runs no words', ['perl', '-e', '1', 'xargs'], [], ['1'], false],
+    ['perl code glued to -e', ['perl', '-esystem(1)'], [], ['system(1)'], false],
+    ['perl code glued to a cluster with digits', ['perl', '-0777nesystem(1)', 'f'], [], ['system(1)'], false],
+    ['ruby glued', ['ruby', '-ex(1)'], [], ['x(1)'], false],
+    ['osascript glued', ['osascript', '-ebeep'], [], ['beep'], false],
+    ['php -r glued', ['php', '-rx();'], [], ['x();'], false],
+    ['lua glued', ['lua', '-ex()'], [], ['x()'], false],
+    ['bun -e is code', ['bun', '-e', 'run()'], [], ['run()'], false],
+    ['bun --print= is code', ['bun', '--print=run()'], [], ['run()'], false],
+    ['bun run carries no code', ['bun', 'run', 'test'], [], [], false],
+    ['sh -c of a substitution running inline code is undecidable', ['sh', '-c', '$(python3 -c "print(1)")'], [], [], true],
+    ['the same, split loosely into words', ['sh', '-c', '$(python3', '-c', 'x)'], [], [], true],
+    ['backticks with node -p', ['bash', '-lc', '`node -p 1`'], [], [], true],
+    ['a substitution after another command', ['sh', '-c', 'true; $(python3 -B -c 1)'], [], [], true],
+    ['sh -c "$(cat f)" keeps its reading', ['sh', '-c', '$(cat f)'], [], [], false],
+    ['a substitution that is only an argument', ['sh', '-c', 'echo $(python3 -c 1)'], [], [], false],
+  ]
+  for (const [label, words, inner, code, undecidable] of ROWS) {
+    it(label, () => { expect(read(words)).toEqual({ inner, code, undecidable }) })
+  }
+})
+
 describe('securityCallVerdict', () => {
   const sv = (s: string, stdin = false) => securityCallVerdict(s === '' ? [] : s.split(' ').map((x) => (x === '@L@' ? L : x)), { stdinFed: stdin }).deny
   // [args, stdinFed, deny]

@@ -176,10 +176,25 @@ WRAPPERS.gtimeout = WRAPPERS.timeout
 WRAPPERS.genv = WRAPPERS.env
 const ASSIGN = /^[A-Za-z_]\w*=/
 
-// -> { words (starting at the program the wrappers run), texts (env -S strings), wrapped, undecidable }
+// Card 70b60f90: env splits the -S text into words and reads them, then the words left on the line, as its own arguments.
+// -> { words (that whole `env ...` call), unsure (quoting the split does not read, with words left on the line) } | null
+function envSplit(args) {
+  const at = args.findIndex((a) => /^(?:-[i0v]*S|--split-string(?:=|$))/.test(val(a)))
+  if (at < 0) return null
+  const a = val(args[at])
+  const glued = a.startsWith('--') ? a.slice(a.indexOf('=') + 1 || a.length) : a.slice(a.indexOf('S') + 1)
+  const text = glued || val(args[at + 1])
+  const after = args.slice(at + (glued ? 1 : 2))
+  const quoted = /["'\\$#]/.test(text)
+  if (quoted && !after.length) return null // the whole call is in the text, and `texts` reads it
+  return { words: [...['env', ...text.split(/\s+/).filter(Boolean)].map((value) => ({ value })), ...after], unsure: quoted }
+}
+
+// -> { words (starting at the program the wrappers run), texts (env -S strings), split (envSplit), wrapped, undecidable }
 export function peelWrappers(words) {
   let cur = Array.from(words ?? [])
   const texts = []
+  let split = null
   let wrapped = false
   let undecidable = false
   let settled = false
@@ -192,8 +207,12 @@ export function peelWrappers(words) {
     wrapped = true
     const r = getoptRead(cur.slice(1), { ...spec, stopAtOperand: true })
     if (r.undecidable) undecidable = true
-    if (spec.lookup && r.opts.some((o) => spec.lookup.includes(o.name))) return { words: [], texts, wrapped, undecidable }
-    for (const o of r.opts) if ((o.name === 'S' || o.name === 'split-string') && o.value) texts.push(o.value)
+    if (spec.lookup && r.opts.some((o) => spec.lookup.includes(o.name))) return { words: [], texts, split, wrapped, undecidable }
+    for (const o of r.opts) {
+      if ((o.name !== 'S' && o.name !== 'split-string') || !o.value) continue
+      texts.push(o.value)
+      split ??= envSplit(cur.slice(1)) // the first one holds everything after it
+    }
     let rest = r.operandAt >= 0 ? cur.slice(1).slice(r.operandAt) : []
     if (spec.duration && rest.length) rest = rest.slice(1)
     if (name === 'env' || name === 'genv') while (rest.length && ASSIGN.test(val(rest[0]))) rest = rest.slice(1)
@@ -201,7 +220,7 @@ export function peelWrappers(words) {
   }
   // Card ff8723f2 D1 (review B3): the peel limit reached with a wrapper still in front (17 `nohup`) is undecidable, not a program.
   if (!settled && cur.length && (ASSIGN.test(val(cur[0])) || WRAPPERS[baseLower(cur[0])])) undecidable = true
-  return { words: cur, texts, wrapped, undecidable }
+  return { words: cur, texts, split, wrapped, undecidable }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -211,16 +230,53 @@ const TMUX_RUNS = new Set(['new-session', 'new', 'new-window', 'neww', 'split-wi
   'respawnw', 'run-shell', 'run', 'if-shell', 'if', 'display-popup', 'popup', 'pipe-pane', 'pipep', 'send-keys', 'send', 'command-prompt',
   'confirm-before', 'confirm', 'set-hook', 'bind-key', 'bind', 'source-file', 'source'])
 const FIND_EXEC = new Set(['-exec', '-execdir', '-ok', '-okdir'])
+// Card 70b60f90: code glued to its flag (`perl -e'...'`) is one word
+const CODE_GLUED = { perl: /^-[acfglnpsStTuUvwWX0-9]*[eE]([\s\S]+)$/, ruby: /^-[acdhlnpsSvwWy0-9]*e([\s\S]+)$/, osascript: /^-e([\s\S]+)$/, php: /^-r([\s\S]+)$/, lua: /^-e([\s\S]+)$/ }
+// The gate's watchdog form (PERL_WATCHDOG_RX in db-write-gate.mjs): the words after the code are the command that runs
+const WATCHDOG_CODE = /^\s*alarm\s+\d{1,6}\s*;\s*exec\s+@ARGV(?:\s+or\s+die)?\s*;?\s*$/
+
+// caffeinate [-dimsu] [-t n] [-w pid] cmd; arch [-<arch> | -arch a] [-c] [-d n] [-e n=v] [-h] cmd (their man pages).
+// Read BESIDE the words (not peeled): today's reading of the call stays, the command is added as `inner`.
+function sideWrapped(name, args) {
+  if (name === 'caffeinate') return getoptRead(args, { flags: 'dimsu', values: 'tw', stopAtOperand: true })
+  let i = 0
+  while (i < args.length && val(args[i]).startsWith('-')) i += ['-arch', '-d', '-e'].includes(val(args[i])) ? 2 : 1
+  return { operands: args.slice(i), undecidable: false }
+}
+
+// A substitution at a command position of shell code, running an interpreter with inline code: what it prints is run.
+const INLINE_FLAG = [[/^(?:python|pypy)[\d.]*$/, /^-[A-Za-z]*c/], [/^(?:node|nodejs|bun)$/, /^(?:-[A-Za-z]*[ep]|--eval|--print)/], [/^(?:perl|ruby)$/, /^-[A-Za-z0-9]*[eE]/], [/^(?:osascript|lua)$/, /^-e/], [/^php$/, /^-r/]]
+function runsPrintedCode(code) {
+  const at = /(?:^\s*|[;&|\n({][ \t\r]*)(?:\$\(|`)/.exec(code)
+  if (!at) return false
+  let flag = null
+  for (const t of code.slice(at.index).split(/[\s$()`;&|<>'"]+/)) {
+    if (flag?.test(t)) return true
+    const name = baseLower(t)
+    flag = INLINE_FLAG.find(([rx]) => rx.test(name))?.[1] ?? flag
+  }
+  return false
+}
 
 // -> { program, words, texts, code, inner: [{ words, stdinFed, via }], undecidable }
 export function carrierRead(words) {
   const peeled = peelWrappers(words)
   const out = { program: '', words: peeled.words, texts: [...peeled.texts], code: [], inner: [], undecidable: peeled.undecidable }
   const w = peeled.words
+  if (peeled.split) {
+    out.inner.push({ words: peeled.split.words, stdinFed: false, via: 'env -S' })
+    if (peeled.split.unsure) out.undecidable = true
+  }
   if (!w.length) return out
   const name = baseLower(w[0])
   const args = w.slice(1)
   out.program = name
+  if (name === 'caffeinate' || name === 'arch') {
+    const r = sideWrapped(name, args)
+    if (r.undecidable) out.undecidable = true
+    if (r.operands.length) out.inner.push({ words: r.operands, stdinFed: false, via: name })
+  }
+  if (name === 'perl' && val(args[0]) === '-e' && WATCHDOG_CODE.test(val(args[1])) && args.length > 2) out.inner.push({ words: args.slice(2), stdinFed: false, via: 'perl' })
   if (name === 'xargs' || name === 'gxargs') {
     const r = xargsRead(args)
     if (r.undecidable) out.undecidable = true
@@ -240,16 +296,19 @@ export function carrierRead(words) {
       while (j < args.length && /^[-+]/.test(val(args[j]))) j += /^[-+][oO]$/.test(val(args[j])) ? 2 : 1
       if (j < args.length) out.texts.push(val(args[j]))
       else out.undecidable = true
+      // all the words from the code on: a loosely split call holds only the code's first piece in args[j]
+      if (runsPrintedCode(args.slice(j).map(val).join(' '))) out.undecidable = true
     }
   } else if (/^(?:python[\d.]*|pypy[\d.]*)$/.test(name)) {
     const r = getoptRead(args, PYTHON_SPEC)
     if (r.undecidable) out.undecidable = true
     for (const c of optValues(r, 'c')) { if (c === null) out.undecidable = true; else out.code.push(c) }
-  } else if (name === 'node' || name === 'nodejs') {
+  } else if (name === 'node' || name === 'nodejs' || name === 'bun') {
     const r = getoptRead(args, NODE_SPEC)
     for (const o of r.opts) if (o.name === 'e' || o.name === 'p' || o.name === 'eval' || o.name === 'print') { if (o.value === null) out.undecidable = true; else out.code.push(o.value) }
   } else if (CODE_FLAG[name]) {
     for (let i = 0; i < args.length; i++) if (CODE_FLAG[name].test(val(args[i])) && i + 1 < args.length) out.code.push(val(args[i + 1]))
+    for (const a of args) { const glued = CODE_GLUED[name].exec(val(a)); if (glued) out.code.push(glued[1]) }
   } else if (name === 'npx' || name === 'npm' || name === 'pnpm' || name === 'yarn' || name === 'bunx') {
     // npx [opts] [--] cmd args / npm exec [opts] [--] cmd args / -c|--call "text"
     let rest = args

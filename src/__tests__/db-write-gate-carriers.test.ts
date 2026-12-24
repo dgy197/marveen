@@ -188,3 +188,66 @@ describe('the own-user tilde prefix reads as the home dir (P1)', () => {
     expect(expandHome(`~${me}/a`)).toBe(expandHome('~/a'))
   })
 })
+
+// card 70b60f90 (B4, B5): forms that hid the program a command runs. Text only, like the rows above.
+const WD = "perl -e 'alarm 5; exec @ARGV'"
+const py = (s: string) => `python3 -c 'print("${s}")'`
+const DR = 'run dashboard-user -- totp:off admin'
+const DN = `npm ${DR}`
+const KR = 'delete-generic-password -a me'
+const KC = `security ${KR}`
+const run = (name: string) => [`require("child_process").execSync("${name}")`, `system("${name}")`]
+const HIDDEN_DASH = [
+  `env -S npm ${DR}`, `env -Snpm ${DR}`, `env --split-string npm ${DR}`, `env --split-string=npm ${DR}`,
+  `env -S 'npm run' dashboard-user -- totp:off admin`, `env -S '-i npm' ${DR}`, `timeout 5 env -S npm ${DR}`,
+  `env -S 'np"m" run' dashboard-user -- totp:off admin`,
+  'echo totp:off | caffeinate xargs npm run dashboard-user --',
+  'echo totp:off | arch -arm64 xargs npm run dashboard-user --',
+  `echo totp:off | ${WD} xargs npm run dashboard-user --`,
+  `perl -e'${run(DN)[1]}'`, `perl -le'${run(DN)[1]}'`, `perl -0777ne'${run(DN)[1]}'`, `ruby -e'${run(DN)[1]}'`,
+  `php -r'${run(DN)[1]};'`, `lua -e'os.execute("${DN}")'`,
+  `bun -e '${run(DN)[0]}'`, `bun --eval '${run(DN)[0]}'`, `bun --eval='${run(DN)[0]}'`, `bun -p '${run(DN)[0]}'`, `bun --print '${run(DN)[0]}'`,
+  `sh -c "$(${py(DN)})"`, `sh -c '$(${py(DN)})'`, `sh -c "$(node -p '"${DN}"')"`,
+]
+const HIDDEN_KC = [
+  `env -S ${KC}`, `env --split-string=security ${KR}`, `genv -Ssecurity ${KR}`,
+  `arch -arm64 ${KC}`, `arch -arch arm64 ${KC}`, `arch -x86_64 -e A=1 -d B -c ${KC}`,
+  'echo x | caffeinate xargs security delete-generic-password -s other',
+  'echo delete-generic-password | caffeinate -i xargs security',
+  'echo delete-generic-password | arch -arm64 xargs security',
+  `echo delete-generic-password | ${WD} xargs security`,
+  `${WD} xargs security delete-generic-password -s other`,
+  `perl -e'${run(KC)[1]}'`, `ruby -we'${run(KC)[1]}'`, `osascript -e'do shell script "${KC}"'`, `php -r'${run(KC)[1]};'`, `lua -e'os.execute("${KC}")'`,
+  `bun -e '${run(KC)[0]}'`, `bun --print='${run(KC)[0]}'`,
+  `sh -c "$(${py(KC)})"`, `bash -lc "$(${py(KC)})"`, `sh -c "\`${py(KC)}\`"`, `zsh -c "$(perl -e 'print "${KC}"')"`,
+  `sh -c "$(python3 -W ignore ${'-B '.repeat(2000)}-c 'print("${KC}")')"`,
+]
+const HIDDEN_FREE = [
+  "env -S 'node x.js'", 'caffeinate -i npm run build', 'arch -arm64 brew list', "perl -pe 's/a/b/' f", "perl -ne 'print'",
+  'bun run test', 'bun x y', 'sh -c "$(cat f)"', "bun -e 'console.log(1)'", `${WD} npm run build`,
+  `${WD} python3 x.py add --class security --severity low`, 'caffeinate -i python3 x.py add --class security',
+  'env -S python3 x.py add --class security', 'env -S npm run dashboard-user -- list', 'caffeinate -i npm run dashboard-user -- list',
+  'arch -arm64 npm run dashboard-user -- list', 'bun run dashboard-user -- list', 'bun -b run dashboard-user -- list',
+  `env -S 'grep "dashboard-user" f'`, 'sh -c "$(cat dashboard-user.txt)"', 'sh -c "$(cat security.txt)"',
+  'perl -MFile::Spec -e 1 security', 'caffeinate -i security find-generic-password -s other', `perl -e'print "security"'`,
+  'echo x | caffeinate xargs security find-generic-password -s other',
+]
+
+describe('carrier forms that hid the command (card 70b60f90)', () => {
+  for (const c of HIDDEN_DASH) {
+    it(`denies for every agent: ${c.slice(0, 80)}`, () => {
+      expect(dashboardUserWrite(c)).toBe(true)
+      expect(asSub(c)).toMatchObject({ deny: true })
+      expect(asMain(c)).toMatchObject({ deny: true })
+    })
+  }
+  for (const c of HIDDEN_KC) {
+    it(`denies a sub-agent: ${c.slice(0, 80)}`, () => {
+      expect(keychainLoginWrite(c)).toBe(true)
+      expect(asSub(c)).toEqual({ deny: true, reason: 'subagent-keychain' })
+    })
+  }
+  it('lets the benign neighbours pass', () => {
+    for (const c of HIDDEN_FREE) expect([c, asSub(c).deny, asMain(c).deny]).toEqual([c, false, false])
+  })
+})
