@@ -539,13 +539,17 @@ describe('the tvmi receipt key Bash rule', () => {
   // but for the two marked ones).
   it.each(['cat x/{y,.inb*}', 'cat {x/.inb*,y}>o', 'cat x/.inbound-{sig,z}-key', 'cat x/.inbound-sig-ke{x..z}', 'cat x/.inbound-sig-ke{x..z..1}',
     "rg -g '{.inb*,y}' . store", 'rg -g {y,.inb*} . store', "rg -g '{*sig-key,y z}' . store", "rg --glob='{y,.inbound-sig-k*}' . store" /* denied on base */,
+    // review round 1: a quoted or escaped brace in the group (B1), an empty expansion (B2), blanks in a substitution (B3)
+    r`cat x/{a\},.inb*}`, r`cat x/{\},.inb*}`, "cat x/{'}',.inb*}", 'cat x/{"}",.inb*}', "cat x/{$'}',.inb*}", r`cat x/{\{,.inb*}`, "cat x/{'{',.inb*}",
+    "cat x/.inbound-sig-k{'}',ey}", "rg {-g,} '*sig-key' store", "rg {,-g} '*sig-key' store", "find x {-name,} '*sig-key'",
+    'cat x/{$(echo a),.inb*}', 'cat x/{`echo a`,.inb*}', 'cat x/{${y:-a b},.inb*}', 'cat x/{$(echo $(echo a b)),.inb*}',
     "find . -name {y,'*sig-key'}", 'rg {-g,*sig-key} .', "sh -c 'rg {-g,*sig-key} .'", 'rg {-g,*sig-key}>o', "sh -c 'cat x/{y,.inb*}'", 'cat x/{{a,.inb*},{1..5000}}',
   ])('2f7a4237: inbound key behind braces, denies %s', async (cmd) => {
     expect((await gate()).inboundSigKeyBashSegmentAllowed(cmd), cmd).toBe(false)
   })
   it.each(['cat x/{.tvmi-r*,y}>o', 'cat x/{.tvmi-r*,y}', 'cat {x/.tvmi-r*,y}', 'cat x/{a,{.tvmi-r*,b}}', 'cat x/.tvmi-{receipt,z}-key', 'cat x/.tvmi-r{eceipt-key,z}',
     'cat x/{.tvmi-receipt,z}-key', 'cat x/.tvmi-receipt{,-key}', 'cat x/{y,.tvmi-h*}', 'cat x/.tvmi-{high,z}water', 'npx tsx scripts/{tvmi*,y}',
-    'npx tsx {scripts/tvmi-h*,y}', 'npx tsx scripts/tvmi-high{water,z}-reconcile.ts', 'npx tsx scripts/tvmi-highwater-{reconcile,z}.ts',
+    'npx tsx {scripts/tvmi-h*,y}', r`cat x/{a\},.tvmi-r*}`, r`cat x/{\{,.tvmi-r*}`, 'cat x/{$(echo a),.tvmi-r*}', r`ls ~/Library/Application\ Support/Mar{'}',veen}`, 'npx tsx scripts/tvmi-high{water,z}-reconcile.ts', 'npx tsx scripts/tvmi-highwater-{reconcile,z}.ts',
     'rg {-g,*receipt-key}>o', "sh -c 'rg {-g,*receipt-key} .'", r`ls ~/Lib{rary,x}/Application\ Support/Marveen`, r`ls ~/Library/Application\ Support/Mar{veen,x}`,
     r`ls ~/{Library/Application\ Support/Marveen,x}`, // denied on base too
   ])('2f7a4237: tvmi key, high-water record, script and key dir behind braces, deny %s', async (cmd) => {

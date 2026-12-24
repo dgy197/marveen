@@ -569,9 +569,9 @@ export function inboundSigKeyBashSegmentAllowed(seg, definite) {
   const raw = substituteDefinite(String(seg ?? ''), definite)
   const unquoted = raw.replace(/\$(?=['"])|["'\\]/g, '')
   if (INBOUND_SIG_KEY_MENTION_RX.test(raw) || INBOUND_SIG_KEY_MENTION_RX.test(unquoted)) return false
-  const cut = shellCutWords(raw, unquoted), braced = braceReadings(raw, unquoted, cut)
-  if (!braced || [...braced.ws, ...braced.cut].some((w) => INBOUND_SIG_KEY_MENTION_RX.test(w))) return false
-  return [unquoted.split(/\s+/), cut, braced.ws, braced.cut, braced.pairs].every((words) =>
+  const braced = braceReadings(raw, unquoted)
+  if (!braced || braced.flat().some((w) => INBOUND_SIG_KEY_MENTION_RX.test(w))) return false
+  return [unquoted.split(/\s+/), shellCutWords(raw, unquoted), ...braced].every((words) =>
     keyNameGlobsAllowed(words, INBOUND_SIG_KEY_NAME) && inboundSigFileOptGlobsAllowed(words))
 }
 
@@ -584,9 +584,11 @@ function shellCutWords(raw, unquoted) {
 }
 
 // Card 2f7a4237: more readings, the words after the shell's BRACE expansion (`x/{<name glob>,y}`, and a name only braces
-// spell). Deny-only: the two readings above stay as they are. Quoted braces are expanded too (`sh -c '...'`, and rg expands
-// the braces of a -g value itself), except in a quoted word with blanks that is no option value: the whitespace reading
-// has its pieces. `pairs`: every expansion after its original previous word, so each one is seen as the value of `-g` / `-name`.
+// spell). Deny-only: the two readings above stay as they are. `live`: the words with a quoted or escaped brace or comma
+// blanked, so it cannot break the real group (`{\},<glob>}`); `cut` and `ws`: quoted braces expanded too (`sh -c '...'`,
+// and rg expands the braces of a -g value itself), except in a quoted word with blanks that is no option value (`ws` has
+// its pieces). A substitution inside a group may hold blanks (`{$(echo a),<glob>}`), so the text is also read with each
+// one blanked. `pairs`: every expansion after its original previous word, so each one is seen as the value of `-g` / `-name`.
 // Past the cap: null (deny) when the shell itself would expand that many words; for quoted text (compact JSON, inline code)
 // the word stays unexpanded: THE LIMIT, the same class as a name built inside an interpreter.
 function braceExpansions(word) {
@@ -598,19 +600,29 @@ function braceExpansions(word) {
   const w = cs.join('').replace(/\{(-?\w+\.\.-?\w+)\.\.-?\d+\}/g, '{$1}').replace(/\{-?\d+\.\.-?\d+\}/g, '0')
   return w.includes('{') ? expandBraces(w, BRACE_EXPANSION_CAP)?.reverse() ?? null : [w] // the shell's order (`rg {-g,X}`)
 }
-/** { ws, cut, pairs }: the two readings expanded, and the pairs; null = the shell would expand past the cap. */
-function braceReadings(raw, unquoted, cut) {
-  if (!unquoted.includes('{')) return { ws: [], cut: [], pairs: [] }
-  const live = quotedWords(raw.replace(/\$(?=['"])/g, ''))?.map((w) => w.map((x) => (x.q && /[{},]/.test(x.c) ? '_' : x.c)).join(''))
-  if (live?.some((w) => !braceExpansions(w))) return null
-  const isValue = (i) => (inboundSigFileOpt(cut[i]) ?? inboundSigFileOpt(cut[i - 1] ?? '')) !== undefined
-  const pairs = []
-  const expand = (words) => words.flatMap((w, i) => {
-    const alts = w.includes('{') ? braceExpansions(w) ?? [w] : [w]
-    if (alts.length > 1 && i > 0) for (const a of alts) pairs.push(words[i - 1], a)
+/** The expanded readings, each a word list; null = the shell would expand past the cap. */
+function braceReadings(raw, unquoted) {
+  if (!unquoted.includes('{')) return []
+  const pairs = [], out = [pairs]
+  const expand = (words) => out.push(words.flatMap((w, i) => {
+    if (!w.includes('{')) return [w]
+    const alts = (braceExpansions(w) ?? [w]).filter(Boolean) // the shell drops an empty expansion (`rg {-g,} X`)
+    if (i > 0) for (const a of alts) pairs.push(words[i - 1], a)
     return alts
-  })
-  return { ws: expand(unquoted.split(/\s+/)), cut: expand(cut.map((w, i) => (live && /\s/.test(w) && !isValue(i) ? live[i] : w))), pairs }
+  }))
+  expand(unquoted.split(/\s+/))
+  let blanked = raw
+  for (let prev = ''; prev !== blanked;) { prev = blanked; blanked = blanked.replace(/\$\([^()]*\)|`[^`]*`|\$\{[^{}]*\}/g, '_') }
+  for (const text of new Set([raw, blanked])) {
+    const qw = quotedWords(text.replace(/\$(?=['"])/g, ''))
+    const cut = shellCutWords(text, text.replace(/\$(?=['"])|["'\\]/g, ''))
+    const live = qw?.map((w) => w.map((x) => (x.q && /[{},]/.test(x.c) ? '_' : x.c)).join('')) ?? cut
+    if (live.some((w) => !braceExpansions(w))) return null
+    const isValue = (i) => (inboundSigFileOpt(cut[i]) ?? inboundSigFileOpt(cut[i - 1] ?? '')) !== undefined
+    expand(live)
+    expand(cut.map((w, i) => (qw && /\s/.test(w) && !isValue(i) ? live[i] : w)))
+  }
+  return out
 }
 
 function keyNameGlobsAllowed(words, name) {
@@ -654,9 +666,9 @@ export function tvmiReceiptKeyBashSegmentAllowed(seg, definite) {
   const raw = substituteDefinite(String(seg ?? ''), definite)
   const unquoted = raw.replace(/\$(?=['"])|["'\\]/g, '')
   if (TVMI_RECEIPT_KEY_MENTION_RX.test(raw) || TVMI_RECEIPT_KEY_MENTION_RX.test(unquoted)) return false
-  const cut = shellCutWords(raw, unquoted), braced = braceReadings(raw, unquoted, cut)
-  if (!braced || [...braced.ws, ...braced.cut].some((w) => TVMI_RECEIPT_KEY_MENTION_RX.test(w))) return false
-  for (const words of [unquoted.split(/\s+/), cut, braced.ws, braced.cut, braced.pairs]) {
+  const cut = shellCutWords(raw, unquoted), braced = braceReadings(raw, unquoted)
+  if (!braced || braced.flat().some((w) => TVMI_RECEIPT_KEY_MENTION_RX.test(w))) return false
+  for (const words of [unquoted.split(/\s+/), cut, ...braced]) {
     if (!keyNameGlobsAllowed(words, TVMI_RECEIPT_KEY_NAME) || !inboundSigFileOptGlobsAllowed(words, TVMI_RECEIPT_KEY_NAME)) return false
     if (!keyNameGlobsAllowed(words, TVMI_HIGHWATER_NAME) || !inboundSigFileOptGlobsAllowed(words, TVMI_HIGHWATER_NAME) || words.some(tvmiReconcileGlob)) return false
   }
@@ -665,7 +677,7 @@ export function tvmiReceiptKeyBashSegmentAllowed(seg, definite) {
   const hit = (p) => p.some((c, i) => i + 2 < p.length && !(i > 0 && /(^|\s)$/.test(p[i - 1])) && alts(c.split(/\s+/).pop(), 'Library') &&
     alts(p[i + 1], 'Application Support') && alts(p[i + 2].split(/\s+/)[0], 'Marveen'))
   // the dir rule on both readings too (card 41938397): `cat<Library/...`, `.../Marveen>out`
-  return [unquoted, cut.join(' '), braced.ws.join(' '), braced.cut.join(' ')].every((u) => {
+  return [unquoted, cut.join(' '), ...braced.map((words) => words.join(' '))].every((u) => {
     const p = u.split(/\/+/).filter((c) => c !== '.')
     return !hit(p) && !hit(p.reduce((a, c) => (c === '..' && a.length ? (a.pop(), a) : (a.push(c), a)), []))
   })
