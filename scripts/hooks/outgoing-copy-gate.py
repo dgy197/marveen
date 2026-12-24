@@ -526,7 +526,7 @@ def _anchorable_head(h) -> bool:
     if _SENDER_PROG.match(prog) or _MAIL_PROG.match(prog) or _SENDPY.match(prog) or _GRAPHMAIL.match(prog):
         return True
     words = [t for t in h[1:] if not t.startswith("-")]
-    if _PYTHON.match(prog):   # the first program word, never a -c / -m string
+    if _PYTHON3_NAME.match(prog):   # the first program word, never a -c / -m string
         return bool(words) and not any(t in ("-c", "-m") for t in h[1:h.index(words[0])]) and bool(_SENDPY.match(_basename(words[0])))
     return bool(_GRAPHMAIL_RUNNER.match(prog)) and any(_GRAPHMAIL.match(_basename(t)) for t in words)
 
@@ -695,7 +695,7 @@ def _route_anchor_strict(h, cwd) -> bool:
     if _GRAPHMAIL.match(prog):
         return True
     words = [t for t in h[1:] if not t.startswith("-")]
-    if _PYTHON.match(prog):
+    if _PYTHON3_NAME.match(prog):
         return bool(words) and _route_own_file(words[0], cwd, "scripts/support-mail/send.py")
     return bool(_GRAPHMAIL_RUNNER.match(prog)) and any(_GRAPHMAIL.match(_basename(t)) for t in words)
 
@@ -835,7 +835,10 @@ def _send_route_impl(cmd: str, cwd=None) -> str:
 
 _SENDPY = re.compile(r"^send\.py$", re.I)
 # SUBAGENTMAILGATE1016: a version-suffixed interpreter (python3.12, python3.13t) is the same python.
-_PYTHON = re.compile(r"^python(3(\.\d+t?)?)?$", re.I)
+# 9593e4c5 (T6): python2 and pypy run the same programs. _PYTHON3_NAME stays where a match means "no send" (or grants
+# the anchored route): the wider name there would turn today's deny (`python2 $SENDER $ARGS`) into an allow.
+_PYTHON = re.compile(r"^(?:python(?:2(?:\.\d+)?|3(?:\.\d+t?)?)?|pypy(?:2|3)?(?:\.\d+)?)$", re.I)
+_PYTHON3_NAME = re.compile(r"^python(3(\.\d+t?)?)?$", re.I)
 # A ket kapu (ez + scripts/email-send-gate.mjs) SZANDEKOSAN azonos
 # felismeres-szemantikat visel, es ezt kozos eset-lista orzi
 # (send-invocation-cases.json + konformancia-teszt): a divergencia
@@ -3599,9 +3602,17 @@ def _reads_program_from_stdin(h) -> bool:
             # a bare `.` / `source` reads nothing ("filename argument required"); `source <(...)` leaves a `<` token
             return _file_stdin_in(rest)
         return _stdin_operand_word(words[0])
+    # 9593e4c5 (T1): the word after `<<<` is the here-string's text, no flag (`python3 <<< -c <<< "$P"`): a second reading
+    # takes the argv without the here-strings, and either reading may say "the program comes from stdin"
+    here = any(_HERESTR_OP.match(t) for t in rest if not isinstance(t, _QuotedTok))
+    bare = _drop_herestrings(rest) if here else None
     if _PYTHON.match(prog):
         if _code_string_execs_stdin_head(h):
             return True   # SENDGATESTDINEXEC1116
+        if bare is not None and not any(re.match(r"^-[cm]", t) for t in bare):
+            b = _python_args(bare)
+            if b["code"] is None and not b["module"] and _python_script_operand(bare)[0] is None:
+                return True
         if any(re.match(r"^-[cm]", t) for t in rest):
             return False
         # EMAILGATEOPT1207 (card ff8723f2 A5c): a code string or module named inside an option cluster (`-uc CODE`,
@@ -3614,6 +3625,8 @@ def _reads_program_from_stdin(h) -> bool:
     if prog.lower() in ("node", "nodejs"):
         if _code_string_execs_stdin_head(h):
             return True   # SENDGATESTDINEXEC1116
+        if bare is not None and not any(t in ("-e", "--eval", "-p", "--print") for t in bare) and _python_script_operand(bare)[0] is None:
+            return True
         return not any(t in ("-e", "--eval", "-p", "--print") for t in rest) and _no_script_either(rest)
     if _AT_PROG.match(prog):
         return _at_reads_stdin(rest)   # card 6a527354 (M4b)
@@ -3967,7 +3980,7 @@ def _varargs_hidden_sends(toks) -> bool:
         return False
     head = toks[k]
     hb = _basename(head)
-    if head.startswith(("#", "-")) or hb in _VARARGS_DATA_PROGS or _PYTHON.match(hb) or _NODEISH.match(hb) or _VARARGS_PURE.match(head):
+    if head.startswith(("#", "-")) or hb in _VARARGS_DATA_PROGS or _PYTHON3_NAME.match(hb) or _NODEISH.match(hb) or _VARARGS_PURE.match(head):
         return False
     j = k + 1
     while j < len(toks) and toks[j].startswith("-") and len(toks[j]) > 1:
@@ -4057,7 +4070,7 @@ def _varargs_hidden_head(toks, names=None) -> bool:
             return False
     if len(toks) - k < 3:
         return False
-    if head.startswith(("#", "-")) or hb in _VARARGS_DATA_PROGS or _PYTHON.match(hb) or _NODEISH.match(hb):
+    if head.startswith(("#", "-")) or hb in _VARARGS_DATA_PROGS or _PYTHON3_NAME.match(hb) or _NODEISH.match(hb):
         return False
     j = k + 1
     while j < len(toks) and toks[j].startswith("-") and len(toks[j]) > 1:
@@ -4503,7 +4516,7 @@ def _tmux_command_strings(prog, rest):
 
 def _wrapper_c_strings(prog, rest):
     if (_WRAPPER_SHELL.match(prog) or prog == "emulate" or prog in _VARARGS_DATA_PROGS or prog in _SENDER_LOOKUP_PROGS
-            or prog in _C_DATA_PROGS or _PYTHON.match(prog) or _NODEISH.match(prog) or re.search(r"[$`]", prog)):
+            or prog in _C_DATA_PROGS or _PYTHON3_NAME.match(prog) or _NODEISH.match(prog) or re.search(r"[$`]", prog)):
         return []   # a hidden program word (`$PY -c "$T"`) stays the MAILGATEVARARGS1020 documented limit: the HEAD1 rule (_varargs_hidden_head) reads `$PY $V`, never a -c string
     # BE-1a9d7c32: su / sg / runuser take a user or group name (`su git -c`, `su $USER -c`, `su -s "$SH" x -c`), not a
     # program, so no later word stops the walk there; runuser's program only comes after `--`.
@@ -4546,7 +4559,7 @@ def _wrapper_c_strings(prog, rest):
         b = _basename(t)
         # a later program word owns the -c after it: an interpreter, a data program or a hidden word
         # (`sandbox-exec -p P $PY -c "$T"`, `arch -arm64 grep -c 'x' f`); a shell's -c is shell text (`runuser -- sh -c`)
-        if not userw and (re.search(r"[$`]", t) or _PYTHON.match(b) or _NODEISH.match(b)
+        if not userw and (re.search(r"[$`]", t) or _PYTHON3_NAME.match(b) or _NODEISH.match(b)
                           or (b in _VARARGS_DATA_PROGS and not _WRAPPER_SHELL.match(b))):
             break
         i += 1
@@ -4602,7 +4615,7 @@ def _sender_any_position_sends(toks, stdin: bool = False) -> bool:
         # M7b1: one pass for all starts, and pnpm's run fallback
         start, prog_at = rstart, rprogs
     elif (toks[0].startswith(("-", "#")) or re.search(r"[<>\\\x00-\x1f]", toks[0]) or hb in _VARARGS_DATA_PROGS or hb in _SENDER_LOOKUP_PROGS
-            or _PYTHON.match(hb) or _NODEISH.match(hb) or _sender_no_run_line(toks, hl)):
+            or _PYTHON3_NAME.match(hb) or _NODEISH.match(hb) or _sender_no_run_line(toks, hl)):
         return False
     skip = _sender_skip_words(toks, hl)
     mp = None

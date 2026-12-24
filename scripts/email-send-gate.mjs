@@ -412,7 +412,10 @@ const SENDPY = /^send\.py$/i
 // SUBAGENTMAILGATE1016: a version-suffixed interpreter (python3.12, python3.13, and
 // the free-threaded python3.13t) is the same python; the old /^python3?$/ let it
 // through as "not an interpreter".
-const PYTHON = /^python(3(\.\d+t?)?)?$/i
+// 9593e4c5 (T6): python2 and pypy run the same programs. PYTHON3_NAME stays where a match means "no send": the wider
+// name there would turn today's deny (`python2 $SENDER $ARGS`) into an allow.
+const PYTHON = /^(?:python(?:2(?:\.\d+)?|3(?:\.\d+t?)?)?|pypy(?:2|3)?(?:\.\d+)?)$/i
+const PYTHON3_NAME = /^python(3(\.\d+t?)?)?$/i
 const NODEISH = /^(node|nodejs|tsx|ts-node|deno|bun|npx|zx)$/i // card c811d144 (M7a): nodejs is node
 const GRAPHMAIL = /^graph-mail(\.ts|\.js)?$/i
 // graph-forward (Brainy 2958): the CLI dispatches on the one word after its file
@@ -3241,8 +3244,15 @@ function readsProgramFromStdin(h) {
     if (!words.length) return fileStdinIn(rest)
     return stdinOperandWord(words[0])
   }
+  // 9593e4c5 (T1): the word after `<<<` is the here-string's text, no flag (`python3 <<< -c <<< "$P"`): a second reading
+  // takes the argv without the here-strings, and either reading may say "the program comes from stdin"
+  const bare = rest.some((t, i) => plainTok(rest, i) && HERESTR_OP.test(t)) ? dropHerestrings([...rest]) : null
   if (PYTHON.test(prog)) {
     if (codeStringExecsStdinHead(h)) return true // SENDGATESTDINEXEC1116
+    if (bare && !bare.some((t) => /^-[cm]/.test(t))) {
+      const b = pythonArgs(bare)
+      if (b.code === null && !b.module && pythonScriptOperand(bare).script === null) return true
+    }
     if (rest.some((t) => /^-[cm]/.test(t))) return false
     // EMAILGATEOPT1207 (card ff8723f2 A5d): a code string or module named inside an option cluster (`-uc CODE`, `-Ic CODE`,
     // `-um MOD`) is a program operand too; pythonArgs reports no script for it, so without this the old control
@@ -3253,6 +3263,7 @@ function readsProgramFromStdin(h) {
   }
   if (['node', 'nodejs'].includes(prog.toLowerCase())) {
     if (codeStringExecsStdinHead(h)) return true // SENDGATESTDINEXEC1116
+    if (bare && !bare.some((t) => ['-e', '--eval', '-p', '--print'].includes(t)) && pythonScriptOperand(bare).script === null) return true
     return !rest.some((t) => ['-e', '--eval', '-p', '--print'].includes(t)) && noScriptEither(rest)
   }
   if (AT_PROG.test(prog)) return atReadsStdin(rest) // card 6a527354 (M4b)
@@ -3547,7 +3558,7 @@ function varargsHiddenSends(toks) {
   if (n < 3) return false
   const head = toks[k]
   const hb = basename(head)
-  if (head.startsWith('#') || head.startsWith('-') || VARARGS_DATA_PROGS.has(hb) || PYTHON.test(hb) || NODEISH.test(hb) || VARARGS_PURE.test(head)) return false
+  if (head.startsWith('#') || head.startsWith('-') || VARARGS_DATA_PROGS.has(hb) || PYTHON3_NAME.test(hb) || NODEISH.test(hb) || VARARGS_PURE.test(head)) return false
   let j = k + 1
   while (j < toks.length && toks[j].startsWith('-') && toks[j].length > 1) j++
   if (j >= toks.length || !(VARARGS_PURE.test(toks[j]) || (/[?*[{]/.test(toks[j]) && !GLOB_KILL.test(toks[j])))) return false // the first: any hidden word (`g?g`), one word
@@ -3614,7 +3625,7 @@ function varargsHiddenHead(toks, names = null) {
     if (!globHead) return false
   }
   if (toks.length - k < 3) return false
-  if (head.startsWith('#') || head.startsWith('-') || VARARGS_DATA_PROGS.has(hb) || PYTHON.test(hb) || NODEISH.test(hb)) return false
+  if (head.startsWith('#') || head.startsWith('-') || VARARGS_DATA_PROGS.has(hb) || PYTHON3_NAME.test(hb) || NODEISH.test(hb)) return false
   let j = k + 1
   while (j < toks.length && toks[j].startsWith('-') && toks[j].length > 1) j++
   if (j < toks.length && !VARARGS_PURE_N.test(toks[j]) && !/[?*[{$`]/.test(toks[j])) {
@@ -3985,7 +3996,7 @@ function tmuxCommandStrings(prog, rest) {
 
 function wrapperCStrings(prog, rest) {
   if (WRAPPER_SHELL.test(prog) || prog === 'emulate' || VARARGS_DATA_PROGS.has(prog) || SENDER_LOOKUP_PROGS.has(prog) ||
-      C_DATA_PROGS.has(prog) || PYTHON.test(prog) || NODEISH.test(prog) || /[$`]/.test(prog)) return [] // a hidden program word (`$PY -c "$T"`) stays the MAILGATEVARARGS1020 documented limit: the HEAD1 rule (varargsHiddenHead) reads `$PY $V`, never a -c string
+      C_DATA_PROGS.has(prog) || PYTHON3_NAME.test(prog) || NODEISH.test(prog) || /[$`]/.test(prog)) return [] // a hidden program word (`$PY -c "$T"`) stays the MAILGATEVARARGS1020 documented limit: the HEAD1 rule (varargsHiddenHead) reads `$PY $V`, never a -c string
   // BE-1a9d7c32: su / sg / runuser take a user or group name (`su git -c`, `su $USER -c`), no later word stops the walk
   // there; runuser's program only comes after `--`. Mirrors _wrapper_c_strings.
   let userw = C_USER_WRAPPERS.has(prog)
@@ -4019,7 +4030,7 @@ function wrapperCStrings(prog, rest) {
     const b = basename(t)
     // a later program word owns the -c after it: an interpreter, a data program or a hidden word
     // (`sandbox-exec -p P $PY -c "$T"`, `arch -arm64 grep -c 'x' f`); a shell's -c is shell text (`runuser -- sh -c`)
-    if (!userw && (/[$`]/.test(t) || PYTHON.test(b) || NODEISH.test(b) || (VARARGS_DATA_PROGS.has(b) && !WRAPPER_SHELL.test(b)))) break
+    if (!userw && (/[$`]/.test(t) || PYTHON3_NAME.test(b) || NODEISH.test(b) || (VARARGS_DATA_PROGS.has(b) && !WRAPPER_SHELL.test(b)))) break
     i++
   }
   return [...out]
@@ -4068,7 +4079,7 @@ function senderAnyPositionSends(toks, stdin = false) {
     start = rstart
     progAt = rprogs
   } else if (toks[0].startsWith('-') || toks[0].startsWith('#') || /[<>\\\x00-\x1f]/.test(toks[0]) || VARARGS_DATA_PROGS.has(hb) || SENDER_LOOKUP_PROGS.has(hb) ||
-      PYTHON.test(hb) || NODEISH.test(hb) || senderNoRunLine(toks, hl)) return false
+      PYTHON3_NAME.test(hb) || NODEISH.test(hb) || senderNoRunLine(toks, hl)) return false
   const skip = senderSkipWords(toks, hl)
   let mp = null
   let scan = null

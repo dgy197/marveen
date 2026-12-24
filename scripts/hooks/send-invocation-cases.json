@@ -20057,6 +20057,86 @@
       "name": "EMAILGATEOPT1207: control: node -p with harmless code",
       "cmd": "node -p \"1+1\"",
       "expected": false
+    },
+    {
+      "name": "9593e4c5 (T1): a -c looking here-string word before the python program",
+      "cmd": "python3 <<< -c <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T1): a -e looking here-string word before the node program",
+      "cmd": "node <<< -e <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T1): env python3, a -c looking here-string word",
+      "cmd": "env python3 <<< -c <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T1): sh -c python3, a -m looking here-string word",
+      "cmd": "sh -c 'python3 <<< -m <<< \"$P\"'",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T6): python2 reads its program from a here-string",
+      "cmd": "python2 <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T6): pypy3 -c code that sends",
+      "cmd": "pypy3 -c 'import smtplib; smtplib.SMTP(\"h\").sendmail(\"a@b\", [\"c@d\"], \"x\")'",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T6): env pypy3 reads its program from a here-string",
+      "cmd": "env pypy3 <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T6): sh -c python2.7 with a here-string program",
+      "cmd": "sh -c 'python2.7 <<< \"$P\"'",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T6): python2 runs send.py with a recipient",
+      "cmd": "python2 send.py --to a@b.hu",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T6): python2 with a variable script path keeps its verdict",
+      "cmd": "python2 $SENDER $ARGS",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T6): control: python2 --version",
+      "cmd": "python2 --version",
+      "expected": false
+    },
+    {
+      "name": "9593e4c5 (T6): control: pypy3 -V",
+      "cmd": "pypy3 -V",
+      "expected": false
+    },
+    {
+      "name": "9593e4c5 (T1): control: python3 -uc code, the here-string is data",
+      "cmd": "python3 -uc 'import sys, json; json.load(sys.stdin)' <<< \"$J\"",
+      "expected": false
+    },
+    {
+      "name": "9593e4c5 (T1): control: python3 -c code, the here-string is data",
+      "cmd": "python3 -c 'print(1)' <<< \"$P\"",
+      "expected": false
+    },
+    {
+      "name": "9593e4c5 (T1): control: node -e code, the here-string is data",
+      "cmd": "node -e 'console.log(1)' <<< \"$P\"",
+      "expected": false
+    },
+    {
+      "name": "9593e4c5 (T6): control: pypy3 -c harmless code",
+      "cmd": "pypy3 -c 'print(1)'",
+      "expected": false
     }
   ]
 }
