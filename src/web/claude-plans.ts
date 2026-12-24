@@ -24,10 +24,11 @@
 // kept pure (raw JSON string + homeDir in, validated array out) so it unit-
 // tests without the fs, mirroring resolveClaudeConfigDir in agent-config.ts.
 
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { atomicWriteFileSync } from './atomic-write.js'
+import { encodeClaudeProjectDir } from '../claude-project-dir.js'
 import {
   expandAndValidateConfigDir,
   readAgentClaudeConfigDir,
@@ -334,13 +335,47 @@ export function agentIsolatedConfigDir(name: string, projectRootOverride?: strin
 // `projectRootOverride` exists for the tests: the isolated dir is found by
 // probing the filesystem, so the probe root has to be redirectable to a
 // fixture. Production callers pass nothing.
-export function resolveAgentConfigDirForRead(name: string, projectRootOverride?: string): string | null {
+//
+// MEASURED 2026-12-24: presence alone is not enough. An agent moved from a
+// Claude login to a custom provider runs on ~/.claude again, its isolated dir
+// stays behind, and the context guard read 129k there while the live session
+// was at 285k. So the shared root wins when THIS agent's newest transcript
+// there is strictly newer.
+export function resolveAgentConfigDirForRead(
+  name: string,
+  projectRootOverride?: string,
+  homeDirOverride?: string,
+): string | null {
   const configured = resolveAgentConfigDir(name, projectRootOverride).configDir
   if (configured) return configured
   const isolated = agentIsolatedConfigDir(name, projectRootOverride)
   // `projects` is what a transcript reader is after. Requiring it (rather than
   // just the directory) keeps a half-provisioned dir from shadowing the shared
   // root that the agent may genuinely still be using.
-  if (existsSync(join(isolated, 'projects'))) return isolated
-  return null
+  if (!existsSync(join(isolated, 'projects'))) return null
+  try {
+    const encoded = encodeClaudeProjectDir(join(projectRootOverride ?? PROJECT_ROOT, 'agents', name))
+    const shared = join(homeDirOverride ?? homedir(), '.claude')
+    const newest = (root: string) => newestTranscriptMtime(join(root, 'projects', encoded))
+    return newest(shared) > newest(isolated) ? null : isolated
+  } catch {
+    return isolated
+  }
+}
+
+/** Newest *.jsonl mtime in a project dir, -1 when there is none. Throws when the dir is there but unreadable. */
+function newestTranscriptMtime(dir: string): number {
+  let entries: string[]
+  try {
+    entries = readdirSync(dir)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return -1
+    throw err
+  }
+  let newest = -1
+  for (const f of entries) {
+    if (!f.endsWith('.jsonl')) continue
+    try { newest = Math.max(newest, statSync(join(dir, f)).mtimeMs) } catch { continue }
+  }
+  return newest
 }
