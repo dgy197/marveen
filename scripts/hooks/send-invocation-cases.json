@@ -20232,6 +20232,11 @@
       "name": "9593e4c5 (T6): control: a python2 heredoc that only prints",
       "cmd": "python2 - <<'PY'\nprint(1)\nPY",
       "expected": false
+    },
+    {
+      "name": "9593e4c5 (T1): control: python3 -c without a code word, the here-string is data",
+      "cmd": "python3 -c <<< \"$P\"",
+      "expected": false
     }
   ]
 }
