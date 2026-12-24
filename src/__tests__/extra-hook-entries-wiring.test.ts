@@ -138,7 +138,7 @@ describe('a valid entry is appended after the built-ins and changes nothing else
     expect(cmd.startsWith(MARK)).toBe(true)
     expect(cmd).toContain('command -v python3')
     expect(cmd).toContain(GATE_FAIL_CLOSED_TAG)
-    expect(cmd).toContain('timeout -k 1 118 ')
+    expect(cmd).toContain('then /usr/bin/timeout -k 1 118 ')
     // MAINEXTRAHOOKS1123 (c), fleet re-review of #3064: isolated like the built-in gates, plus -B (no bytecode)
     expect(cmd).toContain(`python3 -I -S -B "${join(PROJECT_ROOT, gateRel)}"`)
   })

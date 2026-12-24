@@ -133,8 +133,11 @@ describe('pruneStaleHookEntries', () => {
   const liveFiles = new Set(['/opt/app/scripts/hooks/staleness-guard.py'])
   const fileExists = (p: string) => liveFiles.has(p)
 
-  it('reads the path out of the fail-closed wrapper form (`"<path>"; else ...`), live or stale', () => {
-    const wrap = (p: string) => `if command -v timeout >/dev/null 2>&1; then timeout -k 1 8 "/usr/bin/node" "${p}"; else "/usr/bin/node" "${p}"; fi; rc=$?; exit "$rc"`
+  it.each([
+    ['PATH-looked-up (older installs)', 'if command -v timeout >/dev/null 2>&1; then timeout'],
+    ['absolute', 'if [ -x /usr/bin/timeout ]; then /usr/bin/timeout'],
+  ])('reads the path out of the fail-closed wrapper form (`"<path>"; else ...`), live or stale: %s', (_name, head) => {
+    const wrap = (p: string) => `${head} -k 1 8 "/usr/bin/node" "${p}"; else "/usr/bin/node" "${p}"; fi; rc=$?; exit "$rc"`
     const settings: Record<string, unknown> = { hooks: { PreToolUse: [
       { matcher: 'Bash', hooks: [{ type: 'command', command: wrap('/opt/gone/scripts/self-pace-gate.mjs') }] },
       { matcher: 'Bash', hooks: [{ type: 'command', command: wrap('/opt/app/scripts/hooks/staleness-guard.py') }] },

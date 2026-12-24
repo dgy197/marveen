@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
@@ -10,6 +10,8 @@ import {
   failClosedGateRun,
   gateDeadlineSec,
   GATE_FAIL_CLOSED_TAG,
+  GATE_PERL_BIN,
+  GATE_TIMEOUT_BIN,
   EMAIL_THREAD_REPLY_FLAG,
   injectEmailSendGate,
   injectSelfPaceGate,
@@ -27,7 +29,8 @@ import { PROJECT_ROOT } from '../config.js'
 // AGENTEGRESS1111: spawned hooks must not inherit the running agent's vendor exceptions.
 delete process.env.BASH_EGRESS_AGENT_VENDOR_HOSTS
 
-const HAS_TIMEOUT = spawnSync('/bin/sh', ['-c', 'command -v timeout'], { encoding: 'utf-8' }).status === 0
+// Which deadline branch the wrapper takes on this host: coreutils timeout (124) or else perl's alarm (142).
+const DEADLINE_RC = existsSync(GATE_TIMEOUT_BIN) ? 'rc=124' : 'rc=142'
 const SHELLS = ['/bin/sh', '/bin/bash']
 
 let tmp: string
@@ -126,11 +129,11 @@ describe('the fail-closed tail, on stand-in gates', () => {
         expect(JSON.parse(r.stdout)).toEqual([EMAIL_THREAD_REPLY_FLAG])
       })
 
-      it.skipIf(!HAS_TIMEOUT)('a hung gate ends at the wrapper\'s deadline, inside the hook timeout, and blocks', () => {
+      it.skipIf(!existsSync(GATE_TIMEOUT_BIN) && !existsSync(GATE_PERL_BIN))('a hung gate ends at the wrapper\'s deadline, inside the hook timeout, and blocks', () => {
         const g = fakeGate('hang.mjs', 'setTimeout(() => {}, 60_000)')
         const r = run(shell, hookCommand(g, [], 3)) // hook timeout 3 s -> the gate's deadline 1 s
         expect(r.rc).toBe(2)
-        expect(r.stderr).toContain('rc=124')
+        expect(r.stderr).toContain(DEADLINE_RC)
         expect(r.ms).toBeLessThan(3000)
       })
     })
@@ -153,7 +156,7 @@ describe('the builders', () => {
     expect(gateDeadlineSec(10)).toBe(8)
     expect(gateDeadlineSec(15)).toBe(13)
     expect(gateDeadlineSec(2)).toBe(1)
-    expect(hookCommand('/d/g.mjs', [], 15)).toContain('timeout -k 1 13 ')
+    expect(hookCommand('/d/g.mjs', [], 15)).toContain('then /usr/bin/timeout -k 1 13 ')
   })
 
   it('refuses an argument or a label that would need shell quoting', () => {

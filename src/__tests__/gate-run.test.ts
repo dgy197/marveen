@@ -60,7 +60,7 @@ function run(shell: string, command: string, input = '{}', extraEnv: NodeJS.Proc
 
 const DENY_JSON = JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'x' } })
 
-describe('gate-run.sh, switched OFF (no store/.gate-run-v2): the gate runs exactly as before', () => {
+describe('gate-run.sh, switched OFF (no store/.gate-run-v2): the launcher only execs the gate', () => {
   for (const shell of SHELLS) {
     it(`${shell}: rc, stdout and the environment are the gate's own`, () => {
       setMarker(V2(), false)
@@ -143,7 +143,9 @@ describe('gate-run.sh, switched ON', () => {
         const PATH = join(base, 'empty-path')
         mkdirSync(PATH, { recursive: true })
         const noTimeout = spawnSync('/bin/sh', ['-c', 'command -v timeout'], { env: { PATH } }).status !== 0
-        const r = run(shell, wired(gate('hang-nt.sh', '/bin/cat >/dev/null; /bin/sleep 30')), '{}', { PATH })
+        // The tail takes /usr/bin/timeout by its absolute path where the host has one, so that branch is switched off too.
+        const cmd = wired(gate('hang-nt.sh', '/bin/cat >/dev/null; /bin/sleep 30')).split('[ -x /usr/bin/timeout ]').join('[ -x /nonexistent/timeout ]')
+        const r = run(shell, cmd, '{}', { PATH })
         expect(r.rc).toBe(2)
         expect(r.ms).toBeLessThan((HOOK_TIMEOUT - 0.5) * 1000)
         expect(r.stderr).toContain('hatarido')

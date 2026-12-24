@@ -92,7 +92,7 @@ describe('B3 (BE-3): the db-write-gate hook is a 15 s gate (timeout -k 1 13, lau
     injectDbWriteGate(s)
     const [e] = entries(s)
     expect(e.hooks[0].timeout).toBe(15)
-    expect(e.hooks[0].command).toContain('timeout -k 1 13 ')
+    expect(e.hooks[0].command).toContain('then /usr/bin/timeout -k 1 13 ')
     expect(e.hooks[0].command).toContain('mark 12 ')
   })
   it('an existing install\'s old 10 s entry is REPLACED, not duplicated', () => {

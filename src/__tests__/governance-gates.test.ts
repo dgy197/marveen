@@ -511,7 +511,7 @@ describe('test-run-gate scaffold wiring', () => {
     expect(cmd).toContain('command -v node >/dev/null 2>&1 ||')
     expect(cmd).toContain('exit 2')
     // card ff8723f2: the gate runs through the launcher (gate-run.sh), which execs node itself
-    expect(cmd).toContain('timeout -k 1 8 /bin/sh "$CLAUDE_PROJECT_DIR/scripts/hooks/gate-run.sh" gate=test-')
+    expect(cmd).toContain('then /usr/bin/timeout -k 1 8 /bin/sh "$CLAUDE_PROJECT_DIR/scripts/hooks/gate-run.sh" gate=test-')
     expect(cmd).toContain('[ "$rc" = 0 ] || [ "$rc" = 2 ]')
     expect(cmd).toContain('exit "$rc"')
   })

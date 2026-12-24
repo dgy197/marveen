@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, cpSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync, rmSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
@@ -8,6 +8,8 @@ import {
   pythonHookCommand,
   failClosedGateRun,
   GATE_FAIL_CLOSED_TAG,
+  GATE_PERL_BIN,
+  GATE_TIMEOUT_BIN,
 } from '../web/agent-scaffold.js'
 import { PROJECT_ROOT } from '../config.js'
 
@@ -17,9 +19,10 @@ import { PROJECT_ROOT } from '../config.js'
 // heredoc body in the python twin) let the call through. The wrapper now falls back to a perl `alarm`
 // deadline (exit 142), which the rc check turns into a deny.
 //
-// Every command below runs through /bin/sh with a PATH that has NO `timeout`/`gtimeout` (a shim directory
-// with only perl and python3). The probed commands are only TEXT inside the hook JSON; what executes is the
-// generated wrapper and the real gate script on a disposable copy of scripts/.
+// Which branch runs is decided by `-x` on two absolute paths, not by the PATH. So that the perl branch is the one
+// under test on every host (a Linux has /usr/bin/timeout), run() points the `timeout` test at a path that does not
+// exist. The probed commands are only TEXT inside the hook JSON; what executes is the generated wrapper and the
+// real gate script on a disposable copy of scripts/.
 
 const HOOK_TIMEOUT = 3 // seconds -> the gate's own deadline is 1 s
 const BIG = 200_000
@@ -33,7 +36,7 @@ function which(bin: string): string | null {
   const r = spawnSync('/bin/sh', ['-c', `command -v ${bin}`], { encoding: 'utf-8' })
   return r.status === 0 ? r.stdout.trim() : null
 }
-const HAVE_PERL = which('perl') !== null
+const HAVE_PERL = existsSync(GATE_PERL_BIN)
 const HAVE_PY = which('python3') !== null
 
 beforeAll(() => {
@@ -53,9 +56,12 @@ beforeAll(() => {
 })
 afterAll(() => { rmSync(tmp, { recursive: true, force: true }) })
 
+/** The same command as on a host without /usr/bin/timeout: the perl branch runs. */
+const perlBranch = (command: string) => command.split(`[ -x ${GATE_TIMEOUT_BIN} ]`).join('[ -x /nonexistent/timeout ]')
+
 function run(command: string, input = '{}', extraEnv: NodeJS.ProcessEnv = {}) {
   const t0 = Date.now()
-  const r = spawnSync('/bin/sh', ['-c', command], { input, env: { ...env, ...extraEnv }, cwd: join(tmp, 'cwd'), encoding: 'utf-8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 })
+  const r = spawnSync('/bin/sh', ['-c', perlBranch(command)], { input, env: { ...env, ...extraEnv }, cwd: join(tmp, 'cwd'), encoding: 'utf-8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 })
   return { rc: r.status, stdout: r.stdout, stderr: r.stderr, ms: Date.now() - t0 }
 }
 
@@ -65,16 +71,17 @@ function hookJson(command: string): string {
 
 const blocked = (r: { rc: number | null; stdout: string }) => r.rc === 2 || /"permissionDecision"\s*:\s*"deny"/.test(r.stdout)
 
-it('the test PATH has no timeout or gtimeout (else the perl branch would not be the one under test)', () => {
-  const r = spawnSync('/bin/sh', ['-c', 'command -v timeout; command -v gtimeout'], { env, encoding: 'utf-8' })
-  expect(r.stdout.trim()).toBe('')
+it('perlBranch() switches the timeout branch off in a built command (else the perl branch would not be under test)', () => {
+  const cmd = hookCommand('/d/g.mjs', [], 15)
+  expect(perlBranch(cmd)).not.toBe(cmd)
+  expect(perlBranch(cmd)).not.toContain(`[ -x ${GATE_TIMEOUT_BIN} ]`)
 })
 
 describe('the wrapper text', () => {
   it('tries coreutils timeout first, perl second, the bare run last; same deadline in the first two', () => {
     const cmd = hookCommand('/d/g.mjs', [], 15)
-    const iT = cmd.indexOf('timeout -k 1 13 ')
-    const iP = cmd.indexOf(`elif command -v perl >/dev/null 2>&1; then perl -e 'use POSIX (); $SIG{ALRM}="DEFAULT"; POSIX::sigprocmask(POSIX::SIG_UNBLOCK(), POSIX::SigSet->new(POSIX::SIGALRM())); alarm 13; exec @ARGV or die "exec failed\\n"' `)
+    const iT = cmd.indexOf('if [ -x /usr/bin/timeout ]; then /usr/bin/timeout -k 1 13 ')
+    const iP = cmd.indexOf(`elif [ -x /usr/bin/perl ]; then /usr/bin/perl -e 'use POSIX (); $SIG{ALRM}="DEFAULT"; POSIX::sigprocmask(POSIX::SIG_UNBLOCK(), POSIX::SigSet->new(POSIX::SIGALRM())); alarm 13; exec @ARGV or die "exec failed\\n"' `)
     const iB = cmd.indexOf('; else ')
     expect(iT).toBeGreaterThan(-1)
     expect(iP).toBeGreaterThan(iT)
@@ -96,12 +103,12 @@ describe.skipIf(!HAVE_PERL)('the checked-in main settings carry exactly what the
     // card ff8723f2: 23 fail-closed gates in the fork's settings (upstream 22 counts shell-rescan-guard but has no test-run-gate).
     expect(wrapped.length).toBe(23)
     for (const h of wrapped) {
-      const m = h.command.match(/(if command -v timeout >\/dev\/null 2>&1; then timeout -k 1 (\d+) (.+?); elif .*)$/)
+      // The builder adds the launcher itself, so the invocation is what follows the launcher's deadline.
+      const m = h.command.match(/(if \[ -x \/usr\/bin\/timeout \]; then \/usr\/bin\/timeout -k 1 (\d+) \/bin\/sh "\$CLAUDE_PROJECT_DIR\/scripts\/hooks\/gate-run\.sh" gate=(\S+) (mark )?\d+ (.+?); elif .*)$/)
       expect(m, h.command.slice(0, 120)).not.toBeNull()
-      const [, tail, t, invocation] = m!
-      const label = invocation.match(/\/([A-Za-z0-9_.-]+)"$/)![1]
+      const [, tail, t, label, mark, invocation] = m!
       expect(Number(t)).toBe(h.timeout - 2)
-      expect(tail).toBe(failClosedGateRun(invocation, label, h.timeout))
+      expect(tail).toBe(failClosedGateRun(invocation, label, h.timeout, '$CLAUDE_PROJECT_DIR', { verdictMark: mark !== undefined }))
     }
   })
 })
@@ -145,7 +152,7 @@ describe.skipIf(!HAVE_PERL)('perl fallback: stand-in gates', () => {
     it.skipIf(!HAVE_PY)(`a hung python gate still ends at the deadline when the parent ${mode} SIGALRM`, () => {
       const g = join(tmp, 'hang.py')
       writeFileSync(g, 'import time\ntime.sleep(60)\n')
-      const inner = pythonHookCommand(g, [], HOOK_TIMEOUT)
+      const inner = perlBranch(pythonHookCommand(g, [], HOOK_TIMEOUT))
       const t0 = Date.now()
       const r = spawnSync('perl', ['-e', `${prep} exec "/bin/sh", "-c", $ARGV[0] or die "exec failed\\n"`, inner],
         { env, cwd: join(tmp, 'cwd'), encoding: 'utf-8', timeout: 30_000 })
