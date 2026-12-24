@@ -521,6 +521,15 @@
     {"name": "CDABSBIND: not bound: a conditional assignment across ;", "cmd": "false && D=@DIR@; cd $D/okdir && python3 hello.py", "main": true, "sub": true},
     {"name": "CDABSBIND: not bound: read sets it too", "cmd": "D=@DIR@; read D; cd $D/okdir && python3 hello.py", "main": true, "sub": true},
     {"name": "CDABSBIND: not bound: the use does not start the word", "cmd": "D=@DIR@; cd x$D/okdir && python3 hello.py", "main": true, "sub": true},
-    {"name": "CDABSBIND: not bound: addressed, a relative value", "cmd": "D=okdir; cd $D && python3 hello.py --to a@example.invalid", "main": true, "sub": true}
+    {"name": "CDABSBIND: not bound: addressed, a relative value", "cmd": "D=okdir; cd $D && python3 hello.py --to a@example.invalid", "main": true, "sub": true},
+    {"name": "9593e4c5 (T2): a redirection between an interpreter option and its value: a sending script", "cmd": "python3 -W </dev/null -W send.py", "main": true, "sub": true},
+    {"name": "9593e4c5 (T2): a redirection between an interpreter option and its value: an output redirection", "cmd": "python3 -W 2>/dev/null -W send.py", "main": true, "sub": true},
+    {"name": "9593e4c5 (T2): a redirection between an interpreter option and its value: a spaced operand", "cmd": "python3 -W < /dev/null -W send.py", "main": true, "sub": true},
+    {"name": "9593e4c5 (T2): a redirection between an interpreter option and its value: behind env", "cmd": "env python3 -W </dev/null -W send.py", "main": true, "sub": true},
+    {"name": "9593e4c5 (T2): a redirection between an interpreter option and its value: an undecidable script", "cmd": "python3 -W </dev/null -W \"$S\"", "main": true, "sub": true},
+    {"name": "9593e4c5 (T2): a redirection between an interpreter option and its value: a harmless script stays no send", "cmd": "python3 -W </dev/null -W plain.py", "main": false, "sub": false},
+    {"name": "9593e4c5 (T3): an empty here-string takes no further word: single quotes", "cmd": "python3 -W <<<'' -W send.py", "main": true, "sub": true},
+    {"name": "9593e4c5 (T3): an empty here-string takes no further word: double quotes", "cmd": "python3 -W <<<\"\" -W send.py", "main": true, "sub": true},
+    {"name": "9593e4c5 (T3): an empty here-string takes no further word: a harmless script stays no send", "cmd": "python3 -W <<<'' -W plain.py", "main": false, "sub": false}
   ]
 }
