@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
   failClosedGateRun,
@@ -144,7 +144,24 @@ describe('the freeze gate takes its root from no PATH program', () => {
     const r = spawnSync('/bin/bash', [GATE], { cwd: join(inst, 'scripts', 'hooks'), input: '{}', env: gateEnv, encoding: 'utf-8', timeout: 30_000 })
     expect(readdirSync(hits)).toEqual([])
     expect(r.status, r.stderr).toBe(2)
+    expect(r.stderr).toContain('fail-closed') // the unknown-root deny, not a freeze file found from the current folder
   })
+
+  // An install whose scripts (or hooks) folder is a link reads its OWN store, not the one next to the link's target.
+  for (const link of ['scripts', 'scripts/hooks']) {
+    for (const frozen of [true, false]) {
+      it(`${link} is a symlink, ${frozen ? 'frozen: denies' : 'not frozen: allows'}`, () => {
+        const linked = join(base, `linked-${link.replace('/', '-')}-${frozen}`)
+        for (const d of ['store', dirname(link)]) mkdirSync(join(linked, d), { recursive: true })
+        symlinkSync(join(inst, link), join(linked, link))
+        freeze(false)
+        if (frozen) writeFileSync(join(linked, 'store', 'fleet-freeze.json'), '{}')
+        const r = spawnSync('/bin/bash', [join(linked, 'scripts', 'hooks', GATE)], { input: '{}', env: gateEnv, encoding: 'utf-8', timeout: 30_000 })
+        expect(r.status, r.stderr).toBe(frozen ? 2 : 0)
+        if (frozen) expect(r.stderr).toContain('FLOTTA FAGYASZTVA')
+      })
+    }
+  }
 })
 
 describe('the shipped gate commands name no PATH-looked-up deadline tool', () => {

@@ -5,7 +5,8 @@
 # owns the switch (POST /api/fleet/freeze, /api/fleet/unfreeze); see
 # docs/fleet-freeze.md. FLEET_FREEZE_FILE overrides the path (tests only).
 # Builtins only: a `dirname` planted on the PATH moved the root, and the frozen fleet was let through.
-ROOT=$(CDPATH= cd -P -- "${0%/*}/../.." 2>/dev/null && pwd -P) || ROOT=
+# No -P: an install whose scripts folder is a symlink must read its own store, not the one next to the link's target.
+ROOT=$(CDPATH= cd -- "${0%/*}/../.." 2>/dev/null && pwd) || ROOT=
 if [ -z "$ROOT" ]; then echo "FLOTTA-FAGYASZTAS (fail-closed): a telepites gyokere nem allapithato meg, a hivas TILTVA." >&2; exit 2; fi
 # HOOKVERDICT1202: the main branch ran. Only into the launcher's own empty verdict file (gate-verdict.mjs has the why).
 case ${GATE_VERDICT_FILE-} in
