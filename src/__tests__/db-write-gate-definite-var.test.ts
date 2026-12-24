@@ -299,6 +299,12 @@ describe('70b60f90 B7: a cd to a definite literal in its other spellings', () =>
     for (const w of writers) for (const c of forms(join(root, 'scripts', 'hooks'), w)) for (const v of both(c)) expect(v, c).toMatchObject({ deny: true })
   })
 
+  it('the path after the variable counts', () => {
+    for (const c of [`d=${sp}; cd "\${d%/}/../Install/scripts/hooks" && cp /tmp/e.mjs a.mjs`, `d=${sp}/; cd -- "$d/../Install/scripts/hooks" && echo x > a.mjs`]) {
+      for (const v of both(c)) expect(v, c).toMatchObject({ deny: true })
+    }
+  })
+
   it('a literal outside the install passes in the same forms', () => {
     for (const w of writers) for (const c of forms(join(sp, 'wt'), w)) for (const v of both(c)) expect(v, c).toEqual(PASS)
   })

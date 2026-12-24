@@ -294,7 +294,7 @@ describe('70b60f90 B6: an option value and a stdin path are no script operand', 
 
   it('a heredoc of such a shell is read as commands', () => {
     const written = `cat > /tmp/f <<'EOF'\ncp /tmp/x ${root}/.claude/settings.json\nEOF\n`
-    for (const shell of ['sh /dev//stdin', 'bash /dev/fd/3']) {
+    for (const shell of ['sh /dev//stdin', 'bash /dev/fd/3', 'bash -eo pipefail', 'bash -oe pipefail']) {
       const c = `${written}${shell} <<'E'\nsh /tmp/f\nE`
       for (const v of [main(c), sub(c)]) expect(denied(v), c).toBe(true)
     }

@@ -124,6 +124,7 @@ describe('carrierRead: forms that hid the command', () => {
     ['env -S with quoting and nothing after stays text only', ['env', '-S', 'grep "x" f'], [], [], false],
     ['caffeinate', ['caffeinate', '-i', '-t', '60', 'npm', 'run'], ['caffeinate: npm run'], [], false],
     ['caffeinate alone runs nothing', ['caffeinate', '-d'], [], [], false],
+    ['caffeinate with an option it does not have is undecidable', ['caffeinate', '-Z', 'npm'], ['caffeinate: npm'], [], true],
     ['arch with a single-dash architecture', ['arch', '-arm64', 'brew', 'list'], ['arch: brew list'], [], false],
     ['arch -arch, -e and -d take a value', ['arch', '-arch', 'x86_64', '-e', 'A=1', '-d', 'B', '-c', 'prog'], ['arch: prog'], [], false],
     ['the perl watchdog runs the words after its code', ['perl', '-e', WD, 'xargs', 'x'], ['perl: xargs x'], [WD], false],
