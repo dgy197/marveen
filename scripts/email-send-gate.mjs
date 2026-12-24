@@ -1410,6 +1410,7 @@ function sliceTok(toks, a, b, head = []) {
   const r = [...head, ...toks.slice(a, b)]
   if (toks.q) r.q = Array(head.length).concat(toks.q.slice(a, b))
   if (toks.r) r.r = Array(head.length).concat(toks.r.slice(a, b)) // s5b: the single-quoted-`$` text of the words
+  if (toks.e) r.e = Array(head.length).concat(toks.e.slice(a, b)) // 9593e4c5 (T3): the empty here-string marks
   return r
 }
 
@@ -1836,6 +1837,8 @@ export function segmentsTokens(cmd, comments = true) {
   let chain = null // GLUEDREDIR1108: the words before a separator that is also half a redirection (AMP)
   let amp = false
   let opened = false // the word being read began with an unquoted, unescaped `<` / `>` (after an optional fd prefix)
+  let ehs = false // 9593e4c5 (T3): a quote opened right after `<<<`; an operand that stays empty marks the word (cur.e)
+  const markE = (t) => { if (ehs && opened && t.endsWith('<<<') && HERESTR_OP.test(t)) (cur.e || (cur.e = []))[cur.length] = true }
   const pushTok = () => {
     if (hasTok) {
       lastClose = false
@@ -1853,11 +1856,12 @@ export function segmentsTokens(cmd, comments = true) {
             if (cont) cur.cont = true; else if (piped) { cur.piped = true; cur.grp = grpPipe }
             segments.push(cur); piped = false; cur = []; cont = false
           }
+          markE(t)
           cur.push(t)
           tok = ''
           fd = 0
           hasTok = false
-          opened = false
+          opened = ehs = false
           return
         }
         const cutw = t[0] === CUT_MARK
@@ -1871,6 +1875,7 @@ export function segmentsTokens(cmd, comments = true) {
         }
         if (!opened && REDIR_HEAD.test(t)) { if (!cur.q) cur.q = []; cur.q[cur.length] = true } // quoted operator: see redirWidth
         else if (raw !== null) { if (!cur.r) cur.r = []; cur.r[cur.length] = raw } // s5b: the word has a single-quoted `$`
+        markE(t)
         cur.push(t)
         afterDbr = cutw && t === ']]'
       }
@@ -1878,13 +1883,14 @@ export function segmentsTokens(cmd, comments = true) {
       fd = 0
       hasTok = false
     }
-    opened = false
+    opened = ehs = false
   }
   const extendTok = (a, b) => { // a += b, the quoted-operator flags (q) carried along
     for (let k = 0; k < b.length; k++) {
       a.push(b[k])
       if (b.q && b.q[k]) { if (!a.q) a.q = []; a.q[a.length - 1] = true }
       if (b.r && b.r[k] !== undefined) { if (!a.r) a.r = []; a.r[a.length - 1] = b.r[k] }
+      if (b.e && b.e[k]) { if (!a.e) a.e = []; a.e[a.length - 1] = true }
     }
     return a
   }
@@ -1914,7 +1920,7 @@ export function segmentsTokens(cmd, comments = true) {
       put(q === "'" && ch === '$' ? INERT : ch)
       continue
     }
-    if (ch === "'" || ch === '"') { q = ch; hasTok = true; continue }
+    if (ch === "'" || ch === '"') { if (s.slice(i - 3, i) === '<<<') ehs = true; q = ch; hasTok = true; continue }
     if (ch === '\\' && i + 1 < s.length) { put(s[++i]); hasTok = true; continue }
     if (ch === ' ' || ch === '\t') { pushTok(); continue }
     if (ch === '\\') throw new Error('no escaped character') // L-1: a trailing backslash is unparseable, as shlex says (the caller falls back)
@@ -1957,6 +1963,7 @@ function bangReadings(segments) {
       alt.push(t)
       if (seg.q && seg.q[k]) { if (!alt.q) alt.q = []; alt.q[n] = true }
       if (seg.r && seg.r[k] !== undefined) { if (!alt.r) alt.r = []; alt.r[n] = seg.r[k] }
+      if (seg.e && seg.e[k]) { if (!alt.e) alt.e = []; alt.e[n] = true }
     })
     if (seg.cont) alt.cont = true
     if (seg.piped) { alt.piped = true; alt.grp = seg.grp }
@@ -3224,6 +3231,26 @@ function dropHerestrings(rest) {
   return out
 }
 
+// 9593e4c5 (T2, T3): the words of rest without the unquoted redirections and their operands (as wordIndex reads them); the
+// marked empty here-string (`<<<''`) takes one word. q, r, e go along (pickTok). Linear. Twin: _marked_width / _bare_argv.
+const markedWidth = (toks, i) => (toks.e && toks.e[i] ? 1 : redirWidth(toks, i))
+function bareArgv(rest) {
+  const keep = []
+  for (let i = 0; i < rest.length;) {
+    const w = markedWidth(rest, i)
+    if (w) i += w
+    else keep.push(i++)
+  }
+  return pickTok(rest, keep)
+}
+// the further argv readings of an interpreter: without the here-strings (T1), without any redirection (T2, T3)
+function strippedArgvs(rest) {
+  const out = rest.some((t, i) => plainTok(rest, i) && HERESTR_OP.test(t)) ? [dropHerestrings([...rest])] : []
+  const bare = bareArgv(rest)
+  if (bare.length < rest.length) out.push(bare)
+  return out
+}
+
 // M7b2 (BE-4cce85f5 F1): no script in EITHER reading (the word reading, or argv without the here-string). Twin: _no_script_either.
 const noScriptEither = (rest) => pythonScriptOperand(rest).script === null || pythonScriptOperand(dropHerestrings(rest)).script === null
 
@@ -3245,11 +3272,12 @@ function readsProgramFromStdin(h) {
     return stdinOperandWord(words[0])
   }
   // 9593e4c5 (T1): the word after `<<<` is the here-string's text, no flag (`python3 <<< -c <<< "$P"`): a second reading
-  // takes the argv without the here-strings, and either reading may say "the program comes from stdin"
-  const bare = rest.some((t, i) => plainTok(rest, i) && HERESTR_OP.test(t)) ? dropHerestrings([...rest]) : null
+  // takes the argv without the here-strings (T2: or without any redirection), and either reading may say "the program
+  // comes from stdin"
   if (PYTHON.test(prog)) {
     if (codeStringExecsStdinHead(h)) return true // SENDGATESTDINEXEC1116
-    if (bare && !bare.some((t) => /^-[cm]/.test(t))) {
+    for (const bare of strippedArgvs(rest)) {
+      if (bare.some((t) => /^-[cm]/.test(t))) continue
       const b = pythonArgs(bare)
       if (b.code === null && !b.module && pythonScriptOperand(bare).script === null) return true
     }
@@ -3263,7 +3291,7 @@ function readsProgramFromStdin(h) {
   }
   if (['node', 'nodejs'].includes(prog.toLowerCase())) {
     if (codeStringExecsStdinHead(h)) return true // SENDGATESTDINEXEC1116
-    if (bare && !bare.some((t) => ['-e', '--eval', '-p', '--print'].includes(t)) && pythonScriptOperand(bare).script === null) return true
+    for (const bare of strippedArgvs(rest)) if (!bare.some((t) => ['-e', '--eval', '-p', '--print'].includes(t)) && pythonScriptOperand(bare).script === null) return true
     return !rest.some((t) => ['-e', '--eval', '-p', '--print'].includes(t)) && noScriptEither(rest)
   }
   if (AT_PROG.test(prog)) return atReadsStdin(rest) // card 6a527354 (M4b)
@@ -3688,6 +3716,7 @@ function pickTok(toks, idxs, head = []) {
   const r = [...head, ...idxs.map((k) => toks[k])]
   if (toks.q) r.q = Array(head.length).concat(idxs.map((k) => toks.q[k]))
   if (toks.r) r.r = Array(head.length).concat(idxs.map((k) => toks.r[k]))
+  if (toks.e) r.e = Array(head.length).concat(idxs.map((k) => toks.e[k]))
   return r
 }
 function userRunnerHead(prog, rest) {
@@ -6882,6 +6911,9 @@ function headRunsSenderScript(toks, cwd, readScript, depth, cmdWords = []) {
   // M7b2 (BE-4cce85f5 F1): the argv without the here-string is judged as well as the word reading. Twin: _head_runs_sender_script.
   if ((PYTHON.test(prog) || NODEISH.test(prog)) && rest.some((t) => HERESTR_OP.test(t)) &&
       headRunsSenderScript([toks[0], ...dropHerestrings([...rest])], cwd, readScript, depth, cmdWords)) return true
+  // 9593e4c5 (T2, T3): and the argv without any redirection (`python3 -W </dev/null -W x.py`); it has none left: one level
+  const bare = PYTHON.test(prog) || NODEISH.test(prog) ? bareArgv(rest) : rest
+  if (bare.length < rest.length && headRunsSenderScript(sliceTok(bare, 0, undefined, [toks[0]]), cwd, readScript, depth, cmdWords)) return true
   if (WRAPPER_SHELL.test(prog)) {
     if (depth >= SHELL_C_DEPTH) return false
     for (let i = 0; i < rest.length - 1; i++) {

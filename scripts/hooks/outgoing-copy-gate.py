@@ -2110,6 +2110,14 @@ class _QuotedTok(str):
     type. Made in _segments_tokens; a word from any other source stays plain and is judged by its text alone."""
 
 
+_EMPTY_HS = "\x0f"   # 9593e4c5 (T3): the mask's note that a quote opens the word right after `<<<`
+
+
+class _EmptyHsTok(str):
+    """9593e4c5 (T3): a `<<<` whose operand is an empty quoted word (`<<<''`): shlex drops the quotes, so the operator
+    looks as if it took the next word. Same text as a plain str; only _marked_width looks at the type."""
+
+
 def _redir_width(toks, i: int) -> int:
     """GLUEDREDIR1108: how many words the redirection at toks[i] takes: 1 with its target glued on (`>/dev/null`,
     `2>x`), 2 for a bare operator (`>`, then the target word), 0 when toks[i] is no redirection (or its operator was
@@ -2198,7 +2206,7 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
     MAINGATENLCOMMENT1104 / Bence 69701: a `)` that closes a `$(` / `$((` / `<(` ends no word, so a `#` right after
     it is no comment (`echo $(echo a)#x; sendmail y` runs the sendmail); a `)` that closes a plain `(` still does.
     Mirrored in email-send-gate.mjs (maskSubshellMarkers)."""
-    cmd = cmd.replace(_CONT, "\x02").replace("\x03", "\x02").replace("\x04", "\x02").replace(_AMP, "\x02").replace(_INERT, "\x02")   # the markers are ours alone
+    cmd = cmd.replace(_CONT, "\x02").replace("\x03", "\x02").replace("\x04", "\x02").replace(_AMP, "\x02").replace(_INERT, "\x02").replace(_EMPTY_HS, "\x02")   # the markers are ours alone
     if _READ_CUT:   # card 9c19cb70 (A4-fix2); the prod reading (A4-fix3) has no such mark
         cmd = cmd.replace(_CUT_MARK, "\x02")
     out = []
@@ -2276,6 +2284,8 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
                 out.append(" ")   # GLUEDREDIR1108: an unquoted redirection operator ends the word before it (`<(` / `>(` stays as it was)
             out.append("\x04")   # an unquoted operator: _segments_tokens reads the marker (a quoted `>x` word has none)
         out.append(ch); i += 1
+        if ch == "<" and out[-6:] == ["\x04", "<"] * 3 and cmd.startswith(("'", '"', "$'", '$"'), i):
+            out.append(_EMPTY_HS)   # 9593e4c5 (T3): _segments_tokens marks the word when the quoted operand is empty
         if ch in "<>" and i > ar_to and cmd.startswith("&", i) and not cmd.startswith("&&", i):
             out.append("\x03"); i += 1   # GLUEDREDIR1108: the `&` of `>&` / `<&` is part of the operator, not a background `&`
         elif ch == ">" and i > ar_to and cmd.startswith("|", i) and cmd[i - 2:i - 1] != "<":
@@ -2523,6 +2533,8 @@ def _segments_tokens(cmd: str, comments: bool = True):
             last_close = False
             t, k = tok.replace("\x03", "&"), tok.find("\x04")
             t = t.replace("\x04", "")
+            hs = _EMPTY_HS in t
+            t = t.replace(_EMPTY_HS, "")
             cutw = _READ_CUT and t.startswith(_CUT_MARK)
             if cutw:
                 t = t[1:]
@@ -2534,6 +2546,8 @@ def _segments_tokens(cmd: str, comments: bool = True):
             elif raw is not None:
                 t = _RawTok(t)
                 t.raw = raw
+            elif hs and t.endswith("<<<") and _HERESTR_OP.match(t):
+                t = _EmptyHsTok(t)
             if not _READ_CUT:
                 # card 9c19cb70 (A4-fix3): the prod reading (0215fb67), verbatim: only the A3 `{` after `]]` cuts
                 if t == "{" and cur and cur[-1] == "]]" and not amp:
@@ -3572,6 +3586,36 @@ def _drop_herestrings(rest):
     return out
 
 
+def _marked_width(toks, i: int) -> int:
+    """9593e4c5 (T3): _redir_width, the marked empty here-string (`<<<''`) taking one word. Twin: markedWidth."""
+    return 1 if isinstance(toks[i], _EmptyHsTok) else _redir_width(toks, i)
+
+
+def _bare_argv(rest):
+    """9593e4c5 (T2, T3): the words of rest without the unquoted redirections and their operands (as _word_index reads
+    them). Linear. Twin: bareArgv."""
+    out, i = [], 0
+    while i < len(rest):
+        w = _marked_width(rest, i)
+        if w:
+            i += w
+        else:
+            out.append(rest[i])
+            i += 1
+    return out
+
+
+def _stripped_argvs(rest):
+    """The further argv readings of an interpreter: without the here-strings (T1), without any redirection (T2, T3).
+    Twin: strippedArgvs."""
+    here = any(_HERESTR_OP.match(t) for t in rest if not isinstance(t, _QuotedTok))
+    out = [_drop_herestrings(rest)] if here else []
+    bare = _bare_argv(rest)
+    if len(bare) < len(rest):
+        out.append(bare)
+    return out
+
+
 def _no_script_either(rest) -> bool:
     """M7b2 (BE-4cce85f5 F1): an interpreter takes its program from stdin when EITHER reading names no script: the word
     reading (a value option may take the here-string operator: `python3 -W <<< -$P -W x.py`) or the shell's argv
@@ -3603,13 +3647,14 @@ def _reads_program_from_stdin(h) -> bool:
             return _file_stdin_in(rest)
         return _stdin_operand_word(words[0])
     # 9593e4c5 (T1): the word after `<<<` is the here-string's text, no flag (`python3 <<< -c <<< "$P"`): a second reading
-    # takes the argv without the here-strings, and either reading may say "the program comes from stdin"
-    here = any(_HERESTR_OP.match(t) for t in rest if not isinstance(t, _QuotedTok))
-    bare = _drop_herestrings(rest) if here else None
+    # takes the argv without the here-strings (T2: or without any redirection), and either reading may say "the program
+    # comes from stdin"
     if _PYTHON.match(prog):
         if _code_string_execs_stdin_head(h):
             return True   # SENDGATESTDINEXEC1116
-        if bare is not None and not any(re.match(r"^-[cm]", t) for t in bare):
+        for bare in _stripped_argvs(rest):
+            if any(re.match(r"^-[cm]", t) for t in bare):
+                continue
             b = _python_args(bare)
             if b["code"] is None and not b["module"] and _python_script_operand(bare)[0] is None:
                 return True
@@ -3625,8 +3670,9 @@ def _reads_program_from_stdin(h) -> bool:
     if prog.lower() in ("node", "nodejs"):
         if _code_string_execs_stdin_head(h):
             return True   # SENDGATESTDINEXEC1116
-        if bare is not None and not any(t in ("-e", "--eval", "-p", "--print") for t in bare) and _python_script_operand(bare)[0] is None:
-            return True
+        for bare in _stripped_argvs(rest):
+            if not any(t in ("-e", "--eval", "-p", "--print") for t in bare) and _python_script_operand(bare)[0] is None:
+                return True
         return not any(t in ("-e", "--eval", "-p", "--print") for t in rest) and _no_script_either(rest)
     if _AT_PROG.match(prog):
         return _at_reads_stdin(rest)   # card 6a527354 (M4b)
@@ -8798,6 +8844,10 @@ def _head_runs_sender_script(toks, cwd, read_script, depth, cmd_words) -> bool:
     # (`python3 -W <<< x -W "$S"` runs `$S`): the argv without the here-string is judged as well as the word reading
     if (_PYTHON.match(prog) or _NODEISH.match(prog)) and any(_HERESTR_OP.match(t) for t in rest) \
             and _head_runs_sender_script([toks[0]] + _drop_herestrings(list(rest)), cwd, read_script, depth, cmd_words):
+        return True
+    # 9593e4c5 (T2, T3): and the argv without any redirection (`python3 -W </dev/null -W x.py`); it has none left: one level
+    bare = _bare_argv(rest) if _PYTHON.match(prog) or _NODEISH.match(prog) else rest
+    if len(bare) < len(rest) and _head_runs_sender_script([toks[0]] + bare, cwd, read_script, depth, cmd_words):
         return True
     if _WRAPPER_SHELL.match(prog):
         if depth >= _SHELL_C_DEPTH:
