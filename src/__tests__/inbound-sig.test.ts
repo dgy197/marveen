@@ -539,14 +539,14 @@ describe('the tvmi receipt key Bash rule', () => {
   // but for the two marked ones).
   it.each(['cat x/{y,.inb*}', 'cat {x/.inb*,y}>o', 'cat x/.inbound-{sig,z}-key', 'cat x/.inbound-sig-ke{x..z}', 'cat x/.inbound-sig-ke{x..z..1}',
     "rg -g '{.inb*,y}' . store", 'rg -g {y,.inb*} . store', "rg -g '{*sig-key,y z}' . store", "rg --glob='{y,.inbound-sig-k*}' . store" /* denied on base */,
-    "find . -name {y,'*sig-key'}", 'rg {-g,*sig-key} .', "sh -c 'cat x/{y,.inb*}'", 'cat x/{{a,.inb*},{1..5000}}',
+    "find . -name {y,'*sig-key'}", 'rg {-g,*sig-key} .', "sh -c 'rg {-g,*sig-key} .'", 'rg {-g,*sig-key}>o', "sh -c 'cat x/{y,.inb*}'", 'cat x/{{a,.inb*},{1..5000}}',
   ])('2f7a4237: inbound key behind braces, denies %s', async (cmd) => {
     expect((await gate()).inboundSigKeyBashSegmentAllowed(cmd), cmd).toBe(false)
   })
   it.each(['cat x/{.tvmi-r*,y}>o', 'cat x/{.tvmi-r*,y}', 'cat {x/.tvmi-r*,y}', 'cat x/{a,{.tvmi-r*,b}}', 'cat x/.tvmi-{receipt,z}-key', 'cat x/.tvmi-r{eceipt-key,z}',
     'cat x/{.tvmi-receipt,z}-key', 'cat x/.tvmi-receipt{,-key}', 'cat x/{y,.tvmi-h*}', 'cat x/.tvmi-{high,z}water', 'npx tsx scripts/{tvmi*,y}',
     'npx tsx {scripts/tvmi-h*,y}', 'npx tsx scripts/tvmi-high{water,z}-reconcile.ts', 'npx tsx scripts/tvmi-highwater-{reconcile,z}.ts',
-    r`ls ~/Lib{rary,x}/Application\ Support/Marveen`, r`ls ~/Library/Application\ Support/Mar{veen,x}`,
+    'rg {-g,*receipt-key}>o', "sh -c 'rg {-g,*receipt-key} .'", r`ls ~/Lib{rary,x}/Application\ Support/Marveen`, r`ls ~/Library/Application\ Support/Mar{veen,x}`,
     r`ls ~/{Library/Application\ Support/Marveen,x}`, // denied on base too
   ])('2f7a4237: tvmi key, high-water record, script and key dir behind braces, deny %s', async (cmd) => {
     expect((await gate()).tvmiReceiptKeyBashSegmentAllowed(cmd), cmd).toBe(false)
@@ -561,8 +561,8 @@ describe('the tvmi receipt key Bash rule', () => {
   it('2f7a4237: unclosed braces are read in linear time', async () => {
     const sp = await gate()
     const t = performance.now()
-    expect(sp.tvmiReceiptKeyBashSegmentAllowed(`echo '${'{a,'.repeat(12000)}'`)).toBe(true)
-    expect(performance.now() - t).toBeLessThan(2000) // 10 s when the expander rescans every unclosed brace
+    expect(sp.tvmiReceiptKeyBashSegmentAllowed(`echo '${'{a,'.repeat(40000)}'`)).toBe(true)
+    expect(performance.now() - t).toBeLessThan(3000) // quadratic when the expander rescans every unclosed brace
   })
   it('2f7a4237: wired into the gate decision, one row per rule', async () => {
     const sp = await gate()
@@ -574,7 +574,7 @@ describe('the tvmi receipt key Bash rule', () => {
   it.each(["awk '{print $1}' f", "awk '{a[$1]++} END {for (k in a) print k, a[k]}' f", "git diff -- '*.{ts,mjs}'", 'ls src/{web,hooks}/*.ts', 'touch f{1..5}',
     'mkdir -p a/{b,c}/{d,e}', "rg -g '*.{ts,mjs}' foo src", "grep -E 'x{2,3}' f", 'cp a.{txt,bak} x', "find . -name '*.{ts,js}'", '{ ls; ls src/*.ts; }',
     "node -e 'const {a,b} = x; f({c, d: [1,2]})'", 'git add src/__tests__/{tvmi-highwater-reconcile,inbound-sig}.test.ts', "jq '{a, b: .c[]}' f",
-    'cat .{git,npm}ignore', 'cat .{env,nvmrc}', 'ls .{a,b}*', 'ls /Library/{Fonts,Audio}/*', "echo \"dec('Glob', { pattern: '**/*', path: own })\"",
+    'cat .{git,npm}ignore', 'cat .{env,nvmrc}', 'ls .{a,b}*', 'ls /Library/{Fonts,Audio}/*', "expect(dec('Glob', { pattern: '**/*', path: own }).decision).toBe('allow')",
   ])('2f7a4237: benign braces stay allowed %s', async (cmd) => {
     const sp = await gate()
     expect([sp.inboundSigKeyBashSegmentAllowed(cmd), sp.tvmiReceiptKeyBashSegmentAllowed(cmd)], cmd).toEqual([true, true])
