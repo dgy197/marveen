@@ -54,7 +54,7 @@ describe('aliasFree', () => {
     ['/System/Volumes/Data/Users/x', '/Users/x'], ['/System/Volumes/Data', '/'], ['/.nofollow/.resolve/1/System/Volumes/Data/x', '/x'],
     // no alias: byte-identical
     ['/.nofollowed/x', '/.nofollowed/x'], ['/.resolve/x/y', '/.resolve/x/y'], ['/System/Volumes/Database/x', '/System/Volumes/Database/x'],
-    ['/System/Volumes/Preboot/x', '/System/Volumes/Preboot/x'], ['/tmp/.nofollow/x', '/tmp/.nofollow/x'], ['.nofollow/x', '.nofollow/x'], ['/a/../b/', '/a/../b/'], ['', ''],
+    ['/System/Volumes/Preboot/x', '/System/Volumes/Preboot/x'], ['/tmp/.nofollow/x', '/tmp/.nofollow/x'], ['/System/Volumes/Data/../VM/x', '/System/Volumes/Data/../VM/x'], ['.nofollow/x', '.nofollow/x'], ['/a/../b/', '/a/../b/'], ['', ''],
   ])('%s -> %s', (from, to) => { expect(aliasFree(from)).toBe(to) })
   it.each(NUMBERED)('%s throws: a file named by number', (p) => {
     expect(() => aliasFree(p + '/x')).toThrow('MACALIAS1225')
@@ -106,6 +106,14 @@ const writes: Array<[string, (a: string) => { deny: boolean }]> = [
 describe.each(writes)('protected: %s', (_n, judge) => {
   it('is denied under the ordinary name', () => { expect(judge('').deny).toBe(true) })
   it.each(ALIASES)('and under %s', (_a, a) => { expect(judge(a).deny).toBe(true) })
+})
+
+// These need the real data volume, so they are read on macOS only.
+describe.runIf(process.platform === 'darwin')('a climb out of the data volume and back', () => {
+  it.each(['/System/Volumes/Data/../Data', '/System/Volumes/../Volumes/Data', '/System/Volumes/Data/../../..', '/System//Volumes/./Data'])('%s is the ordinary name', (a) => {
+    for (const [n, judge] of writes) expect(judge(a).deny, n).toBe(true)
+    for (const p of [join(tmp, '.claude', 'settings.json'), join(tmp, 'gone', 'x')]) expect(pathKey(a + p), p).toStrictEqual(pathKey(p))
+  })
 })
 
 describe('by number', () => {

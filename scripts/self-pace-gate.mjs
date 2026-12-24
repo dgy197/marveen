@@ -1564,10 +1564,11 @@ function realOrSelf(p) {
 // MACALIAS1225 (card 6a315ce5): macOS reaches every file under a second name that realpath(3) does NOT fold back
 // (measured on 26.x): /System/Volumes/Data/<path> (the firmlinks) and /.nofollow/<path> come back as written,
 // /.resolve/<n>/<path> fails with EINVAL. aliasFree(p) is the ordinary spelling of such a path; the prefixes are dropped
-// in a loop, since they combine (/.nofollow/System/Volumes/Data/...). Purely lexical and on every platform: a Linux path
+// in a loop, since they combine (/.nofollow/System/Volumes/Data/...). A `..` after the data volume climbs to /System, not
+// to /: such a path is left to realpath, whose answer is read again (throughAliases). Purely lexical and on every platform: a Linux path
 // never starts so. /.vol/<dev>/<ino> names a file by NUMBER: it cannot be turned into a name here, so it throws, which
 // every gate answers with a deny.
-const ALIAS_ROOT_RX = /^\/+(?:\.\/+)*(?:\.nofollow|\.resolve\/+\d+|system\/+volumes\/+data)(?=\/|$)/i
+const ALIAS_ROOT_RX = /^\/+(?:\.\/+)*(?:\.nofollow|\.resolve\/+\d+|system\/+volumes\/+data(?!.*\/\.\.(?:\/|$)))(?=\/|$)/is
 export const VOL_ROOT_RX = /^\/+(?:\.\/+)*\.vol(?=\/|$)/i
 export function aliasFree(p) {
   let s = String(p)
