@@ -34,9 +34,10 @@ vi.mock('../logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() },
 }))
 
-const { resolveAgentConfigDirForRead } = await import('../web/claude-plans.js')
+const { resolveAgentConfigDirForRead, agentTranscriptConfigDirs } = await import('../web/claude-plans.js')
 const { projectsDirFor, readContextTokensFromProjectDir, resetTranscriptScansForTests } = await import('../web/active-model.js')
 const { discoverAgentSources } = await import('../web/token-usage.js')
+const { probeTurnEvidence } = await import('../web/schedule-runner.js')
 
 const OLD = new Date('2026-01-01T00:00:00Z')
 const NEW = new Date('2026-01-02T00:00:00Z')
@@ -115,11 +116,57 @@ describe('resolveAgentConfigDirForRead: the live config root wins over a leftove
     expect(resolved()).toBe(join(HOME, 'own-login'))
   })
 
+  it('10. isolated/projects/<encoded> is a plain file (ENOTDIR): isolated', () => {
+    mkdirSync(join(ISOLATED, 'projects'), { recursive: true })
+    writeFileSync(projectsDirFor(AGENT_PATH, ISOLATED), 'not a directory')
+    transcript(SHARED, AGENT_PATH, NEW, 1)
+    expect(resolved()).toBe(ISOLATED)
+  })
+
   it('9. token discovery still lists both roots when the reader has moved to the shared one', () => {
     const isolatedDir = transcript(ISOLATED, AGENT_PATH, OLD, 1)
     const sharedDir = transcript(SHARED, AGENT_PATH, NEW, 2)
     expect(resolved()).toBeNull()
     const dirs = discoverAgentSources(PROJECT).filter((s) => s.agent === AGENT).map((s) => s.projectDir)
     expect(dirs.sort()).toEqual([isolatedDir, sharedDir].sort())
+  })
+})
+
+describe('agentTranscriptConfigDirs: the watchdog gets every root a turn may land in', () => {
+  beforeEach(() => {
+    rmSync(PROJECT, { recursive: true, force: true })
+    rmSync(HOME, { recursive: true, force: true })
+    mkdirSync(AGENT_PATH, { recursive: true })
+    mkdirSync(join(SHARED, 'projects'), { recursive: true })
+  })
+
+  const dirs = () => agentTranscriptConfigDirs(AGENT, PROJECT)
+
+  it('configured: only the configured dir', () => {
+    writeFileSync(join(AGENT_PATH, 'agent-config.json'), JSON.stringify({ claudeConfigDir: '~/own-login' }))
+    mkdirSync(join(ISOLATED, 'projects'), { recursive: true })
+    expect(dirs()).toEqual([join(HOME, 'own-login')])
+  })
+
+  it('isolated projects exists: both roots', () => {
+    mkdirSync(join(ISOLATED, 'projects'), { recursive: true })
+    expect(dirs()).toEqual([ISOLATED, undefined])
+  })
+
+  it('nothing configured, nothing isolated: the shared root', () => {
+    expect(dirs()).toEqual([undefined])
+  })
+
+  it.each([
+    { stale: ISOLATED, fresh: SHARED, later: ISOLATED, name: 'isolated' },
+    { stale: SHARED, fresh: ISOLATED, later: SHARED, name: 'shared' },
+  ])('a turn written after injection to the older $name root is seen', ({ stale, fresh, later }) => {
+    transcript(stale, AGENT_PATH, OLD, 1)
+    transcript(fresh, AGENT_PATH, NEW, 2)
+    const injectedAt = NEW.getTime() + 1000
+    const entry = { injectedAt, sawTurn: false, host: null, workingDir: AGENT_PATH, configDirs: dirs() }
+    expect(probeTurnEvidence(entry, 'idle').sawTurn).toBe(false)
+    transcript(later, AGENT_PATH, new Date(injectedAt + 60_000), 3)
+    expect(probeTurnEvidence(entry, 'idle').sawTurn).toBe(true)
   })
 })

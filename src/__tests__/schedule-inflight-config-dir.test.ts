@@ -27,8 +27,9 @@ import { mainConfigRoots } from '../web/inbound-probe.js'
 // expected), a 7.5x amplification that had been running unnoticed since
 // 2026-08-27 -- while `fired` rows kept the run log looking healthy.
 //
-// The fix reuses resolveAgentConfigDirForRead, which the context-guard and
-// restart-gate runners already used for exactly this reason. These tests pin
+// The fix asked the same question as resolveAgentConfigDirForRead, which the
+// context-guard and restart-gate runners already used for exactly this reason;
+// the watchdog now takes every candidate root (agentTranscriptConfigDirs). These tests pin
 // the mechanism (the probe can find a transcript) rather than only the call.
 
 describe('in-flight watchdog: config dir for the sawTurn transcript probe', () => {
@@ -75,7 +76,9 @@ describe('in-flight watchdog: config dir for the sawTurn transcript probe', () =
 
   it('fix-revert guard: the entry resolves the config dir, it does not read the field', () => {
     const src = readFileSync(join(__dirname, '../web/schedule-runner.ts'), 'utf-8')
-    expect(src).toMatch(/\[resolveAgentConfigDirForRead\(agentName\) \?\? undefined\]/)
+    // Both inflight entries (typed and queued) take the candidate list.
+    expect(src.match(/: agentTranscriptConfigDirs\(agentName\),/g)).toHaveLength(2)
+    expect(src).not.toMatch(/\[resolveAgentConfigDirForRead\(agentName\) \?\? undefined\]/)
     // The old call must be gone entirely: leaving it importable invites the
     // revert, and no other site in this file needs it.
     expect(src).not.toMatch(/readAgentClaudeConfigDir\(/)

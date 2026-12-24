@@ -83,7 +83,7 @@ import {
 } from './schedule-registry.js'
 import { listAgentNames, readFileOr, readAgentRemoteHost, readAgentRemoteConfig, agentDir, readAgentWorksourceChannel, readAgentSenderRoleGatePolicy } from './agent-config.js'
 import { enqueueWorksourceItem, worksourceItemStage, worksourcePendingHead, type WorksourceItemStage } from './worksource-queue.js'
-import { resolveAgentConfigDirForRead } from './claude-plans.js'
+import { agentTranscriptConfigDirs } from './claude-plans.js'
 import { readTranscriptMtimeAcrossConfigDirs, projectsDirFor } from './active-model.js'
 import { codexSessionDirsFor, codexAgentRolloutMtime } from './codex-transcript-root.js'
 import { classifyDelivery, readUserPromptsSince, sessionAuthFailedSince, type DeliveryVerdict, type ReceivedPrompt } from './delivery-integrity.js'
@@ -2713,9 +2713,11 @@ async function attemptFireTask(
       // re-fired. Measured 2026-09-04 on cortex-voip-insight: 2069 false-lost
       // re-injections in 24h from a */5 task (288 expected), a 7.5x
       // amplification running unnoticed since 2026-08-27.
+      // agentTranscriptConfigDirs lists BOTH roots when an isolated one exists: just
+      // after a root switch the newest transcript at injection is still the old one.
       configDirs: agentName === MAIN_AGENT_ID
         ? mainConfigRoots()
-        : [resolveAgentConfigDirForRead(agentName) ?? undefined],
+        : agentTranscriptConfigDirs(agentName),
       timeoutMs: resolveStuckTimeoutMs(task),
       runId: firedRunId,
       taskType: task.type,
@@ -2911,7 +2913,7 @@ async function queueScheduledToWorksource(
     workingDir: agentName === MAIN_AGENT_ID ? PROJECT_ROOT : agentDir(agentName),
     configDirs: agentName === MAIN_AGENT_ID
       ? mainConfigRoots()
-      : [resolveAgentConfigDirForRead(agentName) ?? undefined],
+      : agentTranscriptConfigDirs(agentName),
     timeoutMs: resolveStuckTimeoutMs(task),
     runId: firedRunId,
     taskType: task.type,

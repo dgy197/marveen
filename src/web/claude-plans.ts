@@ -363,6 +363,18 @@ export function resolveAgentConfigDirForRead(
   }
 }
 
+/**
+ * Every config root a sub-agent's transcript may be written under, for a reader that
+ * picks the newest across them later (undefined = the shared ~/.claude). A choice
+ * frozen at injection time would miss a turn that lands in the other root.
+ */
+export function agentTranscriptConfigDirs(name: string, projectRootOverride?: string): Array<string | undefined> {
+  const configured = resolveAgentConfigDir(name, projectRootOverride).configDir
+  if (configured) return [configured]
+  const isolated = agentIsolatedConfigDir(name, projectRootOverride)
+  return existsSync(join(isolated, 'projects')) ? [isolated, undefined] : [undefined]
+}
+
 /** Newest *.jsonl mtime in a project dir, -1 when there is none. Throws when the dir is there but unreadable. */
 function newestTranscriptMtime(dir: string): number {
   let entries: string[]
