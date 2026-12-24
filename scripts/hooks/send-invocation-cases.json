@@ -20137,6 +20137,101 @@
       "name": "9593e4c5 (T6): control: pypy3 -c harmless code",
       "cmd": "pypy3 -c 'print(1)'",
       "expected": false
+    },
+    {
+      "name": "9593e4c5 (T2): a redirection between -W and its value, here-string program",
+      "cmd": "python3 -W </dev/null x <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T3): an empty single quoted here-string between -W and its value",
+      "cmd": "python3 -W <<<'' -c <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T3): an empty double quoted here-string between -W and its value",
+      "cmd": "python3 -W <<<\"\" -c <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T2): env python3, a redirection between -W and its value",
+      "cmd": "env python3 -W </dev/null x <<< \"$P\"",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T2): sh -c python3, a redirection between -W and its value",
+      "cmd": "sh -c 'python3 -W </dev/null x <<< \"$P\"'",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T4): the here-string stands before python3",
+      "cmd": "<<< \"$P\" python3",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T4): a descriptor here-string before python3 with an option",
+      "cmd": "0<<< \"$P\" python3 -W x",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T4): an assignment, then the here-string, then python3",
+      "cmd": "X=1 <<< \"$P\" python3",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T4): the here-string before node",
+      "cmd": "<<< \"$P\" node",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T6): a python2 heredoc body that connects to SMTP",
+      "cmd": "python2 - <<'PY'\nimport smtplib\ns = smtplib.SMTP(\"h\")\ns.connect(\"h\", 25)\nPY",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T6): a heredoc piped into pypy3",
+      "cmd": "cat <<'EOF' | pypy3 -\nimport smtplib\ns = smtplib.SMTP(\"h\")\ns.connect(\"h\", 25)\nEOF",
+      "expected": true
+    },
+    {
+      "name": "9593e4c5 (T4): control: stdin from /dev/null after -c code",
+      "cmd": "python3 -c 'print(1)' </dev/null",
+      "expected": false
+    },
+    {
+      "name": "9593e4c5 (T2): control: a redirection between -W and its value, -c code",
+      "cmd": "python3 -W </dev/null -W ignore -c 'print(1)'",
+      "expected": false
+    },
+    {
+      "name": "9593e4c5 (T4): control: a redirection before python3 -c code",
+      "cmd": "</dev/null python3 -c 'print(1)'",
+      "expected": false
+    },
+    {
+      "name": "9593e4c5 (T3): control: an empty here-string after -c code",
+      "cmd": "python3 -c 'print(1)' <<<''",
+      "expected": false
+    },
+    {
+      "name": "9593e4c5 (T4): control: a here-string before python3 -c is data",
+      "cmd": "<<< \"$J\" python3 -c 'import sys, json; json.load(sys.stdin)'",
+      "expected": false
+    },
+    {
+      "name": "9593e4c5 (T3): control: json.tool with an empty here-string",
+      "cmd": "python3 -m json.tool <<<''",
+      "expected": false
+    },
+    {
+      "name": "9593e4c5 (T4): control: a here-string before cat",
+      "cmd": "<<< \"$P\" cat",
+      "expected": false
+    },
+    {
+      "name": "9593e4c5 (T6): control: a python2 heredoc that only prints",
+      "cmd": "python2 - <<'PY'\nprint(1)\nPY",
+      "expected": false
     }
   ]
 }

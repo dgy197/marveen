@@ -4581,7 +4581,22 @@ function segmentIsSend(toksIn, depth, names = null, prev = null, structural = fa
       if (stdinSends(alias, prev, depth, names)) return true
     }
   }
-  return false
+  // 9593e4c5 (T4): `<<< STR python3`, `0<<< STR python3 -W x`: the head walk steps over the leading redirections, so the
+  // head has no here-string. One more reading with those redirections moved behind the words. The moved list has no
+  // leading redirection, so the second call cannot recurse again.
+  const front = []
+  const redirs = []
+  let k = 0
+  while (k < toksIn.length) {
+    const w = markedWidth(toksIn, k)
+    if (w) for (const end = k + w; k < end;) redirs.push(k++)
+    else if (ENV_ASSIGN.test(toksIn[k]) || CMD_POSITION_KEYWORDS.has(toksIn[k])) front.push(k++)
+    else break
+  }
+  if (!redirs.length || k >= toksIn.length) return false
+  const moved = pickTok(toksIn, [...front, ...Array.from({ length: toksIn.length - k }, (_, i) => k + i), ...redirs])
+  for (const a of ['cont', 'piped', 'grp']) if (toksIn[a] !== undefined) moved[a] = toksIn[a]
+  return segmentIsSend(moved, depth, names, prev, structural, nostdin)
 }
 
 // Literal values are seen in the ORDER of the line (the shell expands `$s a@b.hu; s=sendmail` before
@@ -5129,14 +5144,14 @@ const heredocBodySendsRaw = (body, lang = null) => {
 // (`bash-egress-parser.mjs`, `bash.sh`, `bash2`). `source F` / `. F` read a heredoc the same way when F is stdin.
 const HEREDOC_SHELL = /(?:^|[\s;&|(])['"]*(?:\S*\/)?(?:bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish)(?![\w.+-])[^\n]*$/i
 const HEREDOC_SOURCE = /(?:^|[;&|(])[ \t]*(?:source|\.)[ \t]+[^\n]*$/
-const HEREDOC_INTERP = /(?:^|[\s;&|(])(?:\S*\/)?(python3?(?:\.\d+)?|node(?:js)?|tsx|ts-node|deno|bun|zx)\b[^\n<]*$/i
+const HEREDOC_INTERP = /(?:^|[\s;&|(])(?:\S*\/)?(python3?(?:\.\d+)?|python2(?:\.[0-9]+)?|pypy[23]?(?:\.[0-9]+)?|node(?:js)?|tsx|ts-node|deno|bun|zx)\b[^\n<]*$/i
 // s6 (s4a review F4/F5), s7 (s6 review N1-N4): group or subshell opener, exec / command / env / sudo / doas / nice /
 // nohup / time / timeout / stdbuf with options, assignment prefix, quoted or escaped consumer word, `$SHELL`; explicit
 // classes identical to the Python twin, no prefix item crosses a `|`, past 16 prefix items a shell (fail-closed).
 // s7-r1: the consumer's path prefix stops only at a bash blank (space, tab, newline) or a `|`, as bash keeps U+FEFF,
 // \x1c-\x1f, \x85 and the other Unicode spaces inside a word; its first character is no separator (linear).
 // Mirrors _HEREDOC_PIPE / _HEREDOC_PIPE_VAR / _HEREDOC_PIPE_OVER / _heredoc_pipe.
-const HEREDOC_PIPE = /\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}(?:(?:[^\s\x1c-\x1f\x85\ufeff|][^ \t\n|]*)?\/)?(python3?(?:\.[0-9]+)?|node(?:js)?|tsx|ts-node|deno|bun|zx|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish|at|batch|su|ksu|runuser)(?![A-Za-z0-9_])/i
+const HEREDOC_PIPE = /\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}(?:(?:[^\s\x1c-\x1f\x85\ufeff|][^ \t\n|]*)?\/)?(python3?(?:\.[0-9]+)?|python2(?:\.[0-9]+)?|pypy[23]?(?:\.[0-9]+)?|node(?:js)?|tsx|ts-node|deno|bun|zx|bash|sh|zsh|dash|ksh|mksh|csh|tcsh|fish|at|batch|su|ksu|runuser)(?![A-Za-z0-9_])/i
 const HEREDOC_PIPE_VAR = /\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){0,16}\$(?:SHELL(?![A-Za-z0-9_])|\{SHELL\})/
 const HEREDOC_PIPE_OVER = /\|&?[\s\x1c-\x1f\x85\ufeff]*(?:[({][\s\x1c-\x1f\x85\ufeff]*|(?:exec|command|env|sudo|doas|nice|nohup|time|stdbuf|timeout(?:[\s\x1c-\x1f\x85\ufeff]+-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+[^\s\x1c-\x1f\x85\ufeff|0-9-][^\s\x1c-\x1f\x85\ufeff|]*)?){0,4}(?:[\s\x1c-\x1f\x85\ufeff]+[0-9][^\s\x1c-\x1f\x85\ufeff|]*){1,2}|[^\s\x1c-\x1f\x85\ufeff|=;&()<>]+=[^\s\x1c-\x1f\x85\ufeff|]*|-[^\s\x1c-\x1f\x85\ufeff|]+(?:[\s\x1c-\x1f\x85\ufeff]+(?!-)[^\s\x1c-\x1f\x85\ufeff|;&()<>]+)?)[\s\x1c-\x1f\x85\ufeff]+){17}/i
 const heredocPipe = (src) => {
