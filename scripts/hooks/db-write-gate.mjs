@@ -2133,7 +2133,7 @@ const FIND_EXEC = new Set(['-exec', '-execdir', '-ok', '-okdir'])
 // ignored: the macOS disk is case-insensitive.
 const isStdinPath = (v) => v.startsWith('/') && /^\/(?:dev\/(?:stdin|fd\/\d+)|proc\/self\/fd\/\d+)$/i.test(resolve(v))
 // An option cluster that takes the next word as its value (`-o pipefail`, `-eo pipefail`, `-oe pipefail`, `-eO extglob`).
-const takesValue = (v) => /^[-+][A-Za-z]*[oO][A-Za-z]*$/.test(v)
+const takesValue = (v) => /^[-+][A-Za-z]+$/.test(v) && /[oO]/.test(v)
 // GATEPIPERUNNER1202 (review, Samu): a shell reads its stdin as the script unless it has a script operand (-c's code takes
 // that place, so it is one). An option's value (a cluster with o, O or C, --rcfile, --init-file, --init-command) is not an
 // operand; with -s the operands are arguments; an operand that is the stdin, or an expansion that may name it, counts as
