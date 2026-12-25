@@ -86,6 +86,9 @@ describe('withoutCdPrefix', () => {
   it('takes off only what stands in front of a cd, and keeps the quotes of the code around it', () => {
     const rows: [string, string][] = [
       ['X=1 cd /a', 'cd /a'], ['ls; env -i A=b pushd /a; ls', 'ls; pushd /a; ls'], ["bash -c 'env X=1 cd /a'", "bash -c 'cd /a'"], ['bash -c "command cd /a"', 'bash -c "cd /a"'],
+      // a value the gate also denies by another rule: only this row pins how it is read
+      ['X=`date -u` cd /a', 'cd /a'], ['X=(a b) cd /a', 'cd /a'], ["X=$'a\\' b' cd /a", 'cd /a'], ['X=<(ls -l) cd /a', 'cd /a'], ['X="$(echo "a b")" cd /a', 'cd /a'],
+      ['X[Y[0]]=1 cd /a', 'cd /a'], ['X=a>/dev/null cd /a', 'cd /a'], ['X=$(echo $(echo a b)) cd /a', 'cd /a'],
       ["'command' cd /a", 'cd /a'], ['"com"mand cd /a', 'cd /a'], ['time (X=1 cd /a; ls)', 'time (cd /a; ls)'], ['X=1 cd /a; Y=2 cd /b', 'cd /a; cd /b'],
     ]
     for (const [text, out] of rows) expect(withoutCdPrefix(text), text).toBe(out)
@@ -98,12 +101,12 @@ describe('withoutCdPrefix', () => {
 
   it('reads a long text in linear time, whatever it is made of', () => {
     const units = ["'\"", "'", '"', '\\', "'\\", 'c\\', 'p', "e''''''''", '{X[', '{X=', "'X='", ">'a'", 'X=$( ', 'X=(', 'X=${', 'X="$( ', '"\\"', 'env ', '{env ', '! ', '>a ', 'X=1 ', 'X=1 cd ', '{1', '{a/', '\\\n']
-    for (const u of units) {
-      const text = u.repeat(Math.ceil(100_000 / u.length)) + ' d'
+    for (const [u, tail] of units.flatMap((x) => [[x, ' d'], [x, ';d']])) {
+      const text = u.repeat(Math.ceil(100_000 / u.length)) + tail
       const start = performance.now()
       withoutCdPrefix(text)
       // about 15 ms here; a scan that reads the rest again from every start took from 500 ms to 30 s
-      expect(performance.now() - start, JSON.stringify(u)).toBeLessThan(400)
+      expect(performance.now() - start, JSON.stringify(u + tail)).toBeLessThan(400)
     }
   })
 })
