@@ -5693,7 +5693,8 @@ function openEnds(s) {
     paren[i] = c === ')' ? i : paren[next]
     brace[i] = c === '}' ? i : brace[next]
     bracket[i] = c === ']' ? i : bracket[c === '[' && bracket[i + 1] >= 0 ? bracket[i + 1] + 1 : next]
-    value[i] = piece < 0 && /[\s;&|<>()]/.test(c) ? i : value[next]
+    // blanks are space, tab and newline: a CR or an NBSP is a letter of the value to the shell
+    value[i] = piece < 0 && /[ \t\n;&|<>()]/.test(c) ? i : value[next]
   }
   return { value, bracket }
 }
