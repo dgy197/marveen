@@ -108,6 +108,8 @@ describe('LOSTCWDLITERAL1225: a relative word after `D=<dir>; cd "$D"` is read f
       ['appended', `D=${work}; D+=/x; cd "$D" && ${tail}`],
       ['conditional assignment', `false && D=${work}; cd "$D" && ${tail}`],
       ['relative value', `D=work; cd "$D" && ${tail}`],
+      ['relative value that exists under the hook process (src)', `D=src; cd "$D" && ${tail}`],
+      ['a script written there, run after an unknown cd', `D=${work}; cd "$D" && echo 'echo x > settings.json' > s.sh; cd "$E" && sh s.sh`],
       ['shell-managed name', `OLDPWD=${work}; cd "$OLDPWD" && ${tail}`],
       ['the last-argument name', `_=${work}; cd "$_" && ${tail}`],
       ['a special name before', `IFS=/; D=${work}; cd "$D" && ${tail}`],
