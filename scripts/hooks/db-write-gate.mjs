@@ -1160,13 +1160,16 @@ export function classifyWord(word, ctx) {
     const exps = /[{}]/.test(w) ? expandBraces(w, 1024) : [w]
     if (!exps) return 'unresolved' // too many expansions to prove harmless
     let best = null
+    const literal = [] // second names with no glob left: ordinary paths, judged as such (`-not -path '/Volumes/*'` is /)
     if (exps.some(namedByNumber)) return 'unresolved' // /.{vol,x}/<dev>/<ino>: known only after the braces
     // each word read from its directory, as written and under every second name of the root (aliasReadings; a relative
     // one too: `cd /Volumes && echo x > Mac*/...`, card 33166b60)
     for (const [e, W] of exps.flatMap((e) => {
       const abs = e.startsWith('/') ? e : (ctx.cwd ? resolve(ctx.cwd, e) : null)
       if (!abs) return []
-      return [abs, ...aliasReadings(e.startsWith('/') ? e : `${ctx.cwd}/${e}`).slice(1)].map((p) => [e, normalizePathSegments(p)])
+      const second = aliasReadings(e.startsWith('/') ? e : `${ctx.cwd}/${e}`).slice(1)
+      literal.push(...second.filter((p) => !GLOB_CHAR_RX.test(p)))
+      return [abs, ...second.filter((p) => GLOB_CHAR_RX.test(p))].map((p) => [e, normalizePathSegments(p)])
     })) {
       // WORKERCFGDIR1104: a word of glob characters only (`*`, `./*`: relative by construction, an absolute or ~ word has
       // a named segment) skips a noBareGlob entry only when its segment's every bare glob was quoted (ctx.bareGlobQuoted,
@@ -1195,6 +1198,11 @@ export function classifyWord(word, ctx) {
           best = 'ancestor'
         }
       }
+    }
+    for (const p of literal) {
+      const r = classifyWord(p, ctx)
+      if (r && r !== 'ancestor') return r
+      best ??= r
     }
     return best
   }

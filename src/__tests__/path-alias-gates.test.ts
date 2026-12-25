@@ -230,6 +230,13 @@ describe('the root behind a glob, read at the word (C1, C2)', () => {
     expect(mxd('Bash', { command }, mxOpts())).toEqual({ deny: false })
     expect(selfPace('Bash', { command }, { storeDir: join(tmp, 'store'), cwd: self }).deny).toBe(false)
   })
+  it('a search that leaves the volumes out stays free', () => {
+    expect(bash("cd /Users && find / -xdev -name '*.jsonl' -not -path '/Volumes/*' -not -path '/System/*' 2>/dev/null | sort")).toEqual({ deny: false })
+  })
+  it('a symlink behind the dropped prefix is followed', () => {
+    expect(bash(`cp /tmp/x /.no*${tmp}/free/ln/settings.json`).deny).toBe(true)
+    expect(bash(`rm -rf /Volumes/./Mac*${hooks}`).deny).toBe(true)
+  })
   it('the readings', () => {
     expect(aliasReadings('/Volumes/8T/*')).toEqual(['/Volumes/8T/*'])
     expect(aliasReadings('/Volumes/Mac*/x')).toEqual(['/Volumes/Mac*/x', '/x'])
