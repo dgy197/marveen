@@ -106,6 +106,36 @@ describe('PREFIXCD1225: a cd behind something else moves the shell too', () => {
     expect(denied(text(work))).toBe(false)
   })
 
+  // Which line ends each of these was measured in bash 3.2 and zsh 5.9: never the E the old reader took.
+  it('a2814efe: a heredoc whose end is not certain does not hide a prefixed cd', () => {
+    const slashes = '\\'.repeat(65)
+    const hidden = (dir: string) => `echo "X=" && X='a;b' cd ${dir} && ${WRITE} && echo "" cd /tmp\n`
+    const words: [string, string][] = [
+      ['E`x`', 'E`x`'], ['$(x)', '$(x)'], ['E$(x y)', 'E$(x y)'], ['E${x y}', 'E${x y}'], ["$'E\\x46'", 'EF'], ['$"E"', '$E'], ["E'a\\'", 'Ea\\'], ['E"a\\nb"', 'Ea\\nb'],
+      ['E\u00a0x', 'E\u00a0x'], ['E\r', 'E\r'], ['E\vx', 'E\vx'], ['E<(x)', 'E<(x)'], ['"E`x`"', 'E`x`'],
+    ]
+    const before = [
+      ...words.map(([w, end]) => `cat <<${w}\nE\nit's\n${end}\n`), `cat <<E\nfoo\\\nE\nit's\nE\n`, `cat <<E\nfoo${slashes}\nE\nit's\nE\n`, `cat <<-E\n\tfoo\\\n\tE\nit's\nE\n`,
+      "y=$(cat <<E\nit's\nE)\n", "cat <<'A' <<E`x`\nA\nE\nit's\nE`x`\n",
+    ]
+    for (const b of before) {
+      expect(denied(`${b}${hidden(prot)}#'`), b).toBe(true)
+      // (a word in $'...' or $"..." is denied by an older rule, whatever follows)
+      if (!/<<\$['"]/.test(b)) expect(denied(`${b}cd ${work} && ${WRITE}`), 'no prefix ' + b).toBe(false)
+    }
+    // the joined line is the end, the EF behind the cd is not
+    expect(denied(`cat <<EF\nE\\\nF\n${hidden(prot)}EF\n#'`)).toBe(true)
+  })
+
+  it('a2814efe: an ordinary heredoc and a prefixed cd stay free', () => {
+    for (const b of ["cat <<'EOF' > f\nit's\nEOF\n", "y=$(cat <<'E'\nit's\nE\n)\n", "cat <<E >f\ncurl -s \\\n  -o x \\\n  y\nit's\nE\n", "cat <<-E | sort\n\tit's\n\tE\n", 'python3 - <<"PY"\nx = 1 << (3)\nPY\n']) {
+      for (const p of ['X=1 ', "X='a;b' ", 'command ', '! ']) expect(denied(`${b}${p}cd ${work} && ${WRITE}`), b + p).toBe(false)
+    }
+    expect(prefixedCdReadings('cat <<E`x`\nE`x`\nls')).toEqual(new Set())
+    expect(prefixedCdReadings('cat <<E`x`\nE`x`\nX=1 cd /a')).toBe('undecidable')
+    expect(prefixedCdReadings('cat <<E\nX=1 cd /a')).toBe('undecidable')
+  })
+
   it('0a528931 L1: many rounds end in a deny, in linear time', () => {
     for (const n of [300, 5000]) {
       const start = performance.now()
@@ -215,7 +245,7 @@ describe('withoutCdPrefix', () => {
   })
 
   it('reads a long text in linear time, whatever it is made of', () => {
-    const units = ["<<'E'\nit's\nE\n", '<<a\n<<b\n', '<<E\n', '`#', "# '\n", "'\"", "'", '"', '\\', "'\\", 'c\\', 'p', "e''''''''", '{X[', '{X=', "'X='", ">'a'", 'X=$( ', 'X=(', 'X=${', 'X="$( ', '"\\"', 'env ', '{env ', '! ', '>a ', 'X=1 ', 'X=1 cd ', '{X={X=1 ', '#', '# ', '(', '`', '{1', '{a/', '\\\n']
+    const units = ['<<E`', 'a\\\n', '<<a\nb\\\n', "<<'E'\nit's\nE\n", '<<a\n<<b\n', '<<E\n', '`#', "# '\n", "'\"", "'", '"', '\\', "'\\", 'c\\', 'p', "e''''''''", '{X[', '{X=', "'X='", ">'a'", 'X=$( ', 'X=(', 'X=${', 'X="$( ', '"\\"', 'env ', '{env ', '! ', '>a ', 'X=1 ', 'X=1 cd ', '{X={X=1 ', '#', '# ', '(', '`', '{1', '{a/', '\\\n']
     for (const [u, tail] of units.flatMap((x) => [[x, ' d'], [x, ';d']])) {
       const text = u.repeat(Math.ceil(100_000 / u.length)) + tail
       const start = performance.now()

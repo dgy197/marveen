@@ -233,6 +233,10 @@ Upstream relaxations the fork does not take (the gate stays stricter; the matchi
   317dbdc8, 0a528931): from every word start; from those outside quotes, comments and heredoc bodies (`echo "X=" && Y=1 cd
   <dir> ... ""`); and from every word start again, where a run that holds a command separator is not taken off. Each is
   repeated until nothing is left, at most 16 rounds; a text that needs more is denied as undecidable.
+  So is a text with a prefixed cd and a heredoc whose end is not certain (card a2814efe): a word with a backtick, `$`, `<(` or a
+  backslash in quotes, an end line that is not there, or one behind a line that ends in a backslash (this last one also
+  denies a harmless command: a body whose last line ends in a backslash, then `X=1 cd <dir>`). Without a prefixed cd
+  nothing changes. Way out: a plain word (`<<'EOF'`), or the cd in a call of its own.
   `env X=1 cd <dir>` moves no shell in reality and is denied all the same. Not followed: a word that expands to nothing
   (`$E cd <dir>`), and a value whose `$(...)` holds an unpaired `)` outside quotes (a case pattern).
 - HEREDOCPROG1225 (card af04a38e): `x=$(python3 - <<'H' ... H)` is no pipe consumer: the quoted heredoc is the program.

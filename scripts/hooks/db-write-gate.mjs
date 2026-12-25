@@ -5717,40 +5717,59 @@ const PREFIX_KEYWORD_RX = new RegExp(String.raw`!|-(?=\s)|\\?(?:(?:[\w./-]*/)?${
   + `|(?:${['command', 'builtin', 'time', 'noglob', 'nocorrect'].map(spelled).join('|')})(?:${PREFIX_GAP}${String.raw`-[\w-]*`})*)`, 'y')
 const PREFIX_REDIRECT_RX = /(?:(?:\d*|\{\w+\})(?:<<<|<<-?|>>?&?[|!]|>>|<>|[<>]&?)|&>>?[|!]?)[ \t]*/y
 const PREFIXED_CD_RX = new RegExp(String.raw`["'\\]*(?:${['cd', 'pushd', 'popd'].map(spelled).join('|')})(?![^\s;&|()<>${'`'}])`, 'y')
-// the word of a heredoc in any quoting (<<E, <<'E', <<\E, <<"E"x), after <<- too
-const PREFIX_HEREDOC_RX = /<<(-?)[ \t]*((?:[^\s;&|<>()'"\\`]|\\.|'[^'\n]*'|"[^"\n]*")+)/y
+// The word of a heredoc in the quotings both shells read alike (<<E, <<'E', <<\E, <<"E"x), after <<- too. Only space, tab and
+// newline are blanks: a CR or an NBSP belongs to the word. Any other word (`x`, $(x), ${x y}, $'E', a backslash in quotes,
+// E<(x)) is not read: bash 3.2 and zsh 5.9 do not agree on the line that ends it (card a2814efe).
+const PREFIX_HEREDOC_RX = /<<(-?)[ \t]*((?:[^ \t\n;&|<>()'"\\`$]|\\[^\n]|'[^'\n\\]*'|"[^"\n\\`$]*")+)(?=[ \t\n;&|)]|[<>](?!\()|$)/y
 // The outer reading's walk over the text: where to go on from i. A quoted piece, a comment and a heredoc body are stepped over;
 // a (, $( or ` is entered. Its own reader of the heredoc words, because an apostrophe in a body opens no quote, in a quoted
 // body neither, and ansiCSpans gives up on forms (a case in $(...)) that must not stop this walk (card 0a528931).
-function outerWalk(s, step, paren) {
+// seen.lost: the end of a heredoc is not certain, so nothing behind it is either (a wrong end lets an apostrophe of the body
+// open a quote); prefixedCdReadings then denies a text that has a prefixed cd.
+function outerWalk(s, step, paren, seen) {
   const pending = []
   let tick = false
   let lines = null
+  const continued = new Set() // the starts of the lines behind a backslash at a line end
   // the start of the first line at or after `from` that is the tag alone (leading tabs aside after <<-), or -1
   const endLine = (tag, tabs, from) => {
     if (!lines) {
       lines = new Map()
+      const note = (key, at) => { if (!lines.has(key)) lines.set(key, []); lines.get(key).push(at) }
+      let joined = null // a line made of several, tabs aside: { at, text }
       for (let at = 0; at <= s.length;) {
         const nl = s.indexOf('\n', at)
         const line = s.slice(at, nl < 0 ? s.length : nl)
         const bare = line.replace(/^\t+/, '')
-        for (const key of bare === line ? ['=' + line, '-' + line] : ['=' + line, '-' + bare]) {
-          if (!lines.has(key)) lines.set(key, [])
-          lines.get(key).push(at)
-        }
+        note('=' + line, at)
+        note('-' + bare, at)
+        let slashes = 0
+        while (line[line.length - 1 - slashes] === '\\') slashes++
+        const more = nl >= 0 && slashes % 2 === 1
+        if (joined) { joined.text.push(more ? bare.slice(0, -1) : bare); continued.add(at) } else if (more) joined = { at, text: [bare.slice(0, -1)] }
+        if (joined && !more) { note('+' + joined.text.join(''), joined.at); joined = null }
         if (nl < 0) break
         at = nl + 1
       }
     }
-    const starts = lines.get((tabs ? '-' : '=') + tag) ?? []
-    let lo = 0
-    for (let hi = starts.length; lo < hi;) { const mid = (lo + hi) >> 1; if (starts[mid] < from) lo = mid + 1; else hi = mid }
-    return starts[lo] ?? -1
+    const first = (key) => {
+      const starts = lines.get(key) ?? []
+      let lo = 0
+      for (let hi = starts.length; lo < hi;) { const mid = (lo + hi) >> 1; if (starts[mid] < from) lo = mid + 1; else hi = mid }
+      return starts[lo] ?? -1
+    }
+    const end = first((tabs ? '-' : '=') + tag)
+    const join = first('+' + tag)
+    // in an unquoted body a backslash at a line end joins the next line: the tag behind one ends nothing, a joined tag does.
+    // Not told apart by the quoting of the word: either way of reading it is enough to be unsure
+    if (end < 0 || continued.has(end) || (join >= 0 && join < end)) seen.lost = true
+    return end
   }
   const heredoc = (i) => {
     PREFIX_HEREDOC_RX.lastIndex = i
     const m = PREFIX_HEREDOC_RX.exec(s)
-    if (m) pending.push({ tabs: m[1] === '-', tag: m[2].replace(/\\(.)|['"]/g, '$1') })
+    if (!m) seen.lost = true
+    else pending.push({ tabs: m[1] === '-', tag: m[2].replace(/\\(.)|['"]/g, '$1') })
     return m ? i + m[0].length : i + 2
   }
   const onward = (i) => {
@@ -5780,7 +5799,7 @@ function outerWalk(s, step, paren) {
   const taken = (from, to) => { for (let i = s.indexOf('<<', from); i >= 0 && i < to; i = s.indexOf('<<', i)) i = s[i + 2] === '<' ? i + 3 : heredoc(i) }
   return { onward, taken }
 }
-export function withoutCdPrefix(command, outer = false, narrow = false) {
+export function withoutCdPrefix(command, outer = false, narrow = false, seen = {}) {
   const s = String(command ?? '')
   if (!s.includes('d')) return command
   const { value, bracket, step, separator, paren } = openEnds(s)
@@ -5818,7 +5837,7 @@ export function withoutCdPrefix(command, outer = false, narrow = false) {
   }
   let out = ''
   let from = 0
-  const walk = outer ? outerWalk(s, step, paren) : { onward: (i) => i + 1, taken: () => {} }
+  const walk = outer ? outerWalk(s, step, paren, seen) : { onward: (i) => i + 1, taken: () => {} }
   for (let i = 0; i < s.length;) {
     const first = !i || /[\s;&|(){}'"`]/.test(s[i - 1]) ? wordEnd(i) : -1
     const run = first >= 0 ? runFrom(first) : -1
@@ -5834,14 +5853,16 @@ export function withoutCdPrefix(command, outer = false, narrow = false) {
   return from ? out + s.slice(from) : command
 }
 // The texts to judge next to the command as written, or 'undecidable' when a reading does not settle in PREFIX_ROUNDS rounds
-// (each round costs one pass over the text; a real command needs one or two).
+// (each round costs one pass over the text; a real command needs one or two), or when there is a prefixed cd and a heredoc
+// whose end is not certain (outerWalk).
 const PREFIX_ROUNDS = 16
 export function prefixedCdReadings(command) {
   const out = new Set()
+  const seen = { lost: false }
   for (const [outer, narrow] of [[false, false], [true, false], [false, true]]) {
     let text = command
     for (let round = 0; ; round++) {
-      const next = withoutCdPrefix(text, outer, narrow)
+      const next = withoutCdPrefix(text, outer, narrow, seen)
       if (next === text) break
       if (round === PREFIX_ROUNDS) return 'undecidable'
       if (!round) out.add(next)
@@ -5850,7 +5871,7 @@ export function prefixedCdReadings(command) {
     out.add(text)
   }
   out.delete(command)
-  return out
+  return seen.lost && out.size ? 'undecidable' : out
 }
 
 function decide(toolName, toolInput, opts = {}, depth = 0, reading = false, moved = false) {
