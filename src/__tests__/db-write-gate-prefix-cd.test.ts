@@ -116,6 +116,8 @@ describe('PREFIXCD1225: a cd behind something else moves the shell too', () => {
     ]
     const before = [
       ...words.map(([w, end]) => `cat <<${w}\nE\nit's\n${end}\n`), `cat <<E\nfoo\\\nE\nit's\nE\n`, `cat <<E\nfoo${slashes}\nE\nit's\nE\n`, `cat <<-E\n\tfoo\\\n\tE\nit's\nE\n`,
+      // the line a careless reader of the word takes for the end stands in the body
+      "cat <<${x y}\n${x\nit's\n${x y}\n", "cat <<E'a\\'\nEa'\nit's\nEa\\\n", 'cat <<E"a\\nb"\nEanb\nit\'s\nEa\\nb\n',
       "y=$(cat <<E\nit's\nE)\n", "cat <<'A' <<E`x`\nA\nE\nit's\nE`x`\n",
     ]
     for (const b of before) {
@@ -124,7 +126,8 @@ describe('PREFIXCD1225: a cd behind something else moves the shell too', () => {
       if (!/<<\$['"]/.test(b)) expect(denied(`${b}cd ${work} && ${WRITE}`), 'no prefix ' + b).toBe(false)
     }
     // the joined line is the end, the EF behind the cd is not
-    expect(denied(`cat <<EF\nE\\\nF\n${hidden(prot)}EF\n#'`)).toBe(true)
+    expect(denied(`cat <<EF\nit's\nE\\\nF\n${hidden(prot)}EF\n#'`)).toBe(true)
+    expect(prefixedCdReadings('cat <<EF\nE\\\nF\nX=1 cd /a\nEF\n')).toBe('undecidable')
   })
 
   it('a2814efe: an ordinary heredoc and a prefixed cd stay free', () => {
@@ -134,6 +137,8 @@ describe('PREFIXCD1225: a cd behind something else moves the shell too', () => {
     expect(prefixedCdReadings('cat <<E`x`\nE`x`\nls')).toEqual(new Set())
     expect(prefixedCdReadings('cat <<E`x`\nE`x`\nX=1 cd /a')).toBe('undecidable')
     expect(prefixedCdReadings('cat <<E\nX=1 cd /a')).toBe('undecidable')
+    expect(prefixedCdReadings('cat <<E\na\\\\\nE\nX=1 cd /a')).toEqual(new Set(['cat <<E\na\\\\\nE\ncd /a']))
+    expect(prefixedCdReadings('cat <<E\r\na\nE\r\nX=1 cd /a')).toEqual(new Set(['cat <<E\r\na\nE\r\ncd /a']))
   })
 
   it('0a528931 L1: many rounds end in a deny, in linear time', () => {
