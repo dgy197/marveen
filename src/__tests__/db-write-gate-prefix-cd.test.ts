@@ -100,6 +100,12 @@ describe('PREFIXCD1225: a cd behind something else moves the shell too', () => {
     }
   })
 
+  it('0a528931: a cd that only the last round of a reading uncovers', () => {
+    const text = (dir: string) => `cat <<'E'\nit's\nE\necho "X=" ; Q=2 cd /tmp && X=1 ''X='say "hi"' X="a;b" cd ${dir} && ${WRITE} && echo "" X=1 cd /tmp`
+    expect(denied(text(prot))).toBe(true)
+    expect(denied(text(work))).toBe(false)
+  })
+
   it('0a528931 L1: many rounds end in a deny, in linear time', () => {
     for (const n of [300, 5000]) {
       const start = performance.now()
@@ -163,8 +169,21 @@ describe('withoutCdPrefix', () => {
       ["cat <<'E'\nit's\nE x\nE\nY=1 cd /a", "cat <<'E'\nit's\nE x\nE\ncd /a"], ["<<'E' cd /a\nit's\nE\nY=1 cd /b", "cd /a\nit's\nE\ncd /b"],
       ["x=`#'`; Y=1 cd /a", "x=`#'`; cd /a"], ["x=`a`#'b'; Y=1 cd /a", "x=`a`#'b'; cd /a"], ['x=$((1<<E))\nY=1 cd /a\nE\n', 'x=$((1<<E))\ncd /a\nE\n'],
       ['((x=1<<E))\nY=1 cd /a\nE\n', '((x=1<<E))\ncd /a\nE\n'], ['((echo "X="); Y=1 cd /a)', '((echo "X="); cd /a)'], ['y=$((echo "X="); Y=1 cd /a)', 'y=$((echo "X="); cd /a)'],
+      // the quote closes behind the cd: read as open from the apostrophe on, it would hide the cd and show the one in the string
+      ["cat <<-'E'\nit's\n\tE\nY=1 cd /a; echo 'X=1 cd /b'", "cat <<-'E'\nit's\n\tE\ncd /a; echo 'X=1 cd /b'"],
+      ["cat <<'A' <<'B'\na\nA\nit's\nB\nY=1 cd /a; echo 'X=1 cd /b'", "cat <<'A' <<'B'\na\nA\nit's\nB\ncd /a; echo 'X=1 cd /b'"],
+      ["x=`#'`; Y=1 cd /a; echo 'X=1 cd /b'", "x=`#'`; cd /a; echo 'X=1 cd /b'"],
+      ["<<'E' cd /a\nit's\nE\nY=1 cd /b; echo 'X=1 cd /c'", "cd /a\nit's\nE\ncd /b; echo 'X=1 cd /c'"],
+      ['cat <<<<E\nY=1 cd /a\nE\n', 'cat <<<<E\ncd /a\nE\n'],
     ]
     for (const [text, out] of rows) expect(withoutCdPrefix(text, true), text).toBe(out)
+  })
+
+  it('each of the three readings is judged, its first and its last text', () => {
+    expect([...prefixedCdReadings(`echo "X=" && Y=1 cd /a && echo "" cd z; echo 'Q=1 cd /b'`)]).toEqual([
+      "echo cd z; echo 'cd /b'", `echo "X=" && cd /a && echo "" cd z; echo 'Q=1 cd /b'`, `echo "X=" && cd /a && echo "" cd z; echo 'cd /b'`,
+    ])
+    expect([...prefixedCdReadings("X=1 ''X=1 ''X=1 cd /a")]).toEqual(["X=1 ''X=1 ''cd /a", "''''cd /a"])
   })
 
   it('the narrow reading leaves a run that holds a command separator', () => {
