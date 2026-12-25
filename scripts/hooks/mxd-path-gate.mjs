@@ -37,7 +37,7 @@ import { fileURLToPath } from 'node:url'
 import { commandIndex, functionDefs, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
 import { joinShellLines } from '../shell-line-join.mjs'
 import {
-  aliasFree, bothReadings, expandBraces, expandHome, globMatchesName, isHomeWord, nameForms, newPathMemo, normalizePathSegments, realDeepMemo, shellSegments,
+  aliasFree, aliasReadings, bothReadings, expandBraces, expandHome, globMatchesName, heredocExpands, isHomeWord, nameForms, newPathMemo, normalizePathSegments, realDeepMemo, shellSegments,
   splitSegments, underKey, __probeStats, __resetProbeStats,
 } from '../self-pace-gate.mjs'
 
@@ -268,7 +268,8 @@ function rawReadings(text) {
   const s = String(text ?? '')
   const unquote = (v) => v.replace(/\$(?=['"])/g, '').replace(/['"\\]/g, '')
   const readings = [s, unquote(s)]
-  if (s.includes('\\\n')) readings.push(unquote(s.replaceAll('\\\n', '')))
+  const joined = s.replace(CONTINUED_RX, '')
+  if (joined !== s) readings.push(unquote(joined))
   const out = new Set()
   for (const v of readings) {
     for (const f of nameForms(v)) {
@@ -320,12 +321,23 @@ const ENV_WRITE_RX = /(?:environ|process\.env|\bENV|\$ENV)\s*(?:\[\s*['"]?|\{\s*
 function codeSetsMxdEnv(code) {
   return codeReadings(code).some((s) => ENV_WRITE_RX.test(s) || (SPAWN_RX.test(s) && setsMxdEnv(s)))
 }
+// A backslash before a line end: python and JS continue the line there, and to both CR and CRLF are line ends too, to JS
+// also U+2028 and U+2029 (card 33166b60, measured).
+const CONTINUED_RX = /\\(?:\r\n|[\n\r\u2028\u2029])/g
+// The same pair out of a $'...' word, whose \n and \r shellWords leaves as written.
+const ANSI_CONTINUED_RX = /\\\\(?:r\\n|[nr])/g
 // A code text as written, and as python and JS read a string literal broken by a backslash-newline: whole (card
 // 6bca30c5, BE B1). The shell keeps that pair in single quotes and in a quoted heredoc body.
 function codeReadings(code) {
   const s = String(code ?? '')
-  return s.includes('\\\n') ? [s, s.replaceAll('\\\n', '')] : [s]
+  return [...new Set([s, s.replace(CONTINUED_RX, ''), s.replace(ANSI_CONTINUED_RX, '')])]
 }
+// What the program behind an UNQUOTED heredoc reads: the shell drops the backslash of `\\`, `\$`, a backslash-backtick and a
+// line continuation (card 33166b60: `marv\\\<newline>een` reaches bash as `marv\een`, which is marveen).
+const heredocText = (body) => body.replace(/\\([\\$`\n])/g, (_m, c) => (c === '\n' ? '' : c))
+// The text of a $'...' word as shellWords hands it over: a `$` marker in front, \\ and \' already read.
+const ansiText = (w) => w.slice(1).replace(/\\(?:x([0-9A-Fa-f]{1,2})|([0-7]{1,3})|([nrt]))/g, (_m, h, o, c) =>
+  (c ? { n: '\n', r: '\r', t: '\t' }[c] : String.fromCharCode(h ? parseInt(h, 16) : parseInt(o, 8) & 255)))
 
 // Readers that walk a tree: rooted at a run dir's ancestor they read the token files without naming them.
 // `find` / `fd` alone list NAMES (no content, and a name is no secret): only with an action that reads or removes
@@ -495,7 +507,7 @@ function patternVerdict(v, table, ctx, raw = v) {
   // past the cap (a TS import list in a sed script expands to hundreds, measured): a run-dir NAME in the word decides
   if (!words) return rawReadings(raw).some((r) => RUN_DIR_NAME_RX.test(r)) ? 'under' : null
   let verdict = null
-  for (const w of words) {
+  for (const w of words.flatMap((x) => (GLOB_RX.test(x) ? aliasReadings(x) : [x]))) { // a glob can name / itself (card 33166b60)
     if (!GLOB_RX.test(w)) {
       const r = literalPathVerdict(w, table, ctx)
       if (r === 'under') return r
@@ -587,7 +599,11 @@ function segmentChdirs(words, ctx) {
 // `cd` / `pushd`, against every CDPATH entry too (Dani 71760 (3)). An inherited CDPATH counts as well.
 function addCwd(word, ctx, viaCd) {
   for (const v of wordValues(word, ctx)) {
-    if (/[$*?[]/.test(v)) continue
+    if (/[$*?[]/.test(v)) {
+      // a glob that only spells a second name of the root leaves a known directory (`cd /.no*/run`, card 33166b60)
+      for (const p of candidates(v, ctx.cwds).flatMap((c) => aliasReadings(c).slice(1))) if (!/[$*?[{]/.test(p)) ctx.cwds.add(resolve(p))
+      continue
+    }
     if (isAbsolute(v)) { ctx.cwds.add(resolve(v)); continue }
     const viaCdpath = viaCd && !/^\.\.?(?:\/|$)/.test(v)
     const bases = [...ctx.cwds, ...(viaCdpath ? [...ctx.cdpaths].filter((d) => isAbsolute(d)) : [])]
@@ -631,6 +647,10 @@ function heredocConsumers(stripped, bodyStart) {
   const line = stripped.slice(lineStart, Math.max(lineStart, bodyStart - 1))
   return splitSegments(line).filter((seg) => seg.includes('<<')).map(segCommand)
 }
+const heredocOps = (stripped, bodyStart) => {
+  const line = stripped.slice(stripped.lastIndexOf('\n', bodyStart - 2) + 1, Math.max(0, bodyStart - 1))
+  return [...line.matchAll(/<<(?!<)/g)].map((m) => line.slice(m.index))
+}
 const blank = (s, from, to) => s.slice(0, from) + s.slice(from, to).replace(/[^\n]/g, ' ') + s.slice(to)
 
 // The command a segment effectively runs: through xargs / watch / parallel, the program they start.
@@ -647,11 +667,13 @@ function bashVerdict(command, table, ctx) {
   const queue = [{ text: String(command ?? ''), depth: 0 }]
   const seen = new Set()
   const read = []
+  let second = 0 // second readings of a text already counted: they do not use up the cap (card 33166b60)
   while (queue.length) {
-    const { text: written, depth } = queue.shift()
+    const { text: written, depth, again } = queue.shift()
     if (seen.has(written)) continue
     seen.add(written)
-    if (seen.size > MAX_TEXTS || depth > MAX_DEPTH) throw new BudgetExceeded('texts')
+    if (again) second++
+    if (seen.size - second > MAX_TEXTS || depth > MAX_DEPTH) throw new BudgetExceeded('texts')
     // (a) the substring rule reads EVERY text, data included (Dani 71573: an accepted price)
     if (namesRunDir(written, table)) return { deny: true, reason: 'run-dir' }
     // The parser reads joined lines only and throws on a text that still holds a line continuation, so every
@@ -659,7 +681,7 @@ function bashVerdict(command, table, ctx) {
     // EVERY continuation joined is read as well.
     const joinInfo = {}
     const text = joinShellLines(written, joinInfo)
-    if (!joinInfo.exact && written.includes('\\\n')) queue.push({ text: written.replace(/(?<!\\)((?:\\\\)*)\\\n/g, '$1'), depth })
+    if (!joinInfo.exact && written.includes('\\\n')) queue.push({ text: written.replace(/(?<!\\)((?:\\\\)*)\\\n/g, '$1'), depth, again: true })
     const lift = liftSubstitutions(text)
     for (const inner of lift.inners) queue.push({ text: inner, depth: depth + 1 })
     for (const d of functionDefs(lift.stripped)) queue.push({ text: lift.stripped.slice(d.bodyStart, d.bodyEnd), depth: depth + 1 })
@@ -673,21 +695,23 @@ function bashVerdict(command, table, ctx) {
     if (quoted) {
       for (const seg of quoted) {
         segments.push(seg.own)
-        for (const body of seg.bodies) bodies.push({ body, consumers: [segCommand(seg.own)] })
+        for (const [k, body] of seg.bodies.entries()) bodies.push({ body, consumers: [segCommand(seg.own)], expands: seg.expands[k] })
       }
     } else {
       let segText = lift.stripped
       for (const [from, to] of lift.bodies) {
-        bodies.push({ body: text.slice(from, to), consumers: heredocConsumers(lift.stripped, from) })
+        bodies.push({ body: text.slice(from, to), consumers: heredocConsumers(lift.stripped, from), expands: heredocOps(lift.stripped, from).some(heredocExpands) })
         segText = blank(segText, from, to)
       }
       segments.push(...splitSegments(segText).filter(Boolean))
     }
-    for (const { body, consumers } of bodies) {
-      if (consumers.some((c) => SHELLS.has(c))) queue.push({ text: body, depth: depth + 1 })
-      if (consumers.some(isLauncher)) {
-        if (codeSetsMxdEnv(body)) return { deny: true, reason: 'env' }
-        if (codeStartsEntry(body, consumers.some(isJsRunner))) return { deny: true, reason: 'entry' }
+    for (const { body, consumers, expands } of bodies) {
+      for (const [k, t] of [...new Set(expands ? [body, heredocText(body)] : [body])].entries()) {
+        if (consumers.some((c) => SHELLS.has(c))) queue.push({ text: t, depth: depth + 1, again: k > 0 })
+        if (consumers.some(isLauncher)) {
+          if (codeSetsMxdEnv(t)) return { deny: true, reason: 'env' }
+          if (codeStartsEntry(t, consumers.some(isJsRunner))) return { deny: true, reason: 'entry' }
+        }
       }
     }
     collectAssigns(segments, ctx)
@@ -702,7 +726,11 @@ function bashVerdict(command, table, ctx) {
     const pipedShell = parsed.some((p) => SHELLS.has(p.cmd) && !p.words.slice(p.ci + 1).some((w) => !w.startsWith('-')))
     for (const { words, ci, cmd } of parsed) {
       if (!(pipedShell || SHELL_TEXT_CMDS.has(cmd) || SHELL_TEXT_CMDS.has(basename(words[0] ?? '')))) continue
-      for (const w of words) if (/\s/.test(w)) queue.push({ text: w, depth: depth + 1 })
+      for (const w of words) {
+        if (/\s/.test(w)) queue.push({ text: w, depth: depth + 1 })
+        // `bash -c $'cd /run; ...'`: the word without shellWords' marker, its escapes read
+        if (w.startsWith('$') && text.includes("$'") && /\s/.test(ansiText(w))) queue.push({ text: ansiText(w), depth: depth + 1, again: true })
+      }
     }
     read.push(parsed)
   }

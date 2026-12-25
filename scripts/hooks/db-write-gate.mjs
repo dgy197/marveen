@@ -1161,10 +1161,13 @@ export function classifyWord(word, ctx) {
     if (!exps) return 'unresolved' // too many expansions to prove harmless
     let best = null
     if (exps.some(namedByNumber)) return 'unresolved' // /.{vol,x}/<dev>/<ino>: known only after the braces
-    for (const e of exps.flatMap(aliasReadings)) {
+    // each word read from its directory, as written and under every second name of the root (aliasReadings; a relative
+    // one too: `cd /Volumes && echo x > Mac*/...`, card 33166b60)
+    for (const [e, W] of exps.flatMap((e) => {
       const abs = e.startsWith('/') ? e : (ctx.cwd ? resolve(ctx.cwd, e) : null)
-      if (!abs) continue
-      const W = normalizePathSegments(abs)
+      if (!abs) return []
+      return [abs, ...aliasReadings(e.startsWith('/') ? e : `${ctx.cwd}/${e}`).slice(1)].map((p) => [e, normalizePathSegments(p)])
+    })) {
       // WORKERCFGDIR1104: a word of glob characters only (`*`, `./*`: relative by construction, an absolute or ~ word has
       // a named segment) skips a noBareGlob entry only when its segment's every bare glob was quoted (ctx.bareGlobQuoted,
       // set per segment; unset = not proven, no skip), no program in it re-runs text as shell code, and it is read from

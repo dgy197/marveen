@@ -1510,8 +1510,7 @@ function protectedPatternWord(text, ctx) {
       const home = isHomeWord(e) // card ff8723f2 D1 (review B5): `~<own name>/` too
       const abs = unknownStart ? null
         : e.startsWith('/') || home ? expandHome(home && e === '~' ? '~/' : e) : (ctx?.cwd ? join(ctx.cwd, e) : null)
-      const segs = normalizePathSegments(abs ?? e)
-      for (let i = 0; i < segs.length; i++) {
+      for (const segs of (abs ? aliasReadings(abs) : [e]).map(normalizePathSegments)) for (let i = 0; i < segs.length; i++) {
         if (!/[*?[]/.test(segs[i])) continue
         const above = segs.slice(0, i)
         const parent = abs && i > 0 && !above.some((x) => /[*?[]/.test(x)) ? pathKey(above.join('/') || '/') : null
@@ -1586,29 +1585,54 @@ export function aliasFree(p) {
   }
   return s
 }
-// The readings of a glob word: as written, and without the /System/Volumes/Data prefix when its first three segments
-// can match it (a glob never matches the hidden roots, they are in no directory listing).
+// The readings of an absolute word with a glob in it: as written, then one per second name of the root its leading
+// segments can match (/.nofollow, /.resolve/<n>, /System/Volumes/Data, /Volumes/<startup volume>), each without that
+// prefix. Read at the WORD, after its variables, cwd and braces (card 33166b60, C1), and walked as the kernel walks it:
+// a `..` takes back what stands before it, also after a prefix was dropped (`/Volumes/Mac*/../Users` is /Users).
+// The shell does match a glob against the hidden /.nofollow (C2, measured: `echo /.no*/Users` prints /.nofollow/Users).
+const MAX_ALIAS_READINGS = 64
 export function aliasReadings(word) {
-  const seg = word.startsWith('/') ? normalizePathSegments(word) : []
-  const isData = seg.length > 3 && ['system', 'volumes', 'data'].every((n, i) => globMatchesName(seg[i + 1].toLowerCase(), n))
-  const out = isData ? [word, '/' + seg.slice(4).join('/')] : [word]
-  let up = 1
-  while (seg[up] === '..') up++ // `/va?/../../Users`: the parent of / is /
-  if (up > 1) out.push('/' + seg.slice(up).join('/'))
-  return out
+  if (!word.startsWith('/')) return [word]
+  const is = (seg, name) => seg === name || (/[*?[]/.test(seg) && globMatchesName(seg, name))
+  const isRoot = (r) => {
+    const [x, y, z] = r.map((v) => v.toLowerCase())
+    if (r.length === 1) return is(x, '.nofollow')
+    if (r.length === 2) return (x === '.resolve' && /^\d+$/.test(y)) || (is(x, 'volumes') && rootVolumes().some((n) => is(y, n)))
+    return r.length === 3 && is(x, 'system') && is(y, 'volumes') && is(z, 'data')
+  }
+  const reads = [[]]
+  for (const seg of word.split('/')) {
+    if (seg === '' || seg === '.') continue
+    if (seg === '..') { for (const r of reads) r.pop(); continue }
+    let root = false
+    for (const r of reads) {
+      r.push(seg)
+      if (r.length <= 3 && isRoot(r)) root = true
+    }
+    if (!root) continue
+    if (reads.length >= MAX_ALIAS_READINGS) throw new Error('too many second names of / in one path: write the ordinary path (MACALIAS1225)')
+    reads.push([])
+  }
+  // the first one is the word itself, normalized: it says something new only when a `..` climbs above /
+  return [...new Set([word, ...reads.slice(/(?:^|\/)\.\.(?:\/|$)/.test(word) ? 0 : 1).map((r) => '/' + r.join('/'))])]
 }
 // The startup volume is also a symlink to / under /Volumes ("Macintosh HD"). A literal spelling resolves with realpath,
 // but a glob (/Volumes/Mac*/...), a brace or an escaped space keeps the whole word from being resolved. So a command that
 // names it is judged a second time with the prefix dropped, and a deny of either reading is a deny.
-let rootVolumeNames = null
-function rootVolumes() {
-  if (rootVolumeNames) return rootVolumeNames
+// Only the LINKS in /Volumes are read, never what stands behind an entry: a hung network mount must not hold every Bash
+// call (card 33166b60, C3).
+export function rootVolumeNamesIn(dir, fs = { readdirSync, readlinkSync }) {
   const names = new Set(['macintosh hd'])
   try {
-    for (const n of readdirSync('/Volumes')) if (realOrSelf(`/Volumes/${n}`) === '/') names.add(n.toLowerCase())
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!e.isSymbolicLink()) continue
+      try { if (fs.readlinkSync(join(dir, e.name)) === '/') names.add(e.name.toLowerCase()) } catch { /* gone meanwhile */ }
+    }
   } catch { /* no such directory: the default name only */ }
-  return (rootVolumeNames = [...names])
+  return [...names]
 }
+let rootVolumeNames = null
+const rootVolumes = () => (rootVolumeNames ??= rootVolumeNamesIn('/Volumes'))
 const SEG = String.raw`(?:\\[^\n]|"[^"/\n]*"|'[^'/\n]*'|[^/\s;|&<>"'\\()])+`
 export function rootVolumeReading(text) {
   const s = String(text ?? '')
@@ -4080,7 +4104,8 @@ export function normalizePathSegments(word) {
   // MACALIAS1225: an absolute path without the prefix that is only a second name of the root
   for (; out[0] === '' && out.length > 1; ) {
     const [a, b, c] = out.slice(1, 4).map((x) => x.toLowerCase())
-    const n = a === '.nofollow' ? 1 : a === '.resolve' && /^\d+$/.test(b ?? '') ? 2 : a === 'system' && b === 'volumes' && c === 'data' ? 3 : 0
+    const n = a === '.nofollow' ? 1 : a === '.resolve' && /^\d+$/.test(b ?? '') ? 2 : a === 'system' && b === 'volumes' && c === 'data' ? 3
+      : a === 'volumes' && b !== undefined && rootVolumes().includes(b) ? 2 : 0
     if (!n) break
     out.splice(1, n)
   }
@@ -4233,6 +4258,7 @@ function resolveFlatSubst(cmd, opts) {
 // A `|` right after a `>` is the `>|` (noclobber-override) redirection, not a pipe (ENVRELAXGATE1104, measured: the
 // db-write-gate read `echo x >| <protected>` as `echo x >` piped into running the protected path, and let it through).
 const SEGMENT_SEP_RX = /\|\||&&|\|&|;;|[;\n]|(?<!>)\||(?<![<>])&(?!>)/g
+export const heredocExpands = (op) => !/^<<-?[ \t]*[^\s;|&<>()]*['"\\]/.test(op)
 export function shellSegments(command, opts) {
   // Join first: the substitution resolvers below must see the text the shell sees. The result is the
   // coordinate system of `heredocs`, `masked` and the segment slices (maskInertLiterals joins again, a no-op).
@@ -4264,7 +4290,9 @@ export function shellSegments(command, opts) {
     const bodies = heredocs
       .filter((h) => h.opStart >= r.start && h.opStart < r.end)
       .map((h) => src.slice(h.bodyStart, h.bodyEnd))
-    segs.push({ own: own.trim(), bodies, text: [own.trim(), ...bodies].join('\n'), sep: r.sep })
+    // is each body's delimiter unquoted? Then the shell drops a backslash before \ $ ` and a newline in that body
+    const expands = heredocs.filter((h) => h.opStart >= r.start && h.opStart < r.end).map((h) => heredocExpands(src.slice(h.opStart, h.bodyStart)))
+    segs.push({ own: own.trim(), bodies, expands, text: [own.trim(), ...bodies].join('\n'), sep: r.sep })
   }
   return segs
 }

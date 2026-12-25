@@ -4,7 +4,7 @@
 // platform; everything lives in a temp tree, and the commands are only judged, never run.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 // @ts-expect-error -- plain .mjs module, no types
-import { aliasFree, aliasReadings, gateDecision as selfPace, normalizePathSegments, pathKey, rootVolumeReading, withPathMemo } from '../../scripts/self-pace-gate.mjs'
+import { aliasFree, aliasReadings, gateDecision as selfPace, normalizePathSegments, pathKey, rootVolumeNamesIn, rootVolumeReading, withPathMemo } from '../../scripts/self-pace-gate.mjs'
 // @ts-expect-error -- plain .mjs module, no types
 import { gateDecision as dbWrite } from '../../scripts/hooks/db-write-gate.mjs'
 // @ts-expect-error -- plain .mjs module, no types
@@ -72,7 +72,7 @@ describe('normalizePathSegments and aliasReadings', () => {
   })
   it('a glob that can match the data volume gets a second reading, the written one stays first', () => {
     expect(aliasReadings('/Sys*/V*/D?ta/Users/x*')).toEqual(['/Sys*/V*/D?ta/Users/x*', '/Users/x*'])
-    expect(aliasReadings('/*/*/*/.claude/s*')).toEqual(['/*/*/*/.claude/s*', '/.claude/s*'])
+    expect(aliasReadings('/*/*/*/.claude/s*')).toEqual(expect.arrayContaining(['/*/*/*/.claude/s*', '/.claude/s*']))
     expect(aliasReadings('/Users/*/x')).toEqual(['/Users/*/x'])
     expect(aliasReadings('Sys*/V*/D*/x')).toEqual(['Sys*/V*/D*/x'])
   })
@@ -181,5 +181,110 @@ describe('what stays allowed', () => {
     expect(bash('git commit -m "the /.nofollow/ and /.vol/ prefixes"')).toEqual({ deny: false })
     expect(bash('df -h /System/Volumes/Data')).toEqual({ deny: false })
     expect(bash('ls /System/Volumes/Data/Users')).toEqual({ deny: false })
+  })
+})
+
+// card 33166b60: the second security reviews of 6a315ce5 (C1-C3) and 6bca30c5 (1-4)
+describe('the root behind a glob, read at the word (C1, C2)', () => {
+  const up = () => '/..'.repeat(12)
+  const SPELLINGS: Array<[string, (p: string) => string]> = [
+    ['/./ between', (p) => `cp /tmp/x /Volumes/./Mac*${p}`],
+    ['a .. between', (p) => `cp /tmp/x /Volumes/8T/../Mac*${p}`],
+    ['a .. behind the volume', (p) => `cp /tmp/x /Volumes/Mac*/../${p}`],
+    ['cd /, then relative', (p) => `cd / && echo x > Volumes/Mac*${p}`],
+    ['cd /Volumes, then relative', (p) => `cd /Volumes && echo x > Mac*${p}`],
+    ['a brace across the slash', (p) => `cp /tmp/x /{Volumes/Mac*,x}${p}`],
+    ['~ and ..', (p) => `cp /tmp/x ~${up()}/Volumes/Mac*${p}`],
+    ['$HOME and ..', (p) => `cp /tmp/x $HOME${up()}/Volumes/Mac*${p}`],
+    ['a variable', (p) => `V=/Volumes; cp /tmp/x $V/Mac*${p}`],
+    ['/.no*', (p) => `echo x > /.no*${p}`],
+    ['/.nofollo?', (p) => `cp /tmp/x /.nofollo?${p}`],
+    ['/.[n]ofollow', (p) => `cp /tmp/x /.[n]ofollow${p}`],
+    ['/.no* and the volume', (p) => `cp /tmp/x /.no*/Volumes/Mac*${p}`],
+    ['cd / and .no*', (p) => `cd / && echo x > .no*${p}`],
+  ]
+  it.each(SPELLINGS)('db-write, %s: the protected file is denied, a free one is not', (_n, c) => {
+    expect(bash(c(`${tmp}/.claude/settings.json`)).deny).toBe(true)
+    expect(bash(c(`${tmp}/free/x.txt`))).toEqual({ deny: false })
+  })
+  it.each(SPELLINGS)('mxd, %s', (_n, c) => {
+    const read = (p: string) => ({ command: c(p).replace('cp /tmp/x', 'cat').replace('echo x >', 'cat') })
+    expect(mxd('Bash', read(`${tmp}/store/codex-h*s/a`), mxOpts()).deny).toBe(true)
+    expect(mxd('Bash', read(`${tmp}/free/x.txt`), mxOpts())).toEqual({ deny: false })
+  })
+  it.each(['/.no*', '/.nofollo?', '/Volumes/./Mac*', '/Volumes/Mac*'])('cd %s, then a relative word', (v) => {
+    expect(bash(`cd ${v}${tmp}/.claude && echo x > settings.json`).deny).toBe(true)
+    expect(mxd('Bash', { command: `cd ${v}${tmp}/store && cat codex-homes/a` }, mxOpts()).deny).toBe(true)
+  })
+  it('mxd: cat /.no*/<store>, on the hook path too', async () => {
+    const c = { command: `cat /.no*${tmp}/store/codex-h*s/x` }
+    expect(mxd('Bash', c, mxOpts()).deny).toBe(true)
+    expect((await mxdAsync('Bash', c, mxOpts())).verdict.deny).toBe(true)
+  })
+  it.each(['/.no*', '/Volumes/./Mac*', '/{Volumes/Mac*,x}'])('self-pace: %s', (v) => {
+    expect(selfPace('Bash', { command: `echo x > ${v}${tmp}/store/tool-path-gate.json` }, { storeDir: join(tmp, 'store'), cwd: self }).deny).toBe(true)
+  })
+  it.each(['cp x /Volumes/8T/y', 'cp x /Volumes/8T/*.md', 'cp -r x /Volumes/8*/10_LOCAL/y', 'ls /Volumes/*', 'ls -la /Volumes/*/10_LOCAL', 'cd /Volumes/8T/a && echo x > settings.json',
+    'cat /Volumes/{8T,x}/a/*.txt', 'rm -rf /Volumes/8T/tmp/*', 'cd /Volumes && ls 8T/*'])('the data disk stays free: %s', (command) => {
+    expect(bash(command)).toEqual({ deny: false })
+    expect(mxd('Bash', { command }, mxOpts())).toEqual({ deny: false })
+    expect(selfPace('Bash', { command }, { storeDir: join(tmp, 'store'), cwd: self }).deny).toBe(false)
+  })
+  it('the readings', () => {
+    expect(aliasReadings('/Volumes/8T/*')).toEqual(['/Volumes/8T/*'])
+    expect(aliasReadings('/Volumes/Mac*/x')).toEqual(['/Volumes/Mac*/x', '/x'])
+    expect(aliasReadings('/.no*/Volumes/./M*/x')).toEqual(['/.no*/Volumes/./M*/x', '/Volumes/M*/x', '/x'])
+    expect(aliasReadings('/tmp/.no*/x')).toEqual(['/tmp/.no*/x'])
+    expect(normalizePathSegments('/Volumes/Macintosh HD/x')).toEqual(['', 'x'])
+    expect(normalizePathSegments('/Volumes/8T/x')).toEqual(['', 'Volumes', '8T', 'x'])
+    expect(() => aliasReadings('/.nofollow'.repeat(80) + '/*')).toThrow('MACALIAS1225')
+  })
+})
+
+describe('the names of the startup volume (C3)', () => {
+  it('come from the links alone: nothing behind an entry is looked at', () => {
+    const read: string[] = []
+    const entry = (name: string, link: boolean) => ({ name, isSymbolicLink: () => link })
+    const names = rootVolumeNamesIn('/V', {
+      readdirSync: () => [entry('hung-share', false), entry('Boot', true), entry('Other', true), entry('gone', true)],
+      readlinkSync: (p: string) => { read.push(p); if (p.endsWith('gone')) throw new Error('ENOENT'); return p.endsWith('Boot') ? '/' : '/Volumes/8T' },
+    })
+    expect(names).toEqual(['macintosh hd', 'boot'])
+    expect(read).toEqual(['/V/Boot', '/V/Other', '/V/gone'])
+  })
+  it('a missing directory leaves the default name', () => { expect(rootVolumeNamesIn('/no/such/dir')).toEqual(['macintosh hd']) })
+  it('a command with /dev/null stays free', () => { expect(bash('ls > /dev/null 2>&1')).toEqual({ deny: false }) })
+})
+
+describe('a name broken by a line end, as the program behind the shell reads it (6bca30c5 review)', () => {
+  const run = '/run/marveen-mxd'
+  const judge = (command: string) => mxd('Bash', { command }, { ...mxOpts(), runDirs: [run] })
+  const B = '\\'
+  const DENIED: Array<[string, string]> = [
+    ['1: \\\\\\<newline> in an unquoted heredoc', `bash <<E\ncd /run\ncat marv${B}${B}${B}\neen-mxd/agent.sock\nE`],
+    ['1: \\\\ in an unquoted heredoc', `bash <<E\ncd /run\ncat marv${B}${B}een-mxd/agent.sock\nE`],
+    ['1: export of a broken name', `bash <<E\nexport MXD_${B}${B}${B}\nAGENT=x\nE`],
+    ['2: CRLF in python -c, env', `python3 -c 'import os; os.environ["MXD_${B}\r\nAGENT"]="x"'`],
+    ['2: CR in python -c, env', `python3 -c 'import os; os.environ["MXD_${B}\rAGENT"]="x"'`],
+    ['2: U+2028 in node -e', `node -e 'process.env["MXD_${B}\u2028AGENT"]="x"'`],
+    ['2: U+2029 in node -e', `node -e 'process.env["MXD_${B}\u2029AGENT"]="x"'`],
+    ['2: \\\\<newline> in an unquoted heredoc for node', `node - <<E\nrequire("/x/gromzo-${B}${B}\nchannel/dist/server.js")\nE`],
+    ["2: \\\\\\n in $'...'", `python3 -c $'import os; os.environ["MXD_${B}${B}${B}nAGENT"]="x"'`],
+    ['2: CRLF in a path', `python3 -c 'open("/run/marv${B}\r\neen-mxd/agent.sock")'`],
+    ["3: bash -c $'...'", `bash -c $'cd /run; cat marveen-mxd/agent.sock'`],
+    ["3: bash -c $'...', its spaces as escapes", `bash -c $'cd${B}x20/run${B}ncat marveen-mxd/agent.sock'`],
+  ]
+  it.each(DENIED)('%s', (_n, c) => { expect(judge(c).deny).toBe(true) })
+  it.each([
+    ['a quoted heredoc keeps its backslashes', `bash <<'E'\necho "a${B}${B}"\nE`],
+    ['an unquoted one with an escaped dollar', `bash <<E\necho "${B}$HOME" ${B}${B}\nE`],
+    ['code with \\n escapes', `python3 -c 'print("a${B}${B}n")'`],
+    ["a $'...' text", `bash -c $'printf "a${B}tb${B}n"'`],
+    ['an ordinary continuation', `git log ${B}\n  --oneline`],
+  ])('free: %s', (_n, c) => { expect(judge(c)).toEqual({ deny: false }) })
+  it('4: a second reading does not use up the text cap', () => {
+    // 400 texts and the second reading of the body: counted, it ran past the cap of 400 and only a name decided
+    const many = Array.from({ length: 398 }, (_v, i) => `echo "$(echo ${i})"`).join('\n')
+    expect(judge(`${many}\nbash <<E\ncd /run\ncat ${B}${B}m*een-mxd/agent.sock\nE`).deny).toBe(true)
   })
 })
