@@ -5924,10 +5924,24 @@ function hasEmailShape(s, localPart = LOCAL_PART) {
   }
   return false
 }
+// card 5c4f1632: may a `}'` in the text be the end of a `${...}`? Two places are no: a plain reference (a name, at most one
+// trim) that is the whole value of an assignment on a line of its own, and one that ends a `[[ ... ]]`. It ends at its first
+// `}` in every shell, no quote touches it and it is no program word or argument, so a `}'` elsewhere (a quoted regex,
+// '[0-9]{0,4}') is not its own. With any other expansion in the text but a `"$name"` that is a redirection target or
+// the last word of a command, or one inside a plain `[[ ... ]]`, the wide reading stays and every `}'` counts: it also stops `${x} curl .. -d '{..}'` and
+// `[[ -n ${x} ]] && $x curl .. -d '{..}'`, where an empty value leaves the send behind it.
+const REF_APART = /^[ \t]*\w+=\$\{\w+(?:(?:%%?|##?)[\w*/.]+)?\}[ \t]*$|(?:^|[;&|])[ \t]*\[\[[ \t][\w \t!$&=/.-]*\$\{\w+(?:(?:%%?|##?)[\w*/.]+)?\}[ \t]+\]\]/gm
+const PLAIN_TEST = /\[\[[ \t][\w \t!$&=/.-]*[ \t]\]\]/g
+const PLAIN_ARG = />[ \t]*"\$\w+"|\w[ \t]+"\$\w+"(?=[ \t]*(?:\)|$))/gm
+const LOOSE_EXPANSION = /(?<!\[\[ )\$(?=[^\s"'])|`/
+function refMayTouchQuote(flat) {
+  if (!flat.includes("}'") || !flat.includes('${')) return false
+  return [REF_APART, PLAIN_TEST, PLAIN_ARG].reduce((t, re) => t.replace(re, ' '), flat).search(LOOSE_EXPANSION) >= 0
+}
 function ansiCSendMark(cmd) {
   const flat = cmd.replaceAll('\\\n', '')
   // `${d}'...` with d=$ is a $' the shell builds at runtime (G08x): a braced reference closed right before a quote counts too
-  if (!flat.includes("$'") && !(flat.includes('${') && flat.includes("}'"))) return false
+  if (!flat.includes("$'") && !refMayTouchQuote(flat)) return false
   const bare = flat.replace(/["'\\]/g, '')
   if (ANSI_C_ADDRESS_FLAG.test(bare) || hasEmailShape(bare)) return true
   // card 276b9996: the decoded views. Intended difference from the python twin, which takes a bare `@domain.tld`: a

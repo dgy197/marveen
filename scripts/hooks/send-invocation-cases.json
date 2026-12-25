@@ -20467,6 +20467,17 @@
       "name": "276b9996 (E3 ansi-c): a special parameter as the local part before a hex at",
       "cmd": "tool $*$'\\x40'example.invalid",
       "expected": true
-    }
+    },
+    {"name": "5c4f1632: a trimmed reference, an ssh heredoc and a quoted regex", "cmd": "[[ ! -L ${f%/*} ]] || exit 2\nssh -p 22 fireeng@192.0.2.7 'python3 -' > \"$f\" <<'D'\nre.fullmatch('[1-9][0-9]{0,4}',p)\nD", "expected": false},
+    {"name": "5c4f1632: a reference assigned on its own line, an ssh heredoc and a quoted regex", "cmd": "root=${f%/*}\nssh -p 22 fireeng@192.0.2.7 'python3 -' > \"$f\" <<'D'\nre.fullmatch('[1-9][0-9]{0,4}',p)\nD", "expected": false},
+    {"name": "5c4f1632: a braced reference on a quote", "cmd": "d=$; eval \"tool ${d}'--to' x\"", "expected": true},
+    {"name": "5c4f1632: a braced reference on a quote, a plain one before it", "cmd": "a=${f%/*}\nd=$; eval \"tool ${d}'--to' x\"", "expected": true},
+    {"name": "5c4f1632: a braced reference on a quote, a plain one behind it", "cmd": "d=$; eval \"tool ${d}'--to' ${f%/*} x\"", "expected": true},
+    {"name": "5c4f1632: a braced reference with a default on a quote", "cmd": "d=$; eval \"tool ${d:-x}'--to' x\"", "expected": true},
+    {"name": "5c4f1632: a nested default on a quote", "cmd": "d=$; eval \"tool ${e:-${d}}'--to' x\"", "expected": true},
+    {"name": "5c4f1632: a quoted brace in a default on a quote", "cmd": "d=$; eval \"tool ${e:-\\\"}\\\"}'--to' x\"", "expected": true},
+    {"name": "5c4f1632: an escaped brace in a default on a quote", "cmd": "d=$; eval \"tool ${e:-\\}}'--to' x\"", "expected": true},
+    {"name": "5c4f1632: a continuation between the reference and the quote", "cmd": "d=$; eval \"tool ${d}\\\n'--to' x\"", "expected": true},
+    {"name": "5c4f1632: an address flag cut by a reference on a quote", "cmd": "d=$; eval \"tool ${d}'a@example.invalid'\"", "expected": true}
   ]
 }

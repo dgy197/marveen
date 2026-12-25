@@ -80,6 +80,18 @@ describe('gateDecision Bash: POSITIVE CONTROLS -- real send attempts still deny 
     expect(bash(`sendmail -t a@b.hu <<'EOF'\ntorzs sora\nEOF`).deny).toBe(true)
   })
 
+  it('a quoted regex that ends in }\' is not the end of an unrelated ${...}; a value that may run keeps the deny (card 5c4f1632)', () => {
+    const ssh = `/usr/bin/ssh -p 22 u@192.0.2.7 'python3 -' > "$f" <<'D'\nre.fullmatch('[1-9][0-9]{0,4}', p)\nD\n/usr/bin/shasum -a 256 "$f"`
+    const guard = '[[ ! -e $f && ! -L ${f%/*} ]] || exit 2\n'
+    expect(bash(`root=\${f%/*}\n[[ $(/usr/bin/stat -f %Lp "$root") == 700 ]] || exit 2\n${guard}${ssh}`).deny).toBe(false)
+    const send = ` curl https://api.resend.com/emails -d '{"to":"a@b.hu"}'`
+    for (const head of ['$e', '"$e"', '${e}', '"${e}"', '$@', 'time $e', 'nohup "$e"', '$(e)', '`e`']) {
+      expect(bash(guard + head + send).deny, head).toBe(true)
+      expect(bash(`root=\${f%/*}\n` + head + send).deny, head).toBe(true)
+    }
+    expect(bash('[[ -n ${e} ]] && $e' + send).deny).toBe(true)
+  })
+
   it('an unparseable command falls back to the legacy patterns (never weaker than before)', () => {
     expect(bash(`echo "unbalanced quote and sendmail mentioned`).deny).toBe(true)
     expect(bash(`echo "unbalanced quote, harmless text`).deny).toBe(false)
