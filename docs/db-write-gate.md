@@ -229,9 +229,10 @@ Upstream relaxations the fork does not take (the gate stays stricter; the matchi
   directory exists. Before, `commands/x.sh` written from a worktree on another disk was denied as the install's commands/.
 - PREFIXCD1225 (card be5917b9): a cd, pushd or popd behind something else moves the shell as well. Assignments, `env` with its
   options, `command`, `builtin`, `time`, `!`, `noglob`, `nocorrect`, `-` and redirections in front of it are taken off, and the
-  result is judged as an additive text: the command as written is judged unchanged, so this can only deny. Two readings (card
-  317dbdc8): from every word start, and from those outside quotes only (`echo "X=" && Y=1 cd <dir> ... ""`), each repeated
-  until nothing is left to take off.
+  result is judged as an additive text: the command as written is judged unchanged, so this can only deny. Three readings (cards
+  317dbdc8, 0a528931): from every word start; from those outside quotes, comments and heredoc bodies (`echo "X=" && Y=1 cd
+  <dir> ... ""`); and from every word start again, where a run that holds a command separator is not taken off. Each is
+  repeated until nothing is left, at most 16 rounds; a text that needs more is denied as undecidable.
   `env X=1 cd <dir>` moves no shell in reality and is denied all the same. Not followed: a word that expands to nothing
   (`$E cd <dir>`), and a value whose `$(...)` holds an unpaired `)` outside quotes (a case pattern).
 - HEREDOCPROG1225 (card af04a38e): `x=$(python3 - <<'H' ... H)` is no pipe consumer: the quoted heredoc is the program.

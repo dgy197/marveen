@@ -3,7 +3,7 @@
 // Each form is pinned next to its plain twin (the same command, nothing in front of the cd). Text only; a temp install root.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 // @ts-expect-error -- plain .mjs hook script, no types
-import { gateDecision, withoutCdPrefix } from '../../scripts/hooks/db-write-gate.mjs'
+import { gateDecision, prefixedCdReadings, withoutCdPrefix } from '../../scripts/hooks/db-write-gate.mjs'
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -74,7 +74,7 @@ describe('PREFIXCD1225: a cd behind something else moves the shell too', () => {
 
   it('317dbdc8 F1: a word start inside a string does not hide the real prefixed cd', () => {
     const before = ['echo "X=" && ', "echo 'X=' ; ", 'printf "PATH=" | cat; ', 'grep -n "A=" f; ', 'echo ">" && ', '# it\'s\necho "X=" && ', '(echo "X="); ', 'echo "X=" ; cat <<E\nit\'s\nE\n', "echo 'X=' ; cat <<-'E'\nit's\n\tE\n"]
-    const after = ['', ' && echo "" z', " ; echo '' z", ' && echo "" cd z', ' && echo "" X=1 cd /tmp', " ; echo 'a' cd /tmp"]
+    const after = ['', " ; echo '' z", ' && echo "" X=1 cd /tmp']
     for (const b of before) {
       for (const p of ['Y=1 ', 'X="a;b" ', 'X=$(a | b) ', '"command" ', '']) {
         for (const a of after) expect(denied(`${b}${p}cd ${prot} && ${WRITE}${a}`), b + p + a).toBe(true)
@@ -83,6 +83,32 @@ describe('PREFIXCD1225: a cd behind something else moves the shell too', () => {
         expect(denied(`${b}${p}cd ${work} && ${WRITE} && echo "" z`), 'free ' + b + p).toBe(false)
       }
     }
+  })
+
+  it('0a528931 N1-N3: an apostrophe that opens no quote does not hide it either', () => {
+    const before = [
+      ...['E', "'E'", '"E"', '\\E', "E'F'"].map((w) => `cat <<${w}\nit's\n${w.replace(/['"\\]/g, '')}\n`), "cat <<-'E'\nit's\n\tE\n", "cat <<'A' <<'B'\nit's\nA\nB\n", "cat <<'A' <<'B'\nA\nit's\nB\n",
+      "y=$(case a in a) :;; esac)\ncat <<E\nit's\nE\n", "x=`#'`\n", "x=`ls #'`\n", 'cat <<< x; # it\'s\n',
+    ]
+    for (const b of before) {
+      for (const p of ['Y=1 ', 'X="a;b" ']) {
+        for (const a of [' && echo "" cd /tmp\n#\'', ' ; echo "" z\n#\'']) {
+          expect(denied(`${b}echo "X=" && ${p}cd ${prot} && ${WRITE}${a}`), b + p + a).toBe(true)
+          expect(denied(`${b}echo "X=" && ${p}cd ${work} && ${WRITE}${a}`), 'free ' + b + p + a).toBe(false)
+        }
+      }
+    }
+  })
+
+  it('0a528931 L1: many rounds end in a deny, in linear time', () => {
+    for (const n of [300, 5000]) {
+      const start = performance.now()
+      expect(denied(`${"X=1 ''".repeat(n)}cd ${work}`), String(n)).toBe(true)
+      expect(performance.now() - start, String(n)).toBeLessThan(3000)
+    }
+    expect(prefixedCdReadings(`${"X=1 ''".repeat(300)}cd /a`)).toBe('undecidable')
+    expect(prefixedCdReadings('ls -la; cd /a').size).toBe(0)
+    expect([...prefixedCdReadings('X=1 Y=2 command cd /a')]).toEqual(['cd /a'])
   })
 
   it('317dbdc8 F2: a keyword in quotes, first or behind something else', () => {
@@ -128,6 +154,27 @@ describe('withoutCdPrefix', () => {
     for (const [text, out] of rows) expect(withoutCdPrefix(text, true), text).toBe(out)
   })
 
+  it('the outer reading knows every heredoc body, the comment behind a backtick, and no heredoc in arithmetic', () => {
+    const tail = "it's\nE\nY=1 cd /a; echo 'X=1 cd /b'"
+    const done = "it's\nE\ncd /a; echo 'X=1 cd /b'"
+    const rows: [string, string][] = [
+      ...["<<E", "<<'E'", '<<"E"', '<<\\E', "<< 'E'", "<<'E' >f"].map((h): [string, string] => [`cat ${h}\n${tail}`, `cat ${h}\n${done}`]),
+      ["cat <<-'E'\nit's\n\t\tE\nY=1 cd /a", "cat <<-'E'\nit's\n\t\tE\ncd /a"], ["cat <<'E'\nit's\n\tE\nY=1 cd /a\nE\nY=1 cd /b", "cat <<'E'\nit's\n\tE\nY=1 cd /a\nE\ncd /b"],
+      ["cat <<'E'\nit's\nE x\nE\nY=1 cd /a", "cat <<'E'\nit's\nE x\nE\ncd /a"], ["<<'E' cd /a\nit's\nE\nY=1 cd /b", "cd /a\nit's\nE\ncd /b"],
+      ["x=`#'`; Y=1 cd /a", "x=`#'`; cd /a"], ["x=`a`#'b'; Y=1 cd /a", "x=`a`#'b'; cd /a"], ['x=$((1<<E))\nY=1 cd /a\nE\n', 'x=$((1<<E))\ncd /a\nE\n'],
+      ['((x=1<<E))\nY=1 cd /a\nE\n', '((x=1<<E))\ncd /a\nE\n'], ['((echo "X="); Y=1 cd /a)', '((echo "X="); cd /a)'], ['y=$((echo "X="); Y=1 cd /a)', 'y=$((echo "X="); cd /a)'],
+    ]
+    for (const [text, out] of rows) expect(withoutCdPrefix(text, true), text).toBe(out)
+  })
+
+  it('the narrow reading leaves a run that holds a command separator', () => {
+    const rows: [string, string][] = [
+      ['echo "X=" && Y=1 cd /a && echo "" cd z', 'echo "X=" && cd /a && echo "" cd z'], ['X="a;b" cd /a', 'X="a;b" cd /a'], ['X=1 2>&1 >&|/x &>/x cd /a', 'cd /a'],
+      ['X=a\\;b cd /a', 'cd /a'], ['X="a|b" cd /a', 'X="a|b" cd /a'], ['X="a & b" cd /a', 'X="a & b" cd /a'], ['X="a\nb" cd /a', 'X="a\nb" cd /a'],
+    ]
+    for (const [text, out] of rows) expect(withoutCdPrefix(text, false, true), text).toBe(out)
+  })
+
   it('the wide reading does not jump over what a false start read', () => {
     expect(withoutCdPrefix('echo "X=" && Y=1 cd /a && echo "" z')).toBe('echo "X=" && cd /a && echo "" z')
   })
@@ -149,12 +196,13 @@ describe('withoutCdPrefix', () => {
   })
 
   it('reads a long text in linear time, whatever it is made of', () => {
-    const units = ["'\"", "'", '"', '\\', "'\\", 'c\\', 'p', "e''''''''", '{X[', '{X=', "'X='", ">'a'", 'X=$( ', 'X=(', 'X=${', 'X="$( ', '"\\"', 'env ', '{env ', '! ', '>a ', 'X=1 ', 'X=1 cd ', '{X={X=1 ', '#', '# ', '(', '`', '{1', '{a/', '\\\n']
+    const units = ["<<'E'\nit's\nE\n", '<<a\n<<b\n', '<<E\n', '`#', "# '\n", "'\"", "'", '"', '\\', "'\\", 'c\\', 'p', "e''''''''", '{X[', '{X=', "'X='", ">'a'", 'X=$( ', 'X=(', 'X=${', 'X="$( ', '"\\"', 'env ', '{env ', '! ', '>a ', 'X=1 ', 'X=1 cd ', '{X={X=1 ', '#', '# ', '(', '`', '{1', '{a/', '\\\n']
     for (const [u, tail] of units.flatMap((x) => [[x, ' d'], [x, ';d']])) {
       const text = u.repeat(Math.ceil(100_000 / u.length)) + tail
       const start = performance.now()
       withoutCdPrefix(text)
       withoutCdPrefix(text, true)
+      withoutCdPrefix(text, false, true)
       // about 15 ms here; a scan that reads the rest again from every start took from 500 ms to 30 s
       expect(performance.now() - start, JSON.stringify(u + tail)).toBeLessThan(1500)
     }

@@ -5668,18 +5668,21 @@ function readingsOf(src, spans, loose = false) {
 // among them. The result is judged as a SECOND text (decide): the command as written is judged first and unchanged, so this can
 // only add a deny, and the old directory stays possible (`X=1 cd /tmp && ...` from a protected folder is still denied).
 // Read over the whole text, quoted code included, so a word start inside a string (`echo "X=" && Y=1 cd <dir> ... ""`) can look
-// like an assignment whose value runs on to a later quote (card 317dbdc8). Hence two readings: the wide one tries every
-// word start (code in quotes included), the outer one only those outside quotes, comments and heredoc bodies, read from
-// the start of the text. Code in one of them gets both readings when the gate opens it.
-// Each reading is read again until nothing is left to take off (`X=1 "command" cd` needs two rounds).
+// like an assignment whose value runs on to a later quote (cards 317dbdc8, 0a528931). Hence three readings (prefixedCdReadings):
+// - wide: every word start, code in quotes included;
+// - outer: only the word starts outside quotes, comments and heredoc bodies, read from the start of the text (code in one of
+//   them gets its own readings when the gate opens it);
+// - narrow: as wide, but a run that holds a command separator (`;`, `&`, `|`, a newline) stays and is read on inside, so a false
+//   start cannot carry the reading over a real command, whatever the outer reading makes of the quotes.
+// Each is repeated until nothing is left to take off; its first and its last text are judged.
 //
 // For every position, where a quote, a substitution or a value that is open there ends (-1: nowhere). Filled from the end of
 // the text, one step per position, so a text made of openings costs no more than any other.
 function openEnds(s) {
   const n = s.length
   const table = () => new Int32Array(n + 2).fill(-1)
-  const [single, ansi, tick, double, paren, brace, bracket, value, step] = Array.from({ length: 9 }, table)
-  value[n] = value[n + 1] = n
+  const [single, ansi, tick, double, paren, brace, bracket, value, step, separator] = Array.from({ length: 10 }, table)
+  value[n] = value[n + 1] = separator[n] = separator[n + 1] = n
   for (let i = n - 1; i >= 0; i--) {
     const c = s[i]
     const two = c + (s[i + 1] ?? '')
@@ -5700,8 +5703,11 @@ function openEnds(s) {
     // blanks are space, tab and newline: a CR or an NBSP is a letter of the value to the shell
     value[i] = piece < 0 && /[ \t\n;&|<>()]/.test(c) ? i : value[next]
     step[i] = next
+    // the next command separator; the & and | of a redirection and an escaped character are none
+    const joins = c === '&' ? !/[<>]/.test((s[i - 1] ?? '') + (s[i + 1] ?? '')) : c === '|' ? !/[>&]/.test(s[i - 1] ?? '') || two === '||' : c === ';' || c === '\n'
+    separator[i] = joins && s[i - 1] !== '\\' ? i : separator[i + 1]
   }
-  return { value, bracket, step }
+  return { value, bracket, step, separator, paren }
 }
 const spelled = (word) => [...word].join(String.raw`["'\\]*`) + String.raw`["']*`
 const PREFIX_GAP = String.raw`(?:[ \t]|\\\r?\n)+`
@@ -5711,10 +5717,73 @@ const PREFIX_KEYWORD_RX = new RegExp(String.raw`!|-(?=\s)|\\?(?:(?:[\w./-]*/)?${
   + `|(?:${['command', 'builtin', 'time', 'noglob', 'nocorrect'].map(spelled).join('|')})(?:${PREFIX_GAP}${String.raw`-[\w-]*`})*)`, 'y')
 const PREFIX_REDIRECT_RX = /(?:(?:\d*|\{\w+\})(?:<<<|<<-?|>>?&?[|!]|>>|<>|[<>]&?)|&>>?[|!]?)[ \t]*/y
 const PREFIXED_CD_RX = new RegExp(String.raw`["'\\]*(?:${['cd', 'pushd', 'popd'].map(spelled).join('|')})(?![^\s;&|()<>${'`'}])`, 'y')
-export function withoutCdPrefix(command, outer = false) {
+// the word of a heredoc in any quoting (<<E, <<'E', <<\E, <<"E"x), after <<- too
+const PREFIX_HEREDOC_RX = /<<(-?)[ \t]*((?:[^\s;&|<>()'"\\`]|\\.|'[^'\n]*'|"[^"\n]*")+)/y
+// The outer reading's walk over the text: where to go on from i. A quoted piece, a comment and a heredoc body are stepped over;
+// a (, $( or ` is entered. Its own reader of the heredoc words, because an apostrophe in a body opens no quote, in a quoted
+// body neither, and ansiCSpans gives up on forms (a case in $(...)) that must not stop this walk (card 0a528931).
+function outerWalk(s, step, paren) {
+  const pending = []
+  let tick = false
+  let lines = null
+  // the start of the first line at or after `from` that is the tag alone (leading tabs aside after <<-), or -1
+  const endLine = (tag, tabs, from) => {
+    if (!lines) {
+      lines = new Map()
+      for (let at = 0; at <= s.length;) {
+        const nl = s.indexOf('\n', at)
+        const line = s.slice(at, nl < 0 ? s.length : nl)
+        const bare = line.replace(/^\t+/, '')
+        for (const key of bare === line ? ['=' + line, '-' + line] : ['=' + line, '-' + bare]) {
+          if (!lines.has(key)) lines.set(key, [])
+          lines.get(key).push(at)
+        }
+        if (nl < 0) break
+        at = nl + 1
+      }
+    }
+    const starts = lines.get((tabs ? '-' : '=') + tag) ?? []
+    let lo = 0
+    for (let hi = starts.length; lo < hi;) { const mid = (lo + hi) >> 1; if (starts[mid] < from) lo = mid + 1; else hi = mid }
+    return starts[lo] ?? -1
+  }
+  const heredoc = (i) => {
+    PREFIX_HEREDOC_RX.lastIndex = i
+    const m = PREFIX_HEREDOC_RX.exec(s)
+    if (m) pending.push({ tabs: m[1] === '-', tag: m[2].replace(/\\(.)|['"]/g, '$1') })
+    return m ? i + m[0].length : i + 2
+  }
+  const onward = (i) => {
+    const c = s[i]
+    if (c === '\n' && pending.length) {
+      let at = i + 1
+      for (const { tag, tabs } of pending.splice(0)) {
+        const end = endLine(tag, tabs, at)
+        if (end >= 0) { const nl = s.indexOf('\n', end); at = nl < 0 ? s.length : nl + 1 }
+      }
+      return at
+    }
+    if (c === '<' && s[i + 1] === '<') return s[i + 2] === '<' ? i + 3 : heredoc(i)
+    if (c === '`') { tick = !tick; return i + 1 }
+    // a comment, also right after an opening backtick; inside `...` it ends at the closing one
+    if (c === '#' && (!i || /[\s;&|()]/.test(s[i - 1]) || (tick && s[i - 1] === '`'))) {
+      let end = i
+      while (end < s.length && s[end] !== '\n' && !(tick && s[end] === '`')) end++
+      return end
+    }
+    const open = c === '(' ? i : s.startsWith('$(', i) ? i + 1 : -1
+    if (open < 0) return step[i]
+    // ((...)) is arithmetic: a << in it is no heredoc. ((a); b) is a group in a group
+    return s[open + 1] === '(' && paren[open + 2] >= 0 && paren[open + 2] + 1 === paren[open + 1] ? step[i] : i + 1
+  }
+  // a run that is taken off may hold the word of a heredoc
+  const taken = (from, to) => { for (let i = s.indexOf('<<', from); i >= 0 && i < to; i = s.indexOf('<<', i)) i = s[i + 2] === '<' ? i + 3 : heredoc(i) }
+  return { onward, taken }
+}
+export function withoutCdPrefix(command, outer = false, narrow = false) {
   const s = String(command ?? '')
   if (!s.includes('d')) return command
-  const { value, bracket, step } = openEnds(s)
+  const { value, bracket, step, separator, paren } = openEnds(s)
   const after = (rx, i) => { rx.lastIndex = i; return rx.test(s) ? rx.lastIndex : -1 }
   // the end of the one prefix word that begins at i, or -1
   const wordEnd = (i) => {
@@ -5749,33 +5818,42 @@ export function withoutCdPrefix(command, outer = false) {
   }
   let out = ''
   let from = 0
-  const bodies = [] // of heredocs: an apostrophe in one opens no quote
-  if (outer && s.includes('<<')) ansiCSpans(s, bodies)
-  const bodyEnd = new Map(bodies)
-  // the next place to try: in the outer reading a quoted piece, a comment and a heredoc body are stepped over, a (, $( or ` is
-  // entered
-  const onward = (i) => {
-    if (!outer) return i + 1
-    if (bodyEnd.get(i) > i) return bodyEnd.get(i)
-    if (s[i] !== '#' || (i && !/[\s;&|()]/.test(s[i - 1]))) return /[(`]/.test(s[i]) || s.startsWith('$(', i) ? i + 1 : step[i]
-    const line = s.indexOf('\n', i)
-    return line < 0 ? s.length : line
-  }
+  const walk = outer ? outerWalk(s, step, paren) : { onward: (i) => i + 1, taken: () => {} }
   for (let i = 0; i < s.length;) {
     const first = !i || /[\s;&|(){}'"`]/.test(s[i - 1]) ? wordEnd(i) : -1
     const run = first >= 0 ? runFrom(first) : -1
     // a run with no cd behind it is not jumped over: it may have begun inside a string and hold the real one
-    if (run < 0 || after(PREFIXED_CD_RX, run) < 0) { i = onward(i); continue }
+    if (run < 0 || (narrow && separator[i] < run) || after(PREFIXED_CD_RX, run) < 0) { i = walk.onward(i); continue }
     // 'command' cd: the quote in front belongs to the word taken off; in bash -c 'command cd ...' it does not
     const q = s[i - 1]
     const own = (q === "'" || q === '"') && s.slice(i, first).split(q).length % 2 === 0
     out += s.slice(from, i - (own && i > from ? 1 : 0))
+    walk.taken(i, run)
     from = i = run
   }
   return from ? out + s.slice(from) : command
 }
+// The texts to judge next to the command as written, or 'undecidable' when a reading does not settle in PREFIX_ROUNDS rounds
+// (each round costs one pass over the text; a real command needs one or two).
+const PREFIX_ROUNDS = 16
+export function prefixedCdReadings(command) {
+  const out = new Set()
+  for (const [outer, narrow] of [[false, false], [true, false], [false, true]]) {
+    let text = command
+    for (let round = 0; ; round++) {
+      const next = withoutCdPrefix(text, outer, narrow)
+      if (next === text) break
+      if (round === PREFIX_ROUNDS) return 'undecidable'
+      if (!round) out.add(next)
+      text = next
+    }
+    out.add(text)
+  }
+  out.delete(command)
+  return out
+}
 
-function decide(toolName, toolInput, opts = {}, depth = 0, reading = false, movedSeen = new Set()) {
+function decide(toolName, toolInput, opts = {}, depth = 0, reading = false, moved = false) {
   const name = String(toolName ?? '')
   if (/^mcp__/i.test(name)) return mcpDecision(name, toolInput, opts) ?? { deny: false }
   // A deny that only the sub-agent list gives gets its own message (ENVRELAXGATE1104).
@@ -5803,11 +5881,10 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false, move
       const r = decide('Bash', { ...toolInput, command: expanded }, opts, depth, true)
       if (r.deny) return r
     }
-    for (const outer of [false, true]) { // PREFIXCD1225
-      const moved = withoutCdPrefix(command, outer)
-      if (moved === command || movedSeen.has(moved)) continue
-      movedSeen.add(moved)
-      const r = decide('Bash', { ...toolInput, command: moved }, opts, depth, reading, movedSeen)
+    const movedTexts = moved ? [] : prefixedCdReadings(command) // PREFIXCD1225
+    if (movedTexts === 'undecidable') return { deny: true, reason: 'quote-undecidable' }
+    for (const text of movedTexts) {
+      const r = decide('Bash', { ...toolInput, command: text }, opts, depth, reading, true)
       if (r.deny) return r
     }
     if (subOnly() && claudeMcpListWrite(command)) return { deny: true, reason: 'subagent-file' }
