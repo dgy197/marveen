@@ -90,6 +90,19 @@ describe('gateDecision Bash: POSITIVE CONTROLS -- real send attempts still deny 
       expect(bash(`root=\${f%/*}\n` + head + send).deny, head).toBe(true)
     }
     expect(bash('[[ -n ${e} ]] && $e' + send).deny).toBe(true)
+    expect(bash(`$e${send}\nroot=\${f%/*}`).deny).toBe(true) // the loose expansion is the first character of the text
+    // a bare $name inside a plain test is no loose expansion
+    expect(bash(`[[ -d $root && ! -L $root && -O $root ]] || exit 2\n${guard}${ssh}`).deny).toBe(false)
+  })
+
+  it('a value the shell may run keeps the wide reading next to an exempt ${...} (card 5c4f1632 review)', () => {
+    const value = `print -v x '\\044(sendmail a@b.hu <m) }'\n`
+    const runs = ['[[ ${(e)x} ]]', '[[ -n ${(e)x} ]]', '[[ ${x@P} ]]', '[[ -n ${x@P} ]]', '[[ $x[1] ]]', 'eval "$x"', '(eval "$x")',
+      '[[ $(eval "$x") ]]', 'bash -c "$x"', '. "$x"', '[[ $(zsh -c "$x") == 1 ]]', '[[ $(x) ]]', '[[ -n `x` ]]', 'true `x`', 'eval stat "$x"', 'stat "$(x)"']
+    for (const run of runs) for (const apart of ['', 'r=${f%/*}\n', '[[ -n ${f} ]] || exit 2\n']) {
+      if (!apart && !run.includes('${')) continue // no ${...} in the text at all: not this rule
+      expect(bash(value + apart + run).deny, apart + run).toBe(true)
+    }
   })
 
   it('an unparseable command falls back to the legacy patterns (never weaker than before)', () => {

@@ -5927,13 +5927,15 @@ function hasEmailShape(s, localPart = LOCAL_PART) {
 // card 5c4f1632: may a `}'` in the text be the end of a `${...}`? Two places are no: a plain reference (a name, at most one
 // trim) that is the whole value of an assignment on a line of its own, and one that ends a `[[ ... ]]`. It ends at its first
 // `}` in every shell, no quote touches it and it is no program word or argument, so a `}'` elsewhere (a quoted regex,
-// '[0-9]{0,4}') is not its own. With any other expansion in the text but a `"$name"` that is a redirection target or
-// the last word of a command, or one inside a plain `[[ ... ]]`, the wide reading stays and every `}'` counts: it also stops `${x} curl .. -d '{..}'` and
-// `[[ -n ${x} ]] && $x curl .. -d '{..}'`, where an empty value leaves the send behind it.
+// '[0-9]{0,4}') is not its own. The only other expansions that may stand in the text are a bare $name inside a plain
+// `[[ ... ]]`, a `"$name"` that is a redirection target, and one that stat / shasum reads. With any other the wide reading
+// stays and every `}'` counts: a value may run (`eval "$x"`, zsh `[[ ${(e)x} ]]`, bash `${x@P}`), and an empty one leaves
+// the send behind it (`$x curl .. -d '{..}'`).
 const REF_APART = /^[ \t]*\w+=\$\{\w+(?:(?:%%?|##?)[\w*/.]+)?\}[ \t]*$|(?:^|[;&|])[ \t]*\[\[[ \t][\w \t!$&=/.-]*\$\{\w+(?:(?:%%?|##?)[\w*/.]+)?\}[ \t]+\]\]/gm
 const PLAIN_TEST = /\[\[[ \t][\w \t!$&=/.-]*[ \t]\]\]/g
-const PLAIN_ARG = />[ \t]*"\$\w+"|\w[ \t]+"\$\w+"(?=[ \t]*(?:\)|$))/gm
-const LOOSE_EXPANSION = /(?<!\[\[ )\$(?=[^\s"'])|`/
+const READER = String.raw`(?:/usr/bin/)?(?:stat|shasum)(?:[ \t]+[\w%-]+){0,4}[ \t]+"\$\w+"`
+const PLAIN_ARG = new RegExp(String.raw`>[ \t]*"\$\w+"|\$\(${READER}\)|^${READER}[ \t]*$`, 'gm')
+const LOOSE_EXPANSION = /\$(?=[^\s'])|`/
 function refMayTouchQuote(flat) {
   if (!flat.includes("}'") || !flat.includes('${')) return false
   return [REF_APART, PLAIN_TEST, PLAIN_ARG].reduce((t, re) => t.replace(re, ' '), flat).search(LOOSE_EXPANSION) >= 0
