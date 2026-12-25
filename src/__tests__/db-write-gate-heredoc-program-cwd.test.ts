@@ -130,3 +130,38 @@ describe('LOSTCWDLITERAL1225: a relative word after `D=<dir>; cd "$D"` is read f
     }
   })
 })
+
+describe('review of af04a38e: F1 blanks, F2 time', () => {
+  // String.fromCharCode, so that no editor or tool can turn the character into a blank
+  const ODD: [string, string][] = ([['CR', 0x0d], ['VT', 0x0b], ['FF', 0x0c], ['NBSP', 0xa0], ['LS', 0x2028], ['BOM', 0xfeff], ['EM SPACE', 0x2003]] as [string, number][])
+    .map(([n, c]) => [n, String.fromCharCode(c)])
+
+  it('F1: a character that is no blank to the shell hides the assignment, so the old directory counts', () => {
+    const prot = join(root, '.claude')
+    for (const [name, c] of ODD) {
+      const cases: [string, string][] = [
+        [`${c}D=${work}; cd "$D" && echo x > settings.json`, prot],
+        [`${c}D=${work}; cd "$D" && echo x > scripts/hooks/db-write-gate.mjs`, root],
+        [`D=${prot};${c}D=${work}; cd "$D" && echo x > settings.json`, work],
+        [`D=${prot}\n${c}D=${work}\ncd "$D" && echo x > settings.json`, work],
+        [`set -e;${c}D=${work}; cd "$D" && echo x > settings.json`, prot],
+        [`E=/a;${c}D=${work}; cd "$D" && echo x > settings.json`, prot],
+        [`D=${work};${c}cd "$D" && echo x > settings.json`, prot],
+      ]
+      for (const [text, cwd] of cases) expect(denied(text, cwd), `${name}: ${JSON.stringify(text)}`).toBe(true)
+    }
+  })
+
+  it('F1: space, tab and newline still separate', () => {
+    for (const b of [' ', '\t', '\n', ' \n\t ']) expect(denied(`${b}D=${work};${b}cd "$D" && echo x > commands/x.sh`), JSON.stringify(b)).toBe(false)
+  })
+
+  it('F2: the heredoc program is read in linear time', () => {
+    const heads = ['"' + '$aaaaaaaaa'.repeat(10) + '"', '"$' + 'a'.repeat(100_000) + '"', '"' + '$a'.repeat(50_000) + '"', '"' + '${a}'.repeat(25_000) + '"']
+    for (const h of heads) {
+      const start = performance.now()
+      denied(`x=$(python3 ${h} <<'H' 3>x\npass\nH\n)`)
+      expect(performance.now() - start, h.slice(0, 24)).toBeLessThan(3000)
+    }
+  })
+})

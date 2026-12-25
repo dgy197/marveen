@@ -2328,10 +2328,12 @@ function literalCdSegments(cmd, segs, active = false) {
 // It can only allow, so the proof is not definiteAssignments but the head of the command itself: nothing but plain
 // `NAME=/abs/path` assignments (and a `set -e` line) may stand before the cd, so nothing else can have set the name. The
 // name is an ordinary one, the directory exists now (the cd does not fail and leave the old one), and the cd is not in a
-// pipe or in the background. -> { at: segment index, dir }, or null
+// pipe or in the background. Blanks are space, tab and newline only, never `\s`: a CR, an NBSP or a BOM is a letter to both
+// shells, so `<NBSP>D=/x` is a command, D stays unset and the cd stays in the old directory (review F1).
+// -> { at: segment index, dir }, or null
 const PLAIN_VALUE = String.raw`(?:[\w./+@:%,-]*|'[\w./+@:%, -]*'|"[\w./+@:%, -]*")`
-const LEAD_SEP = String.raw`[ \t]*(?:;(?!;)|&&|\n)\s*`
-const HEAD_CD_RX = new RegExp(String.raw`^\s*(?:set -[eux]*(?:o pipefail)?${LEAD_SEP})?((?:[A-Za-z_]\w*=${PLAIN_VALUE}${LEAD_SEP})+)`
+const LEAD_SEP = String.raw`[ \t]*(?:;(?!;)|&&|\n)[ \t\n]*`
+const HEAD_CD_RX = new RegExp(String.raw`^[ \t\n]*(?:set -[eux]*(?:o pipefail)?${LEAD_SEP})?((?:[A-Za-z_]\w*=${PLAIN_VALUE}${LEAD_SEP})+)`
   + String.raw`(cd[ \t]+(?:--[ \t]+)?"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))((?:/[\w.+@:%,-]+)*/?)")[ \t]*(?:;(?!;)|&&|\|\||\n)`)
 // a name either shell sets, rewrites or gives a meaning of its own
 const HEAD_CD_NAME_OFF = new Set([...SPECIAL_PARAMS, ...ZSH_SPECIAL_NAMES, ...BASH_SPECIAL_NAMES, '_'])
@@ -2345,9 +2347,10 @@ function headLiteralCd(cmd, segs) {
     if (a[1] === name) value = a[2].replace(/^(['"])(.*)\1$/, '$2')
   }
   if (!value?.startsWith('/')) return null
-  const at = segs.findIndex((s) => /^\s*cd\s/.test(s.own))
+  const at = segs.findIndex((s) => /^[ \t\n]*cd[ \t]/.test(s.own))
+  const own = at > 0 ? segs[at].own.replace(/^[ \t\n]+/, '') : ''
   const dir = value + m[5]
-  return at > 0 && segs[at].own.trim() === m[2] && isDirectory(dir) ? { at, dir: resolve(dir) } : null
+  return own.startsWith(m[2]) && /^[ \t]*$/.test(own.slice(m[2].length)) && isDirectory(dir) ? { at, dir: resolve(dir) } : null
 }
 
 // INSTRFILES1104 A (Dani 69753 SHOULD 3, Samu 69755): a cd joined to the next command by ";", "||" or a newline may
@@ -3302,7 +3305,7 @@ function pipedSubstConsumer(cmd, segs) {
 // character the segmenter leaves in place of one), then ONE quoted
 // heredoc on the stdin (no descriptor number before it), then at most `2>&1` or `2>/dev/null`. An unquoted heredoc, whose
 // text the shell builds at run time, stays a consumer.
-const HEREDOC_PROGRAM_RX = /^\s*[\w./+-]+(?:[ \t]+(?:[\w./:=,@%+-]+|'[^'\x00-\x1f]*'|"(?:[^"\\`$\x00-\x1f]|\$\w+|\$\{\w+\})*"))*[ \t]*(?<![\d<])<<-?[ \t]*(['"])[A-Za-z_]\w*\1[ \t]*(?:2>(?:&1|[ \t]*\/dev\/null)[ \t]*)?$/
+const HEREDOC_PROGRAM_RX = /^[ \t\n]*[\w./+-]+(?:[ \t]+(?:[\w./:=,@%+-]+|'[^'\x00-\x1f]*'|"(?:[^"\\`$\x00-\x1f]|\$\w+(?!\w)|\$\{\w+\})*"))*[ \t]*(?<![\d<])<<-?[ \t]*(['"])[A-Za-z_]\w*\1[ \t]*(?:2>(?:&1|[ \t]*\/dev\/null)[ \t]*)?$/
 const isHeredocProgram = (seg) => seg.bodies?.length === 1 && HEREDOC_PROGRAM_RX.test(seg.own)
 // The commands of a substitution body, split where the shell splits them: a quoted `|` or `;` stays in its word
 // (`$(ls | sed 's|^|src/|')` runs one sed, not a sed and a `^`). A body or a segment the quote-aware reading cannot split
