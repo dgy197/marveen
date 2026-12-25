@@ -73,7 +73,7 @@ describe('PREFIXCD1225: a cd behind something else moves the shell too', () => {
   })
 
   it('317dbdc8 F1: a word start inside a string does not hide the real prefixed cd', () => {
-    const before = ['echo "X=" && ', "echo 'X=' ; ", 'printf "PATH=" | cat; ', 'grep -n "A=" f; ', 'echo ">" && ', '# it\'s\necho "X=" && ', '(echo "X="); ']
+    const before = ['echo "X=" && ', "echo 'X=' ; ", 'printf "PATH=" | cat; ', 'grep -n "A=" f; ', 'echo ">" && ', '# it\'s\necho "X=" && ', '(echo "X="); ', 'echo "X=" ; cat <<E\nit\'s\nE\n', "echo 'X=' ; cat <<-'E'\nit's\n\tE\n"]
     const after = ['', ' && echo "" z', " ; echo '' z", ' && echo "" cd z', ' && echo "" X=1 cd /tmp', " ; echo 'a' cd /tmp"]
     for (const b of before) {
       for (const p of ['Y=1 ', 'X="a;b" ', 'X=$(a | b) ', '"command" ', '']) {
@@ -123,9 +123,13 @@ describe('withoutCdPrefix', () => {
     const rows: [string, string][] = [
       ['echo "X=" && Y=1 cd /a && echo "" cd z', 'echo "X=" && cd /a && echo "" cd z'], ["# it's\nY=1 cd /a; echo 'X=1 cd /b'", "# it's\ncd /a; echo 'X=1 cd /b'"],
       ['(echo "X="; Y=1 cd /a)', '(echo "X="; cd /a)'], ['y=$(echo "X="; Y=1 cd /a)', 'y=$(echo "X="; cd /a)'], ['y=`Y=1 cd /a`', 'y=`cd /a`'],
-      ['"command" cd /a', 'cd /a'], ["bash -c 'Y=1 cd /a'", "bash -c 'Y=1 cd /a'"], ['echo a#b "; " ; Y=1 cd /a', 'echo a#b "; " ; cd /a'],
+      ['"command" cd /a', 'cd /a'], ["bash -c 'Y=1 cd /a'", "bash -c 'Y=1 cd /a'"], ["cat <<E\nit's\nE\nY=1 cd /a", "cat <<E\nit's\nE\ncd /a"], ['echo a#b "; " ; Y=1 cd /a', 'echo a#b "; " ; cd /a'],
     ]
     for (const [text, out] of rows) expect(withoutCdPrefix(text, true), text).toBe(out)
+  })
+
+  it('the wide reading does not jump over what a false start read', () => {
+    expect(withoutCdPrefix('echo "X=" && Y=1 cd /a && echo "" z')).toBe('echo "X=" && cd /a && echo "" z')
   })
 
   it('takes off only what stands in front of a cd, and keeps the quotes of the code around it', () => {
@@ -133,7 +137,7 @@ describe('withoutCdPrefix', () => {
       ['X=1 cd /a', 'cd /a'], ['ls; env -i A=b pushd /a; ls', 'ls; pushd /a; ls'], ["bash -c 'env X=1 cd /a'", "bash -c 'cd /a'"], ['bash -c "command cd /a"', 'bash -c "cd /a"'],
       // a value the gate also denies by another rule: only this row pins how it is read
       ['X=`date -u` cd /a', 'cd /a'], ['X=(a b) cd /a', 'cd /a'], ["X=$'a\\' b' cd /a", 'cd /a'], ['X=<(ls -l) cd /a', 'cd /a'], ['X="$(echo "a b")" cd /a', 'cd /a'],
-      ['X[Y[0]]=1 cd /a', 'cd /a'], ['X=a>/dev/null cd /a', 'cd /a'], ['X=$(echo $(echo a b)) cd /a', 'cd /a'],
+      ['X[Y[0]]=1 cd /a', 'cd /a'], ['&>|/x cd /a', 'cd /a'], ['>&|/x cd /a', 'cd /a'], ['X=a>/dev/null cd /a', 'cd /a'], ['X=$(echo $(echo a b)) cd /a', 'cd /a'],
       ["'command' cd /a", 'cd /a'], ['"com"mand cd /a', 'cd /a'], ['time (X=1 cd /a; ls)', 'time (cd /a; ls)'], ['X=1 cd /a; Y=2 cd /b', 'cd /a; cd /b'],
     ]
     for (const [text, out] of rows) expect(withoutCdPrefix(text), text).toBe(out)

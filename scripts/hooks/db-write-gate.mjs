@@ -5669,8 +5669,8 @@ function readingsOf(src, spans, loose = false) {
 // only add a deny, and the old directory stays possible (`X=1 cd /tmp && ...` from a protected folder is still denied).
 // Read over the whole text, quoted code included, so a word start inside a string (`echo "X=" && Y=1 cd <dir> ... ""`) can look
 // like an assignment whose value runs on to a later quote (card 317dbdc8). Hence two readings: the wide one tries every
-// word start (code in quotes included), the outer one only those outside quotes and comments, read from the start of the
-// text. Code in quotes gets both readings when the gate opens it.
+// word start (code in quotes included), the outer one only those outside quotes, comments and heredoc bodies, read from
+// the start of the text. Code in one of them gets both readings when the gate opens it.
 // Each reading is read again until nothing is left to take off (`X=1 "command" cd` needs two rounds).
 //
 // For every position, where a quote, a substitution or a value that is open there ends (-1: nowhere). Filled from the end of
@@ -5749,9 +5749,14 @@ export function withoutCdPrefix(command, outer = false) {
   }
   let out = ''
   let from = 0
-  // the next place to try: in the outer reading a quoted piece and a comment are stepped over, a (, $( or ` is entered
+  const bodies = [] // of heredocs: an apostrophe in one opens no quote
+  if (outer && s.includes('<<')) ansiCSpans(s, bodies)
+  const bodyEnd = new Map(bodies)
+  // the next place to try: in the outer reading a quoted piece, a comment and a heredoc body are stepped over, a (, $( or ` is
+  // entered
   const onward = (i) => {
     if (!outer) return i + 1
+    if (bodyEnd.get(i) > i) return bodyEnd.get(i)
     if (s[i] !== '#' || (i && !/[\s;&|()]/.test(s[i - 1]))) return /[(`]/.test(s[i]) || s.startsWith('$(', i) ? i + 1 : step[i]
     const line = s.indexOf('\n', i)
     return line < 0 ? s.length : line
