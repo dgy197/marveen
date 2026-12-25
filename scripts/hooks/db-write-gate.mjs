@@ -5667,14 +5667,18 @@ function readingsOf(src, spans, loose = false) {
 // `nocorrect` and `-`, `env` with its options (it moves no shell; read as a move all the same, Brainy 20807), and redirections
 // among them. The result is judged as a SECOND text (decide): the command as written is judged first and unchanged, so this can
 // only add a deny, and the old directory stays possible (`X=1 cd /tmp && ...` from a protected folder is still denied).
-// Read over the whole text, quoted code included.
+// Read over the whole text, quoted code included, so a word start inside a string (`echo "X=" && Y=1 cd <dir> ... ""`) can look
+// like an assignment whose value runs on to a later quote (card 317dbdc8). Hence two readings: the wide one tries every
+// word start (code in quotes included), the outer one only those outside quotes and comments, read from the start of the
+// text. Code in quotes gets both readings when the gate opens it.
+// Each reading is read again until nothing is left to take off (`X=1 "command" cd` needs two rounds).
 //
 // For every position, where a quote, a substitution or a value that is open there ends (-1: nowhere). Filled from the end of
 // the text, one step per position, so a text made of openings costs no more than any other.
 function openEnds(s) {
   const n = s.length
   const table = () => new Int32Array(n + 2).fill(-1)
-  const [single, ansi, tick, double, paren, brace, bracket, value] = Array.from({ length: 8 }, table)
+  const [single, ansi, tick, double, paren, brace, bracket, value, step] = Array.from({ length: 9 }, table)
   value[n] = value[n + 1] = n
   for (let i = n - 1; i >= 0; i--) {
     const c = s[i]
@@ -5684,7 +5688,7 @@ function openEnds(s) {
     ansi[i] = c === "'" ? i : ansi[plain]
     tick[i] = c === '`' ? i : tick[plain]
     // the last character of what opens at i: in "..." only a substitution opens
-    const subst = two === '$(' ? paren[i + 2] : two === '${' ? brace[i + 2] : c === '`' ? tick[i + 1] : -1
+    const subst = two === '$(' ? paren[i + 2] : two === '${' ? brace[i + 2] : two === '$[' ? bracket[i + 2] : c === '`' ? tick[i + 1] : -1
     const piece = subst >= 0 ? subst
       : c === "'" ? single[i + 1] : c === '"' ? double[i + 1] : two === "$'" ? ansi[i + 2]
         : c === '(' ? paren[i + 1] : two === '<(' || two === '>(' ? paren[i + 2] : -1
@@ -5695,21 +5699,22 @@ function openEnds(s) {
     bracket[i] = c === ']' ? i : bracket[c === '[' && bracket[i + 1] >= 0 ? bracket[i + 1] + 1 : next]
     // blanks are space, tab and newline: a CR or an NBSP is a letter of the value to the shell
     value[i] = piece < 0 && /[ \t\n;&|<>()]/.test(c) ? i : value[next]
+    step[i] = next
   }
-  return { value, bracket }
+  return { value, bracket, step }
 }
 const spelled = (word) => [...word].join(String.raw`["'\\]*`) + String.raw`["']*`
 const PREFIX_GAP = String.raw`(?:[ \t]|\\\r?\n)+`
 const PREFIX_GAP_RX = new RegExp(PREFIX_GAP, 'y')
 const PREFIX_NAME_RX = /[A-Za-z_]\w*/y
-const PREFIX_KEYWORD_RX = new RegExp(String.raw`!|-(?=\s)|\\?(?:(?:[\w./-]*/)?${spelled('env')}(?:${PREFIX_GAP}(?:-u${PREFIX_GAP}\w+|-[\w-]*))*`
+const PREFIX_KEYWORD_RX = new RegExp(String.raw`!|-(?=\s)|\\?(?:(?:[\w./-]*/)?${spelled('env')}(?:${PREFIX_GAP}(?:-[uPC]${PREFIX_GAP}[\w./-]+|-[\w-]*(?:=[\w./-]*)?))*`
   + `|(?:${['command', 'builtin', 'time', 'noglob', 'nocorrect'].map(spelled).join('|')})(?:${PREFIX_GAP}${String.raw`-[\w-]*`})*)`, 'y')
-const PREFIX_REDIRECT_RX = /(?:(?:\d*|\{\w+\})(?:<<<|<<-?|>>|>\||<>|[<>]&?)|&>>?)[ \t]*/y
+const PREFIX_REDIRECT_RX = /(?:(?:\d*|\{\w+\})(?:<<<|<<-?|>>?&?[|!]|>>|<>|[<>]&?)|&>>?[|!]?)[ \t]*/y
 const PREFIXED_CD_RX = new RegExp(String.raw`["'\\]*(?:${['cd', 'pushd', 'popd'].map(spelled).join('|')})(?![^\s;&|()<>${'`'}])`, 'y')
-export function withoutCdPrefix(command) {
+export function withoutCdPrefix(command, outer = false) {
   const s = String(command ?? '')
   if (!s.includes('d')) return command
-  const { value, bracket } = openEnds(s)
+  const { value, bracket, step } = openEnds(s)
   const after = (rx, i) => { rx.lastIndex = i; return rx.test(s) ? rx.lastIndex : -1 }
   // the end of the one prefix word that begins at i, or -1
   const wordEnd = (i) => {
@@ -5719,42 +5724,53 @@ export function withoutCdPrefix(command) {
       if (s[j] === '+') j++
       if (s[j] === '=') return value[j + 1]
     }
-    const keyword = after(PREFIX_KEYWORD_RX, i)
-    if (keyword >= 0) return keyword
+    // a keyword that begins with a quote counts when its quotes close in it ("command", "c"ommand), not in bash -c 'command cd ...'
+    let k = i
+    if (!/["'\\]/.test(s[i - 1] ?? '')) while (/["'\\]/.test(s[k] ?? '')) k++
+    const keyword = after(PREFIX_KEYWORD_RX, k)
+    if (keyword >= 0 && (k === i || ['"', "'"].every((q) => s.slice(i, keyword).split(q).length % 2))) return keyword
     const target = after(PREFIX_REDIRECT_RX, i)
     return target >= 0 && value[target] > target ? value[target] : -1
   }
-  const dead = new Set() // word starts whose run reached no blank: read once
+  // where the word after the run begins, for a run whose first word ends at e; -1 when no blank follows it. Each end is read once.
+  const runs = new Map()
+  const runFrom = (e) => {
+    const path = []
+    let run = -1
+    while (e >= 0) {
+      if (runs.has(e)) { run = runs.get(e); break }
+      const gap = after(PREFIX_GAP_RX, e)
+      path.push([e, gap])
+      if (gap < 0 && !/[<>&]/.test(s[e] ?? '')) break // a redirection may follow a word with no blank
+      e = wordEnd(gap >= 0 ? gap : e)
+    }
+    for (const [end, gap] of path.reverse()) { if (run < 0) run = gap; runs.set(end, run) }
+    return run
+  }
   let out = ''
   let from = 0
+  // the next place to try: in the outer reading a quoted piece and a comment are stepped over, a (, $( or ` is entered
+  const onward = (i) => {
+    if (!outer) return i + 1
+    if (s[i] !== '#' || (i && !/[\s;&|()]/.test(s[i - 1]))) return /[(`]/.test(s[i]) || s.startsWith('$(', i) ? i + 1 : step[i]
+    const line = s.indexOf('\n', i)
+    return line < 0 ? s.length : line
+  }
   for (let i = 0; i < s.length;) {
-    if ((i && !/[\s;&|(){}'"`]/.test(s[i - 1])) || dead.has(i)) { i++; continue }
-    const first = wordEnd(i)
-    const seen = [i]
-    let run = -1 // where the word after the run begins
-    for (let e = first; e >= 0;) {
-      const gap = after(PREFIX_GAP_RX, e)
-      if (gap >= 0) run = gap
-      else if (!/[<>&]/.test(s[e] ?? '')) break // a redirection may follow a word with no blank
-      const at = gap >= 0 ? gap : e
-      if (dead.has(at)) break
-      seen.push(at)
-      e = wordEnd(at)
-    }
-    if (run < 0) { for (const x of seen) dead.add(x); i++; continue }
-    if (after(PREFIXED_CD_RX, run) >= 0) {
-      // 'command' cd: the quote in front belongs to the word taken off; in bash -c 'command cd ...' it does not
-      const q = s[i - 1]
-      const own = (q === "'" || q === '"') && s.slice(i, first).split(q).length % 2 === 0
-      out += s.slice(from, i - (own && i > from ? 1 : 0))
-      from = run
-    }
-    i = run
+    const first = !i || /[\s;&|(){}'"`]/.test(s[i - 1]) ? wordEnd(i) : -1
+    const run = first >= 0 ? runFrom(first) : -1
+    // a run with no cd behind it is not jumped over: it may have begun inside a string and hold the real one
+    if (run < 0 || after(PREFIXED_CD_RX, run) < 0) { i = onward(i); continue }
+    // 'command' cd: the quote in front belongs to the word taken off; in bash -c 'command cd ...' it does not
+    const q = s[i - 1]
+    const own = (q === "'" || q === '"') && s.slice(i, first).split(q).length % 2 === 0
+    out += s.slice(from, i - (own && i > from ? 1 : 0))
+    from = i = run
   }
   return from ? out + s.slice(from) : command
 }
 
-function decide(toolName, toolInput, opts = {}, depth = 0, reading = false, plainCd = false) {
+function decide(toolName, toolInput, opts = {}, depth = 0, reading = false, movedSeen = new Set()) {
   const name = String(toolName ?? '')
   if (/^mcp__/i.test(name)) return mcpDecision(name, toolInput, opts) ?? { deny: false }
   // A deny that only the sub-agent list gives gets its own message (ENVRELAXGATE1104).
@@ -5782,9 +5798,11 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false, plai
       const r = decide('Bash', { ...toolInput, command: expanded }, opts, depth, true)
       if (r.deny) return r
     }
-    const moved = plainCd ? command : withoutCdPrefix(command) // PREFIXCD1225
-    if (moved !== command) {
-      const r = decide('Bash', { ...toolInput, command: moved }, opts, depth, reading, true)
+    for (const outer of [false, true]) { // PREFIXCD1225
+      const moved = withoutCdPrefix(command, outer)
+      if (moved === command || movedSeen.has(moved)) continue
+      movedSeen.add(moved)
+      const r = decide('Bash', { ...toolInput, command: moved }, opts, depth, reading, movedSeen)
       if (r.deny) return r
     }
     if (subOnly() && claudeMcpListWrite(command)) return { deny: true, reason: 'subagent-file' }

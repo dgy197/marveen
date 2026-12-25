@@ -72,6 +72,35 @@ describe('PREFIXCD1225: a cd behind something else moves the shell too', () => {
     }
   })
 
+  it('317dbdc8 F1: a word start inside a string does not hide the real prefixed cd', () => {
+    const before = ['echo "X=" && ', "echo 'X=' ; ", 'printf "PATH=" | cat; ', 'grep -n "A=" f; ', 'echo ">" && ', '# it\'s\necho "X=" && ', '(echo "X="); ']
+    const after = ['', ' && echo "" z', " ; echo '' z", ' && echo "" cd z', ' && echo "" X=1 cd /tmp', " ; echo 'a' cd /tmp"]
+    for (const b of before) {
+      for (const p of ['Y=1 ', 'X="a;b" ', 'X=$(a | b) ', '"command" ', '']) {
+        for (const a of after) expect(denied(`${b}${p}cd ${prot} && ${WRITE}${a}`), b + p + a).toBe(true)
+        expect(denied(`(${b}${p}cd ${prot} && ${WRITE} && echo "" cd z)`), b + p).toBe(true)
+        expect(denied(`y=$(${b}${p}cd ${prot} && ${WRITE} && echo "" cd z)`), b + p).toBe(true)
+        expect(denied(`${b}${p}cd ${work} && ${WRITE} && echo "" z`), 'free ' + b + p).toBe(false)
+      }
+    }
+  })
+
+  it('317dbdc8 F2: a keyword in quotes, first or behind something else', () => {
+    for (const k of ['"command"', "'command'", '"c"ommand', "'builtin'", '"time"', 'env "command"', '"command" "builtin"', "X=2 'command' Y=3"]) {
+      for (const p of ['', 'X=1 ', 'X=1 >/dev/null ', '! ']) {
+        expect(denied(`${p}${k} cd ${prot} && ${WRITE}`), p + k).toBe(true)
+        expect(denied(`${p}${k} cd ${work} && ${WRITE}`), p + k).toBe(false)
+      }
+    }
+  })
+
+  it('317dbdc8 F3-F5: $[ ], the zsh redirections, the long options of env', () => {
+    for (const p of ['X=$[ 1 ] ', 'X="$[ 1 ]" ', '>&|/dev/null ', '&>|/dev/null ', '>>&!/dev/null ', '&>>!/dev/null ', '>>|/dev/null ', 'env --unset=X ', 'env -P /bin ', 'env -C /tmp X=1 ']) {
+      expect(denied(`${p}cd ${prot} && ${WRITE}`), p).toBe(true)
+      expect(denied(`${p}cd ${work} && ${WRITE}`), p).toBe(false)
+    }
+  })
+
   it('the old directory stays possible, as before the change', () => {
     expect(denied(`X=1 cd ${work} && ${WRITE}`, prot)).toBe(true)
     expect(denied(`X=1 ${WRITE}`, prot)).toBe(true)
@@ -90,6 +119,15 @@ describe('PREFIXCD1225: a cd behind something else moves the shell too', () => {
 })
 
 describe('withoutCdPrefix', () => {
+  it('the outer reading steps over quotes and comments, and enters a group and a substitution', () => {
+    const rows: [string, string][] = [
+      ['echo "X=" && Y=1 cd /a && echo "" cd z', 'echo "X=" && cd /a && echo "" cd z'], ["# it's\nY=1 cd /a; echo 'X=1 cd /b'", "# it's\ncd /a; echo 'X=1 cd /b'"],
+      ['(echo "X="; Y=1 cd /a)', '(echo "X="; cd /a)'], ['y=$(echo "X="; Y=1 cd /a)', 'y=$(echo "X="; cd /a)'], ['y=`Y=1 cd /a`', 'y=`cd /a`'],
+      ['"command" cd /a', 'cd /a'], ["bash -c 'Y=1 cd /a'", "bash -c 'Y=1 cd /a'"], ['echo a#b "; " ; Y=1 cd /a', 'echo a#b "; " ; cd /a'],
+    ]
+    for (const [text, out] of rows) expect(withoutCdPrefix(text, true), text).toBe(out)
+  })
+
   it('takes off only what stands in front of a cd, and keeps the quotes of the code around it', () => {
     const rows: [string, string][] = [
       ['X=1 cd /a', 'cd /a'], ['ls; env -i A=b pushd /a; ls', 'ls; pushd /a; ls'], ["bash -c 'env X=1 cd /a'", "bash -c 'cd /a'"], ['bash -c "command cd /a"', 'bash -c "cd /a"'],
@@ -107,11 +145,12 @@ describe('withoutCdPrefix', () => {
   })
 
   it('reads a long text in linear time, whatever it is made of', () => {
-    const units = ["'\"", "'", '"', '\\', "'\\", 'c\\', 'p', "e''''''''", '{X[', '{X=', "'X='", ">'a'", 'X=$( ', 'X=(', 'X=${', 'X="$( ', '"\\"', 'env ', '{env ', '! ', '>a ', 'X=1 ', 'X=1 cd ', '{1', '{a/', '\\\n']
+    const units = ["'\"", "'", '"', '\\', "'\\", 'c\\', 'p', "e''''''''", '{X[', '{X=', "'X='", ">'a'", 'X=$( ', 'X=(', 'X=${', 'X="$( ', '"\\"', 'env ', '{env ', '! ', '>a ', 'X=1 ', 'X=1 cd ', '{X={X=1 ', '#', '# ', '(', '`', '{1', '{a/', '\\\n']
     for (const [u, tail] of units.flatMap((x) => [[x, ' d'], [x, ';d']])) {
       const text = u.repeat(Math.ceil(100_000 / u.length)) + tail
       const start = performance.now()
       withoutCdPrefix(text)
+      withoutCdPrefix(text, true)
       // about 15 ms here; a scan that reads the rest again from every start took from 500 ms to 30 s
       expect(performance.now() - start, JSON.stringify(u + tail)).toBeLessThan(1500)
     }
