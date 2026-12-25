@@ -68,6 +68,7 @@ import {
   dataResidue,
   definiteAssignments,
   aliasReadings,
+  bothReadings,
   expandBraces,
   expandHome,
   isHomeWord,
@@ -77,6 +78,7 @@ import {
   shellCodeStrings,
   shellScriptWord,
   nameForms,
+  namedByNumber,
   normalizePathSegments,
   pathKey,
   protectedSplit,
@@ -87,7 +89,6 @@ import {
   shellWords,
   splitSegments,
   underKey,
-  VOL_ROOT_RX,
   withPathMemo,
 } from '../self-pace-gate.mjs'
 import { claudeInvocations } from './child-claude-channel-guard.mjs'
@@ -1144,7 +1145,7 @@ export function classifyWord(word, ctx) {
   let w = expandCallerVars(String(word), ctx) // E4, here too: a redirect target reaches classifyWord directly
   // card ff8723f2 (P1): `~<own user name>/...` is the home too (isHomeWord); any other `~name` keeps its reading
   if (isHomeWord(w)) w = expandHome(w === '~' ? '~/' : w)
-  if (VOL_ROOT_RX.test(w.replace(/^\/+\.nofollow(?=\/)/i, ''))) return 'unresolved' // MACALIAS1225: a file named by number
+  if (namedByNumber(w)) return 'unresolved' // MACALIAS1225: a file named by number
   if (UNRESOLVED_RX.test(w)) {
     const tail = ('/' + w.split(UNRESOLVED_RX).pop()).replace(/\/+/g, '/').replace(/\/$/, '')
     for (const f of nameForms(tail)) {
@@ -1159,6 +1160,7 @@ export function classifyWord(word, ctx) {
     const exps = /[{}]/.test(w) ? expandBraces(w, 1024) : [w]
     if (!exps) return 'unresolved' // too many expansions to prove harmless
     let best = null
+    if (exps.some(namedByNumber)) return 'unresolved' // /.{vol,x}/<dev>/<ino>: known only after the braces
     for (const e of exps.flatMap(aliasReadings)) {
       const abs = e.startsWith('/') ? e : (ctx.cwd ? resolve(ctx.cwd, e) : null)
       if (!abs) continue
@@ -5676,7 +5678,7 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false) {
 export function gateDecision(toolName, toolInput, opts = {}) {
   try {
     perlWatchdogOk = watchdogCommand(toolInput?.command)
-    return withPathMemo(() => decide(toolName, toolInput, opts)) // one path memo per decision (card 7a5f3ca7)
+    return withPathMemo(() => bothReadings(toolName, toolInput, (input) => decide(toolName, input, opts))) // one path memo per decision (card 7a5f3ca7)
   } catch (err) {
     return { deny: true, error: String(err?.stack ?? err) }
   }

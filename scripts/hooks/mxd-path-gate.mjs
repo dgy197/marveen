@@ -37,7 +37,7 @@ import { fileURLToPath } from 'node:url'
 import { commandIndex, functionDefs, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
 import { joinShellLines } from '../shell-line-join.mjs'
 import {
-  aliasFree, expandBraces, expandHome, globMatchesName, isHomeWord, nameForms, newPathMemo, normalizePathSegments, realDeepMemo, shellSegments,
+  aliasFree, bothReadings, expandBraces, expandHome, globMatchesName, isHomeWord, nameForms, newPathMemo, normalizePathSegments, realDeepMemo, shellSegments,
   splitSegments, underKey, __probeStats, __resetProbeStats,
 } from '../self-pace-gate.mjs'
 
@@ -815,6 +815,10 @@ function namesSupportToken(text) {
 // -> { deny: boolean, reason?: 'run-dir'|'ancestor'|'env'|'entry'|'cwd'|'budget'|'support-token'|'support-ancestor' }
 // opts.cwd: the hook payload's cwd. opts.runDirs, opts.supportTokenPaths, opts.codexHomesPaths: tests only.
 export function gateDecision(toolName, toolInput, opts = {}) {
+  return bothReadings(toolName, toolInput, (input) => decideAll(toolName, input, opts))
+}
+
+function decideAll(toolName, toolInput, opts) {
   const mxd = decideFor(toolName, toolInput, opts, opts.runDirs ?? RUN_DIRS, BUDGET_RX)
   if (mxd.deny) return mxd
   const input = toolInput && typeof toolInput === 'object' ? toolInput : {}

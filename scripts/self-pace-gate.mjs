@@ -1569,10 +1569,18 @@ function realOrSelf(p) {
 // never starts so. /.vol/<dev>/<ino> names a file by NUMBER: it cannot be turned into a name here, so it throws, which
 // every gate answers with a deny.
 const ALIAS_ROOT_RX = /^\/+(?:\.\/+)*(?:\.nofollow|\.resolve\/+\d+|system\/+volumes\/+data(?!.*\/\.\.(?:\/|$)))(?=\/|$)/is
-export const VOL_ROOT_RX = /^\/+(?:\.\/+)*\.vol(?=\/|$)/i
-export function aliasFree(p) {
+const VOL_ROOT_RX = /^\/+(?:\.\/+)*\.vol(?=\/|$)/i
+function dropAliasRoots(p) {
   let s = String(p)
   for (let m; (m = ALIAS_ROOT_RX.exec(s)); ) s = s.slice(m[0].length) || '/'
+  return s
+}
+// Does the word name a file by number? No throw, for a word the shell has still to expand (a variable, a glob).
+export function namedByNumber(word) {
+  return VOL_ROOT_RX.test(dropAliasRoots(word))
+}
+export function aliasFree(p) {
+  const s = dropAliasRoots(p)
   if (VOL_ROOT_RX.test(s) && /\d/.test(s)) {
     throw new Error('a /.vol/<dev>/<ino> path names a file by number, the gate cannot tell which one: write the ordinary path (MACALIAS1225)')
   }
@@ -1583,7 +1591,41 @@ export function aliasFree(p) {
 export function aliasReadings(word) {
   const seg = word.startsWith('/') ? normalizePathSegments(word) : []
   const isData = seg.length > 3 && ['system', 'volumes', 'data'].every((n, i) => globMatchesName(seg[i + 1].toLowerCase(), n))
-  return isData ? [word, '/' + seg.slice(4).join('/')] : [word]
+  const out = isData ? [word, '/' + seg.slice(4).join('/')] : [word]
+  let up = 1
+  while (seg[up] === '..') up++ // `/va?/../../Users`: the parent of / is /
+  if (up > 1) out.push('/' + seg.slice(up).join('/'))
+  return out
+}
+// The startup volume is also a symlink to / under /Volumes ("Macintosh HD"). A literal spelling resolves with realpath,
+// but a glob (/Volumes/Mac*/...), a brace or an escaped space keeps the whole word from being resolved. So a command that
+// names it is judged a second time with the prefix dropped, and a deny of either reading is a deny.
+let rootVolumeNames = null
+function rootVolumes() {
+  if (rootVolumeNames) return rootVolumeNames
+  const names = new Set(['macintosh hd'])
+  try {
+    for (const n of readdirSync('/Volumes')) if (realOrSelf(`/Volumes/${n}`) === '/') names.add(n.toLowerCase())
+  } catch { /* no such directory: the default name only */ }
+  return (rootVolumeNames = [...names])
+}
+const SEG = String.raw`(?:\\[^\n]|"[^"/\n]*"|'[^'/\n]*'|[^/\s;|&<>"'\\()])+`
+export function rootVolumeReading(text) {
+  const s = String(text ?? '')
+  if (!/\/[^/]*[v*?[{\\"']/i.test(s)) return s
+  const names = rootVolumes()
+  const literal = names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') // a space inside the quotes of the whole word
+  const rx = new RegExp(`(?<![^\\s;|&<>"'=(,:\`{])/+(${SEG})/+(${literal}|${SEG})(/?)`, 'gi')
+  const plain = (w) => w.replace(/\\([\s\S])/g, '$1').replace(/["']/g, '').toLowerCase()
+  const matches = (w, want) => (expandBraces(plain(w), 64) ?? [plain(w)]).some((e) => want.some((n) => e === n || (/[*?[]/.test(e) && globMatchesName(e, n))))
+  return s.replace(rx, (all, a, b) => (matches(a, ['volumes']) && matches(b, names) ? '/' : all))
+}
+// Both readings of a Bash command, the written one first.
+export function bothReadings(toolName, toolInput, judge) {
+  const first = judge(toolInput)
+  if (first.deny || toolName !== 'Bash' || typeof toolInput?.command !== 'string') return first
+  const command = rootVolumeReading(toolInput.command)
+  return command === toolInput.command ? first : judge({ ...toolInput, command })
 }
 // One real-path walk behind the aliases: the word may start with one, and so may what a symlink on the way leads to.
 function throughAliases(p, walk) {
@@ -5168,7 +5210,7 @@ function scanDequoted(command, inherited) {
 // be read as "nothing to block" (see also the hook entry below).
 export function gateDecision(toolName, toolInput, opts = {}) {
   try {
-    return withPathMemo(() => decide(toolName, toolInput, opts))
+    return withPathMemo(() => bothReadings(toolName, toolInput, (input) => decide(toolName, input, opts)))
   } catch (err) {
     return { deny: true, error: String(err?.stack ?? err) }
   }

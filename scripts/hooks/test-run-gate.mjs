@@ -815,7 +815,9 @@ function underVolumes(p, volumesRoot) {
   const roots = [volumesRoot]
   const rr = realOrNull(volumesRoot)
   if (rr) roots.push(rr)
-  const free = aliasFree(p) // MACALIAS1225: /System/Volumes/Data/..., /.nofollow/... are second names of the same path
+  let free
+  try { free = aliasFree(p) } catch { return true } // named by number: it may be on the volume
+  // MACALIAS1225: /System/Volumes/Data/..., /.nofollow/... are second names of the same path
   const cands = [p, free]
   const real = realOrNull(free)
   if (real) cands.push(aliasFree(real))

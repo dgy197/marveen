@@ -4,7 +4,7 @@
 // platform; everything lives in a temp tree, and the commands are only judged, never run.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 // @ts-expect-error -- plain .mjs module, no types
-import { aliasFree, aliasReadings, gateDecision as selfPace, normalizePathSegments, pathKey, withPathMemo } from '../../scripts/self-pace-gate.mjs'
+import { aliasFree, aliasReadings, gateDecision as selfPace, normalizePathSegments, pathKey, rootVolumeReading, withPathMemo } from '../../scripts/self-pace-gate.mjs'
 // @ts-expect-error -- plain .mjs module, no types
 import { gateDecision as dbWrite } from '../../scripts/hooks/db-write-gate.mjs'
 // @ts-expect-error -- plain .mjs module, no types
@@ -121,6 +121,39 @@ describe('by number', () => {
     for (const c of [`echo x > ${v}/settings.json`, `cp /tmp/x ${v}/$N`, `cp /tmp/x ${v}/set*`, `cd ${v} && echo x > settings.json`]) expect(bash(c).deny, c).toBe(true)
     expect(throwsOrDenies(() => mxd('Bash', { command: `cat ${v}/x` }, mxOpts()))).toBe(true)
     expect(throwsOrDenies(() => selfPace('Write', { file_path: `${v}/x`, content: '' }, { storeDir: join(tmp, 'store'), cwd: self }))).toBe(true)
+  })
+})
+
+describe('by number, behind a brace (review B1)', () => {
+  it.each(['/.{vol,x}', '/.{x,vol}', '/{.vol,x}', '/.nofollow/.{vol,x}', '/{.nofollow,x}/.vol'])('%s', (v) => {
+    for (const c of [`rm -rf ${v}/16777229/2/x`, `cp /tmp/x ${v}/16777229/2/x`]) expect(bash(c).deny, c).toBe(true)
+  })
+})
+
+// review B2: the startup volume's symlink under /Volumes, in the spellings realpath does not see
+const VOLUME = ['/Volumes/Macintosh\\ HD', '/Volumes/Mac*', '/Volumes/Mac*HD', '/Volumes/{Macintosh\\ HD,x}', '/Vol*/M*', '/volumes/macintosh\\ hd', '//Volumes//Mac*', "/Volumes/'Macintosh HD'", '/Volumes/Macintosh" "HD']
+describe('the startup volume under /Volumes', () => {
+  it.each(VOLUME)('%s is read without the prefix', (v) => {
+    expect(rootVolumeReading(`cp x ${v}/Users/y`)).toBe('cp x /Users/y')
+    expect(rootVolumeReading(`cd ${v} && ls`)).toBe('cd / && ls')
+  })
+  it('a literal space inside a quoted word', () => {
+    expect(rootVolumeReading('cp x "/Volumes/Macintosh HD/Users/y"')).toBe('cp x "/Users/y"')
+  })
+  it.each(['cp x /Volumes/8T/y', 'cp x /Volumes/Other*/y', 'cp x /tmp/Volumes/Mac*/y', 'cp x /Users/a/b', 'grep "a/b" c'])('no other text changes: %s', (c) => {
+    expect(rootVolumeReading(c)).toBe(c)
+  })
+  it.each(VOLUME)('%s: a write to a protected place is denied, a free one is not', (v) => {
+    for (const c of [`echo x > ${v}${tmp}/.claude/settings.json`, `cp /tmp/x ${v}${tmp}/.claude/settings.json`, `rm -rf ${v}${hooks}`, `cd ${v}${tmp}/.claude && echo x > settings.json`]) expect(bash(c).deny, c).toBe(true)
+    expect(mxd('Bash', { command: `cd ${v}${tmp}/store && ls codex-homes` }, mxOpts()).deny).toBe(true)
+    expect(bash(`cp /tmp/x ${v}${tmp}/free/x.txt`)).toEqual({ deny: false })
+  })
+  it.each(VOLUME)('%s: the self-pace gate reads it too', (v) => {
+    const c = { command: `echo x > ${v}${tmp}/store/tool-path-gate.json` }
+    expect(selfPace('Bash', c, { storeDir: join(tmp, 'store'), cwd: self }).deny).toBe(true)
+  })
+  it('a climb above / behind a glob', () => {
+    expect(bash(`cp /tmp/x /va?/../..${tmp}/.claude/settings.json`).deny).toBe(true)
   })
 })
 
