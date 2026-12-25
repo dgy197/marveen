@@ -5661,7 +5661,99 @@ function readingsOf(src, spans, loose = false) {
   return readings
 }
 
-function decide(toolName, toolInput, opts = {}, depth = 0, reading = false) {
+// PREFIXCD1225 (card be5917b9): `X=1 cd <dir> && echo x > settings.json` moves the shell exactly as `cd <dir>` does, but the
+// segment readings look for the cd as the FIRST word, so the write after it was judged from the old directory and passed.
+// The words that may stand in front of a cd are taken off: assignments, `command`, `builtin`, `time`, `!`, zsh's `noglob`,
+// `nocorrect` and `-`, `env` with its options (it moves no shell; read as a move all the same, Brainy 20807), and redirections
+// among them. The result is judged as a SECOND text (decide): the command as written is judged first and unchanged, so this can
+// only add a deny, and the old directory stays possible (`X=1 cd /tmp && ...` from a protected folder is still denied).
+// Read over the whole text, quoted code included.
+//
+// For every position, where a quote, a substitution or a value that is open there ends (-1: nowhere). Filled from the end of
+// the text, one step per position, so a text made of openings costs no more than any other.
+function openEnds(s) {
+  const n = s.length
+  const table = () => new Int32Array(n + 2).fill(-1)
+  const [single, ansi, tick, double, paren, brace, bracket, value] = Array.from({ length: 8 }, table)
+  value[n] = value[n + 1] = n
+  for (let i = n - 1; i >= 0; i--) {
+    const c = s[i]
+    const two = c + (s[i + 1] ?? '')
+    const plain = i + (c === '\\' ? 2 : 1)
+    single[i] = c === "'" ? i : single[i + 1]
+    ansi[i] = c === "'" ? i : ansi[plain]
+    tick[i] = c === '`' ? i : tick[plain]
+    // the last character of what opens at i: in "..." only a substitution opens
+    const subst = two === '$(' ? paren[i + 2] : two === '${' ? brace[i + 2] : c === '`' ? tick[i + 1] : -1
+    const piece = subst >= 0 ? subst
+      : c === "'" ? single[i + 1] : c === '"' ? double[i + 1] : two === "$'" ? ansi[i + 2]
+        : c === '(' ? paren[i + 1] : two === '<(' || two === '>(' ? paren[i + 2] : -1
+    const next = piece >= 0 ? piece + 1 : plain
+    double[i] = c === '"' ? i : double[subst >= 0 ? subst + 1 : plain]
+    paren[i] = c === ')' ? i : paren[next]
+    brace[i] = c === '}' ? i : brace[next]
+    bracket[i] = c === ']' ? i : bracket[c === '[' && bracket[i + 1] >= 0 ? bracket[i + 1] + 1 : next]
+    value[i] = piece < 0 && /[\s;&|<>()]/.test(c) ? i : value[next]
+  }
+  return { value, bracket }
+}
+const spelled = (word) => [...word].join(String.raw`["'\\]*`) + String.raw`["']*`
+const PREFIX_GAP = String.raw`(?:[ \t]|\\\r?\n)+`
+const PREFIX_GAP_RX = new RegExp(PREFIX_GAP, 'y')
+const PREFIX_NAME_RX = /[A-Za-z_]\w*/y
+const PREFIX_KEYWORD_RX = new RegExp(String.raw`!|-(?=\s)|\\?(?:(?:[\w./-]*/)?${spelled('env')}(?:${PREFIX_GAP}(?:-u${PREFIX_GAP}\w+|-[\w-]*))*`
+  + `|(?:${['command', 'builtin', 'time', 'noglob', 'nocorrect'].map(spelled).join('|')})(?:${PREFIX_GAP}${String.raw`-[\w-]*`})*)`, 'y')
+const PREFIX_REDIRECT_RX = /(?:(?:\d*|\{\w+\})(?:<<<|<<-?|>>|>\||<>|[<>]&?)|&>>?)[ \t]*/y
+const PREFIXED_CD_RX = new RegExp(String.raw`["'\\]*(?:${['cd', 'pushd', 'popd'].map(spelled).join('|')})(?![^\s;&|()<>${'`'}])`, 'y')
+export function withoutCdPrefix(command) {
+  const s = String(command ?? '')
+  if (!s.includes('d')) return command
+  const { value, bracket } = openEnds(s)
+  const after = (rx, i) => { rx.lastIndex = i; return rx.test(s) ? rx.lastIndex : -1 }
+  // the end of the one prefix word that begins at i, or -1
+  const wordEnd = (i) => {
+    let j = after(PREFIX_NAME_RX, i)
+    if (j >= 0) {
+      if (s[j] === '[' && bracket[j + 1] >= 0) j = bracket[j + 1] + 1
+      if (s[j] === '+') j++
+      if (s[j] === '=') return value[j + 1]
+    }
+    const keyword = after(PREFIX_KEYWORD_RX, i)
+    if (keyword >= 0) return keyword
+    const target = after(PREFIX_REDIRECT_RX, i)
+    return target >= 0 && value[target] > target ? value[target] : -1
+  }
+  const dead = new Set() // word starts whose run reached no blank: read once
+  let out = ''
+  let from = 0
+  for (let i = 0; i < s.length;) {
+    if ((i && !/[\s;&|(){}'"`]/.test(s[i - 1])) || dead.has(i)) { i++; continue }
+    const first = wordEnd(i)
+    const seen = [i]
+    let run = -1 // where the word after the run begins
+    for (let e = first; e >= 0;) {
+      const gap = after(PREFIX_GAP_RX, e)
+      if (gap >= 0) run = gap
+      else if (!/[<>&]/.test(s[e] ?? '')) break // a redirection may follow a word with no blank
+      const at = gap >= 0 ? gap : e
+      if (dead.has(at)) break
+      seen.push(at)
+      e = wordEnd(at)
+    }
+    if (run < 0) { for (const x of seen) dead.add(x); i++; continue }
+    if (after(PREFIXED_CD_RX, run) >= 0) {
+      // 'command' cd: the quote in front belongs to the word taken off; in bash -c 'command cd ...' it does not
+      const q = s[i - 1]
+      const own = (q === "'" || q === '"') && s.slice(i, first).split(q).length % 2 === 0
+      out += s.slice(from, i - (own && i > from ? 1 : 0))
+      from = run
+    }
+    i = run
+  }
+  return from ? out + s.slice(from) : command
+}
+
+function decide(toolName, toolInput, opts = {}, depth = 0, reading = false, plainCd = false) {
   const name = String(toolName ?? '')
   if (/^mcp__/i.test(name)) return mcpDecision(name, toolInput, opts) ?? { deny: false }
   // A deny that only the sub-agent list gives gets its own message (ENVRELAXGATE1104).
@@ -5687,6 +5779,11 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false) {
     const expanded = reading ? command : heredocBodiesExpanded(command)
     if (expanded !== command) {
       const r = decide('Bash', { ...toolInput, command: expanded }, opts, depth, true)
+      if (r.deny) return r
+    }
+    const moved = plainCd ? command : withoutCdPrefix(command) // PREFIXCD1225
+    if (moved !== command) {
+      const r = decide('Bash', { ...toolInput, command: moved }, opts, depth, reading, true)
       if (r.deny) return r
     }
     if (subOnly() && claudeMcpListWrite(command)) return { deny: true, reason: 'subagent-file' }

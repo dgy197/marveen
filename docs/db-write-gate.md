@@ -227,6 +227,11 @@ Upstream relaxations the fork does not take (the gate stays stricter; the matchi
   extract and the pipe rules. Only a relative WORD is read from the literal directory, and only when nothing but plain
   literal assignments (and a `set -e` line) stands before the cd, the use is `"$D"` or `"$D/sub"` in double quotes, and the
   directory exists. Before, `commands/x.sh` written from a worktree on another disk was denied as the install's commands/.
+- PREFIXCD1225 (card be5917b9): a cd, pushd or popd behind something else moves the shell as well. Assignments, `env` with its
+  options, `command`, `builtin`, `time`, `!`, `noglob`, `nocorrect`, `-` and redirections in front of it are taken off, and the
+  result is judged as a second, additive text: the command as written is judged first and unchanged, so this can only deny.
+  `env X=1 cd <dir>` moves no shell in reality and is denied all the same. Not followed: a word that expands to nothing
+  (`$E cd <dir>`), and a value whose `$(...)` holds an unpaired `)` outside quotes (a case pattern).
 - HEREDOCPROG1225 (card af04a38e): `x=$(python3 - <<'H' ... H)` is no pipe consumer: the quoted heredoc is the program.
   An unquoted heredoc, a shell, an xargs and a second or numbered redirection stay denied. The protected names in the
   program are judged as before.
