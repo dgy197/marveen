@@ -145,7 +145,7 @@ describe('PREFIXCD1225: a cd behind something else moves the shell too', () => {
     const tails: ((b: string) => string)[] = [(b) => b, (b) => `{ ${b} ; echo '' z; }`, (b) => `{ ${b} ; echo '"' z; }`, (b) => `${b} ; echo ']' z`]
     const values = [
       ...[':-', '-', ':=', '+', '#', '##', '%', '/', '//', '/a/'].map((op) => `"\${Z${op}'}"`), `"\${Z:-$'}"`, `"\${Z:-\${Q:-'}}"`, `"\${(j:':)Z}"`, `"\${Z[(r)']}"`, "$[##']", `"$[##']"`,
-      `"\${Z:-"'}"}"`, `"\${Z:-[}\${Q:-'}"`, "$[a[##']]",
+      `"\${Z:-"'}"}"`, `"\${Z:-[}\${Q:-'}"`, "$[a[##']]", "${Z:-$((##'))}", "$((##'))",
     ]
     for (const v of values) {
       for (const [i, tail] of tails.entries()) {
@@ -168,12 +168,14 @@ describe('PREFIXCD1225: a cd behind something else moves the shell too', () => {
     const rows: [string, string][] = [
       [`Y="\${Z:-'}" cd /a; echo '' z; }`, "cd /a; echo '' z; }"], ["Y=$[##'] cd /a; echo ']' z", "cd /a; echo ']' z"], ["Y=$[a[##'] + 1] cd /a; echo ']]' z", "cd /a; echo ']]' z"],
       ['Y="${Z:-"}"}" cd /a; echo "b" c', 'cd /a; echo "b" c'],
+      ["Y=$(( (1) + ##' )) cd /a; echo '))' z", "cd /a; echo '))' z"], ["Y=$((echo a) ; echo '))') cd /a", 'cd /a'],
       // outside double quotes, and in a $(...) inside them, the apostrophe is a quote to zsh too
       ["Y=${Z:-'} '} cd /a", 'cd /a'], [`Y="\${Z:-$(echo '}" ')}" cd /a`, 'cd /a'], [`Y="\${Z:-"} '"}" cd /a`, 'cd /a'],
     ]
     for (const [text, out] of rows) expect(z(text), text).toBe(out)
     expect([...prefixedCdReadings(`Y="\${Z:-'} '}" cd /a`)]).toEqual(['cd /a'])
     expect([...prefixedCdReadings(`{ Y="\${Z:-'}" cd /a; echo '' z; }`)]).toEqual(["{ cd /a; echo '' z; }"])
+    expect(prefixedCdReadings("Y=$((##')) cd /a; echo '))' z")).toContain("cd /a; echo '))' z")
     // each reading of each shell is judged: every one of the six is the only one with its text in one of these rows
     for (const text of [
       `echo "X=" && Y="\${Z:-'}" cd /a && echo "" cd z; echo '}' "Q=1 cd /b" 'W=1 cd /c'`, `Y="\${Z:-';}" cd /a; echo '}' "Q=1 cd /b" 'W=1 cd /c'`,

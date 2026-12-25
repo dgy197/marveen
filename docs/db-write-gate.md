@@ -237,7 +237,7 @@ Upstream relaxations the fork does not take (the gate stays stricter; the matchi
   backslash in quotes, an end line that is not there, or one behind a line that ends in a backslash (this last one also
   denies a harmless command: a body whose last line ends in a backslash, then `X=1 cd <dir>`). Without a prefixed cd
   nothing changes. Way out: a plain word (`<<'EOF'`), or the cd in a call of its own.
-  Inside `"${...}"` and `$[...]` an apostrophe opens a quote for bash 3.2 and is a letter for zsh 5.9 (`{ Y="${Z:-'}" cd <dir>
+  Inside `"${...}"`, `$[...]` and `$((...))` an apostrophe opens a quote for bash 3.2 and is a letter for zsh 5.9 (`{ Y="${Z:-'}" cd <dir>
   && ... ; echo '' z; }`, card 82cafbd1): a text with both is read in the three ways again, as zsh reads it.
   `env X=1 cd <dir>` moves no shell in reality and is denied all the same. Not followed: a word that expands to nothing
   (`$E cd <dir>`), and a value whose `$(...)` holds an unpaired `)` outside quotes (a case pattern).
