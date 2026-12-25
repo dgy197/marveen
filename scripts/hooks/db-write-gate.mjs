@@ -87,6 +87,9 @@ import {
   scheduleSurfaceVariants,
   shellSegments,
   shellWords,
+  SPECIAL_PARAMS,
+  ZSH_SPECIAL_NAMES,
+  BASH_SPECIAL_NAMES,
   splitSegments,
   underKey,
   withPathMemo,
@@ -1206,7 +1209,8 @@ export function classifyWord(word, ctx) {
     }
     return best
   }
-  const abs = w.startsWith('/') ? w : (ctx.cwd ? resolve(ctx.cwd, w) : null)
+  const from = ctx.cwd ?? (ctx.cwdLost && ctx.lostDir) // LOSTCWDLITERAL1225
+  const abs = w.startsWith('/') ? w : (from ? resolve(from, w) : null)
   if (!abs) return ctx.cwdLost ? lostCwdRel(w, list) : null
   const key = pathKey(abs)
   let best = null
@@ -2318,11 +2322,39 @@ function literalCdSegments(cmd, segs, active = false) {
   return out
 }
 
+// LOSTCWDLITERAL1225 (card af04a38e): `D=/abs/dir; cd "$D" && python3 - <<'PY'`: the directory stays UNKNOWN for every rule
+// (the git and the extract rules keep their fail-closed reading, Brainy 16010); only a relative WORD is read from the
+// literal directory instead of against every protected path's tail (`commands/x.sh` was read as the install's commands/).
+// It can only allow, so the proof is not definiteAssignments but the head of the command itself: nothing but plain
+// `NAME=/abs/path` assignments (and a `set -e` line) may stand before the cd, so nothing else can have set the name. The
+// name is an ordinary one, the directory exists now (the cd does not fail and leave the old one), and the cd is not in a
+// pipe or in the background. -> { at: segment index, dir }, or null
+const PLAIN_VALUE = String.raw`(?:[\w./+@:%,-]*|'[\w./+@:%, -]*'|"[\w./+@:%, -]*")`
+const LEAD_SEP = String.raw`[ \t]*(?:;(?!;)|&&|\n)\s*`
+const HEAD_CD_RX = new RegExp(String.raw`^\s*(?:set -[eux]*(?:o pipefail)?${LEAD_SEP})?((?:[A-Za-z_]\w*=${PLAIN_VALUE}${LEAD_SEP})+)`
+  + String.raw`(cd[ \t]+(?:--[ \t]+)?"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))((?:/[\w.+@:%,-]+)*/?)")[ \t]*(?:;(?!;)|&&|\|\||\n)`)
+// a name either shell sets, rewrites or gives a meaning of its own
+const HEAD_CD_NAME_OFF = new Set([...SPECIAL_PARAMS, ...ZSH_SPECIAL_NAMES, ...BASH_SPECIAL_NAMES, '_'])
+function headLiteralCd(cmd, segs) {
+  const m = HEAD_CD_RX.exec(cmd)
+  if (!m) return null
+  const name = m[3] ?? m[4]
+  let value = null
+  for (const a of m[1].matchAll(new RegExp(String.raw`([A-Za-z_]\w*)=(${PLAIN_VALUE})${LEAD_SEP}`, 'g'))) {
+    if (HEAD_CD_NAME_OFF.has(a[1]) || /^(?:BASH|ZSH)/.test(a[1])) return null
+    if (a[1] === name) value = a[2].replace(/^(['"])(.*)\1$/, '$2')
+  }
+  if (!value?.startsWith('/')) return null
+  const at = segs.findIndex((s) => /^\s*cd\s/.test(s.own))
+  const dir = value + m[5]
+  return at > 0 && segs[at].own.trim() === m[2] && isDirectory(dir) ? { at, dir: resolve(dir) } : null
+}
+
 // INSTRFILES1104 A (Dani 69753 SHOULD 3, Samu 69755): a cd joined to the next command by ";", "||" or a newline may
 // fail, and the next commands then run in the OLD directory. The old one is kept as ctx.altCwd, and the segment checks
 // that read the cwd are run on both (the stricter decides). A later cd moves both; when they meet, the second is
 // dropped. ctx.cwd keeps its meaning for the git rule (null: unknown, read as the install).
-function moveCwd(own, seg, ctx, reaches = null) {
+function moveCwd(own, seg, ctx, reaches = null, literalDir = null) {
   const before = ctx.cwd
   const altBefore = ctx.altCwd ?? null
   cwdAfterSegment(own, ctx)
@@ -2338,6 +2370,7 @@ function moveCwd(own, seg, ctx, reaches = null) {
   // WRITEGATERELPATH1115: a directory change to a place this gate cannot know: the relative words after it are read
   // against every protected path's tail (fail closed), not dropped
   if (first === 'cd' || first === 'pushd' || first === 'popd') ctx.cwdLost = !ctx.cwd
+  ctx.lostDir = isCd && ctx.cwdLost ? literalDir : isCd || first === 'popd' ? null : ctx.lostDir
   if (altBefore) {
     const a = { ...ctx, cwd: altBefore }
     cwdAfterSegment(own, a)
@@ -3258,11 +3291,19 @@ function pipedSubstConsumer(cmd, segs) {
       const lead = unwrapRun(words).rest
       // the rough words decide where they could be split: a shell with a script operand (`$(bash ./x.sh | grep y)`) and an
       // `xargs grep` are no consumers. The first-word reading stays only for a brace the rough split may have broken.
-      if (lead.length && (stdinConsumer(lead, commandName(lead), false, !!words.rough) || (lead.some((w) => /[{}]/.test(w.value)) && looseConsumer(lead.map((w) => w.value).join(' '))))) return true
+      if (lead.length && (stdinConsumer(lead, commandName(lead), !!words.heredocProgram, !!words.rough) || (lead.some((w) => /[{}]/.test(w.value)) && looseConsumer(lead.map((w) => w.value).join(' '))))) return true
     }
   }
   return false
 }
+// HEREDOCPROG1225 (card af04a38e): `x=$(python3 - <<'H' ... H)`: the interpreter's stdin is the quoted heredoc, so its
+// program is that text and not the names of a pipe (outside a substitution STDIN_FED_RX says the same). Read strictly,
+// because this can only allow: the whole command is plain words and closed quotes with no substitution (nor the control
+// character the segmenter leaves in place of one), then ONE quoted
+// heredoc on the stdin (no descriptor number before it), then at most `2>&1` or `2>/dev/null`. An unquoted heredoc, whose
+// text the shell builds at run time, stays a consumer.
+const HEREDOC_PROGRAM_RX = /^\s*[\w./+-]+(?:[ \t]+(?:[\w./:=,@%+-]+|'[^'\x00-\x1f]*'|"(?:[^"\\`$\x00-\x1f]|\$\w+|\$\{\w+\})*"))*[ \t]*(?<![\d<])<<-?[ \t]*(['"])[A-Za-z_]\w*\1[ \t]*(?:2>(?:&1|[ \t]*\/dev\/null)[ \t]*)?$/
+const isHeredocProgram = (seg) => seg.bodies?.length === 1 && HEREDOC_PROGRAM_RX.test(seg.own)
 // The commands of a substitution body, split where the shell splits them: a quoted `|` or `;` stays in its word
 // (`$(ls | sed 's|^|src/|')` runs one sed, not a sed and a `^`). A body or a segment the quote-aware reading cannot split
 // falls back to the rough reading, which splits everywhere (fail closed).
@@ -3274,7 +3315,7 @@ function substCommandWords(body) {
     const before = out.length
     for (const t of segmentCommandTexts(s.own)) {
       const w = shellWords(t)
-      if (w && w.length) out.push(w)
+      if (w && w.length) out.push(isHeredocProgram(s) ? Object.assign(w, { heredocProgram: true }) : w)
     }
     if (out.length === before) out.push(...roughCommands(s.own).map(asRough))
   }
@@ -4050,12 +4091,13 @@ function installFileDenyReading(command, opts = {}, literalCd = false) {
   //     command at every directory the reading has passed (the stricter, as ancestorOnlyHolds); a shell in that code
   //     once more (two levels).
   const extractAt = (cwd, lost, fn) => {
-    const saved = [ctx.cwd, ctx.altCwd, ctx.cwdLost, ctx.cwdInsideDir]
+    const saved = [ctx.cwd, ctx.altCwd, ctx.cwdLost, ctx.cwdInsideDir, ctx.lostDir]
+    ctx.lostDir = null
     ctx.cwd = cwd
     ctx.altCwd = null
     ctx.cwdLost = lost
     ctx.cwdInsideDir = insideDir(cwd)
-    try { return fn() } finally { [ctx.cwd, ctx.altCwd, ctx.cwdLost, ctx.cwdInsideDir] = saved }
+    try { return fn() } finally { [ctx.cwd, ctx.altCwd, ctx.cwdLost, ctx.cwdInsideDir, ctx.lostDir] = saved }
   }
   const extractDenied = (words, stdinCode = '', depth = 0, text = null) => {
     const { rest, chdirs, splits } = unwrapRun(words)
@@ -4240,8 +4282,9 @@ function installFileDenyReading(command, opts = {}, literalCd = false) {
     const l = ctx.cwdLost
     ctx.cwd = cwd
     ctx.cwdInsideDir = insideDir(cwd)
-    if (cwd === null) ctx.cwdLost = true
-    try { return fn() } finally { ctx.cwd = c; ctx.cwdInsideDir = d; ctx.cwdLost = l }
+    const s = ctx.lostDir
+    if (cwd === null) { ctx.cwdLost = true; ctx.lostDir = null }
+    try { return fn() } finally { ctx.cwd = c; ctx.cwdInsideDir = d; ctx.cwdLost = l; ctx.lostDir = s }
   }
   // INSTRWRITEEXEC1105: the text of the segments piped into segment k (printf/echo decoded, a reader's heredoc only)
   const pipedInText = (k) => {
@@ -4281,7 +4324,7 @@ function installFileDenyReading(command, opts = {}, literalCd = false) {
     }
     // pipe consumer, fail closed: a substitution's own commands are read quote-aware, the rest roughly
     if (/[|<]/.test(cmd) && (ctx.cwdLost || DIR_CHANGE_RX.test(cmd) || cwdReaches(ctx.cwd))
-      && consumerCommandWords(cmd).some((words) => { const lead = unwrapRun(words).rest; return lead.length && stdinConsumer(lead, commandName(lead), false, !!words.rough) })) return true
+      && consumerCommandWords(cmd).some((words) => { const lead = unwrapRun(words).rest; return lead.length && stdinConsumer(lead, commandName(lead), !!words.heredocProgram, !!words.rough) })) return true
     for (const words of roughCommands(cmd)) {
       const git = gitWords(words)
       if (git && gitDecision(git, ctx) === 'deny') return 'git'
@@ -4308,6 +4351,7 @@ function installFileDenyReading(command, opts = {}, literalCd = false) {
   const cwdStack = []
   let closing = 0
   const literalCds = literalCdSegments(cmdForSegs, segs, literalCd)
+  const headCd = headLiteralCd(cmd, segs)
   // Pipe consumers: the segments whose stdin is a pipe; a group or subshell inherits the pipe that feeds its first stage, so
   // a later command in it (after a `;` or `&&`) reads that pipe too
   const pipeIn = segs.map(() => false)
@@ -4453,10 +4497,10 @@ function installFileDenyReading(command, opts = {}, literalCd = false) {
     return cls
   }
   for (const seg of segs) {
-    for (; closing > 0; closing--) if (cwdStack.length) [ctx.cwd, ctx.altCwd, ctx.cwdLost, ctx.gitAltCwd] = cwdStack.pop()
+    for (; closing > 0; closing--) if (cwdStack.length) [ctx.cwd, ctx.altCwd, ctx.cwdLost, ctx.gitAltCwd, ctx.lostDir] = cwdStack.pop()
     const sub = subshellParts(seg.own)
     const grpEnd = pipedGroupEnd.get(segs.indexOf(seg))
-    for (let k = 0; k < sub.opens; k++) cwdStack.push([ctx.cwd, ctx.altCwd ?? null, !!ctx.cwdLost, ctx.gitAltCwd ?? null]) // UNKCWDEXTRACT1121 (review N1): and whether it was lost
+    for (let k = 0; k < sub.opens; k++) cwdStack.push([ctx.cwd, ctx.altCwd ?? null, !!ctx.cwdLost, ctx.gitAltCwd ?? null, ctx.lostDir ?? null]) // UNKCWDEXTRACT1121 (review N1): and whether it was lost
     // DBGATESUBST1125: this segment runs on a condition when the one before it ended in && or ||
     const at = segs.indexOf(seg)
     ctx.condSeg = at > 0 && (segs[at - 1].sep === '&&' || segs[at - 1].sep === '||')
@@ -4630,7 +4674,7 @@ function installFileDenyReading(command, opts = {}, literalCd = false) {
     }
     if (!rawHits.length && !usesTainted) {
       if (words && words.length && writesIntoCwd(words, name) && (cwdReaches(ctx.cwd) || (!!ctx.altCwd && cwdReaches(ctx.altCwd)))) return true
-      moveCwd(ownMove, seg, ctx, cwdReaches)
+      moveCwd(ownMove, seg, ctx, cwdReaches, headCd?.at === at ? headCd.dir : null)
       continue
     }
     if (!words || !words.length) return true
@@ -4647,7 +4691,7 @@ function installFileDenyReading(command, opts = {}, literalCd = false) {
       continue
     }
     const hits = hitsBoth(dataResidue(view, words, name, { surface: 'security' }))
-    if (!hits.length && !usesTainted) { moveCwd(ownMove, seg, ctx, cwdReaches); continue } // only message data names it
+    if (!hits.length && !usesTainted) { moveCwd(ownMove, seg, ctx, cwdReaches, headCd?.at === at ? headCd.dir : null); continue } // only message data names it
     if (READERS.has(name) || isReadOnlyFsCommand(words, name)) {
       // ...but not as the file list of a pipe into a program that acts on it (xargs rm)
       // SENDERSTDIN: when every hit is only a directory on the way (a `.` in prose), a sender stage takes the text as
@@ -4656,14 +4700,14 @@ function installFileDenyReading(command, opts = {}, literalCd = false) {
       const sendersRead = false
       if (((seg.sep === '|' || seg.sep === '|&') && !restOfPipeOnlyReads(segs, segs.indexOf(seg), sendersRead))
         || (grpEnd !== undefined && !restOfPipeOnlyReads(segs, grpEnd, sendersRead))) return true
-      moveCwd(ownMove, seg, ctx, cwdReaches)
+      moveCwd(ownMove, seg, ctx, cwdReaches, headCd?.at === at ? headCd.dir : null)
       continue
     }
     if (name === 'git' && gitIsRead(words)) continue
     // PLUGINCODEWRITE1104: a `cp` whose DESTINATION (its last operand) is no protected path only reads the protected
     // sources it names (copying a shared skill into one's own directory). A link-making or target-directory flag
     // (-l, -s, -t, --link, --symbolic-link, --target-directory) keeps the deny: the copy would share the protected file.
-    if (!usesTainted && name === 'cp' && cpOnlyReadsProtected(words, ctx)) { moveCwd(ownMove, seg, ctx, cwdReaches); continue }
+    if (!usesTainted && name === 'cp' && cpOnlyReadsProtected(words, ctx)) { moveCwd(ownMove, seg, ctx, cwdReaches, headCd?.at === at ? headCd.dir : null); continue }
     const hitWords = new Set(hits.map((h) => h.word))
     if (!usesTainted && isExecOf(words, name, hitWords)) continue
     if (!usesTainted && hits.every((h) => h.kind === 'ancestor') && !DIR_CHANGERS.has(name)) continue

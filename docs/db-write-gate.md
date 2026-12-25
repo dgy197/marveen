@@ -223,6 +223,13 @@ Upstream relaxations the fork does not take (the gate stays stricter; the matchi
   (installFileDeny, then literalCdSegments active) only when the command holds a cd or pushd in any spelling (`cd`, `c\d`,
   `\cd`, `'cd'`, `c"d"`) and a `$` with an `=`; the command is denied when EITHER reading denies, so the second one can
   never allow.
+  LOSTCWDLITERAL1225 (card af04a38e) keeps that: after `D=/abs/dir; cd "$D"` the directory stays unknown for the git, the
+  extract and the pipe rules. Only a relative WORD is read from the literal directory, and only when nothing but plain
+  literal assignments (and a `set -e` line) stands before the cd, the use is `"$D"` or `"$D/sub"` in double quotes, and the
+  directory exists. Before, `commands/x.sh` written from a worktree on another disk was denied as the install's commands/.
+- HEREDOCPROG1225 (card af04a38e): `x=$(python3 - <<'H' ... H)` is no pipe consumer: the quoted heredoc is the program.
+  An unquoted heredoc, a shell, an xargs and a second or numbered redirection stay denied. The protected names in the
+  program are judged as before.
 - 6b2ba440 (FORLITERAL): a loop over literal values is not judged by its values; the self-pace gate keeps denying it
   (self-pace-for-literal P1-P5 expect a deny).
 - The `strictStdin` option of shellCodeStrings (a shell with a script operand reads a heredoc as data) is not taken: the
