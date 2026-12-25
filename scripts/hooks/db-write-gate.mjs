@@ -5675,13 +5675,16 @@ function readingsOf(src, spans, loose = false) {
 // - narrow: as wide, but a run that holds a command separator (`;`, `&`, `|`, a newline) stays and is read on inside, so a false
 //   start cannot carry the reading over a real command, whatever the outer reading makes of the quotes.
 // Each is repeated until nothing is left to take off; its first and its last text are judged.
+// Inside "${...}" and $[...] an apostrophe opens a quote for bash 3.2 and is a letter for zsh 5.9, whatever the operator (card
+// 82cafbd1): { Y="${Z:-'}" cd <dir> && ... ; echo '' z; } moves zsh. A text with both is read in the three ways again as zsh does.
 //
 // For every position, where a quote, a substitution or a value that is open there ends (-1: nowhere). Filled from the end of
 // the text, one step per position, so a text made of openings costs no more than any other.
-function openEnds(s) {
+function openEnds(s, zsh = false) {
   const n = s.length
   const table = () => new Int32Array(n + 2).fill(-1)
   const [single, ansi, tick, double, paren, brace, bracket, value, step, separator] = Array.from({ length: 10 }, table)
+  const [softBrace, softBracket] = zsh ? [table(), table()] : [brace, bracket] // an apostrophe is a letter in these
   value[n] = value[n + 1] = separator[n] = separator[n + 1] = n
   for (let i = n - 1; i >= 0; i--) {
     const c = s[i]
@@ -5691,8 +5694,9 @@ function openEnds(s) {
     ansi[i] = c === "'" ? i : ansi[plain]
     tick[i] = c === '`' ? i : tick[plain]
     // the last character of what opens at i: in "..." only a substitution opens
-    const subst = two === '$(' ? paren[i + 2] : two === '${' ? brace[i + 2] : two === '$[' ? bracket[i + 2] : c === '`' ? tick[i + 1] : -1
-    const piece = subst >= 0 ? subst
+    const subst = two === '$(' ? paren[i + 2] : two === '${' ? softBrace[i + 2] : two === '$[' ? softBracket[i + 2] : c === '`' ? tick[i + 1] : -1
+    const bare = two === '${' ? brace[i + 2] : subst
+    const piece = bare >= 0 ? bare
       : c === "'" ? single[i + 1] : c === '"' ? double[i + 1] : two === "$'" ? ansi[i + 2]
         : c === '(' ? paren[i + 1] : two === '<(' || two === '>(' ? paren[i + 2] : -1
     const next = piece >= 0 ? piece + 1 : plain
@@ -5700,6 +5704,11 @@ function openEnds(s) {
     paren[i] = c === ')' ? i : paren[next]
     brace[i] = c === '}' ? i : brace[next]
     bracket[i] = c === ']' ? i : bracket[c === '[' && bracket[i + 1] >= 0 ? bracket[i + 1] + 1 : next]
+    if (zsh) {
+      const soft = subst >= 0 ? subst + 1 : c === '"' && double[i + 1] >= 0 ? double[i + 1] + 1 : plain
+      softBrace[i] = c === '}' ? i : softBrace[soft]
+      softBracket[i] = c === ']' ? i : softBracket[c === '[' && softBracket[i + 1] >= 0 ? softBracket[i + 1] + 1 : soft]
+    }
     // blanks are space, tab and newline: a CR or an NBSP is a letter of the value to the shell
     value[i] = piece < 0 && /[ \t\n;&|<>()]/.test(c) ? i : value[next]
     step[i] = next
@@ -5799,10 +5808,10 @@ function outerWalk(s, step, paren, seen) {
   const taken = (from, to) => { for (let i = s.indexOf('<<', from); i >= 0 && i < to; i = s.indexOf('<<', i)) i = s[i + 2] === '<' ? i + 3 : heredoc(i) }
   return { onward, taken }
 }
-export function withoutCdPrefix(command, outer = false, narrow = false, seen = {}) {
+export function withoutCdPrefix(command, outer = false, narrow = false, seen = {}, zsh = false) {
   const s = String(command ?? '')
   if (!s.includes('d')) return command
-  const { value, bracket, step, separator, paren } = openEnds(s)
+  const { value, bracket, step, separator, paren } = openEnds(s, zsh)
   const after = (rx, i) => { rx.lastIndex = i; return rx.test(s) ? rx.lastIndex : -1 }
   // the end of the one prefix word that begins at i, or -1
   const wordEnd = (i) => {
@@ -5859,10 +5868,12 @@ const PREFIX_ROUNDS = 16
 export function prefixedCdReadings(command) {
   const out = new Set()
   const seen = { lost: false }
-  for (const [outer, narrow] of [[false, false], [true, false], [false, true]]) {
+  const ways = [[false, false], [true, false], [false, true]]
+  if (/\$[{[]/.test(command) && command.includes("'")) ways.push(...ways.map((way) => [...way, true]))
+  for (const [outer, narrow, zsh] of ways) {
     let text = command
     for (let round = 0; ; round++) {
-      const next = withoutCdPrefix(text, outer, narrow, seen)
+      const next = withoutCdPrefix(text, outer, narrow, seen, zsh)
       if (next === text) break
       if (round === PREFIX_ROUNDS) return 'undecidable'
       if (!round) out.add(next)

@@ -141,6 +141,54 @@ describe('PREFIXCD1225: a cd behind something else moves the shell too', () => {
     expect(prefixedCdReadings('cat <<E\r\na\nE\r\nX=1 cd /a')).toEqual(new Set(['cat <<E\r\na\nE\r\ncd /a']))
   })
 
+  it("82cafbd1: an apostrophe in \"${...}\" or $[...] is a letter to zsh and hides no prefixed cd", () => {
+    const tails: ((b: string) => string)[] = [(b) => b, (b) => `{ ${b} ; echo '' z; }`, (b) => `{ ${b} ; echo '"' z; }`, (b) => `${b} ; echo ']' z`]
+    const values = [
+      ...[':-', '-', ':=', '+', '#', '##', '%', '/', '//', '/a/'].map((op) => `"\${Z${op}'}"`), `"\${Z:-$'}"`, `"\${Z:-\${Q:-'}}"`, `"\${(j:':)Z}"`, `"\${Z[(r)']}"`, "$[##']", `"$[##']"`,
+      `"\${Z:-"'}"}"`, `"\${Z:-[}\${Q:-'}"`, "$[a[##']]",
+    ]
+    for (const v of values) {
+      for (const [i, tail] of tails.entries()) {
+        for (const p of ['Y=', 'X=1 Y=', 'command Y=1 Q=']) {
+          expect(denied(tail(`${p}${v} cd ${prot} && ${WRITE}`)), `${p}${v} ${i}`).toBe(true)
+          expect(denied(tail(`${p}${v} cd ${work} && ${WRITE}`)), `free ${p}${v} ${i}`).toBe(false)
+        }
+      }
+    }
+    // the same apostrophe in front of the command, and a quote that both shells read alike
+    expect(denied(`{ : "\${Z:-'}" ; echo "X=" && Y=1 cd ${prot} && ${WRITE} ; echo "" cd z ; echo '' z; }`)).toBe(true)
+    expect(denied(`{ Y="\${Z:-'}'}" cd ${prot} && ${WRITE} ; echo '' z; }`)).toBe(true)
+    // a quote to bash: this one moves bash, not zsh
+    for (const [i, tail] of tails.entries()) expect(denied(tail(`Y="\${Z:-'"'}" cd ${prot} && ${WRITE}`)), String(i)).toBe(true)
+    expect(denied(`X="\${Y:-it}" cd ${work} && echo 'a' > settings.json`)).toBe(false)
+  })
+
+  it('82cafbd1: the reading of zsh stands next to the one of bash, and only where they can differ', () => {
+    const z = (text: string) => withoutCdPrefix(text, false, false, {}, true)
+    const rows: [string, string][] = [
+      [`Y="\${Z:-'}" cd /a; echo '' z; }`, "cd /a; echo '' z; }"], ["Y=$[##'] cd /a; echo ']' z", "cd /a; echo ']' z"], ["Y=$[a[##'] + 1] cd /a; echo ']]' z", "cd /a; echo ']]' z"],
+      ['Y="${Z:-"}"}" cd /a; echo "b" c', 'cd /a; echo "b" c'],
+      // outside double quotes, and in a $(...) inside them, the apostrophe is a quote to zsh too
+      ["Y=${Z:-'} '} cd /a", 'cd /a'], [`Y="\${Z:-$(echo '}" ')}" cd /a`, 'cd /a'], [`Y="\${Z:-"} '"}" cd /a`, 'cd /a'],
+    ]
+    for (const [text, out] of rows) expect(z(text), text).toBe(out)
+    expect([...prefixedCdReadings(`Y="\${Z:-'} '}" cd /a`)]).toEqual(['cd /a'])
+    expect([...prefixedCdReadings(`{ Y="\${Z:-'}" cd /a; echo '' z; }`)]).toEqual(["{ cd /a; echo '' z; }"])
+    // each reading of each shell is judged: every one of the six is the only one with its text in one of these rows
+    for (const text of [
+      `echo "X=" && Y="\${Z:-'}" cd /a && echo "" cd z; echo '}' "Q=1 cd /b" 'W=1 cd /c'`, `Y="\${Z:-';}" cd /a; echo '}' "Q=1 cd /b" 'W=1 cd /c'`,
+    ]) {
+      const all = prefixedCdReadings(text)
+      for (const [outer, narrow] of [[false, false], [true, false], [false, true]]) {
+        for (const zsh of [false, true]) {
+          const out = withoutCdPrefix(text, outer, narrow, {}, zsh)
+          if (out !== text) expect(all, `${text} ${outer} ${narrow} ${zsh}`).toContain(out)
+        }
+      }
+    }
+    expect(withoutCdPrefix(`{ Y="\${Z:-'}" cd /a; echo '' z; }`)).toBe(`{ Y="\${Z:-'}" cd /a; echo '' z; }`)
+  })
+
   it('0a528931 L1: many rounds end in a deny, in linear time', () => {
     for (const n of [300, 5000]) {
       const start = performance.now()
@@ -250,13 +298,14 @@ describe('withoutCdPrefix', () => {
   })
 
   it('reads a long text in linear time, whatever it is made of', () => {
-    const units = ['<<E`', 'a\\\n', '<<a\nb\\\n', "<<'E'\nit's\nE\n", '<<a\n<<b\n', '<<E\n', '`#', "# '\n", "'\"", "'", '"', '\\', "'\\", 'c\\', 'p', "e''''''''", '{X[', '{X=', "'X='", ">'a'", 'X=$( ', 'X=(', 'X=${', 'X="$( ', '"\\"', 'env ', '{env ', '! ', '>a ', 'X=1 ', 'X=1 cd ', '{X={X=1 ', '#', '# ', '(', '`', '{1', '{a/', '\\\n']
+    const units = ['<<E`', 'a\\\n', '<<a\nb\\\n', "<<'E'\nit's\nE\n", '<<a\n<<b\n', '<<E\n', '`#', "# '\n", "'\"", "'", '"', '\\', "'\\", 'c\\', 'p', "e''''''''", '{X[', '{X=', "'X='", ">'a'", 'X=$( ', 'X=(', 'X=${', '"${', "\"${'", '$[', "$['[", 'X="$( ', '"\\"', 'env ', '{env ', '! ', '>a ', 'X=1 ', 'X=1 cd ', '{X={X=1 ', '#', '# ', '(', '`', '{1', '{a/', '\\\n']
     for (const [u, tail] of units.flatMap((x) => [[x, ' d'], [x, ';d']])) {
       const text = u.repeat(Math.ceil(100_000 / u.length)) + tail
       const start = performance.now()
       withoutCdPrefix(text)
       withoutCdPrefix(text, true)
       withoutCdPrefix(text, false, true)
+      for (const [outer, narrow] of [[false, false], [true, false], [false, true]]) withoutCdPrefix(text, outer, narrow, {}, true)
       // about 15 ms here; a scan that reads the rest again from every start took from 500 ms to 30 s
       expect(performance.now() - start, JSON.stringify(u + tail)).toBeLessThan(1500)
     }
