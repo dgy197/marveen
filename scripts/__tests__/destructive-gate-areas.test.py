@@ -374,6 +374,29 @@ expect("deny", ["RM -rf ~", "Rm -rf ~", "/BIN/RM -rf ~", "/bin/Rm -rf ~", "\\RM 
 expect("allow", ["RM img-1.png", "echo RM -rf ~", "echo 'RM -rf ~'", "git commit -m 'RM -rf ~'", "grep -rn 'SUDO' x", "GIT status", "GIT push origin fix/x", "Find x", "ls Install", "cat > n.md <<'EOF'\nRM -rf ~\nEOF", "Bash x.sh", "BASH -c 'ls -la'", "PYTHON3 x.py",
                  "FIND . -name x", "git PUSH --force origin main", "X=RM", "for F in RM MV; do echo $F; done", "SSH h 'ls -la'", "ls MV DD", "Rmdir x", "RMX -rf ~"])
 
+print("What a heredoc with a bare delimiter runs while its body is written (HEREDOCSUBST1226):")
+DOC = "cat > n.md <<%s\n%s\nEOF"
+expect("deny", [DOC % ("EOF", b) for b in (
+    "$(rm -rf ~)", "`rm -rf ~`", "it's '$(rm -rf ~)'", '"$(rm -rf ~)"', "'`rm -rf ~`'", "${X:-$(rm -rf ~)}", "${X:-`rm -rf ~`}", "$(( $(rm -rf ~) ))", "$[ 1 + $(rm -rf ~) ]", "$(echo $(rm -rf ~))", "$(echo $(echo $(rm -rf ~)))",
+    '$(echo ")"; rm -rf ~)', "$(echo ')'; rm -rf ~)", "`echo \\`rm -rf ~\\``", "`bash -c \\\"rm -rf ~\\\"`", "$(bash -c 'rm -rf ~')", "$(RM -rf ~)", "$(caffeinate rm -rf ~)", "$(git push --force origin main)", "$(ls\nrm -rf ~\n)", "$(rm -rf ~", "`rm -rf ~",
+    "$\\\n(rm -rf ~)", "$(r\\\nm -rf ~)", "a\\\\\n$(rm -rf ~)", "\\\\$(rm -rf ~)", "\\\\\\\\`rm -rf ~`", "\\x$(rm -rf ~)", "$(date) `pwd` $(rm -rf ~)", "$(case x in x) rm -rf ~;; esac)", "$(ls # )\nrm -rf ~\n)", "$(cat <<X\n)\nX\nrm -rf ~\n)",
+    "$(cat <<X\n$(rm -rf ~)\nX\n)", "$(cd ~ && rm -rf Documents)", "x \\\nEOF\n'$(rm -rf ~)'", "it is the `rm` command", "`echo \\\\'; rm -rf ~; echo \\\\'`")])
+expect("deny", [DOC % (d, "\t$(rm -rf ~)\n\tx") for d in ("-EOF", "- EOF", " EOF")] + [
+    "cat <<-EOF\n\t`rm -rf ~`\n\tEOF", "cat <<EOF\nx\nEO\\\nF\nrm -rf ~\nEOF", "cat <<-EOF\nx\n\tEO\\\nF\nrm -rf ~\nEOF", "cat <<A <<B\nx\nA\n$(rm -rf ~)\nB", "cat <<'A' <<B\nx\nA\n$(rm -rf ~)\nB", "cat <<A <<'B'\n$(rm -rf ~)\nA\nx\nB",
+    "cat <<A <<B\nx \\\nA\ny\nA\n'$(rm -rf ~)'\nB", "bash -c 'cat <<EOF\n$(rm -rf ~)\nEOF'", "bash <<'X'\ncat <<EOF\n$(rm -rf ~)\nEOF\nX", "bash <<EOF\necho \\$(rm -rf ~)\nEOF", "python3 - <<PY\nx = '$(rm -rf ~)'\nPY", "caffeinate cat <<EOF\n$(rm -rf ~)\nEOF",
+    'git commit -m "$(cat <<EOF\nfix `rm -rf ~`\nEOF\n)"', "git commit -F - <<EOF\nfix `rm -rf dist`\nEOF", "ls # don't\ncat <<EOF\n$(rm -rf ~)\nEOF", "cat <<EOF\n$(rm -rf Documents)\nEOF", "cd /tmp && cat <<EOF\n$(rm x)\nEOF",
+    "cat <<$X\n$(rm -rf ~)\n$X", "cat <<EOF\n$(rm img-1.png)\nEOF", "cat <<EOF\nEO\\\nF\n'$(rm -rf ~)'\nEOF", "cat <<EOF\n$(sudo", "cat <<EOF\n" + "$(ls # )\n)\n" * 6 + "EOF"])
+expect("allow", [DOC % (d, b) for d in ("'EOF'", '"EOF"', "E'O'F") for b in ("$(rm -rf ~)", "`rm -rf ~`", "fix: `rm -rf dist` is refused", "x \\\ny $(rm -rf ~)")])
+expect("allow", [DOC % ("EOF", b) for b in (
+    "\\$(rm -rf ~)", "\\`rm -rf ~\\`", "\\\\\\$(rm -rf ~)", "\\$\\\n(rm -rf ~)", "rm -rf ~", "it's rm -rf ~", "$(date) $(git status -s) `pwd`", "$((1+2)) ${X} $X $(( 16#ff ))", "costs $5 (rm -rf ~)", "$ (rm -rf ~)", "$(git log -1 # last\n) and it's done",
+    "$(grep -c '#' f) it's", "$(echo 'rm -rf ~')", "x \\\ny", "$((1<<2))\nrm -rf ~")])
+expect("allow", ["git commit -F - <<'EOF'\nfix: `rm -rf dist` and $(mv a b)\nEOF", 'git commit -m "$(cat <<\'EOF\'\nfix `rm -rf dist`\nEOF\n)"', "cat <<'A' <<B\n$(rm -rf ~)\nA\n$(date)\nB", "cat <<<EOF\nls"])
+p = subprocess.run([sys.executable, LIVE_GATE], text=True, capture_output=True, input=json.dumps({"tool_name": "Bash", "tool_input": {"command": DOC % ("EOF", "`rm -rf ~`")}, "cwd": OWN}))
+for name, ok in (("the refusal of a bare heredoc names the quoted delimiter", p.returncode == 2 and p.stderr.count("<<'EOF'") == 1), ("another refusal does not", not getattr(gate, "_hints", []))):
+    print("  [%s] %s" % ("PASS" if ok else "FAIL", name))
+    if not ok:
+        failed.append(name)
+
 print("In a shell -e, -E and -p take no script, the -c after them does (SHELLFLAGS1226):")
 for head in ("bash -e -c", "sh -p -c", "bash -E -c", "zsh -e -c", "bash -e -o pipefail -c", "bash -eo pipefail -c", "bash -ec", "bash -ce", "bash -c -e", "bash +e -c", "bash -O extglob -c", "bash --norc -e -c",
              "bash --rcfile /dev/null -e -c", "bash -e -c --", "/bin/bash -e -c", "sudo -n bash -e -c", "dash -e -c", "ls && bash -e -c", "bash -e \\\n-c"):
@@ -405,7 +428,8 @@ expect("allow", ["cat <<\\EOF\nit's\nEOF\nrm -f src/x.ts"], cwd=WT + "/a")
 expect("deny", ["cat <<\\EOF\nit's\nEOF\nrm -rf Documents"], cwd=HOME)
 
 print("A long command does not hold the gate up (a hook that times out lets the call through):")
-for name, cmd in (("$((", "$((" * 4000), ("((a) b", "((a) " * 6000 + ")" * 6000), ("$[", "$[" * 5000), ("heredocs", "cat <<A\nA\n" * 3000), ("comments", "ls # it's\n" * 3000), ("quoted heredocs", "cat <<\\A\nit's\nA\n" * 2000)):
+for name, cmd in (("$((", "$((" * 4000), ("((a) b", "((a) " * 6000 + ")" * 6000), ("$[", "$[" * 5000), ("heredocs", "cat <<A\nA\n" * 3000), ("comments", "ls # it's\n" * 3000), ("quoted heredocs", "cat <<\\A\nit's\nA\n" * 2000),
+                  ("joined end lines", "cat <<A\nx \\\nA\n" * 1500), ("$( in a body", "cat <<A\n" + "$(" * 5000 + "\nA"), ("` in a body", "cat <<A\n" + "`" * 5001 + "\nA"), ("$(ls) in a body", "cat <<A\n" + "".join("$(ls %d)\n" % k for k in range(1500)) + "A")):
     start = time.time()
     verdict(cmd)
     ok = time.time() - start < 4
@@ -427,6 +451,8 @@ for tool, inp in (("Read", {"file_path": HOME + "/.SSH/id"}), ("Read", {"file_pa
 print("A copy that is no live install gives no area at all:")
 os.remove(ROOT + "/store/claudeclaw.db")
 expect("deny", [f"rm -rf {WT}/a/dist", f"rm -f {SCR}/x", f"mv {OWN}/x {OWN}/y"])
+expect("allow", ["cat <<EOF\n$(rm -f src/x.ts)\nEOF"], cwd=ROOT)
+expect("deny", ["cd ~ && cat <<EOF\n$(rm -f src/x.ts)\nEOF"], cwd=ROOT)
 
 print()
 if failed:

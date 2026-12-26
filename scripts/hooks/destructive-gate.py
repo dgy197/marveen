@@ -178,9 +178,14 @@ MAIN_AGENT = os.environ.get('MAIN_AGENT_ID') or 'brainy'
 DELIMS = ('&&', '||', '$(', ';', '|', '\n', '`')
 
 
+_hints = []                                 # what to add to a refusal, the innermost last
+HEREDOC_HINT = ('\nEz egy heredoc torzseben all, es a hatarjel idezetlen (<<EOF): ott a $(...) es a backtick LEFUT. Ha csak szoveg, '
+                "ird idezett hatarjellel: <<'EOF'.")
+
+
 def block(msg):
     sys.stderr.write(
-        'DESTRUKTIV-KAPU: BLOKKOLVA.\n' + msg +
+        'DESTRUKTIV-KAPU: BLOKKOLVA.\n' + msg + (_hints[-1] if _hints else '') +
         '\n\nEz nem jogosultsagi hiba, es ne keress mas alakot ugyanarra: ez a muvelet a '
         'fo agens (%s) dontese. Ha tenyleg szukseges, ird meg neki, MIT es MIERT akarsz: '
         'bash %s <a-te-neved> %s "..."\n'
@@ -1146,6 +1151,72 @@ def _subst_end(text, i):
                 return i + 1
         i += 1
     return n
+
+
+def _heredoc_substs(cmd):
+    """HEREDOCSUBST1226: the scripts that the shell runs while it writes the body of a heredoc with a bare delimiter (`<<EOF`).
+
+    `$(...)` and a backtick run there, inside quotes too; `\\$(` does not, and nothing runs in the body of `<<'EOF'`. The shell joins
+    the lines that end in a backslash before it looks for the delimiter: `x \\` + `EOF` ends no body, and in bash `EO\\` + `F` does.
+    """
+    bodies, _plain, opens = _shell_lex(cmd)
+    out, line, after = [], None, 0
+    for (a, b, _runs), (opener, at, end, _eol) in zip(bodies, opens):
+        if opener == line:
+            a = after                                       # the second body of one line starts where the first one ends
+        elif at < after:
+            continue                                        # inside a body that is longer than _shell_lex reads it
+        line, after = opener, b
+        dash = cmd.startswith('<<-', at)
+        bare = not re.search(r'[\\\'"]', cmd[at:end])
+        word = _heredoc_word(cmd, at + 2 + dash + len(re.match(r'[ \t]*', cmd[at + 2 + dash:end]).group()))[0]
+        i, stop = a, len(cmd)
+        while i < len(cmd):
+            e = _JOINED_LINE_RE.match(cmd, i).end() if bare else cmd.find('\n', i)
+            e = len(cmd) if e < 0 else e
+            here = cmd[i:e].replace('\\\n', '') if bare else cmd[i:e]
+            i, was = e + 1, i
+            if (here.lstrip('\t') if dash else here) == word:
+                stop, after = was, i
+                break
+        else:
+            after = len(cmd)
+        if bare:
+            out += _body_substs(cmd[a:max(stop, b)])
+            if after < b:
+                out.append(cmd[after:b])
+    return [s for s in out if s.strip()]
+
+
+_JOINED_LINE_RE = re.compile(r'(?:[^\\\n]+|\\.|\\\Z)*', re.S)
+
+
+def _body_substs(body):
+    """The scripts of the `$(...)` and backticks in a heredoc body."""
+    body = re.sub(r'\\(.)', lambda m: '' if m.group(1) == '\n' else m.group(), body, flags=re.S)
+    out, i, open_ended, arith = [], 0, 0, _arith_ends(body)
+    while i < len(body):
+        if body[i] == '\\':
+            i += 2
+        elif body.startswith('$(', i):
+            e = _subst_end(body, i + 1)
+            script = body[i + 2:e - 1] if body[e - 1] == ')' else body[i + 2:e]
+            if e < len(body) and i + 1 not in arith and re.search(r'(?:^|[\s;|&(])(?:#|case\s)|<<', script):
+                # A `)` in a comment, a `case` or a heredoc may not be the end: read on to the end of the body.
+                script, open_ended = body[i + 2:], open_ended + 1
+                if open_ended > 5:
+                    block('Tobb mint 5 olyan $(...) egy heredoc torzseben, amelynek a veget a kapu nem tudja eldonteni: nem engedi at.')
+            out.append(script)
+            i = e
+        elif body[i] == '`':
+            e = i + 1
+            while e < len(body) and body[e] != '`':
+                e += 2 if body[e] == '\\' else 1
+            out.append(re.sub(r'\\([$`\\])', r'\1', body[i + 1:e]))
+            i = e + 1
+        else:
+            i += 1
+    return out
 
 
 def _shell_words(text):
@@ -2518,6 +2589,19 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False):
     # not instead.
     if not _depth:
         _tails_seen.clear()
+    # HEREDOCSUBST1226: what a bare heredoc runs while its body is written. Checked too, not instead.
+    for sub in _heredoc_substs(cmd):
+        where = None if re.search(r'\bcd\b', cmd) else cwd
+        if sub == cmd or (sub, where) in _tails_seen:
+            continue
+        if _depth >= _MAX_NEST:
+            block('Tul melyen agyazott parancs (%d szint): a kapu nem tudja vegigkovetni, ezert nem engedi at.' % _depth)
+        _hints.append(HEREDOC_HINT)
+        try:
+            check_bash(sub, _depth + 1, where)
+        finally:
+            _hints.pop()
+        _tails_seen.add((sub, where))
     if not shell:
         # NAMECASE1226: `RM -rf x` runs rm. Checked with the names folded too, not instead.
         folded = _fold_names(cmd)

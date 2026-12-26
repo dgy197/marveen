@@ -84,6 +84,10 @@ harness sets, not the command.
   a script file does by itself.
 - **COMMENTQUOTE1226**: a quote in a comment at the end of a line (`ls # don't`) or an escaped one in `$'...'` does not hide the
   lines after it.
+- **HEREDOCSUBST1226**: in the body of a heredoc with a bare delimiter (`cat <<EOF`) a `$(...)` and a backtick run, in quotes too, so
+  they are judged as commands. Text that only names a command goes behind a quoted delimiter (`<<'EOF'`), and the refusal says so;
+  `\$(` and `` \` `` do not run and pass. A line that ends in a backslash is joined to the next one before the delimiter is looked for.
+  Not covered: `${ command; }`, which only ksh and bash 5.3 run.
 - **NAMECASE1226**: a program name is read in any case (`RM -rf x`, `/BIN/RM`, `R"M"`, `GIT push --force`), because the macOS disk does not
   tell them apart. A subcommand and a flag are not: `git PUSH` and `find -DELETE` do not run. The commands that take data are known in
   lower case only, so `ECHO 'rm -rf x'` is refused.
