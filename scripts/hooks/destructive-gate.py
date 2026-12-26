@@ -1112,14 +1112,14 @@ def _sub_scripts(toks, idx):
     return out
 
 
-_ANSI_RE = re.compile(r"\\(?:x([0-9a-fA-F]{1,2})|[uU]([0-9a-fA-F]{1,8})|([0-7]{1,3})|(.))", re.S)
+_ANSI_RE = re.compile(r"\\(?:x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3})|(.))", re.S)
 _REDIR_OP_RE = re.compile(r'<<<|<<-?|>>|<>|[<>][&|]?')
 
 
 def _ansi(m):
-    if m.group(4):
-        return {'n': '\n', 't': '\t', 'r': '\r', 'a': '\a', 'b': '\b', 'f': '\f', 'v': '\v', 'e': '\x1b', 'E': '\x1b'}.get(m.group(4), m.group(4))
-    code = int(m.group(1) or m.group(2) or m.group(3), 8 if m.group(3) else 16)
+    if m.group(5):
+        return {'n': '\n', 't': '\t', 'r': '\r', 'a': '\a', 'b': '\b', 'f': '\f', 'v': '\v', 'e': '\x1b', 'E': '\x1b'}.get(m.group(5), m.group(5))
+    code = int(m.group(1) or m.group(2) or m.group(3) or m.group(4), 8 if m.group(4) else 16)
     return chr(code) if code < 0x110000 else ''
 
 
@@ -2024,7 +2024,7 @@ _GIT_DIR_RE = re.compile(r'\bGIT_(?:COMMON_)?DIR\b')
 
 def _git_script(commands, cmd):
     """GITWORDS1226: the git and gh commands among `commands`, written out from the words the shell gets: `git pu\\sh`, `git branch "-"D x`,
-    `gh repo dele\\te` and `env GIT_D''IR=x git ...` are what they run as. Only those that are not in the text like that already."""
+    `gh repo dele\\te` and `env GIT_D''IR=x git ...` are what they run as. Every one of them: the same text elsewhere in `cmd` may be a comment or an `echo`."""
     env = [] if _GIT_DIR_RE.search(cmd) else [w for words in commands for w in words if re.match(r'GIT_(?:COMMON_)?DIR=', w)][:1]
     lines = []
     for words in commands:
@@ -2040,9 +2040,7 @@ def _git_script(commands, cmd):
                 del words[j:j + 2]
             else:
                 j += 2 if words[j] in _GIT_VALUE_FLAGS else 1
-        line = _command_line(env + words)
-        if line not in cmd:
-            lines.append(line)
+        lines.append(_command_line(env + words))
     return '\n'.join(dict.fromkeys(lines))
 
 
@@ -2764,7 +2762,7 @@ _FIND_DELETE_SUBST_RE = re.compile(r'(?<![\w/.\-"\x27])find\b[^;&|\n]*(?:\$\(|`)
                                    r'(?<![\w/.\-"\x27])find\b[^;&|\n]*-delete\b[^;&|\n]*(?:\$\(|`)')
 
 
-def check_bash(cmd, _depth=0, cwd=None, shell=False):
+def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False):
     # COMMENTQUOTE1226: `ls # don't` opens no quote, `$'\\''` closes none: the next line runs. Checked without those marks too,
     # not instead.
     if not _depth:
@@ -2932,9 +2930,9 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False):
             check_bash(sub, _depth + 1, cwd if cds in ([], [0]) else None)
             checked.append(sub)
         # GITWORDS1226: and the git and gh commands as the words the shell gets. Checked too, not instead.
-        script_of_git = _git_script(commands, cmd)
-        if script_of_git:
-            check_bash(script_of_git, _depth, cwd if cds in ([], [0]) else None)
+        script_of_git = '' if _written_out else _git_script(commands, cmd)
+        if script_of_git not in ('', cmd):
+            check_bash(script_of_git, _depth, cwd if cds in ([], [0]) else None, _written_out=True)
         # TAILCHECK1226: and what stands behind a command that the gate does not know.
         dollar_names = _dollar_names(around if script is None else script)
         for sub in [s for words in commands for s in _tail_scripts(words, dollar_names)]:

@@ -438,7 +438,7 @@ expect("deny", ["cat <<\\EOF\nit's\nEOF\nrm -rf Documents"], cwd=HOME)
 
 print("A long command does not hold the gate up (a hook that times out lets the call through):")
 for name, cmd in (("$((", "$((" * 4000), ("((a) b", "((a) " * 6000 + ")" * 6000), ("$[", "$[" * 5000), ("heredocs", "cat <<A\nA\n" * 3000), ("comments", "ls # it's\n" * 3000), ("quoted heredocs", "cat <<\\A\nit's\nA\n" * 2000),
-                  ("joined end lines", "cat <<A\nx \\\nA\n" * 1500), ("$( in a body", "cat <<A\n" + "$(" * 5000 + "\nA"), ("$(${ in a body", "cat <<A\n" + "$(${ ) " * 3000 + "\nA"), ("$(echo ${X}) in a body", "cat <<A\n" + "$(echo ${X:-)}) " * 700 + "\nA"), ("nested $(${", "cat <<A\n" + "$(: ${X:-)" * 1000 + "})" * 1000 + "\nA"), ("quoted -C", "git -C '/a b' branch -d x\n" * 1000), ("-C, all different", "".join("git -C \"/a %d\" branch -d x\n" % k for k in range(1000))), ("` in a body", "cat <<A\n" + "`" * 5001 + "\nA"), ("$(ls) in a body", "cat <<A\n" + "".join("$(ls %d)\n" % k for k in range(1500)) + "A")):
+                  ("joined end lines", "cat <<A\nx \\\nA\n" * 1500), ("$( in a body", "cat <<A\n" + "$(" * 5000 + "\nA"), ("$(${ in a body", "cat <<A\n" + "$(${ ) " * 3000 + "\nA"), ("$(echo ${X}) in a body", "cat <<A\n" + "$(echo ${X:-)}) " * 700 + "\nA"), ("nested $(${", "cat <<A\n" + "$(: ${X:-)" * 1000 + "})" * 1000 + "\nA"), ("plain git", "".join("git log -%d\n" % k for k in range(1500))), ("quoted -C", "git -C '/a b' branch -d x\n" * 1000), ("-C, all different", "".join("git -C \"/a %d\" branch -d x\n" % k for k in range(1000))), ("` in a body", "cat <<A\n" + "`" * 5001 + "\nA"), ("$(ls) in a body", "cat <<A\n" + "".join("$(ls %d)\n" % k for k in range(1500)) + "A")):
     start = time.time()
     verdict(cmd)
     ok = time.time() - start < 4
@@ -518,6 +518,16 @@ def nest(level, payload):
 
 expect("deny", [nest(k, "$(rm -rf ~)") for k in range(1, 9)] + ["cat <<EOF\nx\nEOF\necho `echo \\`cat <<EOF\n" + "\\" * 300 + "$(date)\nEOF\n\\``"])
 expect("allow", [nest(k, "$(date)") for k in range(1, 5)])
+
+print("The same text in a comment or an echo does not switch the second reading off, and \\u takes 4 digits (review of b7a52193, K0 and K1):")
+for c in (ROOT, WT + "/w"):
+    expect("deny", ["git b\\ranch -D x # git branch -D x", "git --config-env a.b=HOME branch -D x # git branch -D x", ": git branch -D x; git b\\ranch -D x", "cat <<'EOF'\ngit branch -D x\nEOF\ngit b\\ranch -D x",
+                    "git commit -m 'git branch -D x'; git b\\ranch -D x", "git branch $'\\u002dD' x", "git branch $'\\U0000002dD' x", "git b\\ranch -D x\ngit status"], cwd=c)
+expect("deny", ["echo 'git push --force origin main'; git pu\\sh --force origin main", "echo 'gh repo delete o/r --yes'; gh repo dele\\te o/r --yes", "echo 'gh api -X DELETE repos/o/r'; gh api -X DELE\\TE repos/o/r",
+                "gh repo $'\\u0064elete' o/r --yes", "gh api -X $'\\u0044ELETE' repos/o/r", "gh api graphql -f query=$'mutation{\\u0064eleteRef(a)}'", "gh repo $'\\U00000064elete' o/r --yes", "gh repo $'\\144elete' o/r"])
+expect("allow", ["echo 'git branch -D x'; git status", "echo 'gh repo delete o/r'; gh repo view o/r", "git log --grep $'\\u0064elete'", "git add . && git commit -m 'x' && git push origin fix/x",
+                 f"git -C '{OTHER}' branch -D x", f"git -C '{OTHER}' branch -D \"x\""], cwd=ROOT)
+expect("allow", ["git b\\ranch -D x # git branch -D x", "git status; git branch -D x"], cwd=OTHER)
 
 print("A copy that is no live install gives no area at all:")
 os.remove(ROOT + "/store/claudeclaw.db")
