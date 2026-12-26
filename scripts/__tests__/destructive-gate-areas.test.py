@@ -35,6 +35,12 @@ for f in (ROOT + "/store/claudeclaw.db", OWN + "/CLAUDE.md", OWN + "/agent-confi
 os.symlink(HOME, WT + "/a/home-link")
 os.symlink(ROOT, OWN + "/root-link")
 os.symlink(ROOT + "/store", WT + "/a/store-link")
+os.makedirs(WT + "/clone/.git/objects")
+os.makedirs(WT + "/clone/dist")
+os.makedirs(WT + "/a/nested/.git")
+open(WT + "/a/.git", "w").close()                    # a linked worktree: .git is a file
+open(WT + "/_review.md", "w").close()
+os.symlink(WT + "/clone", WT + "/clone-link")
 LIVE_GATE = os.path.join(ROOT, "scripts", "hooks", "destructive-gate.py")
 shutil.copyfile(GATE, LIVE_GATE)
 os.environ.update(HOME=HOME, CLAUDE_PROJECT_DIR=OWN)
@@ -100,6 +106,14 @@ expect("deny", [f"rm -rf {WT}", f"rm -rf {WT}/", f"rm -rf {WT}/*", f"rm -rf {WT}
                 f"mv -t ~/Documents {WT}/a/x", f"mv {WT}/a/x {WT}", f"rm -rf {WT}/a/x --no-preserve-root", f"rm -Z {WT}/a/x", f"rm -rf {WT}/a\\ ~", f"rm -rf {WT}/a & rm -rf ~"])
 expect("deny", ["rm -rf *", "rm -rf a*", "find . -delete"], cwd=WT)
 
+print("OWNCLONE1226: a full clone and the loose files at the top stay:")
+expect("deny", [f"rm -rf {WT}/clone", f"rm -rf {WT}/clone/", f"rm -rf {WT}/clone/.", f"cd {WT} && rm -rf clone", f"rm -rf {WT}/a {WT}/clone", f"mv {WT}/clone {WT}/a/",
+                f"mv {WT}/clone {WT}/a/c2", f"mv {WT}/clone/ {WT}/a/", f"find {WT}/clone -delete", f"find {WT}/clone/ -name x -delete", f"cd {WT}/clone && find . -delete",
+                f"rsync -a --delete /tmp/e/ {WT}/clone/", f"rsync -a --remove-source-files {WT}/clone/ /tmp/x/", f"rm -rf {WT}/a/nested", f"rm -f {WT}/_review.md",
+                f"mv {WT}/_review.md {WT}/a/", f"cd {WT} && rm -f _review.md", f"rm -f {WT}/clone-link", f"rm -rf {WT}/clone-link/", f"rm -rf {WT}/clone/.git"])
+expect("allow", [f"rm -rf {WT}/clone/dist", f"rm -f {WT}/clone/x.ts", f"mv {WT}/clone/x {WT}/clone/y", f"mv {WT}/a/x {WT}/clone/", f"git -C {WT}/clone clean -fdx",
+                 f"rm -rf {WT}/a", f"rm -rf {WT}/not-there", f"rsync -a --delete /tmp/e/ {WT}/clone/dist/"])
+
 print("A relative path is trusted only where the text shows the folder:")
 expect("deny", [f"cd {WT}/a | cat; rm -rf Documents", f"(cd {WT}/a && ls); rm -rf Documents", f"cd {WT}/a & rm -rf Documents",
                 f"false && cd {WT}/a; rm -rf Documents", f"true || cd {WT}/a; rm -rf Documents", f"cd {WT}/missing; rm -rf Documents",
@@ -142,7 +156,11 @@ expect("deny", [f"{SLOW} | mv {WT}/a/store-link {WT}/a/q", f"{SLOW} | cp -P {WT}
                 f"{{ sleep 2; git -C {WT}/a/q clean -fdx; }} | mv {WT}/a/store-link {WT}/a/q",
                 f"{{ sleep 2; rm -f {SCR}/d/q/x; }} | mv {SCR}/d/l {SCR}/d/q", "{ sleep 2; rm -f munka/q/x; } | mv munka/hl munka/q"])
 expect("allow", [f"ls {WT}/a | head -3; rm -rf {WT}/a/dist", f"rm -rf {WT}/a/dist; ls {WT}/a | grep -c x", f"test -d {WT}/a || exit 1; rm -rf {WT}/a/dist; python3 x.py",
-                 f"rm -f {WT}/a/x || python3 x.py"])
+                 f"rm -f {WT}/a/x || python3 x.py", f"rm -f {WT}/a/x; git log | head", f"rm -rf {WT}/a/dist && npm run build 2>&1 | tail -5",
+                 f"ls {WT}/a | wc -l; rm -f {WT}/a/x; git log | head"])
+expect("deny", [f"{SLOW} | mv {WT}/a/store-link {WT}/a/q; ls", f"{SLOW} | mv {WT}/a/store-link {WT}/a/q && echo ok", f"sleep 2 && {RMQ} | mv {WT}/a/store-link {WT}/a/q; ls",
+                f"ls; {RMQ} | cat | mv {WT}/a/store-link {WT}/a/q; ls", f"mv {WT}/a/store-link {WT}/a/q | cat; {RMQ}", f"mv {WT}/a/store-link {WT}/a/q | cat | {RMQ}",
+                f"if true; then sleep 2; {RMQ}; fi | mv {WT}/a/store-link {WT}/a/q; ls", f"git log | head; {RMQ}"])
 expect("allow", [f"ls {WT}/a; echo x > {WT}/a/y; rm -rf {WT}/a/dist && python3 x.py", f"rm -f {WT}/a/x && rm -rf {WT}/a/dist && mkdir -p {WT}/a/dist",
                  f"D=1; test -d {WT}/a && rm -rf {WT}/a/dist; cp x y", f"/bin/ls {WT}/a && rm -rf {WT}/a/dist", f"cat > /tmp/t <<'EOF'\nx\nEOF\nrm -f {WT}/a/x"])
 
@@ -154,13 +172,13 @@ expect("deny", [f"rm -rf {SCR}", f"rm -rf {OTHER_SCR}/x", f"rm -rf {gate.SCRATCH
                 f"rm -rf {os.path.dirname(os.path.dirname(SCR))}/*/scratchpad/x"])
 
 print("The own agent folder: single files, no settings:")
-expect("allow", ["rm -f triage.json", f"rm {OWN}/munka/.msgs.json", "rm -f img-*", "mv HANDOFF.tmp HANDOFF.md", "mv munka/a.txt munka/b.txt",
+expect("allow", ["rm -f triage.json", f"rm {OWN}/munka/.msgs.json", "rm -f img-*", "mv HANDOFF.tmp HANDOFF.md", "mv HANDOFF.md HANDOFF.md.prev-1", "rm -f HANDOFF.tmp", "rm -f HANDOFF.md.prev-*", "rm -f munka/HANDOFF.md", "mv munka/a.txt munka/b.txt",
                  f"rm -f {OWN}/r1.txt {OWN}/r2.txt", "rm -f x.json 2>/dev/null; ls"])
 expect("deny", ["rm -rf munka", "rm -r munka", "rm -f *", "rm -f *.*", "rm -f munka/*", "rm -f CLAUDE.md", "rm -f claude.md", "rm -f CL*", "rm -f *.md*",
                 "rm -f agent-config.json", "rm -f agent*", "rm -f .claude/settings.json", "rm -f .mcp.json", "rm -f .dashboard-token", "rm -rf .claude",
                 "mv x.txt CLAUDE.md", "mv munka/CLAUDE.md .", f"mv {SCR}/settings.json .claude/", "mv x.txt .claude", "mv CLAUDE.md old.md", "mv .claude c2",
                 f"rm -f {OTHER}/munka/x", f"mv {OTHER}/munka/x .", f"rm -f {OWN}/../beta/munka/x", "rm -f root-link/store/claudeclaw.db",
-                f"rm -f {ROOT}/store/claudeclaw.db", f"rm -f {ROOT}/api.txt", "rm -f memory/MEMORY.md", "find munka -delete", "rm -f 'a b'"])
+                f"rm -f {ROOT}/store/claudeclaw.db", f"rm -f {ROOT}/api.txt", "rm -f memory/MEMORY.md", "rm -f HANDOFF.md", "rm -f handoff.md", "rm -f HANDOFF*", "rm -f x.txt HANDOFF.md", f"rm {OWN}/HANDOFF.md", "find munka -delete", "rm -f 'a b'"])
 
 print("Without a sub-agent identity only the worktrees are left:")
 for project in (ROOT, "", OTHER + "/munka", "/", ROOT + "/agents/../agents"):
@@ -225,6 +243,25 @@ for cmd, cwd, rc in (('rm -rf "$UNSET/"', WT + "/a", 2), ("rsync -a --delete /tm
     print("  [%s] rc=%s %s" % ("PASS" if ok else "FAIL", got, cmd))
     if not ok:
         failed.append("hook: " + cmd)
+
+print("The other tools that reach a credential file:")
+os.makedirs(HOME + "/.ssh")
+os.symlink(HOME + "/.ssh", OWN + "/keys")
+for want, tool, inp in (
+        (2, "NotebookEdit", {"notebook_path": HOME + "/.ssh/x.ipynb"}), (0, "NotebookEdit", {"notebook_path": OWN + "/x.ipynb"}), (2, "Read", {"file_path": HOME + "/.ssh/id"}),
+        (2, "Grep", {"pattern": "KEY", "path": HOME + "/.ssh"}), (2, "Grep", {"pattern": "KEY", "path": "~/.ssh/id_x"}), (2, "Grep", {"pattern": "KEY", "path": HOME}),
+        (2, "Grep", {"pattern": "KEY", "path": "/"}), (2, "Grep", {"pattern": "KEY", "path": OWN + "/keys"}), (2, "Grep", {"pattern": "KEY", "path": OWN + "/../../../.ssh"}),
+        (2, "Grep", {"pattern": "KEY", "path": ROOT, "glob": ".env"}), (2, "Grep", {"pattern": "KEY", "path": OWN, "glob": "**/.ssh/*"}), (2, "Grep", {"pattern": "KEY", "path": ROOT + "/.env"}),
+        (2, "Grep", {"pattern": "KEY", "path": ROOT, "glob": ".en*"}), (2, "Glob", {"pattern": "**/.ssh/*"}), (2, "Glob", {"pattern": "~/.ssh/id_*"}), (2, "Glob", {"pattern": "id_*", "path": HOME + "/.ssh"}), (2, "Glob", {"pattern": ".s*/id_*", "path": HOME}),
+        (2, "Glob", {"pattern": "{.ssh,x}/*", "path": HOME}),
+        (0, "Grep", {"pattern": "~/.ssh/id_x"}), (0, "Grep", {"pattern": "KEY", "path": ROOT, "glob": "*.ts"}), (0, "Grep", {"pattern": "KEY", "path": ROOT, "glob": ".env.example"}),
+        (0, "Glob", {"pattern": "**/*.md"}), (0, "Glob", {"pattern": "*.ts", "path": ROOT}), (0, "Glob", {"pattern": "*", "path": HOME})):
+    p = subprocess.run([sys.executable, LIVE_GATE], text=True, capture_output=True, env=dict(os.environ, HOME=HOME, CLAUDE_PROJECT_DIR=OWN),
+                       input=json.dumps({"tool_name": tool, "tool_input": inp, "cwd": OWN}))
+    ok = p.returncode == want and "maga hibara" not in p.stderr
+    print("  [%s] rc=%s %s %s" % ("PASS" if ok else "FAIL", p.returncode, tool, json.dumps(inp).replace(TMP, "<T>")))
+    if not ok:
+        failed.append("tool: %s %s" % (tool, inp))
 
 for raw in ("[]", "null", '"x"', "42", "", "no json", '{"tool_name": "Bash", "tool_input": ["x"]}'):
     p = subprocess.run([sys.executable, LIVE_GATE], text=True, capture_output=True, input=raw)

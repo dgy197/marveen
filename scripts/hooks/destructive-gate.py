@@ -959,7 +959,7 @@ _AREA_CHARS = re.compile(r'^(?:~/|/)?[\w.@%+,*?\[\]-][\w./@%+=:,*?\[\]-]*$')
 _GLOB = re.compile(r'[*?\[\]]')
 _NULL_REDIRECT = re.compile(r'^(?:[0-9]?>{1,2}|&>)/dev/null$|^[0-9]>&[0-9]$')
 AREA_HINT = ('\nTakaritani itt szabad, szo szerint kiirt uttal (valtozo, "..", burkolo es atiranyitas nelkul): a sajat '
-             'worktree-d (%s/<fa>), a sajat scratchpaded, es a sajat agens-mappadban egyes fajlok (nem rekurzivan, '
+             'worktree-d (%s/<fa>; sajat .git mappaval biro teljes klon es a felso szintu fajlok nem), a sajat scratchpaded, es a sajat agens-mappadban egyes fajlok (nem rekurzivan, '
              'beallitas-, token- es memoria-fajl nem). A takaritas KULON hivasban menjen: mv, cp, git, tar, python vagy sajat '
              'szkript utan, ugyanabban a parancsban nem engedett.' % WORKTREES)
 _OWN_PROTECTED = ('.claude', '.git', '.mcp', '.dashboard-token', '.env', 'claude.md', 'soul.md', 'agents.md', 'memory.md',
@@ -973,6 +973,8 @@ _FIND_WRITES = {'-exec', '-execdir', '-ok', '-okdir', '-fprint', '-fprint0', '-f
 _CALM_CMDS = {'cd', 'ls', 'echo', 'printf', 'pwd', 'true', 'false', ':', 'test', '[', '[[', 'exit', 'cat', 'head', 'tail', 'grep',
               'wc', 'stat', 'du', 'df', 'date', 'sleep', 'basename', 'dirname', 'realpath', 'readlink', 'diff', 'cmp', 'shasum',
               'rm', 'rmdir', 'unlink', 'mkdir', 'touch', 'find'}
+_BLOCK_WORDS = {'{', '}', 'if', 'then', 'elif', 'else', 'fi', 'for', 'while', 'until', 'do', 'done', 'case', 'esac', 'select',
+                'function', 'coproc', 'repeat', 'foreach', 'end', 'always'}
 _CALM_KEYWORDS = {'if', 'then', 'elif', 'else', 'fi', '!', '{', '}'}
 
 
@@ -995,7 +997,8 @@ def _calm_before(cmd, text, foreign):
 
     The gate resolves links when the hook runs. `mv link q && rm -f q/x`, or a python, cp, tar or git call before the rm,
     makes the link only after that. Where the order of the text is not the order of the run (a function, a
-    subshell, a pipeline, a background job), every other segment counts as "before".
+    subshell, a background job, a block in a pipeline), every other segment counts as "before"; in a plain pipeline the
+    other members do.
     """
     split = _split_at(text, foreign)
     segs = [text[a:b] for _d, a, b in split]
@@ -1010,13 +1013,22 @@ def _calm_before(cmd, text, foreign):
     unordered = any(not state[i] and (c in '()`' or (c == '&' and '&' not in (text[i - 1:i], text[i + 1:i + 2])
                                                      and '>' not in (text[i - 1:i], text[i + 1:i + 2])))
                     for i, c in enumerate(text))
-    if unordered or any('|' in d for d, _a, _b in split):   # a loop or `function f` opens with a segment that is not calm by itself
+    piped = ['|' in d for d, _a, _b in split]
+    if any(piped):                           # a pipe can join a whole block: { ...; } | mv, if ...; fi | mv
+        unordered = unordered or any(w in _BLOCK_WORDS for s in segs for w, _sp in _bare_tokens(s))
+    if unordered:                            # a loop or `function f` opens with a segment that is not calm by itself
         loud = calm.count(False)
         return [loud == (not c) for c in calm]
-    out, so_far = [], True
-    for c in calm:
-        out.append(so_far)
-        so_far = so_far and c
+    # Otherwise a segment waits for everything before its own pipeline, and runs together with the members of that.
+    out, so_far, k = [], True, 0
+    while k < len(calm):
+        end = k + 1
+        while end < len(calm) and piped[end]:
+            end += 1
+        loud = calm[k:end].count(False)
+        out += [so_far and loud == (not c) for c in calm[k:end]]
+        so_far = so_far and not loud
+        k = end
     return out
 
 
@@ -1080,11 +1092,17 @@ def _area_paths(tok, cwds, follow=False):
     return out
 
 
-def _in_area(path, recursive, tree_itself=True):
-    """Is this absolute path inside one of the three areas?"""
+def _in_area(path, recursive, tree_itself=True, goes=True):
+    """Is this absolute path inside one of the three areas? goes: the path itself is deleted or moved away."""
     if _under(path, WORKTREES):
         rel = os.path.relpath(path, WORKTREES).split(os.sep)
         if _GLOB.search(rel[0]) or (len(rel) == 1 and not tree_itself):
+            return False
+        # OWNCLONE1226: a linked worktree leaves its commits in the shared .git; a full clone holds the only copy of what
+        # was not pushed. A loose file (or link) at the top belongs to no tree: a review, a report, somebody's script.
+        if goes and not os.path.islink(path) and os.path.isdir(os.path.join(path, '.git')):
+            return False
+        if goes and len(rel) == 1 and os.path.lexists(path) and (os.path.islink(path) or not os.path.isdir(path)):
             return False
         return not any(_fold(c) == '.git' or (c.startswith('.') and _GLOB.search(c) and fnmatch.fnmatchcase('.git', c))
                        for c in rel[1:])
@@ -1128,6 +1146,12 @@ def _area_args(toks, argstart, short, long_ok):
     return opts, args
 
 
+def _is_handoff(path):
+    """The caller's own HANDOFF.md, also through a glob. Only `rm` asks: mv replaces or renames it, nothing is lost."""
+    own = _own_agent_dir()
+    return own is not None and os.path.dirname(path) == own and fnmatch.fnmatchcase('handoff.md', _fold(os.path.basename(path)))
+
+
 def _area_rm(toks, argstart, cwds):
     got = _area_args(toks, argstart, 'rRfdviIPx', ('--recursive', '--force', '--verbose', '--dir', '--one-file-system'))
     if not got or not got[1]:
@@ -1135,7 +1159,7 @@ def _area_rm(toks, argstart, cwds):
     recursive = bool(got[0] & {'r', 'R', '--recursive'})
     for tok in got[1]:
         paths = _area_paths(tok, cwds)
-        if not paths or not all(_in_area(p, recursive) for p in paths):
+        if not paths or not all(_in_area(p, recursive) and not _is_handoff(p) for p in paths):
             return False
     return True
 
@@ -1326,7 +1350,7 @@ def _check_git_clean(toks, argstart, cwds, plain, cwd):
         return
     if clear and dirs and None not in dirs:
         if _live_install(PROJECT_ROOT):
-            if all(_in_area(os.path.realpath(d), True) and _under(d, WORKTREES) for d in dirs):
+            if all(_in_area(os.path.realpath(d), True, goes=False) and _under(d, WORKTREES) for d in dirs):
                 return
         elif cwd is not None and all(d == PROJECT_ROOT or _under(d, PROJECT_ROOT) for d in dirs):
             return
@@ -2123,6 +2147,27 @@ def check_read(path):
         block('.env fajl: hitelesito adatokat tartalmaz.')
 
 
+def check_search(tool, inp, cwd):
+    """SEARCHREAD1226: Grep prints the lines of the files it finds, Glob their names: the same credential files, another tool.
+
+    A protected name in the path, or in the pattern (a wildcard that can mean it too), or a link that leads there. Grep reads
+    hidden folders, so it may not start ABOVE a protected folder either.
+    """
+    path = os.path.expanduser(str(inp.get('path') or cwd or ''))
+    if path and not os.path.isabs(path):
+        path = os.path.join(cwd or '/', path)
+    pattern = str(inp.get('glob' if tool == 'Grep' else 'pattern') or '')
+    places = {path, os.path.normpath(path), os.path.realpath(path)} if path else set()
+    for p in places:
+        check_read(p)
+    for part in re.split(r'[/,{}]', pattern):
+        if part.startswith(('.', '[.')) and any(fnmatch.fnmatchcase(n, part) for n in PROTECTED_READ + ('.env',)):
+            block('Hitelesito adatokat tartalmazo konyvtar vagy fajl a keresesi mintaban: %s' % part[:60])
+    if tool == 'Grep' and any((HOME + '/.ssh').startswith(p.rstrip('/') + '/') for p in places):
+        block('Grep a home-on vagy folotte (%s): a rejtett konyvtarakat is olvassa, koztuk a ~/.ssh-t. Adj meg szukebb '
+              'konyvtarat a path-ban.' % path)
+
+
 def main():
     raw = sys.stdin.read()
     try:
@@ -2153,7 +2198,11 @@ def main():
                 ev_cwd = None
             check_bash(str(inp.get('command') or ''), cwd=ev_cwd)
         elif tool in ('Read', 'Edit', 'Write', 'NotebookEdit'):
-            check_read(str(inp.get('file_path') or ''))
+            for key in ('file_path', 'notebook_path'):
+                check_read(str(inp.get(key) or ''))
+        elif tool in ('Grep', 'Glob'):
+            ev_cwd = ev.get('cwd')
+            check_search(tool, inp, ev_cwd if isinstance(ev_cwd, str) else None)
     except Exception as exc:
         sys.stderr.write('DESTRUKTIV-KAPU: a kapu maga hibara futott (%s: %s), ezert '
                          'BLOKKOL. Ez a kapu hibaja, nem a tied -- szolj a fo agensnek (%s).\n'

@@ -63,7 +63,7 @@ afterEach(cleanup)
 // fixture file there would show up in listProfileTemplates() and leak into
 // other suites running in the same worker.
 const GATED: ProfileTemplate = { ...loadProfileTemplate('default'), destructiveGate: true }
-const UNGATED: ProfileTemplate = loadProfileTemplate('default')
+const UNGATED: ProfileTemplate = { ...loadProfileTemplate('default'), destructiveGate: undefined }
 
 function render(name: string, profile: ProfileTemplate = GATED): string {
   mkdirSync(join(agentRoot(name), '.claude'), { recursive: true })
@@ -88,7 +88,7 @@ describe('scope: who gets the destructive gate', () => {
 
   // Card 1f42a49d (the owner's decision, 2026-12-26): this fleet runs the gate. The list is the rollout state, so a
   // profile cannot gain or lose the gate without this line changing next to it.
-  const ROLLED_OUT = ['marketer']
+  const ROLLED_OUT = ['default', 'developer-senior', 'marketer', 'researcher']
   it('exactly the rolled-out templates opt in, and none removes the gate', () => {
     const on = listProfileTemplates().filter((p) => p.destructiveGate === true).map((p) => p.id).sort()
     expect(on).toEqual([...ROLLED_OUT].sort())
@@ -196,7 +196,7 @@ describe('the startup migration for the EXISTING fleet', () => {
     render(TEST_AGENT, UNGATED)
     const path = settingsFor(TEST_AGENT)
     expect(readFileSync(path, 'utf-8')).not.toContain('destructive-gate.py')
-    ensureGovernanceGateCommands(TEST_AGENT)
+    ensureGovernanceGateCommands(TEST_AGENT, UNGATED)
     expect(readFileSync(path, 'utf-8')).not.toContain('destructive-gate.py')
   })
 
@@ -249,7 +249,7 @@ describe('the matcher reaches every destructive tool', () => {
     injectDestructiveGate(s)
     const ptu = (s.hooks as Record<string, unknown>).PreToolUse as Array<{ matcher: string }>
     const re = new RegExp(`^(?:${ptu[0].matcher})$`)
-    for (const t of ['Bash', 'Read', 'Edit', 'Write', 'NotebookEdit']) expect(re.test(t)).toBe(true)
+    for (const t of ['Bash', 'Read', 'Edit', 'Write', 'NotebookEdit', 'Grep', 'Glob']) expect(re.test(t)).toBe(true)
     expect(re.test('WebFetch')).toBe(false)
   })
 

@@ -3141,9 +3141,9 @@ export function removeSenderRoleGate(existing: Record<string, unknown>): void {
 // Which tools the destructive-gate inspects. Bash carries the banned commands
 // (rm/mv/sudo/...) and the credential reads; the file tools are the second route
 // to the same credential files, which a Bash-only matcher would leave open.
-// Kept byte-identical to the hand-wired entry it replaces (2026-09-08) so the
-// migration below is a normalization, not a behaviour change.
-export const DESTRUCTIVE_GATE_MATCHER = 'Bash|Read|Edit|Write|NotebookEdit'
+// Grep and Glob (card 1f42a49d) are the third: Grep prints the lines of a key
+// file. A settings file with an older matcher is stale, and is rewritten.
+export const DESTRUCTIVE_GATE_MATCHER = 'Bash|Read|Edit|Write|NotebookEdit|Grep|Glob'
 
 // Which agents get the destructive-gate. TWO conditions, both required:
 //
@@ -3153,10 +3153,9 @@ export const DESTRUCTIVE_GATE_MATCHER = 'Bash|Read|Edit|Write|NotebookEdit'
 //   (b) the agent's security profile opts in (`"destructiveGate": true`).
 //
 // (b) is new and DEFAULT OFF (PR #1357 review). What an agent may delete is a
-// property of the operator's process, not of this software, and no shipped
-// template sets the flag -- so a fresh install gates nothing until someone
-// decides it should. The fleet that wrote this code keeps the gate by setting
-// the flag on its own profiles.
+// property of the operator's process, not of this software: a profile without
+// the flag gates nothing. This fleet set it on its own profiles (card 1f42a49d);
+// the list is pinned in destructive-gate-wiring.test.ts.
 //
 // Off does NOT unwire an agent that already has the hook: writeAgentSettingsFromProfile
 // merges into the settings.json on disk, so an existing entry survives. The
