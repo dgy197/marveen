@@ -547,6 +547,16 @@ expect("deny", ["echo ${x:-\n# }; rm -rf ~", "echo ${x:-a\n# b} && rm -rf ~", "e
 for op in ("bash -s python", "cat python.txt; bash", "python3 x.py; bash", "python3 x.py && bash", "env python=1 bash", "node=1 bash", "node -v | bash", "sudo -u php bash"):
     expect("deny", [op + " <<'EOF'\necho 'a\n# b'\nrm -rf ~\nEOF"])
 expect("deny", [f"bash -c 'git branch -D x'; cd {ROOT}; bash -c 'git branch -D x'"], cwd=OTHER)
+expect("deny", ["echo 'a\n# b'\n${x#\n# 'a' #\"a\"} rm -rf ~", "bash <<'EOF'\necho 'a\n# b'\n${x#\n# 'a' #\"a\"} rm -rf ~\nEOF", "bash <<'EOF'\necho ${x:-\n# }; rm -rf ~\nEOF", "NODE() { bash; }; NODE bash <<'EOF'\necho 'a\n# b'\nrm -rf ~\nEOF"])
+for b in ("bash", "\\bash"):           # what passed at one depth is judged again at a deeper one
+    N = "ls"
+    for _k in range(gate._MAX_NEST):
+        N = b + " -c '" + N.replace("'", "'\\''") + "'"
+    expect("allow", [N])
+    expect("deny", [N + "; " + b + " -c '" + N.replace("'", "'\\''") + "'"])
+N = "eval " * gate._MAX_NEST + "ls"       # the bash rows above do not pin the key in the segment walk, this one does
+expect("allow", [N])
+expect("deny", [N + "; eval " + N])
 expect("allow", ["echo ${x:-\n# rm -rf ~}; ls", "python3 - <<'EOF'\nx = 'a\n# rm -rf ~'\nEOF", "/usr/bin/python3.9 - <<'EOF'\n# rm -rf ~ isn't run\nEOF\nls"])
 
 print("A copy that is no live install gives no area at all:")
