@@ -1252,7 +1252,7 @@ def _command_scripts(words):
             if m:
                 out.append(m.group(1) or m.group(2) or ''.join(args[j + 1:j + 2]))
         return out
-    if k == len(words) or not _is_shell(words[k]):
+    if k >= len(words) or not _is_shell(words[k]):       # a bare `function` (`grep 'a|function (b)'`): k is past the end
         return []
     takes, rest = False, iter(args)
     for w in rest:
@@ -1266,6 +1266,81 @@ def _command_scripts(words):
         for _o in re.findall('[oO]', w):
             next(rest, None)                 # -oc pipefail '...'
     return []
+
+
+# TAILCHECK1226: the programs that the gate judges, and the commands whose arguments are data (text, names, patterns), not a command.
+_JUDGED = BANNED_CMDS | RM_LIKE_CMDS | set(_SHELLS) | {'find', 'git', 'gh', 'rsync', 'eval', 'su', 'runuser', 'fish', 'xargs', 'parallel'}
+_DATA_HEADS = _NAME_ONLY | BANNED_CMDS | RM_LIKE_CMDS | {
+    'for', 'case', 'select', 'ls', 'man', 'which', 'type', 'whereis', 'whence', 'hash', 'command', 'test', '[', '[[', 'export', 'local', 'read', 'declare',
+    'typeset', 'set', 'unset', 'return', ':', 'true', 'cd', 'pgrep', 'pkill', 'killall', 'brew', 'diff', 'cmp', 'cp', 'touch', 'mkdir', 'chmod', 'stat', 'file', 'ln', 'du',
+    'md5', 'shasum', 'open', 'basename', 'dirname', 'rsync', 'say', 'security', 'claude'}
+_PLAIN_WORD_RE = re.compile(r'[\w@%+=:,./~*?\[\]{}$^!-]+')
+_BRACE_RE = re.compile(r'([^{}]*)\{([^{}]*,[^{}]*)\}(.*)', re.S)
+_MAX_TAILS = 64                              # judged programs in one command; past that it is refused, not walked for minutes
+_tails_seen = set()                          # the tails of this command that passed: nested wrappers have the same ones
+
+
+def _command_line(words):
+    """The words as a command line. A `~`, a `$X` or a wildcard is left to expand, quoted or not: that is the stricter reading."""
+    out = []
+    for w in words:
+        if not _PLAIN_WORD_RE.fullmatch(w):
+            home = re.match(r'(?:~[\w.-]*/)?', w).group()
+            w = home + '"' + re.sub(r'(["\\`]|\$(?!\w|\{\w+\}|[@*]))', r'\\\1', w[len(home):]) + '"'
+        out.append(w)
+    return ' '.join(out)
+
+
+def _dollar_names(text):
+    """The program names of `text` that are written with a `$'...'` or `$"..."`: `$'rm'`, which the walk takes for a variable."""
+    if "$'" not in text and '$"' not in text:
+        return set()
+    words = [_shell_words(t) for t in re.split(r'[\s;|&()`<>]+', text) if "$'" in t or '$"' in t]
+    return {os.path.basename(w[0][0]) for w in words if w} & _JUDGED
+
+
+def _data_word(args, j, name):
+    """Is args[j] the text of a data command behind the wrapper: `env X=1 grep -c 'a b'`, `wrap node -e '...'` (that code is judged as code)?
+
+    Not when a flag stands before that command: it may be the value of the flag (`tmux new -s git 'rm -rf x'`). Never for ssh: the far shell reads the words again.
+    """
+    i = j - 1
+    while i >= 0 and args[i][:1] == '-':
+        i -= 1
+    return i >= 0 and name != 'ssh' and os.path.basename(args[i]) in _NAME_ONLY and (i == 0 or args[i - 1][:1] != '-')
+
+
+def _tail_scripts(words, dollar_names):
+    """TAILCHECK1226: what an unknown command may run: `caffeinate -i rm -rf x`, `tmux new -d 'rm -rf x'`, `ssh h rm -rf x`.
+
+    There is no list of wrappers. Behind every command that is not known to take data, the line from a judged program on is a command, and
+    a word with white space in it is a script. The shortest tail comes first, so a chain of wrappers is not walked twice.
+    """
+    k = 0
+    while k < len(words) and (words[k] in _KEYWORDS or re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', words[k])):
+        k += 1
+    if k == len(words):
+        return []
+    name, args = os.path.basename(words[k]), words[k + 1:]
+    m = _BRACE_RE.fullmatch(words[k])
+    if m:                                    # {rm,-rf,x}
+        return [_command_line([m.group(1) + part + m.group(3) for part in m.group(2).split(',')] + args)]
+    out = [_command_line(words[k:])] if name in dollar_names else []
+    if name == 'find':
+        return out + [s for j, w in enumerate(args) if w in _FIND_EXEC for s in _tail_scripts(args[j + 1:], dollar_names)]
+    if name in _DATA_HEADS or _is_shell(words[k]):
+        return out
+    judged = [j for j, w in enumerate(args[:-1]) if os.path.basename(w) in _JUDGED or os.path.basename(w) in HOOKS_MUTATORS]
+    if len(judged) > _MAX_TAILS:
+        block('Tul sok parancsnev egyetlen parancs argumentumai kozott (%d): a kapu nem tudja vegigkovetni, ezert nem engedi at.' % len(judged))
+    for j in range(len(args) - 1, -1, -1):
+        w = args[j]
+        if j in judged:
+            out.append(_command_line(args[j:]))
+        elif re.search(r'\s', w.strip()) and not _data_word(args, j, name):
+            glued = re.match(r'(?:--?[\w-]+=|-[A-Za-z])(.*)', w, re.S)      # --command='rm -rf x', -c'rm -rf x'
+            out += [w] + ([glued.group(1)] if glued else [])
+    return out
 
 
 def _under(path, root):
@@ -2415,6 +2490,8 @@ _FIND_DELETE_SUBST_RE = re.compile(r'(?<![\w/.\-"\x27])find\b[^;&|\n]*(?:\$\(|`)
 def check_bash(cmd, _depth=0, cwd=None, shell=False):
     # COMMENTQUOTE1226: `ls # don't` opens no quote, `$'\\''` closes none: the next line runs. Checked without those marks too,
     # not instead.
+    if not _depth:
+        _tails_seen.clear()
     if not shell:
         bare_cmd = list(cmd)
         for a, b in _shell_lex(cmd)[1]:
@@ -2559,6 +2636,16 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False):
                 block('Tul melyen agyazott parancs (%d szint): a kapu nem tudja vegigkovetni, ezert nem engedi at.' % _depth)
             check_bash(sub, _depth + 1, cwd if cds in ([], [0]) else None)
             checked.append(sub)
+        # TAILCHECK1226: and what stands behind a command that the gate does not know.
+        dollar_names = _dollar_names(around if script is None else script)
+        for sub in [s for words in commands for s in _tail_scripts(words, dollar_names)]:
+            where = cwd if cds in ([], [0]) else None
+            if not sub.strip() or sub == cmd or (sub, where) in _tails_seen:
+                continue
+            if _depth >= _MAX_NEST:
+                block('Tul melyen agyazott parancs (%d szint): a kapu nem tudja vegigkovetni, ezert nem engedi at.' % _depth)
+            check_bash(sub, _depth + 1, where)
+            _tails_seen.add((sub, where))
 
     for sub in _quoted_substitutions(text, foreign):
         if _depth >= _MAX_NEST:

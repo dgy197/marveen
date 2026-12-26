@@ -364,6 +364,15 @@ check("find -delete a gyoker alatt", not blocks_cwd("find build -name '*.tmp' -d
 check("find -delete kiindulo ut nelkul, a gyoker alatti cwd-bol",
       not blocks_cwd("find -name '*.tmp' -delete", os.path.join(GROOT, "build")))
 check("find -delete nelkul nem torles", not blocks_cwd("find /tmp -name x", GROOT))
+print("Ismeretlen burkolo (TAILCHECK1226), nem eles gyokerben: az ut szamit")
+RMRF = "r" + "m -rf"
+for _c in ("caffeinate %s ~/'a b'", "caffeinate %s \"$HOME/a b\"", "caffeinate %s ~/'a;b'", "caffeinate %s \"$HOME/a;b\"", "caffeinate %s ../x; cd build/a", "caffeinate %s 'build/x\" #' ~", "caffeinate %s 'build/x`' ~", "cd / && caffeinate %s x"):
+    check("deny " + _c, blocks_cwd(_c % RMRF, GROOT))
+for _c in ("caffeinate %s build", "cd build && caffeinate %s x"):
+    check("allow " + _c, not blocks_cwd(_c % RMRF, GROOT))
+for _p, _want in (("'build/a b'", True), ("\"build/$X\"", True), ("'build/a;b'", False), ("build/a*", False)):
+    for _w in ("", "caffeinate "):                          # the wrapped form has to answer like the plain one
+        check("%s %s%s %s" % ("deny" if _want else "allow", _w, RMRF, _p), blocks_cwd(_w + RMRF + " " + _p, GROOT) is _want)
 check("busybox mas alparancsa", not blocks_cwd("busybox ls /tmp", GROOT))
 check("perl, unlink szo prozaban", not blocks_cwd("perl -e 'print \"no " + UL + " here\\n\"'", GROOT))
 

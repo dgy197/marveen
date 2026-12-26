@@ -75,8 +75,13 @@ harness sets, not the command.
   `bash -e <<EOF` are judged.
 - **SHELLWORDS1226**: the script of a shell is also read from the words the shell gets, whatever their quoting: `\bash -c`,
   `bash '-c' '...'`, `bash -c $'...'`, `bash -c 'ls'"; ..."`, `bash -oc pipefail '...'`, `find -exec bash -c '...'`, `su -c`, `fish -c`,
-  `\eval`. Not covered: a script that another command prints (`bash -c "$(echo '...')"`), and one for another machine or
-  container (`ssh h '...'`, `docker exec c bash -c '...'`).
+  `\eval`. Not covered: a script that another command prints (`bash -c "$(echo '...')"`).
+- **TAILCHECK1226**: there is no list of wrappers to keep complete. Behind every command that is not known to take data (`grep`,
+  `echo`, `git`, `man`, ... in `_DATA_HEADS`), the line from a judged program on is checked as a command (`caffeinate -i rm -rf x`,
+  `ssh h rm -rf x`, `uv run bash -c '...'`), and a word with white space in it as a script (`tmux new -d '...'`, `trap '...' EXIT`,
+  `csh -c '...'`). `$'rm' -rf x` and `{rm,-rf,x}` are read as the shell reads them. Not covered: an `alias`, a script or a program
+  name that comes from a variable (`set -- '...'; bash -c "$1"`), the arguments of a script file (`bash x.sh rm -rf x`), and what
+  a script file does by itself.
 - **COMMENTQUOTE1226**: a quote in a comment at the end of a line (`ls # don't`) or an escaped one in `$'...'` does not hide the
   lines after it.
 - The credential folders and `.env` are refused in any case (`~/.SSH`): the macOS disk does not tell them apart.
