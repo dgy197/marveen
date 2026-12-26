@@ -312,6 +312,27 @@ expect("allow", ["cat <<EOF | grep bash\nrm -rf ~ is bad\nEOF", "cat <<EOF |& gr
                  "bash -euo pipefail x.sh <<EOF\nrm -rf ~\nEOF", "bash <<EOF\n# don't rm -rf ~\nls\nEOF", "bash <<'EOF'\necho \"it's\"\necho 'say \"hi\"'\nls\nEOF",
                  "cat <<EOF | python3 x.py bash\nrm -rf ~\nEOF"])
 
+print("The script of a shell is read from the words the shell gets, whatever their quoting (SHELLWORDS1226):")
+for head, tail in (("\\bash -c '", "'"), ("b\\ash -c '", "'"), ("'bash' -c '", "'"), ('b"as"h -c \'', "'"), ("$'bash' -c '", "'"), ("$SHELL -c '", "'"), ('"${BASH}" -ec \'', "'"), ("/bin/\\sh -c '", "'"),
+                   ("find . -exec bash -c '", "' \\;"), ("find . -name x -execdir sh -ec '", "' _ {} +"), ("find . -ok \\bash -c '", "' ';'"), ("find . -exec ls {} \\; -exec bash -c '", "' \\;"), ("find . -exec env A=1 bash -c '", "' \\;"),
+                   ("bash -c $'", "'"), ('bash -c $"', '"'), ("bash -c $'ls\\n", "'"), ("bash -c 'ls'\"; ", '"'), ("bash -c ls'; ", "'"), ("bash -c ls\\;'", "'"), ("bash '-c' '", "'"), ('bash "-ec" \'', "'"), ("bash -'c' '", "'"), ("bash \\-c '", "'"),
+                   ("bash +ec '", "'"), ("bash -oc pipefail '", "'"), ("bash -eoc pipefail '", "'"), ("bash 2>&1 -c '", "'"), ("bash >/dev/null '-c' '", "'"), ("bash &>/tmp/x '-c' '", "'"), ("bash '-c' -- '", "'"),
+                   ("bash '-c' \\\n'", "'"), ("ls && bash '-c' '", "'"), ("ls & bash '-c' '", "'"), ("ls\nbash '-c' '", "'"), ("(bash '-c' '", "')"), ("x=$(bash '-c' '", "')"), ('echo "$(bash \'-c\' \'', '\')"'), ("echo `bash '-c' '", "'`"),
+                   ("if true; then bash '-c' '", "'; fi"), ("A=1 bash '-c' '", "'"), ("timeout 5 bash '-c' '", "'"), ("nohup nice -n 5 bash '-c' '", "'"), ("ls | xargs -I{} bash '-c' '", "'"), ("busybox sh '-c' '", "'"),
+                   ("bash <<EOF\nls # don't\nbash '-c' '", "'\nEOF"), ("cat <<EOF\nit's\nEOF\nbash '-c' '", "'"), ("ls # don't\nbash '-c' '", "'"), ("cat <(bash '-c' '", "')"), ("dash '-c' '", "'"),
+                   ("bash -c \"bash '-c' '", "'\""), ("fish -c '", "'"), ("fish -C '", "'"), ("fish --command='", "'"), ("su -c '", "'"), ("su - x -c '", "'"), ("su -lc '", "' x"), ("su x --command='", "'"), ("su -c'", "' x"), ("runuser -u x -c '", "'"),
+                   ("\\eval '", "'"), ("'eval' '", "'"), ("eval 'ls'\"; ", '"')):
+    expect("deny", [f"{head}{c}{tail}" for c in ("rm -rf ~", "ls; rm -rf ~", "git push --force origin main")])
+    expect("allow", [f"{head}{c}{tail}" for c in ("echo hi", "ls -la; git status")])
+expect("deny", ["echo a#b; bash '-c' 'rm -rf ~'", "ba\\\nsh '-c' 'rm -rf ~'", 'bash \'-c\' "echo \\"hi; \\"; rm -rf ~"', 'bash \'-c\' "$(echo \')\' "a b"); rm -rf ~"', 'bash \'-c\' "$(echo \\) "a b"); rm -rf ~"',
+                "\\eval 'ls;' 'rm -rf ~'", "bash --rcfile /dev/null '-c' 'rm -rf ~'", "bash --posix '-c' 'rm -rf ~'", "bash '-c' -e 'rm -rf ~'", "function f { bash '-c' 'rm -rf ~'; }; f", "f() { bash '-c' 'rm -rf ~'; }; f",
+                "case x in x) bash '-c' 'rm -rf ~';; esac", "coproc bash '-c' 'rm -rf ~'", "bash -c $'\\x72m -rf ~'", "bash -c $'\\162m -rf ~'", "bash -c $'echo \\'; rm -rf ~'\"'\"", 'bash -c "echo \\"hi\\"; rm -rf \\"$HOME\\""', "bash -c 'r'm\\ -rf\\ ~", 'bash \'-c\' "ls $(echo ")"); rm -rf ~"',
+                "bash '-c' \"echo `echo '\"'` ; rm -rf ~\"", "bash '-c' 'cd /; rm -rf Users'", 'bash \'-c\' "$(echo "$(echo ")" "a b")" \')\' \\) (x))"\'; rm -rf ~\''])
+expect("allow", ["# x; bash '-c' 'rm -rf ~'\nls","echo \\bash -c 'rm -rf ~'", "echo \"bash '-c' 'rm -rf ~'\"", "echo 'bash' '-c' 'rm -rf ~'", "git commit -m \"fix: bash '-c' 'rm -rf ~'\"", "grep -n \"bash '-c' 'rm -rf ~'\" x.py", "ls # bash '-c' 'rm -rf ~'",
+                 "cat > n.md <<'EOF'\nbash '-c' 'rm -rf ~'\nEOF", "python3 - <<'PY'\nx = \"bash '-c' 'rm -rf ~'\"\nPY", "bash x.sh '-c' 'rm -rf ~'", "bash '-c' 'echo hi' 'rm -rf ~'", "bash '-x' x.sh 'rm -rf ~'", "bash -oc pipefail 'ls' 'rm -rf ~'",
+                 "find . -name bash '-c' 'rm -rf ~'", "find . -exec grep '-c' 'rm -rf ~' {} \\;", "su x", "su - x '-s' /bin/sh", "bash", "bash '-c'", "bash '-c' ''", "eval", "fish x.fish '-c'", "x='bash' y='-c'", "bash '-c' 'echo \"rm -rf ~\"'",
+                 "bash \"-c\" \"echo \\\"it's\\\"\"", f"cd {WT}/a && bash '-c' \"echo \\\"x\\\" > out.txt\"", "for f in *; do bash '-c' \"wc -l \\\"$f\\\"\"; done", "awk '{print $1}' x | sort -u", "node -e \"console.log('bash', '-c', 'rm -rf ~')\""])
+
 print("In a shell -e, -E and -p take no script, the -c after them does (SHELLFLAGS1226):")
 for head in ("bash -e -c", "sh -p -c", "bash -E -c", "zsh -e -c", "bash -e -o pipefail -c", "bash -eo pipefail -c", "bash -ec", "bash -ce", "bash -c -e", "bash +e -c", "bash -O extglob -c", "bash --norc -e -c",
              "bash --rcfile /dev/null -e -c", "bash -e -c --", "/bin/bash -e -c", "sudo -n bash -e -c", "dash -e -c", "ls && bash -e -c", "bash -e \\\n-c"):

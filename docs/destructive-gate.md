@@ -73,6 +73,10 @@ harness sets, not the command.
   `echo '...' | bash`, `bash <<<'...'`, `ssh h <<EOF` with no command), and a delimiter with a quote in it (`<<"it's"`).
 - **SHELLFLAGS1226**: `-e`, `-E` and `-p` take no script in a shell: the script of `bash -e -c '...'` and the body of
   `bash -e <<EOF` are judged.
+- **SHELLWORDS1226**: the script of a shell is also read from the words the shell gets, whatever their quoting: `\bash -c`,
+  `bash '-c' '...'`, `bash -c $'...'`, `bash -c 'ls'"; ..."`, `bash -oc pipefail '...'`, `find -exec bash -c '...'`, `su -c`, `fish -c`,
+  `\eval`. Not covered: a script that another command prints (`bash -c "$(echo '...')"`), and one for another machine or
+  container (`ssh h '...'`, `docker exec c bash -c '...'`).
 - **COMMENTQUOTE1226**: a quote in a comment at the end of a line (`ls # don't`) or an escaped one in `$'...'` does not hide the
   lines after it.
 - The credential folders and `.env` are refused in any case (`~/.SSH`): the macOS disk does not tell them apart.

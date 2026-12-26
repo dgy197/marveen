@@ -1107,6 +1107,167 @@ def _sub_scripts(toks, idx):
     return out
 
 
+_ANSI_RE = re.compile(r"\\(?:x([0-9a-fA-F]{1,2})|[uU]([0-9a-fA-F]{1,8})|([0-7]{1,3})|(.))", re.S)
+_REDIR_OP_RE = re.compile(r'<<<|<<-?|>>|<>|[<>][&|]?')
+
+
+def _ansi(m):
+    if m.group(4):
+        return {'n': '\n', 't': '\t', 'r': '\r', 'a': '\a', 'b': '\b', 'f': '\f', 'v': '\v', 'e': '\x1b', 'E': '\x1b'}.get(m.group(4), m.group(4))
+    code = int(m.group(1) or m.group(2) or m.group(3), 8 if m.group(3) else 16)
+    return chr(code) if code < 0x110000 else ''
+
+
+def _subst_end(text, i):
+    """The position after the `)` that closes the `(` at i; a parenthesis in quotes closes nothing."""
+    depth, quoted, n = 0, [], len(text)
+    while i < n:
+        c = text[i]
+        if c == '\\':
+            i += 1
+        elif c == '"':
+            if quoted and quoted[-1] == depth:
+                quoted.pop()
+            else:
+                quoted.append(depth)
+        elif quoted and quoted[-1] == depth and not text.startswith('$(', i):
+            pass
+        elif c == "'":
+            i = text.find("'", i + 1)
+            if i < 0:
+                return n
+        elif c == '$' and text.startswith('$(', i):
+            depth, i = depth + 1, i + 1
+        elif c == '(':
+            depth += 1
+        elif c == ')':
+            depth -= 1
+            if not depth:
+                return i + 1
+        i += 1
+    return n
+
+
+def _shell_words(text):
+    """SHELLWORDS1226: the simple commands of `text`, each as the list of words the shell makes of it.
+
+    `b\\ash`, `'-c'`, `$'ls\\n...'` and `'ls'"; ..."` are one word each, without their quotes. A redirection is no word. An operator, a
+    line end, a parenthesis or a backtick ends a command. A `$(...)` in double quotes stays in its word as it is.
+    """
+    cmds, words, cur, target, i, n = [], [], None, False, 0, len(text)
+
+    def word():
+        nonlocal cur, target
+        if cur is not None and not target:
+            words.append(''.join(cur))
+        if cur is not None:
+            cur, target = None, False
+
+    def command():
+        nonlocal words, target
+        word()
+        target = False
+        if words:
+            cmds.append(words)
+            words = []
+
+    while i < n:
+        c = text[i]
+        if c in ' \t':
+            word()
+            i += 1
+        elif c in '\n;|()`' or (c == '&' and text[i + 1:i + 2] != '>'):
+            command()
+            i += 1
+        elif c in '<>&':
+            if cur is not None and ''.join(cur).isdigit():
+                cur = None
+            word()
+            i, target = _REDIR_OP_RE.match(text, i + (c == '&')).end(), True
+        elif c == '#' and cur is None:
+            e = text.find('\n', i)
+            i = n if e < 0 else e
+        elif text.startswith('\\\n', i):
+            i += 2
+        elif c == '\\':
+            cur = (cur or []) + [text[i + 1:i + 2]]
+            i += 2
+        elif text.startswith("$'", i):
+            e = i + 2
+            while e < n and text[e] != "'":
+                e += 2 if text[e] == '\\' else 1
+            cur = (cur or []) + [_ANSI_RE.sub(_ansi, text[i + 2:e])]
+            i = e + 1
+        elif c == "'":
+            e = text.find("'", i + 1)
+            e = n if e < 0 else e
+            cur = (cur or []) + [text[i + 1:e]]
+            i = e + 1
+        elif c == '"' or text.startswith('$"', i):
+            cur, i = cur or [], i + 1 + (c == '$')
+            while i < n and text[i] != '"':
+                step = 1
+                if text[i] == '\\' and text[i + 1:i + 2] in ('$', '`', '"', '\\', '\n'):
+                    cur.append(text[i + 1].strip('\n'))
+                    i += 2
+                    continue
+                if text.startswith('$(', i):
+                    step = _subst_end(text, i + 1) - i
+                elif text[i] == '`':
+                    e = text.find('`', i + 1)
+                    step = (n if e < 0 else e + 1) - i
+                cur.append(text[i:i + step])
+                i += step
+            i += 1
+        else:
+            cur = cur if cur is not None else []
+            cur.append(c)
+            i += 1
+    command()
+    return cmds
+
+
+def _is_shell(word):
+    return os.path.basename(word) in _SHELLS or bool(re.match(r'\$\{?(?:SHELL|BASH)\b', word))
+
+
+def _command_scripts(words):
+    """The scripts that a command, as a list of words, gives to a shell: `bash -oc pipefail '...'`, `find -exec sh -c '...'`, `su -c '...'`, `eval`."""
+    k = 0
+    while k < len(words) and (words[k] in _KEYWORDS or re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', words[k])):
+        k += 2 if words[k] == 'function' else 1
+    name, args = (os.path.basename(words[k]), words[k + 1:]) if k < len(words) else ('', [])
+    if name == 'eval':
+        return [' '.join(args)]
+    if name == 'find':
+        starts = [j + 1 for j, w in enumerate(args) if w in _FIND_EXEC]
+        return [s for j in starts for s in _command_scripts(args[j:])]
+    if name in _WRAPPERS or name == 'busybox':
+        inner = next((j for j, w in enumerate(args) if _is_shell(w) or os.path.basename(w) in ('eval', 'find', 'su', 'runuser', 'fish')), None)
+        return [] if inner is None else _command_scripts(args[inner:])
+    if name in ('su', 'runuser', 'fish'):    # these take the word after -c, or what is glued to it
+        out = []
+        for j, w in enumerate(args):
+            m = re.match(r'^(?:--(?:session-|init-)?command(?:=(.*))?|-[A-Za-bd-z]*[cC](.*))$', w, re.S)
+            if m:
+                out.append(m.group(1) or m.group(2) or ''.join(args[j + 1:j + 2]))
+        return out
+    if k == len(words) or not _is_shell(words[k]):
+        return []
+    takes, rest = False, iter(args)
+    for w in rest:
+        if w[:1] not in ('-', '+'):
+            return [w] if takes else []
+        if w.startswith('--'):
+            if w in ('--rcfile', '--init-file'):
+                next(rest, None)
+            continue
+        takes = takes or 'c' in w
+        for _o in re.findall('[oO]', w):
+            next(rest, None)                 # -oc pipefail '...'
+    return []
+
+
 def _under(path, root):
     """True, ha a (mar abszolut) path a root ALATT van. A root maga NEM szamit bele."""
     root = os.path.normpath(root)
@@ -2282,7 +2443,7 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False):
     # nem eldonthetot a kapu nem engedi at.
     if cwd is not None:
         cwd = os.path.normpath(os.path.expanduser(cwd))
-    entry_cwd, saw_cd = cwd, False
+    entry_cwd, saw_cd, checked = cwd, False, []
     foreign = _foreign_ranges(cmd, shell)
     segs = segments(text, foreign)
     cwd_sets = _cwd_sets(text, entry_cwd, foreign)
@@ -2384,6 +2545,20 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False):
                 block('Tul melyen agyazott parancs (%d szint): a kapu nem tudja '
                       'vegigkovetni, ezert nem engedi at.' % _depth)
             check_bash(sub, _depth + 1, cwd)
+            checked.append(sub)
+
+    # SHELLWORDS1226: the prose filter above drops a quoted script that it does not find by its shape (`bash '-c' '...'`), and
+    # `\\bash` or `find -exec bash` is no shell to the walk. So the scripts are read from the words of the unfiltered command too.
+    if not shell:
+        commands = _shell_words(around if script is None else script)
+        cds = [k for k, words in enumerate(commands) if words[0] == 'cd']
+        for sub in [s for words in commands for s in _command_scripts(words)]:
+            if not sub.strip() or sub == cmd or sub in checked:
+                continue
+            if _depth >= _MAX_NEST:
+                block('Tul melyen agyazott parancs (%d szint): a kapu nem tudja vegigkovetni, ezert nem engedi at.' % _depth)
+            check_bash(sub, _depth + 1, cwd if cds in ([], [0]) else None)
+            checked.append(sub)
 
     for sub in _quoted_substitutions(text, foreign):
         if _depth >= _MAX_NEST:
