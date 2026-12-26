@@ -74,7 +74,7 @@ Regresszios teszt: scripts/__tests__/destructive-gate.test.py
 
 Blokkolas: exit 2 + indoklas a stderr-re (a Claude Code ezt visszaadja az agensnek).
 """
-import fnmatch, json, os, re, sys
+import fnmatch, json, os, re, sys, unicodedata
 
 # Parancsok, amelyeket nem az agens dont el. Nem stilus-kerdes: mindegyik adatot vagy
 # allapotot semmisit meg visszafordithatatlanul.
@@ -172,6 +172,8 @@ SCRIPT_FLAGS = {'-c', '-e', '-E', '-p', '--command', '--eval'}
 # _script_arg_ranges only records a range when a QUOTE follows the flag.
 
 HOME = os.path.expanduser('~')
+# The agent a denied caller is sent to (the leader of this install).
+MAIN_AGENT = os.environ.get('MAIN_AGENT_ID') or 'brainy'
 
 DELIMS = ('&&', '||', '$(', ';', '|', '\n', '`')
 
@@ -179,9 +181,10 @@ DELIMS = ('&&', '||', '$(', ';', '|', '\n', '`')
 def block(msg):
     sys.stderr.write(
         'DESTRUKTIV-KAPU: BLOKKOLVA.\n' + msg +
-        '\n\nEz nem jogosultsagi hiba, es nem is kell hozza jovahagyast kerned: '
-        'ez a muvelet a Lean Chief dontese. Ha tenyleg szukseges, ird meg NEKI, '
-        'hogy MIT es MIERT akarsz, es o elvegzi vagy engedelyezi.\n')
+        '\n\nEz nem jogosultsagi hiba, es ne keress mas alakot ugyanarra: ez a muvelet a '
+        'fo agens (%s) dontese. Ha tenyleg szukseges, ird meg neki, MIT es MIERT akarsz: '
+        'bash %s <a-te-neved> %s "..."\n'
+        % (MAIN_AGENT, os.path.join(PROJECT_ROOT, 'scripts', 'agent-msg.sh'), MAIN_AGENT))
     sys.exit(2)
 
 
@@ -390,6 +393,7 @@ def _script_arg_ranges(text):
 _WRAP_CMDSTR_FLAG_RE = re.compile(
     r'(?<![\w-])(?:-[A-Za-z0-9]*[cS](?:[ \t]+)?|(?:--command|--split-string)(?:=|[ \t]+))(?=[\'"])')
 _WRAP_CMDSTR_HEAD_RE = re.compile(r'(?<![\w-])(?:[^\s;|&]*/)?(?:flock|env)[ \t]')
+_EVAL_RE = re.compile(r'(?<![\w./-])eval[ \t]+')
 _WRAP_SHELL_RE = re.compile(r'(?<![\w-])(?:[^\s;|&]*/)?(?:watch|parallel)[ \t]')
 
 
@@ -430,6 +434,9 @@ def _wrapper_script_ranges(text):
         if (wrapper == 'env' and loose) or (wrapper == 'flock' and len(loose) > 2):
             continue
         out.append(quoted_from(m.end()))
+    for m in _EVAL_RE.finditer(text):
+        if not state[m.start()] and text[m.end():m.end() + 1] in ('"', "'"):
+            out.append(quoted_from(m.end()))
     for m in _WRAP_SHELL_RE.finditer(text):
         if state[m.start()]:
             continue
@@ -446,35 +453,108 @@ def _wrapper_script_ranges(text):
 
 def scannable(cmd):
     """A parancs azon resze, amely TENYLEG lefut. Lasd a modul-fejlec 1-4. pontjat."""
-    data, code = _heredoc_body_ranges(cmd)
+    data, _code = _heredoc_body_ranges(cmd)
     text = _blank_ranges(cmd, data)
     text = _blank_ranges(text, _comment_ranges(text))
     keep = _script_arg_ranges(text) + _wrapper_script_ranges(text)
-    text = _blank_ranges(text, _prose_quote_ranges(text, keep, code))
+    text = _blank_ranges(text, _prose_quote_ranges(text, keep, _foreign_ranges(cmd)))   # in a shell body $(...) runs
     return text
 
 
-def segments(text):
+def segments(text, foreign=()):
     """Logikai szegmensek (&&, ||, ;, |, ujsor, $(, backtick) -- IDEZOJEL-TUDATOSAN.
 
     A regi valtozat vakon vagott, ezert egy idezett grep-minta belsejeben levo '|'
     uj szegmenst nyitott, es a minta kovetkezo szava parancsnevnek latszott.
     """
+    return [text[a:b] for _delims, a, b in _split_at(text, foreign)]
+
+
+def _foreign_ranges(cmd):
+    """The heredoc bodies a NON-shell interpreter runs: `a&rm` is a set operation there, not a background job."""
+    out = []
+    for a, b in _heredoc_body_ranges(cmd)[1]:
+        opener = cmd[:max(0, a - 1)].rsplit('\n', 1)[-1]
+        if re.search(r'\b(?:python[\d.]*|node|perl|ruby|php)\b', opener) and not re.search(r'\b(?:ba|z|da|k)?sh\b', opener):
+            out.append((a, b))
+    return out
+
+
+def _command_marks(text, foreign=()):
+    """COMMANDSTART1226: the same text, same length, with a ';' where a command starts that no DELIMS entry shows.
+
+    Measured 2026-12-26 on the production gate: `rm -rf ~` passed after a background `&`, in `<(...)`, in a function
+    body and in a case branch, because the word in front of it was read as the command. Marked are: a lone `&` (not `&&`,
+    `>&`, `<&`, `&>`), `<(` and `>(`, the `()` of a function, and a `)` whose `(` is not in the same segment.
+    """
     state = _quote_map(text)
-    parts, start, i = [], 0, 0
+    out, depth, i = list(text), 0, 0
     while i < len(text):
-        if state[i]:
+        two = text[i:i + 2]
+        if state[i] or any(a <= i < b for a, b in foreign):
+            i += 1
+        elif two in ('&&', '||', '$('):
+            depth, i = 0, i + 2
+        elif two in ('<(', '>(', '()'):
+            out[i:i + 2], depth, i = ';;', 0, i + 2
+        elif text[i] in ';|\n`':
+            depth, i = 0, i + 1
+        elif text[i] == '&' and text[i - 1:i] not in ('>', '<') and two != '&>':
+            out[i], depth, i = ';', 0, i + 1
+        elif text[i] == '(':
+            depth, i = depth + 1, i + 1
+        elif text[i] == ')':
+            if depth:
+                depth -= 1
+            else:
+                out[i] = ';'
+            i += 1
+        else:
+            i += 1
+    return ''.join(out)
+
+
+def _split_at(text, foreign=()):
+    """The split of segments() with positions: [(delimiters before, start, end)], empty pieces dropped."""
+    marked, state = _command_marks(text, foreign), _quote_map(text)
+    out, start, i, delims = [], 0, 0, []
+
+    def add(end):
+        piece = text[start:end]
+        if piece.strip():
+            a = start + len(piece) - len(piece.lstrip())
+            out.append((tuple(delims), a, a + len(piece.strip())))
+            del delims[:]
+
+    while i < len(text):
+        hit = None if state[i] else next((d for d in DELIMS if marked.startswith(d, i)), None)
+        if not hit:
             i += 1
             continue
-        hit = next((d for d in DELIMS if text.startswith(d, i)), None)
-        if hit:
-            parts.append(text[start:i])
-            i += len(hit)
-            start = i
-            continue
-        i += 1
-    parts.append(text[start:])
-    return [p.strip() for p in parts if p.strip()]
+        add(i)
+        delims.append(hit)
+        i += len(hit)
+        start = i
+    add(len(text))
+    return out
+
+
+def _quoted_substitutions(text, code_ranges=()):
+    """The commands of the $(...) and `...` INSIDE double quotes: the shell runs them, the segment split skips quotes."""
+    state, out, i = _quote_map(text), [], 0
+    while i < len(text):
+        if state[i] != 2 or any(a <= i < b for a, b in code_ranges) or text[i - 1:i] == '\\':
+            i += 1
+        elif text.startswith('$(', i) and not text.startswith('$((', i):
+            out.append(_balanced_arg(text, i + 1))
+            i += 2
+        elif text[i] == '`':
+            end = text.find('`', i + 1)
+            out.append(text[i + 1:end if end > 0 else len(text)])
+            i = end + 1 if end > 0 else len(text)
+        else:
+            i += 1
+    return [c for c in out if c.strip()]
 
 
 def _tokens(seg):
@@ -768,7 +848,9 @@ def command_index(toks):
 
 
 def _sub_scripts(toks, idx):
-    """A szegmens shell-parancsanak -c kapcsoloval atadott szkriptje(i)."""
+    """A szegmens shell-parancsanak -c kapcsoloval atadott szkriptje(i); az `eval` osszes szava egy szkript."""
+    if idx is not None and toks[idx][0] == 'eval':
+        return [' '.join(t for t, _sp in toks[idx + 1:])]
     if idx is None or os.path.basename(toks[idx][0]) not in _SHELLS:
         return []
     for k in range(idx + 1, len(toks)):
@@ -858,6 +940,336 @@ def _rm_allowed(toks, argstart, cwd):
         return False, ('ez ELES telepites gyokere (%s), itt a munkakonyvtar alatti '
                        'torles nem szabad -- lasd _live_install()' % PROJECT_ROOT)
     return True, ''
+
+
+# ---- OWNAREA1226 (card 1f42a49d): the own, disposable work areas of a sub-agent ---------------
+# On a LIVE root _rm_allowed() denies every rm (see _live_install), and mv is banned everywhere, so an agent could not
+# clean up its own scratch files. Measured on 7 days of real calls of 10 sub-agents: that was most of the denials, and
+# none of them pointed at the home root, the live store/ or a backup. What is let through is only this, and only when the
+# whole command shows where it points:
+#   - <root>-wt/<one tree> and what is below it (never the -wt root, never a glob over the trees);
+#   - the caller's OWN session scratchpad: /private/tmp/claude-<uid>/<own project>/<session>/scratchpad/...;
+#   - single files in the caller's OWN agent folder: nothing recursive, no settings, identity, token or memory file.
+# Everything the reading below is not sure of stays denied: a variable, a substitution, "..", a glob above the last
+# name, a wrapper, a nested shell, a symlink made in the same command, a relative path after a cd that may not have run.
+# A deletion inside a script FILE is not seen at all (docs/destructive-gate.md): a brake, not an OS boundary.
+WORKTREES = PROJECT_ROOT + '-wt'
+SCRATCH_BASE = '/private/tmp/claude-%d' % os.getuid()
+_AREA_CHARS = re.compile(r'^(?:~/|/)?[\w.@%+,*?\[\]-][\w./@%+=:,*?\[\]-]*$')
+_GLOB = re.compile(r'[*?\[\]]')
+_NULL_REDIRECT = re.compile(r'^(?:[0-9]?>{1,2}|&>)/dev/null$|^[0-9]>&[0-9]$')
+AREA_HINT = ('\nTakaritani itt szabad, szo szerint kiirt uttal (valtozo, "..", burkolo es atiranyitas nelkul): a sajat '
+             'worktree-d (%s/<fa>), a sajat scratchpaded, es a sajat agens-mappadban egyes fajlok (nem rekurzivan, '
+             'beallitas-, token- es memoria-fajl nem).' % WORKTREES)
+_OWN_PROTECTED = ('.claude', '.git', '.mcp', '.dashboard-token', '.env', 'claude.md', 'soul.md', 'agents.md', 'memory.md',
+                  'ceges-terkep.md', 'agent-config')
+_OWN_PROTECTED_EXACT = ('memory',)
+_CWD_OPAQUE = {'pushd', 'popd', 'chdir', 'builtin', 'eval', 'source', '.', 'alias', 'trap'}
+
+
+def _own_agent_dir():
+    """The calling sub-agent's own folder, or None. The harness sets CLAUDE_PROJECT_DIR for the hook, not the command."""
+    d = os.path.normpath(os.environ.get('CLAUDE_PROJECT_DIR') or '/')
+    base = os.path.join(PROJECT_ROOT, 'agents')
+    if os.path.dirname(d) != base or not re.match(r'^[a-z0-9][a-z0-9_-]*$', os.path.basename(d)):
+        return None
+    return d if os.path.realpath(d) == os.path.realpath(base) + os.sep + os.path.basename(d) else None
+
+
+def _fold(name):
+    return unicodedata.normalize('NFKC', name).casefold()
+
+
+def _own_protected(name):
+    n = _fold(name)
+    return n in _OWN_PROTECTED_EXACT or n.startswith(_OWN_PROTECTED)
+
+
+def _glob_hits_protected(folder, pattern):
+    """Can this glob reach a protected name of the agent folder? Both the known names and what stands there now."""
+    if len(re.sub(r'\[[^\]]*\]|[^\w]', '', pattern)) < 2:
+        return True                      # "*", "*.*", "?": it names nothing
+    names = list(_OWN_PROTECTED) + list(_OWN_PROTECTED_EXACT) + ['CLAUDE.md.bak', 'agent-config.json', '.mcp.json', '.claude-config']
+    try:
+        names += [n for n in os.listdir(folder) if _own_protected(n)]
+    except OSError:
+        return True
+    return any(fnmatch.fnmatchcase(_fold(n), _fold(pattern)) for n in names)
+
+
+def _area_paths(tok, cwds):
+    """Every absolute place this argument can mean, or None when the text does not tell."""
+    if not _AREA_CHARS.match(tok):
+        return None
+    parts = tok.split('/')
+    if '..' in parts or any(_GLOB.search(p) for p in parts[:-1]):
+        return None
+    if tok.startswith(('~/', '/')):
+        bases = [None]
+    elif not cwds or None in cwds:
+        return None
+    else:
+        bases = sorted(cwds)
+    out = []
+    for b in bases:
+        p = os.path.expanduser(tok) if b is None else os.path.join(b, tok)
+        parent, name = os.path.split(os.path.normpath(p))
+        full = os.path.join(os.path.realpath(parent), name)
+        # "link/" is the folder the link points at, not the link.
+        out.append(os.path.realpath(full) if tok.endswith('/') else full)
+    return out
+
+
+def _in_area(path, recursive, tree_itself=True):
+    """Is this absolute path inside one of the three areas?"""
+    if _under(path, WORKTREES):
+        rel = os.path.relpath(path, WORKTREES).split(os.sep)
+        if _GLOB.search(rel[0]) or (len(rel) == 1 and not tree_itself):
+            return False
+        return not any(_fold(c) == '.git' or (c.startswith('.') and _GLOB.search(c) and fnmatch.fnmatchcase('.git', c))
+                       for c in rel[1:])
+    own = _own_agent_dir()
+    if own is None:
+        return False
+    if _under(path, SCRATCH_BASE):
+        rel = os.path.relpath(path, SCRATCH_BASE).split(os.sep)
+        return (len(rel) >= 4 and rel[0] == re.sub(r'[^A-Za-z0-9]', '-', own) and not _GLOB.search(rel[1])
+                and rel[2] == 'scratchpad')
+    if _under(path, own) and not recursive:
+        rel = os.path.relpath(path, own).split(os.sep)
+        if any(_own_protected(c) for c in rel):
+            return False
+        return not (_GLOB.search(rel[-1]) and _glob_hits_protected(os.path.dirname(path), rel[-1]))
+    return False
+
+
+def _area_args(toks, argstart, short, long_ok):
+    """(options, operands) of a plain call, or None for an option or a word this reading does not know."""
+    opts, args, only_args = set(), [], False
+    for tok, quoted_space in toks[argstart:]:
+        if quoted_space:
+            return None
+        if not only_args and _NULL_REDIRECT.match(tok):
+            continue
+        if not only_args and tok == '--':
+            only_args = True
+        elif tok.startswith('-') and only_args:
+            return None
+        elif tok.startswith('--'):
+            if tok not in long_ok:
+                return None
+            opts.add(tok)
+        elif tok.startswith('-'):
+            if len(tok) < 2 or not set(tok[1:]) <= set(short):
+                return None
+            opts |= set(tok[1:])
+        else:
+            args.append(tok)
+    return opts, args
+
+
+def _area_rm(toks, argstart, cwds):
+    got = _area_args(toks, argstart, 'rRfdviIPx', ('--recursive', '--force', '--verbose', '--dir', '--one-file-system'))
+    if not got or not got[1]:
+        return False
+    recursive = bool(got[0] & {'r', 'R', '--recursive'})
+    for tok in got[1]:
+        paths = _area_paths(tok, cwds)
+        if not paths or not all(_in_area(p, recursive) for p in paths):
+            return False
+    return True
+
+
+def _area_mv(toks, argstart, cwds):
+    """Both ends in an own area: the source leaves its place, and the target may be overwritten."""
+    got = _area_args(toks, argstart, 'finvh', ('--force', '--no-clobber', '--verbose'))
+    if not got or len(got[1]) < 2:
+        return False
+    dests = _area_paths(got[1][-1], cwds)
+    if not dests or _GLOB.search(got[1][-1]):
+        return False
+    for tok in got[1][:-1]:
+        paths = _area_paths(tok, cwds)
+        if not paths or not all(_in_area(p, False) for p in paths):
+            return False
+    for d in dests:
+        real = os.path.realpath(d)
+        if os.path.isdir(real) or len(got[1]) > 2 or got[1][-1].endswith('/'):
+            # into a folder: what is written is <folder>/<name of the source>
+            targets = [os.path.join(real, os.path.basename(os.path.normpath(t))) for t in got[1][:-1]]
+        else:
+            targets = [d]
+        if not all(_in_area(t, False, tree_itself=False) for t in targets):
+            return False
+    return True
+
+
+def _area_find(toks, argstart, cwds):
+    """find <start>... <expression> -delete: no global option, no -follow, every start named."""
+    starts = []
+    for tok, quoted_space in toks[argstart:]:
+        if tok.startswith(('-', '(', '!')):
+            break
+        if quoted_space:
+            return False
+        starts.append(tok)
+    words = {t for t, _sp in toks[argstart:]}
+    if not starts or words & {'-follow', '-L', '-H', '-f'}:
+        return False
+    for tok in starts:
+        paths = _area_paths(tok, cwds)
+        if not paths or not all(_in_area(p, True) for p in paths):
+            return False
+    return True
+
+
+def _cwd_sets(text, entry, foreign=()):
+    """For every segment: the set of folders a relative path can start from there. None in a set: not known.
+
+    `cd X && rm y` runs in X or not at all. `cd X; rm y` runs in X only if the cd worked, so X has to exist now;
+    `a && cd X; rm y` can run in both. Where a cd may run in another shell (a group, a pipe, a background job, a
+    substitution) or in a branch or a loop, no relative path is trusted in the whole command.
+    """
+    split = _split_at(text, foreign)
+    state = _quote_map(text)
+    opaque = any(not state[i] and (c in '()`' or (c == '&' and '&' not in (text[i - 1:i], text[i + 1:i + 2])
+                                                 and '>' not in (text[i - 1:i], text[i + 1:i + 2])))
+                 for i, c in enumerate(text)) or 'CDPATH' in text
+    rows = []
+    for k, (delims, a, b) in enumerate(split):
+        toks = _bare_tokens(text[a:b])
+        idx = 0
+        while idx < len(toks) and re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', toks[idx][0]):
+            idx += 1
+        first = os.path.basename(toks[idx][0]) if idx < len(toks) else ''
+        if first in _CWD_OPAQUE or first in _KEYWORDS:
+            opaque = True
+        words = [t for t, _sp in toks[idx:]]
+        if 'cd' in words and first != 'cd' and (first in _WRAPPERS or first in MULTICALL_CMDS):
+            opaque = True
+        after = split[k + 1][0] if k + 1 < len(split) else ()
+        if first == 'cd' and ('|' in delims or '|' in after):
+            opaque = True
+        rows.append((delims, first, toks[idx + 1:]))
+    if opaque:
+        return [{None}] * len(rows)
+    cur, alt, out = {entry}, set(), []
+    for delims, first, args in rows:
+        chained = '&&' in delims and set(delims) <= {'&&', '\n'}
+        if not chained:
+            cur, alt = cur | alt, set()
+        out.append(cur)
+        if first != 'cd':
+            continue
+        names = [t for t, _sp in args if not _NULL_REDIRECT.match(t) and t not in ('-P', '-L', '--')]
+        new = {None}
+        if len(names) == 1 and not any(sp for _t, sp in args) and not names[0].startswith('-') and not _GLOB.search(names[0]):
+            got = [_area_paths(names[0], {c}) if c or names[0].startswith(('/', '~/')) else None for c in cur]
+            if all(got):
+                new = {os.path.realpath(p) for g in got for p in g}
+        sure = not chained and '||' not in delims and None not in new and all(os.path.isdir(p) for p in new)
+        if not sure:
+            alt = alt | cur
+        cur = new
+    return out
+
+
+_RSYNC_VALUE = {'-e', '--rsh', '--exclude', '--include', '--filter', '-f', '--exclude-from', '--include-from', '--files-from',
+                '--bwlimit', '--timeout', '--chmod', '--log-file', '--max-delete', '--port', '--rsync-path', '--out-format'}
+_RSYNC_FLAG = {'--archive', '--verbose', '--recursive', '--links', '--perms', '--times', '--compress', '--checksum', '--stats',
+               '--progress', '--human-readable', '--itemize-changes', '--quiet', '--ignore-existing', '--update', '--hard-links',
+               '--force', '--partial', '--prune-empty-dirs', '--numeric-ids', '--delay-updates', '--whole-file'}
+
+
+def _check_rsync(toks, argstart, cwds, plain, cwd):
+    """RSYNCDELETE1226: `rsync --delete` empties the target of whatever the source does not hold; an empty or mistyped
+    source makes it an rm -rf of the target. Allowed only where the same rm -r would be, and as a dry run."""
+    deletes = lambda o: o.startswith('--del') and not o.startswith('--dela')   # noqa: E731 (openrsync takes prefixes)
+    if not any(deletes(t) for t, _sp in toks[argstart:]):
+        return
+    operands, skip, known, dry = [], False, True, False
+    for tok, quoted_space in toks[argstart:]:
+        if skip:
+            skip = False
+        elif _NULL_REDIRECT.match(tok) or deletes(tok) or tok.split('=', 1)[0] in _RSYNC_FLAG:
+            continue
+        elif tok.startswith('--dry-run'):
+            dry = True
+        elif tok in _RSYNC_VALUE:
+            skip = True
+        elif tok.startswith('--'):
+            known = known and tok.split('=', 1)[0] in _RSYNC_VALUE and '=' in tok
+        elif tok.startswith('-') and len(tok) > 1:
+            known = known and set(tok[1:]) <= set('avzhrltpgoDnPHAXuxcWSiqEO')
+            dry = dry or 'n' in tok
+        else:
+            known = known and not quoted_space
+            operands.append((tok, quoted_space))
+    if known and dry:
+        return
+    if known and len(operands) >= 2:
+        if _live_install(PROJECT_ROOT):
+            paths = _area_paths(operands[-1][0], cwds) if plain else None
+            if paths and all(_in_area(p, True) for p in paths):
+                return
+        elif _rm_allowed(operands[-1:], 0, cwd)[0]:
+            return
+    block('rsync --delete: a celmappabol mindent torol, ami a forrasban nincs; ures vagy elirt forrasnal ez a teljes '
+          'cel torlese. Csak a sajat worktree-d (%s/<fa>) vagy a sajat scratchpaded lehet a cel, szo szerint '
+          'kiirt uttal. Probafutas (--dry-run) szabad.' % WORKTREES)
+
+
+def _check_git_clean(toks, argstart, cwds, plain, cwd):
+    """GITCLEAN1226: `git clean -f` deletes untracked work, which git cannot give back (with -x also the ignored files: on
+    a live root the store/). Allowed in a disposable worktree only."""
+    i, dirs, clear = argstart, list(cwds), plain
+    while i < len(toks) and toks[i][0].startswith('-'):
+        t = toks[i][0]
+        if t == '-C' and i + 1 < len(toks):
+            got = [_area_paths(toks[i + 1][0], {d}) if not toks[i + 1][1] else None for d in dirs]
+            dirs = [p for g in got for p in (g or [None])]
+        elif t not in ('--no-pager', '-P'):
+            clear = False                # --git-dir, --work-tree, -c: another tree, or another meaning of clean
+        i += 2 if t in ('-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path') else 1
+    if i >= len(toks) or toks[i][0] != 'clean':
+        return
+    opts = [t for t, _sp in toks[i + 1:] if t.startswith('-')]
+    short = ''.join(o[1:] for o in opts if not o.startswith('--') and o != '-')
+    if 'n' in short or '--dry-run' in opts:
+        return
+    if clear and dirs and None not in dirs:
+        if _live_install(PROJECT_ROOT):
+            if all(_in_area(os.path.realpath(d), True) and _under(d, WORKTREES) for d in dirs):
+                return
+        elif cwd is not None and all(d == PROJECT_ROOT or _under(d, PROJECT_ROOT) for d in dirs):
+            return
+    block('git clean: a nem kovetett fajlokat a git nem tudja visszaadni (-x mellett az ignoraltakat sem, eles gyokeren '
+          'ez a store/). Csak eldobhato worktree-ben szabad (%s/<fa>); az elonezet (git clean -n) mindenhol.' % WORKTREES)
+
+
+_SSH_KEY = re.compile(r'^(?:~|\$HOME|%s)/\.ssh/[\w.-]+$' % re.escape(HOME))
+
+
+def _without_ssh_keys(text):
+    """SSHKEYUSE1226: the text without the key names given to `ssh/scp/sftp -i`. Naming the key there uses it, it does not
+    read it out. Only an option that stands BEFORE the host counts; the same path anywhere else stays in the text."""
+    cut = []
+    for _delims, a, b in _split_at(text):
+        seg = text[a:b]
+        words = [(m.start(), m.group(0)) for m in re.finditer(r'\S+', seg)]
+        k = 0
+        while k < len(words) and re.match(r'^[A-Za-z_][A-Za-z0-9_]*=[\w./:-]*$', words[k][1]):
+            k += 1
+        if k >= len(words) or words[k][1] not in ('ssh', 'scp', 'sftp'):
+            continue
+        k += 1
+        while k < len(words) and words[k][1].startswith('-'):
+            w = words[k][1]
+            if w == '-i' and k + 1 < len(words) and _SSH_KEY.match(words[k + 1][1]):
+                cut.append((a + words[k + 1][0], a + words[k + 1][0] + len(words[k + 1][1])))
+            # options with a value: skip it, so that it is not taken for the host
+            k += 2 if len(w) == 2 and w[1] in 'BbcDEeFIiJLlmOoPpQRSWwX' else 1
+    return _blank_ranges(text, cut)
 
 
 def _cd_target(toks, argstart, cwd):
@@ -1489,9 +1901,18 @@ def check_bash(cmd, _depth=0, cwd=None):
     if cwd is not None:
         cwd = os.path.normpath(os.path.expanduser(cwd))
     entry_cwd, saw_cd = cwd, False
-    for seg in segments(text):
+    foreign = _foreign_ranges(cmd)
+    segs = segments(text, foreign)
+    cwd_sets = _cwd_sets(text, entry_cwd, foreign)
+    # Own-area cleanup (OWNAREA1226): only in the command itself, and not next to a symlink it makes.
+    areas = (_depth == 0 and len(cwd_sets) == len(segs) and _live_install(PROJECT_ROOT)
+             and not re.search(r'(?<![\w.-])(?:ln|symlink)\b', text))
+    for seg_no, seg in enumerate(segs):
         toks = _bare_tokens(seg)
         idx, wrap_scripts = _wrapper_walk(toks)
+        cwds = cwd_sets[seg_no] if len(cwd_sets) == len(segs) else {None}
+        # No wrapper before the command: only assignments and shell keywords.
+        bare = idx is not None and all(re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', t) or t in _KEYWORDS for t, _sp in toks[:idx])
 
         # A vizsgalando parancsnevek: a szegmens sajat parancsa, plusz a find -exec
         # utan allo parancs (az nem a szegmens elejen all, ezert kulon). Az argumentumok
@@ -1519,7 +1940,8 @@ def check_bash(cmd, _depth=0, cwd=None):
                   'Nem az ugynok dontese.')
 
         for name, argstart in names:
-            base = os.path.basename(name)
+            base = os.path.basename(name.replace('\\', ''))      # \rm is rm without its alias
+            plain = bare and argstart == idx + 1
             if base in MULTICALL_CMDS and argstart < len(toks) and not toks[argstart][1]:
                 base, argstart = os.path.basename(toks[argstart][0]), argstart + 1
             if base == 'find' and any(t == '-delete' for t, _sp in toks[argstart:]):
@@ -1528,19 +1950,22 @@ def check_bash(cmd, _depth=0, cwd=None):
                 # ha nincs ilyen, a find a cwd-bol indul.
                 starts = _find_start_paths(toks, argstart) or [('.', False)]
                 ok, why = _rm_allowed(starts, 0, cwd)
-                if not ok:
+                if not ok and not (areas and plain and base == toks[idx][0] and _area_find(toks, argstart, cwds)):
                     block('find -delete, amit a kapu nem engedhet at: %s.\n(a teljes szegmens: %s)'
                           % (why, seg[:160]))
             _check_hooks_dir(base, toks, argstart, seg, cwd)
             if base == 'git':
+                _check_git_clean(toks, argstart, cwds, plain and _depth == 0, cwd)
                 _check_git(toks, argstart, cwd, idx)
                 continue
+            if base == 'rsync':
+                _check_rsync(toks, argstart, cwds, plain and _depth == 0, cwd)
             if base == 'gh':
                 _check_gh(toks, argstart)
                 continue
             if base in RM_LIKE_CMDS:
                 ok, why = _rm_allowed(toks, argstart, cwd)
-                if not ok:
+                if not ok and not (areas and plain and base == 'rm' and _area_rm(toks, argstart, cwds)):
                     if _live_install(PROJECT_ROOT) and why.startswith('ez ELES'):
                         extra = ('Ez ELES telepites gyokere (%s): itt a torles nem a '
                                  'munkakonyvtar-szabaly ala esik.' % PROJECT_ROOT)
@@ -1552,11 +1977,16 @@ def check_bash(cmd, _depth=0, cwd=None):
                                  'kivul, illetve a vedett utvonalakon (%s) nem.'
                                  % (PROJECT_ROOT,
                                     ', '.join('/'.join(p) for p in RM_PROTECTED)))
+                    if _live_install(PROJECT_ROOT):
+                        extra += AREA_HINT
                     block('Torles, amit a kapu nem engedhet at: %s.\n%s\n'
                           '(a teljes szegmens: %s)' % (why, extra, seg[:160]))
                 continue
+            if base == 'mv' and areas and plain and _area_mv(toks, argstart, cwds):
+                continue
             if base in BANNED_CMDS:
-                block('A tiltott parancs: "%s" (a teljes szegmens: %s)' % (base, seg[:160]))
+                block('A tiltott parancs: "%s" (a teljes szegmens: %s)%s'
+                      % (base, seg[:160], AREA_HINT if base == 'mv' and _live_install(PROJECT_ROOT) else ''))
 
         # A `cd` a KOVETKEZO szegmensek munkakonyvtarat allitja. Nem eldontheto cel
         # eseten a cwd ismeretlenne valik, ami a kesobbi relativ torleseket blokkolja.
@@ -1572,6 +2002,11 @@ def check_bash(cmd, _depth=0, cwd=None):
                       'vegigkovetni, ezert nem engedi at.' % _depth)
             check_bash(sub, _depth + 1, cwd)
 
+    for sub in _quoted_substitutions(text, foreign):
+        if _depth >= _MAX_NEST:
+            block('Tul melyen agyazott parancs (%d szint): a kapu nem tudja vegigkovetni, ezert nem engedi at.' % _depth)
+        check_bash(sub, _depth + 1, None if saw_cd else entry_cwd)
+
     # Az ertelmezo-burkon beluli payload (efccadab). A szegmens-ciklus UTAN fut,
     # mert nem a parancsnevrol szol: a burok parancsneve legitim (python3), a
     # payload tartalma nem. A payload a TELJES parancsbol jon, nem egy szegmensbol,
@@ -1585,7 +2020,7 @@ def check_bash(cmd, _depth=0, cwd=None):
               'kapuk eltavolitasa vagy atirasa lehet. Nem az ugynok dontese.')
 
     # Hitelesito fajlok kiolvasasa barmilyen parancson keresztul.
-    m = PROTECTED_RE.search(text)
+    m = PROTECTED_RE.search(_without_ssh_keys(text))
     if m:
         block('Hitelesito adatokat tartalmazo konyvtar: .%s' % m.group(1))
     if ENV_RE.search(text):
@@ -1630,8 +2065,8 @@ def main():
             check_read(str(inp.get('file_path') or ''))
     except Exception as exc:
         sys.stderr.write('DESTRUKTIV-KAPU: a kapu maga hibara futott (%s: %s), ezert '
-                         'BLOKKOL. Ez a kapu hibaja, nem a tied -- szolj a leandev-nek.\n'
-                         % (type(exc).__name__, exc))
+                         'BLOKKOL. Ez a kapu hibaja, nem a tied -- szolj a fo agensnek (%s).\n'
+                         % (type(exc).__name__, exc, MAIN_AGENT))
         sys.exit(2)
     sys.exit(0)
 

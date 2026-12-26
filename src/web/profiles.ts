@@ -42,7 +42,8 @@ export interface ProfileTemplate {
   // writeAgentSettingsFromProfile merges into the existing settings.json and
   // ensureThinChiefHandoffSection only ever appends, so the flags govern what
   // is APPLIED from here on, not a retroactive teardown. Removing a gate from
-  // a live agent stays a deliberate, separate act.
+  // a live agent stays a deliberate, separate act: for the destructive gate that
+  // act is an explicit `"destructiveGate": false` (docs/destructive-gate.md).
   destructiveGate?: boolean
   thinChiefHandoff?: boolean
   // CREDGATE1003: the credential gate (scripts/hooks/credential-gate.py) on the
@@ -57,6 +58,14 @@ export interface ProfileTemplate {
   // the install-wide YT_DLP_INGEST_ONLY switch is on, so with the switch off
   // this flag changes nothing in the written settings.
   ytIngest?: boolean
+}
+
+/**
+ * The way back (card 1f42a49d): an explicit `false` takes the gate OUT of an agent that has it. Absent still means "leave
+ * it as it is", so no template that never heard of the flag can disarm a live agent.
+ */
+export function profileDropsDestructiveGate(p: ProfileTemplate | null | undefined): boolean {
+  return p?.destructiveGate === false
 }
 
 /** Absent or non-true == off. Keeps the default in ONE place. */

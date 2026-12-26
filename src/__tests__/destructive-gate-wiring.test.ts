@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import {
   agentGetsDestructiveGate,
   injectDestructiveGate,
+  removeDestructiveGate,
   ensureGovernanceGateCommands,
   writeAgentSettingsFromProfile,
   agentSettingsPath,
@@ -85,8 +86,13 @@ describe('scope: who gets the destructive gate', () => {
     expect(agentGetsDestructiveGate(TEST_AGENT, UNGATED)).toBe(false)
   })
 
-  it('no shipped template opts in', () => {
-    for (const p of listProfileTemplates()) expect(p.destructiveGate).not.toBe(true)
+  // Card 1f42a49d (the owner's decision, 2026-12-26): this fleet runs the gate. The list is the rollout state, so a
+  // profile cannot gain or lose the gate without this line changing next to it.
+  const ROLLED_OUT = ['marketer']
+  it('exactly the rolled-out templates opt in, and none removes the gate', () => {
+    const on = listProfileTemplates().filter((p) => p.destructiveGate === true).map((p) => p.id).sort()
+    expect(on).toEqual([...ROLLED_OUT].sort())
+    for (const p of listProfileTemplates()) expect(p.destructiveGate).not.toBe(false)
   })
 
   it('the main agent does NOT -- the card is explicit, do not break it', () => {
@@ -118,6 +124,31 @@ describe('the FINAL settings file after a re-render', () => {
     const entries = (JSON.parse(after) as { hooks: { PreToolUse: unknown[] } })
       .hooks.PreToolUse.filter((e) => JSON.stringify(e).includes('destructive-gate.py'))
     expect(entries).toHaveLength(1)
+  })
+
+  it('an explicit false takes it out: on a render and in the startup pass, and leaves every other hook', () => {
+    const OFF: ProfileTemplate = { ...UNGATED, destructiveGate: false }
+    const others = (raw: string) => (JSON.parse(raw) as { hooks: { PreToolUse: unknown[] } }).hooks.PreToolUse
+      .map((e) => JSON.stringify(e)).filter((e) => !e.includes('destructive-gate.py')).sort()
+    const gated = render(TEST_AGENT, GATED)
+    const rendered = render(TEST_AGENT, OFF)
+    expect(rendered).not.toContain('destructive-gate.py')
+    expect(others(rendered)).toEqual(others(gated))
+
+    render(TEST_AGENT, GATED)
+    expect(ensureGovernanceGateCommands(TEST_AGENT, OFF)).toBe(true)
+    const migrated = readFileSync(settingsFor(TEST_AGENT), 'utf-8')
+    expect(migrated).not.toContain('destructive-gate.py')
+    expect(others(migrated)).toEqual(others(gated))
+    expect(ensureGovernanceGateCommands(TEST_AGENT, OFF)).toBe(false)
+  })
+
+  it('removal keeps a foreign hook that shares the entry', () => {
+    const s: Record<string, unknown> = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [
+      { type: 'command', command: 'python3 "/x/scripts/hooks/destructive-gate.py"' }, { type: 'command', command: 'node "/x/other.mjs"' }] }] } }
+    expect(removeDestructiveGate(s)).toBe(true)
+    expect(s.hooks).toEqual({ PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node "/x/other.mjs"' }] }] })
+    expect(removeDestructiveGate(s)).toBe(false)
   })
 
   it('(b) a SECOND render keeps it -- exactly once, no accumulation', () => {

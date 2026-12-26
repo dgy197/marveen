@@ -17,7 +17,7 @@ import { findDuplicateJsonKeys } from './json-dup-keys.js'
 import { logger } from '../logger.js'
 import { filterInheritableMcpServers, readInheritableMcpServerNames, logNotInherited } from './mcp-inheritance.js'
 import { readAgentEngineConfig, validateAgentEngineConfig, engineValidationInput, readJsonObjectForWrite, agentDir, agentConfigRoot, agentExcludesRootClaudeMd, agentMaySudo, listAgentNames, readAgentCapabilities, readAgentSenderRoleGatePolicy, readAgentToolDeny, readAgentGromzo } from './agent-config.js'
-import { loadProfileTemplate, resolveProfileTemplate, profileWantsCredentialGate, profileWantsSecondReviewer, profileWantsDestructiveGate, profileWantsYtIngest, resolveProfilePlaceholders,
+import { loadProfileTemplate, resolveProfileTemplate, profileWantsCredentialGate, profileWantsSecondReviewer, profileWantsDestructiveGate, profileDropsDestructiveGate, profileWantsYtIngest, resolveProfilePlaceholders,
   type ProfileTemplate } from './profiles.js'
 import { resolveAgentSecurityProfile, readAgentTeam } from './agent-team.js'
 import { sanitizeCapabilityTag, CAPABILITY_TAG_MAX_PER_AGENT } from '../prompt-safety.js'
@@ -1620,6 +1620,7 @@ export function writeAgentSettingsFromProfile(name: string, profile: ProfileTemp
   }
   if (agentGetsChildClaudeGuard(name)) injectChildClaudeGuard(existing)
   if (agentGetsDestructiveGate(name, profile)) injectDestructiveGate(existing)
+  else if (profileDropsDestructiveGate(profile)) removeDestructiveGate(existing)
   if (agentGetsCredentialGate(name, profile)) injectCredentialGate(existing)
   if (agentGetsSecondReviewer(name, profile)) injectSecondReviewerGate(existing)
   else removeSecondReviewerGate(existing)
@@ -3426,6 +3427,22 @@ export function injectDestructiveGate(existing: Record<string, unknown>): void {
   ]
 }
 
+// The way back from injectDestructiveGate, for a profile that says `"destructiveGate": false` in so many words. Only this
+// gate's own hook goes; a hook that shares its entry stays. Returns whether anything was removed.
+export function removeDestructiveGate(existing: Record<string, unknown>): boolean {
+  const h = existing.hooks as Record<string, unknown> | undefined
+  if (!h || typeof h !== 'object' || !Array.isArray(h.PreToolUse)) return false
+  const isGate = (hook: unknown) => JSON.stringify(hook ?? null).includes('destructive-gate.py')
+  if (!h.PreToolUse.some(isGate)) return false
+  h.PreToolUse = (h.PreToolUse as unknown[]).flatMap((e) => {
+    const inner = (e as { hooks?: unknown } | null)?.hooks
+    if (!isGate(e) || !Array.isArray(inner)) return [e]
+    const rest = inner.filter((hook) => !isGate(hook))
+    return rest.length ? [{ ...(e as Record<string, unknown>), hooks: rest }] : []
+  })
+  return true
+}
+
 // CREDGATE1003: the credential gate on a sub-agent's letter tools. Opt-in per
 // security profile (`"credentialGate": true`), default OFF, the same posture as
 // the destructive gate: whether a letter may carry a password is the
@@ -4025,6 +4042,8 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
   })
   const needDestructive = agentGetsDestructiveGate(name, profile)
     && (!hookCommandWired(ptuJson, destructiveCmd) || destructiveStale)
+  const dropDestructive = name !== MAIN_AGENT_ID && ptuJson.includes('destructive-gate.py')
+    && profileDropsDestructiveGate(profile ?? loadProfileTemplate(resolveAgentSecurityProfile(name)))
   const credentialCmd = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'credential-gate.py'))
   const credentialStale = ptu.some((e) => JSON.stringify(e).includes('credential-gate.py')
     && (e as { matcher?: unknown })?.matcher !== EMAIL_GATE_MATCHER)
@@ -4037,7 +4056,7 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
     && (!hookCommandWired(ptuJson, reviewerCmd) || reviewerStale)
   // Off with an entry still wired: the entry goes (see removeSecondReviewerGate).
   const dropReviewer = !agentGetsSecondReviewer(name, profile) && hasSecondReviewerHook(ptu)
-  if (!needApproval && !needEmail && !needPace && !needTestRun && !needDbGate && !needMxdGate && !needToolGate && !needDestructive && !needCredential && !needReviewer && !dropReviewer) return false
+  if (!needApproval && !needEmail && !needPace && !needTestRun && !needDbGate && !needMxdGate && !needToolGate && !needDestructive && !dropDestructive && !needCredential && !needReviewer && !dropReviewer) return false
   // The injectors dedupe by script basename, so a stale bare-`node` entry is
   // replaced in place rather than accumulated.
   if (needApproval) {
@@ -4051,6 +4070,7 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
   if (needMxdGate) injectMxdPathGate(settings)
   if (needToolGate) injectToolPathGate(settings, name)
   if (needDestructive) injectDestructiveGate(settings)
+  if (dropDestructive) removeDestructiveGate(settings)
   if (needCredential) injectCredentialGate(settings)
   if (needReviewer) injectSecondReviewerGate(settings)
   if (dropReviewer) removeSecondReviewerGate(settings)
