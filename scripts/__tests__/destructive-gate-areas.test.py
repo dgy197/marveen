@@ -295,7 +295,7 @@ print("A heredoc body that a shell runs is read as the script it is (SHELLBODY12
 _quotes = ("ls # don't", 'ls # say "', "echo $'\\''", "cat <<X\nit's\nX", "cat <<\\X\nit's\nX", "python3 - <<P\nx = 1  # don't\nP", "sh <<X\nls # don't\nX")
 for head, tail in (("bash <<EOF", "EOF"), ("sh <<'EOF'", "EOF"), ("zsh -s <<\\EOF", "EOF"), ("bash <<1", "1"), ("timeout 5 bash <<EOF", "EOF"), ("ssh h bash <<EOF", "EOF"),
                    ("ssh h 'bash -s' <<EOF", "EOF"), ("cd /tmp && bash <<EOF", "EOF"), ("bash 2>&1 <<EOF", "EOF"), ("bash <<EOF 2>&1 | tail -3", "EOF"), ("bash -euo pipefail <<EOF", "EOF"),
-                   ("dash <<EOF", "EOF"), ("\\bash <<EOF", "EOF"), ("$SHELL <<EOF", "EOF"), ('"${BASH}" -x <<EOF', "EOF"), ("bash --rcfile /dev/null <<EOF", "EOF"), ("<<EOF bash", "EOF"), ("v=$(bash <<EOF", "EOF\n)"), ("if bash <<EOF", "EOF\nthen ls; fi"), ("cat <<EOF | bash", "EOF"), ("cat <<'EOF' | bash -s", "EOF"),
+                   ("dash <<EOF", "EOF"), ("bash -e <<'EOF'", "EOF"), ("sh -p <<EOF", "EOF"), ("bash -E -x <<EOF", "EOF"), ("cat <<EOF | bash -e", "EOF"), ("cat <<EOF | bash -es arg", "EOF"), ("\\bash <<EOF", "EOF"), ("$SHELL <<EOF", "EOF"), ('"${BASH}" -x <<EOF', "EOF"), ("bash --rcfile /dev/null <<EOF", "EOF"), ("<<EOF bash", "EOF"), ("v=$(bash <<EOF", "EOF\n)"), ("if bash <<EOF", "EOF\nthen ls; fi"), ("cat <<EOF | bash", "EOF"), ("cat <<'EOF' | bash -s", "EOF"),
                    ("cat <<EOF | tee /tmp/x | bash", "EOF"), ("sed 's/a|b/c/' <<EOF | sh -x", "EOF"), ("cat <<EOF | ssh h bash", "EOF"), ("cat <<EOF | ssh h 'bash -s'", "EOF"),
                    ("cat <<EOF |& bash", "EOF"), ("cat <<EOF 2>&1 | bash", "EOF"), ("cat <<EOF |", "EOF\nbash"), ("cat <<EOF | # note", "EOF\n\n# more\nbash"), ("cat <<EOF \\\n| bash", "EOF"),
                    ("cat <<A; cat <<EOF | bash\nit's\nA", "EOF"), ("cat <<EOF | FOO=1 bash", "EOF"), ("cat <<EOF | (bash)", "EOF")):
@@ -311,6 +311,16 @@ expect("allow", ["cat <<EOF | grep bash\nrm -rf ~ is bad\nEOF", "cat <<EOF |& gr
                  "cat <<EOF; bash x.sh\nrm -rf ~\nEOF", "cat <<EOF && bash\nrm -rf ~\nEOF", "cat <<EOF || bash\nrm -rf ~\nEOF", "cat <<EOF | sed 's/x| bash/y/'\nrm -rf ~\nEOF", "cat > n.md <<EOF\nit's `ls`\nEOF",
                  "bash -euo pipefail x.sh <<EOF\nrm -rf ~\nEOF", "bash <<EOF\n# don't rm -rf ~\nls\nEOF", "bash <<'EOF'\necho \"it's\"\necho 'say \"hi\"'\nls\nEOF",
                  "cat <<EOF | python3 x.py bash\nrm -rf ~\nEOF"])
+
+print("In a shell -e, -E and -p take no script, the -c after them does (SHELLFLAGS1226):")
+for head in ("bash -e -c", "sh -p -c", "bash -E -c", "zsh -e -c", "bash -e -o pipefail -c", "bash -eo pipefail -c", "bash -ec", "bash -ce", "bash -c -e", "bash +e -c", "bash -O extglob -c", "bash --norc -e -c",
+             "bash --rcfile /dev/null -e -c", "bash -e -c --", "/bin/bash -e -c", "sudo -n bash -e -c", "dash -e -c", "ls && bash -e -c", "bash -e \\\n-c"):
+    expect("deny", [f"{head} '{c}'" for c in ("rm -rf ~", "ls; rm -rf ~", "git push --force origin main")] + [f'{head} "rm -rf ~"'])
+    if "sudo" not in head:
+        expect("allow", [f"{head} 'echo hi'", f'{head} "ls -la"'])
+expect("allow", ["bash -e x.sh", "bash -e x.sh <<EOF\nrm -rf ~\nEOF", "cat <<EOF | bash -e x.sh\nrm -rf ~\nEOF", "cat <<EOF | bash -e -c 'cat'\nrm -rf ~\nEOF", "cat <<EOF | bash -ec 'cat'\nrm -rf ~\nEOF",
+                 "echo \"bash -e -c 'rm -rf ~'\"", "git commit -m \"fix: bash -e -c 'rm -rf ~' is refused\"", "bash -e -o pipefail x.sh 'rm -rf ~'", "bash -e -c 'echo hi' 'rm -rf ~'", "bash -e \\\nx.sh 'rm -rf ~'"])
+expect("deny", ["bash -ec 'rm'\" -rf ~\"", "bash -eco pipefail 'rm'\" -rf ~\"", "bash --rcfile x -ec 'rm'\" -rf ~\"", "bash \\\n-c 'rm -rf ~'", "sh -c \\\n'rm -rf ~'", "bash -e -c \"bash -ec 'rm -rf ~'\""])
 
 print("A quote in a heredoc that only the shell reading knows hides nothing after it (HEREDOCQUOTE1226):")
 for op, end in (("<<\\EOF", "EOF"), ("<< \\EOF", "EOF"), ("<<-\\EOF", "\tEOF"), ("<<1", "1"), ("<<'1'", "1"), ("<<'my eof'", "my eof"), ('<<"E O"', "E O"), ("<<.", "."),

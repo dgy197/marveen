@@ -71,6 +71,8 @@ harness sets, not the command.
   and `cat <<EOF | bash`. A quote in a comment of that script, or in a heredoc inside it, hides nothing. Not covered: a script
   that reaches the shell another way (`eval "$(cat <<EOF ...)"`, `source /dev/stdin <<EOF`, `{ cat <<EOF ...; } | bash`,
   `echo '...' | bash`, `bash <<<'...'`, `ssh h <<EOF` with no command), and a delimiter with a quote in it (`<<"it's"`).
+- **SHELLFLAGS1226**: `-e`, `-E` and `-p` take no script in a shell: the script of `bash -e -c '...'` and the body of
+  `bash -e <<EOF` are judged.
 - **COMMENTQUOTE1226**: a quote in a comment at the end of a line (`ls # don't`) or an escaped one in `$'...'` does not hide the
   lines after it.
 - The credential folders and `.env` are refused in any case (`~/.SSH`): the macOS disk does not tell them apart.

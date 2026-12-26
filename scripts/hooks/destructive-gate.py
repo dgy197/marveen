@@ -420,12 +420,14 @@ def _shell_on_stdin(stage):
         return False
     rest = iter(words[at + 1:])
     for w in rest:
-        if w in ('-', '-s'):
+        if re.match(r'^(-\w*c|--command$)', w):
+            return False                     # its script is an argument: the body is only the input of that
+        if re.match(r'^-\w*s\w*$|^-$', w):
             return True
         if re.match(r'^([-+]\w*[oO]|--rcfile|--init-file)$', w):
             next(rest, None)                 # -o pipefail
-        elif w in SCRIPT_FLAGS or w[0] not in '-+':
-            return False                     # its script is an argument or a file: the body is only the input of that
+        elif w[0] not in '-+':
+            return False                     # or a file
     return True
 
 
@@ -604,7 +606,24 @@ def _script_arg_ranges(text):
                     e += 1
                 out.append((j, e))
             break
+    # SHELLFLAGS1226: in a shell -e, -E and -p take no script, so `bash -e -c '...'` was left for prose above.
+    return out + [(j, e) for j, e, _broken in _shell_c_ranges(text) if (j, e) not in out]
+
+
+def _shell_c_ranges(text):
+    """The quoted script of `bash -e -c '...'`: (start, end, does a line break stand in front of it)."""
+    out, state = [], _quote_map(text)
+    for m in _SHELL_C_RE.finditer(text):
+        if not state[m.start()] and re.search(r'(?<!\S)(?:-\w*c|--command\b)', m.group(1)):
+            j = e = m.end() + 1
+            while e < len(text) and state[e]:
+                e += 1
+            out.append((j, e, '\\\n' in m.group(0)))
     return out
+
+
+_SHELL_C_RE = re.compile(r"""(?<![\w-])(?:ba|z|da|k)?sh((?:(?:[ \t]|\\\n)+(?:[-+]\w*[oO](?:[ \t]|\\\n)+\w+|--(?:rcfile|init-file)[ \t]+[^\s-]\S*"""
+                         r"""|--[a-z][\w-]*|--|[-+]\w+))+)(?:[ \t]|\\\n)+(?=['"])""")
 
 
 # marveen #2482: a burkolok PARANCSSZTRINGJE is futo kod, nem proza. `flock FILE -c '...'`,
@@ -1074,10 +1093,18 @@ def _sub_scripts(toks, idx):
         return [' '.join(t for t, _sp in toks[idx + 1:])]
     if idx is None or os.path.basename(toks[idx][0]) not in _SHELLS:
         return []
+    out, takes, words = [], False, iter([t for t, _sp in toks[idx + 1:]])
     for k in range(idx + 1, len(toks)):
         if toks[k][0] in ('-c', '--command') and k + 1 < len(toks):
-            return [toks[k + 1][0]]
-    return []
+            out.append(toks[k + 1][0])
+            break
+    for w in words:                          # SHELLFLAGS1226: -ec, -c -e, -c --: the script is the first word that is no option
+        takes = takes or bool(re.match(r'^(-\w*c\w*|--command)$', w))
+        if re.match(r'^([-+]\w*[oO]|--rcfile|--init-file)$', w):
+            next(words, None)
+        elif w[:1] not in ('-', '+'):
+            return out + ([w] if takes and w not in out else [])
+    return out
 
 
 def _under(path, root):
@@ -2367,6 +2394,11 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False):
     # mert nem a parancsnevrol szol: a burok parancsneve legitim (python3), a
     # payload tartalma nem. A payload a TELJES parancsbol jon, nem egy szegmensbol,
     # ezert ha barhol allt benne `cd`, a munkakonyvtar nem eldontheto -- None.
+    for a, b, broken in _shell_c_ranges(text):
+        if broken:                           # the segments end at that line break, so none of them has both the shell and its script
+            if _depth >= _MAX_NEST:
+                block('Tul melyen egymasba agyazott shell-szkript: a kapu nem koveti vegig, ezert nem engedi at.')
+            check_bash(text[a:b], _depth + 1, None if saw_cd else entry_cwd)
     for payload in interpreter_payloads(cmd, shell):
         check_payload(payload, _depth, None if saw_cd else entry_cwd)
 
