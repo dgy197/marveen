@@ -1271,7 +1271,7 @@ def _command_scripts(words):
 # TAILCHECK1226: the programs that the gate judges, and the commands whose arguments are data (text, names, patterns), not a command.
 _JUDGED = BANNED_CMDS | RM_LIKE_CMDS | set(_SHELLS) | {'find', 'git', 'gh', 'rsync', 'eval', 'su', 'runuser', 'fish', 'xargs', 'parallel'}
 _DATA_HEADS = _NAME_ONLY | BANNED_CMDS | RM_LIKE_CMDS | {
-    'for', 'case', 'select', 'ls', 'man', 'which', 'type', 'whereis', 'whence', 'hash', 'command', 'test', '[', '[[', 'export', 'local', 'read', 'declare',
+    'for', 'case', 'select', 'ls', 'man', 'which', 'type', 'whereis', 'whence', 'hash', 'test', '[', '[[', 'export', 'local', 'read', 'declare',
     'typeset', 'set', 'unset', 'return', ':', 'true', 'cd', 'pgrep', 'pkill', 'killall', 'brew', 'diff', 'cmp', 'cp', 'touch', 'mkdir', 'chmod', 'stat', 'file', 'ln', 'du',
     'md5', 'shasum', 'open', 'basename', 'dirname', 'rsync', 'say', 'security', 'claude'}
 _PLAIN_WORD_RE = re.compile(r'[\w@%+=:,./~*?\[\]{}$^!-]+')
@@ -1281,12 +1281,14 @@ _tails_seen = set()                          # the tails of this command that pa
 
 
 def _command_line(words):
-    """The words as a command line. A `~`, a `$X` or a wildcard is left to expand, quoted or not: that is the stricter reading."""
+    """The words as a command line that reads back as the same words. In a word without white space a `~`, a `$X` or a wildcard is left to
+    expand, quoted or not: that is the stricter reading. Single quotes, so a script with a heredoc in it stays as it was."""
     out = []
     for w in words:
         if not _PLAIN_WORD_RE.fullmatch(w):
             home = re.match(r'(?:~[\w.-]*/)?', w).group()
-            w = home + '"' + re.sub(r'(["\\`]|\$(?!\w|\{\w+\}|[@*]))', r'\\\1', w[len(home):]) + '"'
+            parts = [w[len(home):]] if re.search(r'\s', w) else re.split(r'(\$(?:\w+|\{\w+\}))', w[len(home):])
+            w = home + ''.join(p if i % 2 else "'" + p.replace("'", "'\\''") + "'" for i, p in enumerate(parts))
         out.append(w)
     return ' '.join(out)
 
@@ -1328,8 +1330,10 @@ def _tail_scripts(words, dollar_names):
     out = [_command_line(words[k:])] if name in dollar_names else []
     if name == 'find':
         return out + [s for j, w in enumerate(args) if w in _FIND_EXEC for s in _tail_scripts(args[j + 1:], dollar_names)]
-    if name in _DATA_HEADS or _is_shell(words[k]):
+    if name in _DATA_HEADS or _is_shell(words[k]) or (name == 'command' and re.match(r'-\w*[vV]', ' '.join(args))):     # command -v rm mv: only asks
         return out
+    if name == 'command':                    # what follows stands where a command stands: command {rm,-rf,x}
+        return out + _tail_scripts(args[next((j for j, w in enumerate(args) if w[:1] != '-'), len(args)):], dollar_names | _JUDGED)
     judged = [j for j, w in enumerate(args[:-1]) if os.path.basename(w) in _JUDGED or os.path.basename(w) in HOOKS_MUTATORS]
     if len(judged) > _MAX_TAILS:
         block('Tul sok parancsnev egyetlen parancs argumentumai kozott (%d): a kapu nem tudja vegigkovetni, ezert nem engedi at.' % len(judged))
