@@ -93,6 +93,8 @@ harness sets, not the command.
   install: in the main checkout and in every worktree, which share the branches. Where the folder cannot be told (`-C $X`, `GIT_DIR`,
   `--git-dir`, a folder that is not there yet) they are refused too. Another repository and `git branch -d` are free. Not covered: a
   git alias, `git branch -f` and `-M` over an existing branch, `git update-ref --stdin`, `git worktree remove --force`.
+- **QUOTEDHASH1226**: a line that starts with a `#` inside a quote (a commit message), or in a word joined by a backslash over the line, is no
+  comment: the command is also judged with only that text blanked, so what stands behind the quote is seen.
 - **GITWORDS1226**: a git or gh command is also judged as the words the shell gets, whatever their quoting (`git pu\sh`, `git branch "-"D x`,
   `gh repo dele\te`, `env GIT_D''IR=...`), and without `--config-env` and `--attr-source`, which take a word of their own. Not covered: a
   subcommand from a variable (`git $P --force`), git and gh aliases.

@@ -74,6 +74,7 @@ Regresszios teszt: scripts/__tests__/destructive-gate.test.py
 
 Blokkolas: exit 2 + indoklas a stderr-re (a Claude Code ezt visszaadja az agensnek).
 """
+import bisect
 import fnmatch, functools, json, os, re, sys, unicodedata
 
 # Parancsok, amelyeket nem az agens dont el. Nem stilus-kerdes: mindegyik adatot vagy
@@ -310,37 +311,59 @@ def _heredoc_word(cmd, i):
     return ''.join(out), min(i, n)
 
 
+_FOREIGN_RE = re.compile(r'\b(?:python[\d.]*|node|perl|ruby|php)\b')
+_HASH_LINE_RE = re.compile(r'(?:\A|(?<=\n))[^\S\n]*(#)')
+_HASH_TEXT_RE = re.compile(r'(?:[^\n"`$\\]|\$(?!\()|\\[^\n])*')      # up to the end of the quote, of the line, or a substitution
+
+
 @functools.lru_cache(maxsize=64)
 def _shell_lex(cmd):
-    """HEREDOCLEX1226: ([(body start, body end, is it a program)], plain, opens), read the way the shell reads it. In the ranges
+    """HEREDOCLEX1226: ([(body start, body end, is it a program)], plain, opens, hashes), read the way the shell reads it. In the ranges
     of `plain` (a comment, an escape in $'...') a quote character opens and closes nothing. `opens` has, for every body, where
     its line starts, where its `<<` starts and its delimiter ends, where the line ends, and whether it stands in backticks.
+    `hashes` has the text from a `#` that starts a line and no comment (QUOTEDHASH1226): in a quote, or in a word joined over the line.
 
     `echo '<<X'`, `ls # <<X`, `echo $((1<<X))` and `cat <<<X` open no heredoc: the lines after them RUN. A body ends at the
     exact delimiter line, and one line can open several.
     """
     bodies, plain, opens, pending, stack = [], [], [], [], ['']
+    hashes, starts = [], [m.start(1) for m in _HASH_LINE_RE.finditer(cmd)]
+
+    def in_quote(a, b):
+        for at in starts[bisect.bisect(starts, a):bisect.bisect(starts, b - 1)]:
+            e = cmd.find('\n', at, b)
+            hashes.append((at, b if e < 0 else e))
+
     i, n, line, arith = 0, len(cmd), 0, _arith_ends(cmd)
     while i < n:
         c, ctx = cmd[i], stack[-1]
         quoted = ctx == '"' or ctx == '"{'
         if c == '\\':
+            if cmd.startswith('\n#', i + 1) and not quoted:
+                k = i
+                while cmd[max(0, k - 2):k] == '\\\n':
+                    k -= 2
+                if k and cmd[k - 1] not in ' \t\n;|&()`<>':
+                    hashes.append((i + 2, i + 2 + len(re.match('#*', cmd[i + 2:]).group())))
             i += 2
         elif c == '"':
             stack.pop() if ctx == '"' else stack.append('"')
             i += 1
         elif c == "'" and not quoted:
             e = cmd.find("'", i + 1)
+            in_quote(i, n if e < 0 else e)
             i = n if e < 0 else e + 1
         elif cmd.startswith('$$', i):
             i += 2
         elif cmd.startswith("$'", i) and not quoted:
             i += 2
+            opened = i
             while i < n and cmd[i] != "'":
                 if cmd[i] == '\\':
                     plain.append((i, i + 2))
                     i += 1
                 i += 1
+            in_quote(opened, min(i, n))
             i += 1
         elif cmd.startswith(('$((', '$['), i) and i + 1 in arith:
             i = arith[i + 1]
@@ -357,6 +380,8 @@ def _shell_lex(cmd):
             stack.pop()
             i += 1
         elif quoted or ctx == '{':
+            if c == '#' and bisect.bisect(starts, i) > bisect.bisect_left(starts, i):
+                hashes.append((i, _HASH_TEXT_RE.match(cmd, i).end()))
             i += 1
         elif cmd.startswith('((', i) and i in arith:
             i = arith[i]
@@ -398,13 +423,15 @@ def _shell_lex(cmd):
                         break
                     i = min(e + 1, n)
                 bodies.append((start, i, _heredoc_opener_runs_body(cmd[line:at].replace('\\\n', ' '))))
+                if bodies[-1][2] and not _FOREIGN_RE.search(cmd[line:at]):       # a script of its own, with its own quotes
+                    hashes += [(start + a, start + b) for a, b in _shell_lex(cmd[start:i])[3]]
                 e = cmd.find('\n', i)
                 i = n if e < 0 else e + (at != pending[-1][2])
             line = i + 1 if pending else i
             del pending[:]
         else:
             i += 1
-    return bodies, plain, opens
+    return bodies, plain, opens, hashes
 
 
 _REDIR_RE = re.compile(r'&>>?\s*[^\s;|&]+|\d*<<-?\s*[^\s;|&<]+|\d*[<>]&[\d-]+|\d*>[>|]?\s*[^\s;|&<>()]+')
@@ -442,7 +469,7 @@ def _shell_script(cmd, _inner=False):
     `bash <<EOF`, and `cat <<EOF | bash` as well. In that script a quote in a comment is no quote, and what is in the heredocs of
     the script is data again, unless a shell runs that too. Every other body is blank here: the other checks read those.
     """
-    bodies, plain, opens = _shell_lex(cmd)
+    bodies, plain, opens, _hashes = _shell_lex(cmd)
     text = _blank_ranges(cmd, [r for r in plain if cmd[r[0]] == '#']).replace('\\\n', '  ')
     edits, found = [(a, b, ''.join(' ' if c in '\'"`\\' else c for c in cmd[a:b])) for a, b in plain], _inner
     for k, ((a, b, runs), (line, at, end, eol, _ticks)) in enumerate(zip(bodies, opens)):
@@ -1159,7 +1186,7 @@ def _heredoc_substs(cmd):
     `$(...)` and a backtick run there, inside quotes too; `\\$(` does not, and nothing runs in the body of `<<'EOF'`. The shell joins
     the lines that end in a backslash before it looks for the delimiter: `x \\` + `EOF` ends no body, and in bash `EO\\` + `F` does.
     """
-    bodies, _plain, opens = _shell_lex(cmd)
+    bodies, _plain, opens, _hashes = _shell_lex(cmd)
     out, line, after = [], None, 0
     for (a, b, _runs), (opener, at, end, _eol, ticks) in zip(bodies, opens):
         if opener == line:
@@ -2762,7 +2789,7 @@ _FIND_DELETE_SUBST_RE = re.compile(r'(?<![\w/.\-"\x27])find\b[^;&|\n]*(?:\$\(|`)
                                    r'(?<![\w/.\-"\x27])find\b[^;&|\n]*-delete\b[^;&|\n]*(?:\$\(|`)')
 
 
-def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False):
+def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False, _hashes=True):
     # COMMENTQUOTE1226: `ls # don't` opens no quote, `$'\\''` closes none: the next line runs. Checked without those marks too,
     # not instead.
     if not _depth:
@@ -2784,25 +2811,31 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False):
         # NAMECASE1226: `RM -rf x` runs rm. Checked with the names folded too, not instead.
         folded = _fold_names(cmd)
         if folded != cmd:
-            check_bash(folded, _depth, cwd)
+            check_bash(folded, _depth, cwd, _hashes=False)
         bare_cmd = list(cmd)
         for a, b in _shell_lex(cmd)[1]:
             bare_cmd[a:b] = [' ' if c in '\'"`\\' else c for c in bare_cmd[a:b]]
         if ''.join(bare_cmd) != cmd:
-            check_bash(''.join(bare_cmd), _depth, cwd)
+            check_bash(''.join(bare_cmd), _depth, cwd, _hashes=False)
         # HEREDOCQUOTE1226: a body that only the shell reading knows (`<<\EOF`, `<<1`, `<<'my eof'`) stays in the text, and a
         # lone quote in it would hide the lines after it. Checked with the bodies of that reading too, not instead.
         if [sorted(r) for r in _heredoc_body_ranges(cmd, True)] != [sorted(r) for r in _heredoc_body_ranges(cmd)]:
-            check_bash(cmd, _depth, cwd, True)
+            check_bash(cmd, _depth, cwd, True, _hashes=False)
         # A body that runs (`python3 - <<PY`) is in the text of both, with its quotes: `# don't`. So the lines around the bodies
         # are checked by themselves as well, in the shell's reading: the old one takes the end of a `<<\EOF` for a command.
         around = _blank_ranges(cmd, [(a, b) for a, b, _runs in _shell_lex(cmd)[0]])
         if around != cmd:
-            check_bash(around, _depth, cwd, True)
+            check_bash(around, _depth, cwd, True, _hashes=False)
         # SHELLBODY1226: and the body that a shell runs is a script of its own, with its own comments and heredocs.
         script = _shell_script(cmd)
         if script is not None and script != cmd:
             check_bash(script, _depth, cwd, True)
+    # QUOTEDHASH1226: `echo 'a\n# b'`: that line is no comment, and blanking it takes the end of the quote away, so what follows
+    # would be prose. Checked with only the text in the quote blanked too, not instead. The variants above do not start it again
+    # (`_hashes`): it has the same variants itself.
+    hashes = _hashes and _shell_lex(cmd)[3]
+    if hashes:
+        check_bash(_blank_ranges(cmd, hashes), _depth, cwd, shell, _written_out)
     text = scannable(cmd, shell)
     if _FIND_DELETE_SUBST_RE.search(text):
         block('find -delete egy parancs-helyettesitessel ($(...) vagy backtick) a soraban: a kiindulo utat a kapu '

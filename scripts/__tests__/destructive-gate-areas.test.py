@@ -438,7 +438,7 @@ expect("deny", ["cat <<\\EOF\nit's\nEOF\nrm -rf Documents"], cwd=HOME)
 
 print("A long command does not hold the gate up (a hook that times out lets the call through):")
 for name, cmd in (("$((", "$((" * 4000), ("((a) b", "((a) " * 6000 + ")" * 6000), ("$[", "$[" * 5000), ("heredocs", "cat <<A\nA\n" * 3000), ("comments", "ls # it's\n" * 3000), ("quoted heredocs", "cat <<\\A\nit's\nA\n" * 2000),
-                  ("joined end lines", "cat <<A\nx \\\nA\n" * 1500), ("$( in a body", "cat <<A\n" + "$(" * 5000 + "\nA"), ("$(${ in a body", "cat <<A\n" + "$(${ ) " * 3000 + "\nA"), ("$(echo ${X}) in a body", "cat <<A\n" + "$(echo ${X:-)}) " * 700 + "\nA"), ("nested $(${", "cat <<A\n" + "$(: ${X:-)" * 1000 + "})" * 1000 + "\nA"), ("plain git", "".join("git log -%d\n" % k for k in range(1500))), ("quoted -C", "git -C '/a b' branch -d x\n" * 1000), ("-C, all different", "".join("git -C \"/a %d\" branch -d x\n" % k for k in range(1000))), ("` in a body", "cat <<A\n" + "`" * 5001 + "\nA"), ("$(ls) in a body", "cat <<A\n" + "".join("$(ls %d)\n" % k for k in range(1500)) + "A")):
+                  ("joined end lines", "cat <<A\nx \\\nA\n" * 1500), ("$( in a body", "cat <<A\n" + "$(" * 5000 + "\nA"), ("$(${ in a body", "cat <<A\n" + "$(${ ) " * 3000 + "\nA"), ("$(echo ${X}) in a body", "cat <<A\n" + "$(echo ${X:-)}) " * 700 + "\nA"), ("nested $(${", "cat <<A\n" + "$(: ${X:-)" * 1000 + "})" * 1000 + "\nA"), ("# in quotes", "git commit -m 'a\n# b'\n" * 1000), ("# in one quote", "echo '" + "a\n# b\n" * 4000 + "'"), ("plain git", "".join("git log -%d\n" % k for k in range(1500))), ("quoted -C", "git -C '/a b' branch -d x\n" * 1000), ("-C, all different", "".join("git -C \"/a %d\" branch -d x\n" % k for k in range(1000))), ("` in a body", "cat <<A\n" + "`" * 5001 + "\nA"), ("$(ls) in a body", "cat <<A\n" + "".join("$(ls %d)\n" % k for k in range(1500)) + "A")):
     start = time.time()
     verdict(cmd)
     ok = time.time() - start < 4
@@ -530,6 +530,18 @@ expect("allow", ["echo 'git branch -D x'; git status", "echo 'gh repo delete o/r
 expect("allow", ["git b\\ranch -D x # git branch -D x", "git status; git branch -D x", "git b\\ranch -d x # GIT_DIR"], cwd=OTHER)
 expect("deny", [f"export GIT_D''IR={ROOT}/.git; git b\\ranch -D x # GIT_DIR", f"export GIT_D''IR={ROOT}/.git; : GIT_DIR; git b\\ranch -D x", f"# GIT_DIR\nexport GIT_D''IR={ROOT}/.git; git b\\ranch -D x",
                 f"export GIT_D''IR={ROOT}/.git; echo GIT_DIR; git b\\ranch -D x", f"export GIT_D''IR={ROOT}/.git; git -C . b\\ranch -D x # GIT_DIR", f"export GIT_COMMON_D''IR={ROOT}/.git; git b\\ranch -D x # GIT_COMMON_DIR"], cwd=OTHER)
+
+print("A line that starts with a # in a quote is no comment (QUOTEDHASH1226, U1 of the review of 9c506886):")
+for q in ("'", '"', "$'"):
+    e = q[-1]
+    for bad in ("rm -rf ~", f"mv {ROOT}/store /tmp/x", "git push --force origin main"):
+        expect("deny", [f"echo {q}a\n# b{e}\n{bad}", f"echo {q}a\n# b{e}; {bad}", f"echo {q}a\n  # b\nc\n#{e} && {bad}", f"git commit -m {q}subject\n\n# note{e}\n{bad}"], cwd=ROOT)
+expect("deny", ["it's\n# '\nrm -rf ~", "echo \"a\n# $(rm -rf ~)\"", "echo \"a\n# `rm -rf ~`\"", "echo \"a\n# \\\" b\"\nrm -rf ~", "echo \"a\n# $X b\"\nrm -rf ~", "echo \"${x:-\n# }\"\nrm -rf ~", "x=\"$(echo 'a\n# b'\nrm -rf ~)\"",
+                "bash -c \"echo 'a\n# b'\nrm -rf ~\"", "bash <<'EOF'\necho 'a\n# b'\nrm -rf ~\nEOF", "bash <<EOF\necho \"a\n# b\"\nrm -rf ~\nEOF", "# it's\necho 'a\n# b'\nrm -rf ~", "cat <<'EOF'\nit's\nEOF\necho 'a\n# b'\nrm -rf ~",
+                "echo 'a\n# b'\npython3 -c 'import shutil; shutil.rmtree(\"/x\")'", "echo 'a\n# b'; echo 'c\n# d'\nrm -rf ~", "echo 'a\n# b'\nRM -rf ~", "echo 'a\n# b'\nls # it's\nrm -rf ~", "echo 'a\n# b'\nls # it's 5\"\nrm -rf ~", "echo 'a\n# b'\npython3 -c '\n# c\nimport shutil; shutil.rmtree(\"/x\")'", "echo 'a\n# b'; bash -c '\n# c\nrm -rf ~'", "# it's\necho 'a\n# b'\nRM -rf ~", "cat <<\\EOF\nit's\nEOF\necho 'a\n# b'\nrm -rf ~", "echo a\\\n#b; rm -rf ~", "echo a\\\n##b; rm -rf ~", "echo a\\\n\\\n#b; rm -rf ~"])
+expect("deny", ["# it's\nrm -rf ~", "echo a \\\n# it's\nrm -rf ~", "echo 'a' # it's\nrm -rf ~", "$(\n# it's\nrm -rf ~\n)"])
+expect("allow", ["echo 'a\n# b'\nls", "bash <<'EOF'\necho 'a\n# rm -rf ~'\nls\nEOF", "bash <<'EOF'\nbash -c '\n# rm -rf ~\nls'\nEOF", "bash -c \"\n# \\\" rm -rf ~\nls\"", "python3 - <<'EOF'\nx = \"it's\"\ny = 'a\n# rm -rf ~'\nEOF", "git commit -m 'subject\n\n# rm -rf ~\n\nbody'", "git commit -m \"subject\n\n# git push --force\n# $X rm -rf ~\" && git status", "bash -c '\n# rm -rf ~\nls'", "bash -c \"\n# rm -rf ~\nls\"", "python3 -c '\n# shutil.rmtree(x)\nprint(1)'",
+                 "# rm -rf ~\nls", "echo a \\\n# b; rm -rf ~", "cat <<'EOF'\n# rm -rf ~\nit's\nEOF\nls", "gh pr create --body '## What\n\n# rm -rf ~\n- `x`' --title t", "echo \"a\n# $(date)\"\nls"])
 
 print("A copy that is no live install gives no area at all:")
 os.remove(ROOT + "/store/claudeclaw.db")
