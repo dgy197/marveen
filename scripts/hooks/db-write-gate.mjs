@@ -5887,7 +5887,91 @@ export function prefixedCdReadings(command) {
   return seen.lost && out.size ? 'undecidable' : out
 }
 
-function decide(toolName, toolInput, opts = {}, depth = 0, reading = false, moved = false) {
+// Card 1cf1eb54, WRAPPERCHDIR1226: `env -C DIR CMD` and `sudo -D DIR CMD` run CMD in DIR, but the rules above read its relative
+// names at the caller's directory, so `env -C <protected folder> tee <gate file>` passed. The command is judged once more
+// with the wrapper written as `; cd DIR && CMD`: every rule that follows a cd then follows it. A second text, so it only adds
+// denies. It keeps the directory for the rest of the text (a later relative write is read there too), and a redirection of the
+// same command is read at both places: the stricter side. The last -C counts, as env has it. A word that may hold the option
+// (`env $OPTS CMD`, `env {-C,DIR} CMD`) is a directory the gate does not know. Not seen: a wrapper named by a variable.
+const CHDIR_WRAPPER_HINT_RX = /e["'\\\n]*n["'\\\n]*v|s["'\\\n]*u["'\\\n]*d["'\\\n]*o/i
+const CHDIR_WRAPPERS = {
+  __proto__: null,
+  env: { dir: 'C', takes: 'uCSPa', long: ['--unset', '--split-string', '--argv0'] },
+  sudo: { dir: 'D', takes: 'ughprtUTCDRac', long: ['--user', '--group', '--host', '--prompt', '--role', '--type', '--other-user', '--command-timeout',
+    '--close-from', '--chroot', '--login-class', '--auth-type'] },
+}
+CHDIR_WRAPPERS.genv = CHDIR_WRAPPERS.env
+const bareWord = (raw) => raw.replace(/\\\r?\n|["'\\]/g, '')
+const MAYBE_OPTION_RX = /^(?:[$`][^=]*$|-[^=]*[$`]|[^=]*\{[^{}]*,)/
+const SPLIT_ROUNDS = 8
+export function wrapperDirReading(command, round = 0) {
+  const s = String(command ?? '')
+  if (!CHDIR_WRAPPER_HINT_RX.test(s)) return command
+  const { value } = openEnds(s)
+  const gapEnd = (i) => { PREFIX_GAP_RX.lastIndex = i; return PREFIX_GAP_RX.test(s) ? PREFIX_GAP_RX.lastIndex : -1 }
+  const wordEnd = (i) => (value[i] < 0 ? s.length : value[i])
+  // the next word of the command from i (redirections stepped over), or null at its end
+  const nextWord = (i) => {
+    for (;;) {
+      const g = gapEnd(i)
+      const at = g < 0 ? i : g
+      PREFIX_REDIRECT_RX.lastIndex = at
+      if (PREFIX_REDIRECT_RX.test(s)) { i = wordEnd(PREFIX_REDIRECT_RX.lastIndex); if (i <= at) return null; continue }
+      if (g < 0) return null
+      const end = wordEnd(at)
+      return end > at ? { at, end, raw: s.slice(at, end) } : null
+    }
+  }
+  let out = ''
+  let from = 0
+  let moved = -1 // where the text goes on after the last rewritten wrapper
+  for (let i = 0; i < s.length;) {
+    if (i && !/[\s;&|(){}'"`]/.test(s[i - 1])) { i++; continue }
+    const end = wordEnd(i)
+    const name = end - i > 400 ? '' : bareWord(s.slice(i, end))
+    const spec = CHDIR_WRAPPERS[name.slice(name.lastIndexOf('/') + 1).toLowerCase()]
+    if (!spec) { i++; continue }
+    let dir = null
+    let w = nextWord(end)
+    for (; w; w = nextWord(w.end)) {
+      const v = bareWord(w.raw)
+      if (MAYBE_OPTION_RX.test(v)) { dir = '"$UNKNOWN"'; if (!v.startsWith('-')) continue }
+      if (v === '--') { w = nextWord(w.end); break }
+      if (!v.startsWith('-')) { if (/^[A-Za-z_]\w*=/.test(v)) continue; break }
+      if (v === '-') continue
+      let opt = null // the option of this word that takes a value: { key, glued }
+      if (v.startsWith('--')) {
+        const eq = v.indexOf('=')
+        const flag = eq < 0 ? v : v.slice(0, eq)
+        const full = flag.length > 4 && '--chdir'.startsWith(flag) || flag === '--c' ? '--chdir' : spec.long.find((l) => flag.length > 2 && l.startsWith(flag))
+        if (full) opt = { key: full === '--chdir' ? spec.dir : full === '--split-string' ? 'S' : '', glued: eq < 0 ? null : v.slice(eq + 1) }
+      } else {
+        const k = [...v].findIndex((c, n) => n > 0 && spec.takes.includes(c))
+        if (k > 0) opt = { key: v[k], glued: v.slice(k + 1) || null }
+      }
+      if (!opt) continue
+      const at = w.at
+      let arg = opt.glued
+      if (arg === null) { w = nextWord(w.end); if (!w) break; arg = w.raw } else arg = `"${arg}"`
+      if (opt.key === spec.dir) dir = arg
+      else if (opt.key === 'S' && spec.dir === 'C') {
+        // env splits this text itself and reads options in it: it stands in the command as its own words
+        if (round >= SPLIT_ROUNDS) return 'undecidable'
+        const inner = /^(['"])([^'"]*|(?:(?!\1)[^])*)\1$/.exec(arg)
+        const lead = v.startsWith('--') ? '' : v.slice(0, v.indexOf('S'))
+        const text = s.slice(0, at) + (lead.length > 1 ? lead + ' ' : '') + (inner ? inner[2] : bareWord(arg)) + s.slice(w.end)
+        const read = wrapperDirReading(text, round + 1)
+        return read === text && moved < 0 ? command : read === text ? wrapperDirReading(out + s.slice(from, at) + text.slice(at), round + 1) : read
+      }
+    }
+    if (dir === null || !w) { i = Math.max(i + 1, end); continue }
+    out += s.slice(from, i) + (moved === i ? '' : '; ') + `cd ${dir} && `
+    from = i = moved = w.at
+  }
+  return moved < 0 ? command : out + s.slice(from)
+}
+
+function decide(toolName, toolInput, opts = {}, depth = 0, reading = false, moved = false, wrapped = false) {
   const name = String(toolName ?? '')
   if (/^mcp__/i.test(name)) return mcpDecision(name, toolInput, opts) ?? { deny: false }
   // A deny that only the sub-agent list gives gets its own message (ENVRELAXGATE1104).
@@ -5919,6 +6003,12 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false, move
     if (movedTexts === 'undecidable') return { deny: true, reason: 'quote-undecidable' }
     for (const text of movedTexts) {
       const r = decide('Bash', { ...toolInput, command: text }, opts, depth, reading, true)
+      if (r.deny) return r
+    }
+    const inDir = wrapped ? command : wrapperDirReading(command) // WRAPPERCHDIR1226
+    if (inDir === 'undecidable') return { deny: true, reason: 'quote-undecidable' }
+    if (inDir !== command) {
+      const r = decide('Bash', { ...toolInput, command: inDir }, opts, depth, reading, true, true)
       if (r.deny) return r
     }
     if (subOnly() && claudeMcpListWrite(command)) return { deny: true, reason: 'subagent-file' }
