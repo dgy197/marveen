@@ -2025,7 +2025,7 @@ _GIT_DIR_RE = re.compile(r'\bGIT_(?:COMMON_)?DIR\b')
 def _git_script(commands, cmd):
     """GITWORDS1226: the git and gh commands among `commands`, written out from the words the shell gets: `git pu\\sh`, `git branch "-"D x`,
     `gh repo dele\\te` and `env GIT_D''IR=x git ...` are what they run as. Every one of them: the same text elsewhere in `cmd` may be a comment or an `echo`."""
-    env = [] if _GIT_DIR_RE.search(cmd) else [w for words in commands for w in words if re.match(r'GIT_(?:COMMON_)?DIR=', w)][:1]
+    env = [w for words in commands for w in words if re.match(r'GIT_(?:COMMON_)?DIR=', w)][:1]
     lines = []
     for words in commands:
         k = 0

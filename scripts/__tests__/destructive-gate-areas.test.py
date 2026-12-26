@@ -527,7 +527,9 @@ expect("deny", ["echo 'git push --force origin main'; git pu\\sh --force origin 
                 "gh repo $'\\u0064elete' o/r --yes", "gh api -X $'\\u0044ELETE' repos/o/r", "gh api graphql -f query=$'mutation{\\u0064eleteRef(a)}'", "gh repo $'\\U00000064elete' o/r --yes", "gh repo $'\\144elete' o/r"])
 expect("allow", ["echo 'git branch -D x'; git status", "echo 'gh repo delete o/r'; gh repo view o/r", "git log --grep $'\\u0064elete'", "git add . && git commit -m 'x' && git push origin fix/x",
                  f"git -C '{OTHER}' branch -D x", f"git -C '{OTHER}' branch -D \"x\""], cwd=ROOT)
-expect("allow", ["git b\\ranch -D x # git branch -D x", "git status; git branch -D x"], cwd=OTHER)
+expect("allow", ["git b\\ranch -D x # git branch -D x", "git status; git branch -D x", "git b\\ranch -d x # GIT_DIR"], cwd=OTHER)
+expect("deny", [f"export GIT_D''IR={ROOT}/.git; git b\\ranch -D x # GIT_DIR", f"export GIT_D''IR={ROOT}/.git; : GIT_DIR; git b\\ranch -D x", f"# GIT_DIR\nexport GIT_D''IR={ROOT}/.git; git b\\ranch -D x",
+                f"export GIT_D''IR={ROOT}/.git; echo GIT_DIR; git b\\ranch -D x", f"export GIT_D''IR={ROOT}/.git; git -C . b\\ranch -D x # GIT_DIR", f"export GIT_COMMON_D''IR={ROOT}/.git; git b\\ranch -D x # GIT_COMMON_DIR"], cwd=OTHER)
 
 print("A copy that is no live install gives no area at all:")
 os.remove(ROOT + "/store/claudeclaw.db")
