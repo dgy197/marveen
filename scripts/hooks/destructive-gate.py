@@ -960,11 +960,64 @@ _GLOB = re.compile(r'[*?\[\]]')
 _NULL_REDIRECT = re.compile(r'^(?:[0-9]?>{1,2}|&>)/dev/null$|^[0-9]>&[0-9]$')
 AREA_HINT = ('\nTakaritani itt szabad, szo szerint kiirt uttal (valtozo, "..", burkolo es atiranyitas nelkul): a sajat '
              'worktree-d (%s/<fa>), a sajat scratchpaded, es a sajat agens-mappadban egyes fajlok (nem rekurzivan, '
-             'beallitas-, token- es memoria-fajl nem).' % WORKTREES)
+             'beallitas-, token- es memoria-fajl nem). A takaritas KULON hivasban menjen: mv, cp, git, tar, python vagy sajat '
+             'szkript utan, ugyanabban a parancsban nem engedett.' % WORKTREES)
 _OWN_PROTECTED = ('.claude', '.git', '.mcp', '.dashboard-token', '.env', 'claude.md', 'soul.md', 'agents.md', 'memory.md',
                   'ceges-terkep.md', 'agent-config')
 _OWN_PROTECTED_EXACT = ('memory',)
 _CWD_OPAQUE = {'pushd', 'popd', 'chdir', 'builtin', 'eval', 'source', '.', 'alias', 'trap'}
+
+
+_FIND_WRITES = {'-exec', '-execdir', '-ok', '-okdir', '-fprint', '-fprint0', '-fprintf', '-fls'}
+# Commands that cannot put a symlink in the way of the cleanup that follows them.
+_CALM_CMDS = {'cd', 'ls', 'echo', 'printf', 'pwd', 'true', 'false', ':', 'test', '[', '[[', 'exit', 'cat', 'head', 'tail', 'grep',
+              'wc', 'stat', 'du', 'df', 'date', 'sleep', 'basename', 'dirname', 'realpath', 'readlink', 'diff', 'cmp', 'shasum',
+              'rm', 'rmdir', 'unlink', 'mkdir', 'touch', 'find'}
+_CALM_KEYWORDS = {'if', 'then', 'elif', 'else', 'fi', '!', '{', '}'}
+
+
+def _calm_segment(seg):
+    """Is this one of the plain commands above, under its own name? A wrapper, a variable, a path of its own: no."""
+    toks = _bare_tokens(seg)
+    k = 0
+    while k < len(toks) and toks[k][0] in _CALM_KEYWORDS:
+        k += 1
+    if k >= len(toks):
+        return True
+    if all(re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', w) for w, _sp in toks[k:]):
+        return not any(re.match(r'^(?:PATH|IFS|ENV|BASH_ENV|ZDOTDIR|CDPATH)=', w) for w, _sp in toks[k:])
+    name = re.sub(r'^/(?:usr/)?bin/', '', toks[k][0])
+    return name in _CALM_CMDS and not (name == 'find' and {w for w, _sp in toks} & _FIND_WRITES)
+
+
+def _calm_before(cmd, text, foreign):
+    """For every segment: can nothing that runs before it change where a path leads (LINKSWAP1226)?
+
+    The gate resolves links when the hook runs. `mv link q && rm -f q/x`, or a python, cp, tar or git call before the rm,
+    makes the link only after that. Where the order of the text is not the order of the run (a function, a
+    subshell, a background job), every other segment counts as "before".
+    """
+    split = _split_at(text, foreign)
+    segs = [text[a:b] for _d, a, b in split]
+    if '<<' in cmd and ('$(' in cmd or '`' in cmd):
+        return [False] * len(segs)           # a heredoc body is not in the text, but its $(...) runs
+    if any(not _calm_segment(s) for sub in _quoted_substitutions(text, foreign) for s in segments(sub)):
+        return [False] * len(segs)
+    data, code = _heredoc_body_ranges(cmd)
+    closers = {b for _a, b in data + code}   # the line that ends a heredoc is no command
+    calm = [a + len(s) - len(s.lstrip()) in closers or _calm_segment(s) for (_d, a, _b), s in zip(split, segs)]
+    state = _quote_map(text)
+    unordered = any(not state[i] and (c in '()`' or (c == '&' and '&' not in (text[i - 1:i], text[i + 1:i + 2])
+                                                     and '>' not in (text[i - 1:i], text[i + 1:i + 2])))
+                    for i, c in enumerate(text))
+    if unordered:                            # a loop or `function f` opens with a segment that is not calm by itself
+        loud = calm.count(False)
+        return [loud == (not c) for c in calm]
+    out, so_far = [], True
+    for c in calm:
+        out.append(so_far)
+        so_far = so_far and c
+    return out
 
 
 def _own_agent_dir():
@@ -997,8 +1050,11 @@ def _glob_hits_protected(folder, pattern):
     return any(fnmatch.fnmatchcase(_fold(n), _fold(pattern)) for n in names)
 
 
-def _area_paths(tok, cwds):
-    """Every absolute place this argument can mean, or None when the text does not tell."""
+def _area_paths(tok, cwds, follow=False):
+    """Every absolute place this argument can mean, or None when the text does not tell.
+
+    follow: for a tool that goes INTO a symlink it is given (find, rsync), both the name and the place it leads to.
+    """
     if not _AREA_CHARS.match(tok):
         return None
     parts = tok.split('/')
@@ -1015,8 +1071,12 @@ def _area_paths(tok, cwds):
         p = os.path.expanduser(tok) if b is None else os.path.join(b, tok)
         parent, name = os.path.split(os.path.normpath(p))
         full = os.path.join(os.path.realpath(parent), name)
-        # "link/" is the folder the link points at, not the link.
-        out.append(os.path.realpath(full) if tok.endswith('/') else full)
+        # "link/" and "link/." are the folder the link points at, not the link.
+        into = parts[-1] in ('', '.')
+        if follow or into:
+            out.append(os.path.realpath(full))
+        if not into:
+            out.append(full)
     return out
 
 
@@ -1114,10 +1174,10 @@ def _area_find(toks, argstart, cwds):
             return False
         starts.append(tok)
     words = {t for t, _sp in toks[argstart:]}
-    if not starts or words & {'-follow', '-L', '-H', '-f'}:
+    if not starts or words & {'-follow', '-L', '-H', '-f'} or words & _FIND_WRITES:
         return False
     for tok in starts:
-        paths = _area_paths(tok, cwds)
+        paths = _area_paths(tok, cwds, follow=True)
         if not paths or not all(_in_area(p, True) for p in paths):
             return False
     return True
@@ -1183,15 +1243,19 @@ _RSYNC_FLAG = {'--archive', '--verbose', '--recursive', '--links', '--perms', '-
 
 def _check_rsync(toks, argstart, cwds, plain, cwd):
     """RSYNCDELETE1226: `rsync --delete` empties the target of whatever the source does not hold; an empty or mistyped
-    source makes it an rm -rf of the target. Allowed only where the same rm -r would be, and as a dry run."""
+    source makes it an rm -rf of the target. `--remove-source-files` is a mv: it empties the sources. Allowed only where
+    the same rm -r would be, and as a dry run."""
     deletes = lambda o: o.startswith('--del') and not o.startswith('--dela')   # noqa: E731 (openrsync takes prefixes)
-    if not any(deletes(t) for t, _sp in toks[argstart:]):
+    removes = lambda o: o.startswith('--rem') and not o.startswith('--remot')  # noqa: E731 (also --remove-sent-files)
+    into = any(deletes(t) for t, _sp in toks[argstart:])
+    away = any(removes(t) for t, _sp in toks[argstart:])
+    if not into and not away:
         return
     operands, skip, known, dry = [], False, True, False
     for tok, quoted_space in toks[argstart:]:
         if skip:
             skip = False
-        elif _NULL_REDIRECT.match(tok) or deletes(tok) or tok.split('=', 1)[0] in _RSYNC_FLAG:
+        elif _NULL_REDIRECT.match(tok) or deletes(tok) or removes(tok) or tok.split('=', 1)[0] in _RSYNC_FLAG:
             continue
         elif tok.startswith('--dry-run'):
             dry = True
@@ -1208,15 +1272,40 @@ def _check_rsync(toks, argstart, cwds, plain, cwd):
     if known and dry:
         return
     if known and len(operands) >= 2:
+        emptied = (operands[-1:] if into else []) + (operands[:-1] if away else [])
         if _live_install(PROJECT_ROOT):
-            paths = _area_paths(operands[-1][0], cwds) if plain else None
-            if paths and all(_in_area(p, True) for p in paths):
+            got = [_area_paths(t, cwds, follow=True) if plain and not _GLOB.search(t) else None for t, _sp in emptied]
+            if all(got) and all(_in_area(p, True) for g in got for p in g):
                 return
-        elif _rm_allowed(operands[-1:], 0, cwd)[0]:
+        elif _rm_allowed(emptied, 0, cwd)[0]:
             return
-    block('rsync --delete: a celmappabol mindent torol, ami a forrasban nincs; ures vagy elirt forrasnal ez a teljes '
-          'cel torlese. Csak a sajat worktree-d (%s/<fa>) vagy a sajat scratchpaded lehet a cel, szo szerint '
-          'kiirt uttal. Probafutas (--dry-run) szabad.' % WORKTREES)
+    block('rsync %s. Csak a sajat worktree-d (%s/<fa>) vagy a sajat scratchpaded urulhet igy, szo szerint kiirt uttal. '
+          'Probafutas (--dry-run) szabad.'
+          % ('--delete: a celmappabol mindent torol, ami a forrasban nincs; ures vagy elirt forrasnal ez a teljes cel torlese'
+             if into else '--remove-source-files: a forrasfajlokat a masolas utan torli, tehat athelyezes, mint az mv', WORKTREES))
+
+
+def _clean_is_dry(args):
+    """Does git read this as a dry run? In `-en`, `-e -n` and `--exclude -n` the n is a pattern, not the option."""
+    dry, k = False, 0
+    while k < len(args) and args[k] != '--':
+        a, value = args[k], False
+        if a.startswith('--'):
+            if a == '--dry-run':
+                dry = True
+            elif '=' not in a and '--exclude'.startswith(a):       # git takes a shortened long option too
+                value = True
+            elif a not in ('--force', '--quiet') and not a.startswith('--exclude='):
+                return False                                       # --no-dry-run, or one this reading does not know
+        elif a.startswith('-'):
+            flags, _e, rest = a[1:].partition('e')
+            dry, value = dry or 'n' in flags, bool(_e) and not rest
+        if value:
+            k += 1
+            if k < len(args) and re.search(r'[$`]', args[k]):
+                return False                                       # an empty variable would make the next word the pattern
+        k += 1
+    return dry
 
 
 def _check_git_clean(toks, argstart, cwds, plain, cwd):
@@ -1233,9 +1322,7 @@ def _check_git_clean(toks, argstart, cwds, plain, cwd):
         i += 2 if t in ('-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path') else 1
     if i >= len(toks) or toks[i][0] != 'clean':
         return
-    opts = [t for t, _sp in toks[i + 1:] if t.startswith('-')]
-    short = ''.join(o[1:] for o in opts if not o.startswith('--') and o != '-')
-    if 'n' in short or '--dry-run' in opts:
+    if _clean_is_dry([t for t, _sp in toks[i + 1:]]):
         return
     if clear and dirs and None not in dirs:
         if _live_install(PROJECT_ROOT):
@@ -1907,6 +1994,7 @@ def check_bash(cmd, _depth=0, cwd=None):
     # Own-area cleanup (OWNAREA1226): only in the command itself, and not next to a symlink it makes.
     areas = (_depth == 0 and len(cwd_sets) == len(segs) and _live_install(PROJECT_ROOT)
              and not re.search(r'(?<![\w.-])(?:ln|symlink)\b', text))
+    calm = _calm_before(cmd, text, foreign) if _live_install(PROJECT_ROOT) else [True] * len(segs)
     for seg_no, seg in enumerate(segs):
         toks = _bare_tokens(seg)
         idx, wrap_scripts = _wrapper_walk(toks)
@@ -1941,7 +2029,7 @@ def check_bash(cmd, _depth=0, cwd=None):
 
         for name, argstart in names:
             base = os.path.basename(name.replace('\\', ''))      # \rm is rm without its alias
-            plain = bare and argstart == idx + 1
+            plain = bare and argstart == idx + 1 and calm[seg_no]
             if base in MULTICALL_CMDS and argstart < len(toks) and not toks[argstart][1]:
                 base, argstart = os.path.basename(toks[argstart][0]), argstart + 1
             if base == 'find' and any(t == '-delete' for t, _sp in toks[argstart:]):
@@ -2043,6 +2131,9 @@ def main():
         # A tobbi governance-kapu is fail-closed ebben a repoban: ha a kapu nem tudja
         # elolvasni, mit engedelyezne, akkor nem engedelyez.
         sys.stderr.write('DESTRUKTIV-KAPU: a bemenet nem olvashato, ezert BLOKKOL.\n')
+        sys.exit(2)
+    if not isinstance(ev, dict):
+        sys.stderr.write('DESTRUKTIV-KAPU: a bemenet nem JSON-objektum, ezert BLOKKOL.\n')
         sys.exit(2)
     tool = ev.get('tool_name') or ''
     inp = ev.get('tool_input') or {}

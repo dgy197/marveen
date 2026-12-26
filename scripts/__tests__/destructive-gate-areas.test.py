@@ -34,6 +34,7 @@ for f in (ROOT + "/store/claudeclaw.db", OWN + "/CLAUDE.md", OWN + "/agent-confi
     open(f, "w").close()
 os.symlink(HOME, WT + "/a/home-link")
 os.symlink(ROOT, OWN + "/root-link")
+os.symlink(ROOT + "/store", WT + "/a/store-link")
 LIVE_GATE = os.path.join(ROOT, "scripts", "hooks", "destructive-gate.py")
 shutil.copyfile(GATE, LIVE_GATE)
 os.environ.update(HOME=HOME, CLAUDE_PROJECT_DIR=OWN)
@@ -96,7 +97,7 @@ expect("deny", [f"rm -rf {WT}", f"rm -rf {WT}/", f"rm -rf {WT}/*", f"rm -rf {WT}
                 f"rm -rf {WT}/a ~/Documents", f"find {WT} -name x -delete", f"find {WT}/a ~ -delete", f"find -L {WT}/a -delete",
                 f"find {WT}/a -follow -delete", f"find {WT}/a/home-link/ -delete", f"find {WT}/a -exec rm -rf ~ ';'",
                 f"mv {WT}/a/x ~/Documents/x", f"mv ~/Documents/x {WT}/a/x", f"mv {WT}/a/x {WT}/a/home-link", f"mv {WT}/a/x {WT}/a/y ~/Documents",
-                f"mv -t ~/Documents {WT}/a/x", f"mv {WT}/a/x {WT}", f"rm -rf {WT}/a/x --no-preserve-root", f"rm -rf {WT}/a\\ ~", f"rm -rf {WT}/a & rm -rf ~"])
+                f"mv -t ~/Documents {WT}/a/x", f"mv {WT}/a/x {WT}", f"rm -rf {WT}/a/x --no-preserve-root", f"rm -Z {WT}/a/x", f"rm -rf {WT}/a\\ ~", f"rm -rf {WT}/a & rm -rf ~"])
 expect("deny", ["rm -rf *", "rm -rf a*", "find . -delete"], cwd=WT)
 
 print("A relative path is trusted only where the text shows the folder:")
@@ -106,6 +107,7 @@ expect("deny", [f"cd {WT}/a | cat; rm -rf Documents", f"(cd {WT}/a && ls); rm -r
                 f"cd {WT}/a; cd -; rm -rf Documents", f"cd {WT}/a; pushd ~; rm -rf Documents", f"cd {WT}/$X && rm -rf dist",
                 f"cd {WT}/a/home-link && rm -rf Documents", f"CDPATH=~ cd {WT}/a && rm -rf Documents", f"cd {WT}/a && cd src/..; rm -rf x",
                 f"for d in 1 2; do cd {WT}/a; done; rm -rf Documents", f"command cd {WT}/a; rm -rf Documents"], cwd=HOME)
+expect("deny", ["if true; then cd ~; fi; rm -rf Documents", "[ -d x ] && { cd ~; }; rm -rf Documents", "command cd ~; rm -rf Documents"], cwd=WT + "/a")
 expect("allow", [f"cd {WT}/missing && rm -rf dist"], cwd=HOME)
 expect("deny", ["rm -rf dist"], cwd=None)
 
@@ -113,6 +115,26 @@ print("No wrapper, no nested shell, no symlink made on the way:")
 expect("deny", [f"ls | xargs rm -rf {WT}/a", f"env -C ~ rm -rf {WT}/a/x", f"sudo rm -rf {WT}/a", f"bash -c 'rm -rf {WT}/a'",
                 f"ln -s ~ {WT}/a/l && rm -rf {WT}/a/l/Documents", f"busybox rm -rf {WT}/a", f"unlink {WT}/a/x", f"timeout 5 mv {WT}/a/x {WT}/a/y",
                 f"python3 -c \"import shutil; shutil.rmtree('{WT}/a')\"", f"ssh h rm -rf {WT}/a; rm -rf ~"])
+
+print("A link that leads out is judged by where it leads (LINKSWAP1226):")
+expect("deny", [f"find {WT}/a/home-link/. -delete", f"find {WT}/a/store-link/. -name claudeclaw.db -delete", f"find {WT}/a {WT}/a/home-link/. -delete",
+                f"find {WT}/a/home-link -delete", f"rm -rf {WT}/a/home-link/.", f"rsync -a --delete /tmp/e/ {WT}/a/store-link/.",
+                f"rsync -a --delete /tmp/e/ {WT}/a/store-link", f"rsync -a --delete /tmp/e/ {WT}/a/store-*", f"cd {WT}/a && find home-link/. -delete"])
+print("... and a command before the cleanup may not put a link in its way:")
+RMQ = f"rm -f {WT}/a/q/claudeclaw.db"
+expect("deny", [f"mv {WT}/a/store-link {WT}/a/q; {RMQ}", f"mv {WT}/a/store-link {WT}/a/q && {RMQ}", f"cp -P {WT}/a/store-link {WT}/a/q && {RMQ}",
+                f"cp -R {WT}/a/store-link {WT}/a/q; {RMQ}", f"python3 -c \"import os;os.symlink('{ROOT}/store','{WT}/a/q')\" && {RMQ}",
+                f"node -e \"require('fs').symlinkSync('{ROOT}/store','{WT}/a/q')\" && {RMQ}", f"git -C {WT}/a checkout evil -- q && {RMQ}",
+                f"tar xf {WT}/a/l.tar -C {WT}/a && {RMQ}", f"./make-link.sh; {RMQ}", f"$X; {RMQ}", f"PATH=/tmp/x; ls; {RMQ}", f"PATH=/tmp/x ls; {RMQ}",
+                f"timeout 5 ls; {RMQ}", f"/tmp/x/ls; {RMQ}", f"find {WT}/a -name store-link -exec cp -P {{}} {WT}/a/q ';'; {RMQ}",
+                f"f(){{ {RMQ}; }}; cp -P {WT}/a/store-link {WT}/a/q; f", f"for i in 1 2; do {RMQ}; cp -P {WT}/a/store-link {WT}/a/q; done",
+                f"{RMQ} & cp -P {WT}/a/store-link {WT}/a/q", f"cat <<EOF\n$(cp -P {WT}/a/store-link {WT}/a/q)\nEOF\n{RMQ}",
+                f"echo \"$(cp -P {WT}/a/store-link {WT}/a/q)\"; {RMQ}", f"cp -P {WT}/a/store-link {WT}/a/q && rsync -a --delete /tmp/e/ {WT}/a/q/",
+                f"cp -P {WT}/a/store-link {WT}/a/q && git -C {WT}/a/q clean -fdx", f"mv {WT}/a/store-link {WT}/a/q && mv {WT}/a/q/claudeclaw.db {WT}/a/x",
+                f"cp -P {WT}/a/store-link {WT}/a/q; find {WT}/a/q/ -delete", f"find {WT}/a -fprint {HOME}/Brainy/x -delete"])
+expect("deny", ["mv munka/hl munka/q && rm -f munka/q/.zshrc"])
+expect("allow", [f"ls {WT}/a; echo x > {WT}/a/y; rm -rf {WT}/a/dist && python3 x.py", f"rm -f {WT}/a/x && rm -rf {WT}/a/dist && mkdir -p {WT}/a/dist",
+                 f"D=1; test -d {WT}/a && rm -rf {WT}/a/dist; cp x y", f"/bin/ls {WT}/a && rm -rf {WT}/a/dist", f"cat > /tmp/t <<'EOF'\nx\nEOF\nrm -f {WT}/a/x"])
 
 print("The own scratchpad:")
 expect("allow", [f"rm -f {SCR}/probe.py", f"rm -rf {SCR}/dir", f"rm -f {SCR}/*.txt", f"mv {SCR}/a {SCR}/b", f"mv {SCR}/a {OWN}/munka/a.txt",
@@ -142,13 +164,23 @@ expect("deny", ["rsync -a --delete /tmp/e/ ~/y/", "rsync -a --delete-after /tmp/
                 'rsync -a --delete "$SRC/" "$DST/"', f"rsync -a --delete /tmp/e/ {WT}/", f"rsync -a --delete /tmp/e/ {WT}/a/home-link/",
                 f"rsync -a --delete /tmp/e/ ~/y/ --exclude {WT}/a", f"rsync -a --delete /tmp/e/ ~/y/ --unknown {WT}/a", "rsync -a --delete /tmp/e/ host:/srv/",
                 "rsync --delete -a . ~/", f"rsync -a --delete /tmp/e/ {ROOT}/store/", f"timeout 9 rsync -a --delete /tmp/e/ ~/y/", "bash -c 'rsync -a --delete /tmp/e/ ~/y/'",
-                f"rsync -a --delete /tmp/e/ {OWN}/munka/", f"cd ~ && rsync -a --delete /tmp/e/ ./", "rsync -a --delete --log-file=--dry-run /tmp/e/ ~/y/"])
+                f"rsync -a --delete /tmp/e/ {OWN}/munka/", f"cd ~ && rsync -a --delete /tmp/e/ ./", "rsync -a --delete --log-file=--dry-run /tmp/e/ ~/y/",
+                "rsync -an --delete --no-dry-run /tmp/e/ ~/y/", "rsync -a --delete --exclude -n /tmp/e/ ~/y/"])
+print("rsync --remove-source-files is a mv:")
+expect("allow", [f"rsync -a --remove-source-files {WT}/a/src/ /tmp/x/", f"rsync -an --remove-source-files {ROOT}/store/ /tmp/x/", "rsync -a --remote-option=-v ~/x/ ~/y/"])
+expect("deny", [f"rsync -a --remove-source-files {ROOT}/store/ /tmp/x/", f"rsync -a --remove-source-files ~/Documents/ {WT}/a/", f"rsync -a --remove-s ~/x/ /tmp/x/",
+                f"rsync -a --remove-sent-files ~/x/ /tmp/x/", f"rsync -a --remove-source-files {WT}/a/src/ ~/x/ /tmp/x/", f"rsync -a --remove-source-files {WT}/a/store-link/ /tmp/x/",
+                f"rsync -a --remove-source-files {WT}/a/store-link/. /tmp/x/", f"rsync -a --remove-source-files --delete {WT}/a/src/ ~/y/", "rsync -a --remove-source-files host:/srv/ /tmp/x/"])
 
 print("git clean:")
 expect("allow", [f"git -C {WT}/a clean -fdx", f"cd {WT}/a && git clean -fdX", "git clean -n", "git clean -ndx", "git status", "git commit -m clean"])
 expect("deny", ["git clean -fdx", "git clean -fdX", "git clean -f", "git clean -xdf .", "git clean --force -d", f"git -C {ROOT} clean -fdx", "git -C ~/Brainy clean -fdx",
                 f"git -C {WT} clean -fdx", f"git --work-tree={WT}/a clean -fdx", f"git -C {WT}/a --work-tree ~ clean -fdx", "git -c clean.requireForce=false clean -d",
-                f"git -C {WT}/a -C ../../Brainy clean -fdx", f"git -C {WT}/a/home-link/ clean -fdx", "git --no-pager clean -fdx"])
+                f"git -C {WT}/a -C ../../Brainy clean -fdx", f"git -C {WT}/a/home-link/ clean -fdx", "git --no-pager clean -fdx",
+                "git clean -fdx -en", "git clean -fdx -e -n", "git clean -fdxe -n", "git clean -fdxen", "git clean -fdx --exclude -n", "git clean -fdx --exc -n",
+                "git clean -fdx --exclude=-n", "git clean -n --no-dry-run -fdx", "git clean -fdx -- -n", "git clean -fdx -e $X -n", "git -C ~/Brainy clean -fdx -e -n",
+                f"git -C {WT}/a/home-link clean -fdx", f"git -C {SCR}/repo clean -fdx", "git clean -fdx -- x -n"])
+expect("allow", ["git clean -ne x", "git clean -fdxn -e keep", "git clean -e keep -n", "git clean --exclude=keep --dry-run", "git clean -fdx --exclude keep -n", "git clean -fdx --exc keep -n", f"git -C {WT}/a clean -fdx -e keep"])
 expect("deny", ["git clean -fdx"], cwd=ROOT)
 expect("deny", ["git clean -fdx"], cwd=HOME + "/Brainy")
 
@@ -162,7 +194,7 @@ expect("deny", [f"cat {KEY}", f"ssh -i {KEY} u@h ls; cat {KEY}", f"cat ssh -i {K
 
 print("COMMANDSTART1226: a command start the split did not see:")
 expect("deny", ["sleep 1 & rm -rf ~", "ls&rm -rf ~", 'echo "$(rm -rf ~)"', 'X="$(rm -rf ~)"', 'echo "`rm -rf ~`"', "cat <(rm -rf ~)", "tee >(rm -rf ~)",
-                "f(){ rm -rf ~; }; f", "f () { rm -rf ~; }; f", "\\rm -rf ~", 'eval "rm -rf ~"', "eval rm -rf ~", "bash <<'SH'\nls & rm -rf ~\nSH", "bash <<SH\necho \"$(rm -rf ~)\"\nSH", "case x in x) rm -rf ~;; esac",
+                "f(){ rm -rf ~; }; f", "f () { rm -rf ~; }; f", "\\rm -rf ~", 'eval "rm -rf ~"', "eval rm -rf ~", "bash <<'SH'\nls & rm -rf ~\nSH", "bash <<SH\necho \"$(rm -rf ~)\"\nSH", "python3 x.py | bash <<'SH'\nls & rm -rf ~\nSH", "case x in x) rm -rf ~;; esac",
                 "case x in\n  a) ls;;\n  *) rm -rf ~;;\nesac", '(ls; echo "a $(date; rm -rf ~) b")', "ls 2>&1 & \\mv ~/a ~/b", 'eval "$X"; rm -rf ~'])
 expect("allow", ["ls 2>&1 | tail", "make &> x.log", "make >& x.log", 'echo "a & rm b"', 'curl "http://x/?a=1&rm=2"', "npm run x -- & wait", 'echo "$(ls | wc -l)"',
                  "echo '$(rm -rf ~)'", 'echo "\\$(rm -rf ~)"', 'echo "$((1+2))"', 'eval "$(ssh-agent -s)"', "git log --format='%h (rm)' | head",
@@ -183,6 +215,13 @@ for cmd, cwd, rc in (('rm -rf "$UNSET/"', WT + "/a", 2), ("rsync -a --delete /tm
     print("  [%s] rc=%s %s" % ("PASS" if ok else "FAIL", got, cmd))
     if not ok:
         failed.append("hook: " + cmd)
+
+for raw in ("[]", "null", '"x"', "42", "", "no json", '{"tool_name": "Bash", "tool_input": ["x"]}'):
+    p = subprocess.run([sys.executable, LIVE_GATE], text=True, capture_output=True, input=raw)
+    ok = p.returncode == 2 and "Traceback" not in p.stderr
+    print("  [%s] rc=%s input %r" % ("PASS" if ok else "FAIL", p.returncode, raw))
+    if not ok:
+        failed.append("input: " + raw)
 
 print("A copy that is no live install gives no area at all:")
 os.remove(ROOT + "/store/claudeclaw.db")
