@@ -84,6 +84,9 @@ harness sets, not the command.
   a script file does by itself.
 - **COMMENTQUOTE1226**: a quote in a comment at the end of a line (`ls # don't`) or an escaped one in `$'...'` does not hide the
   lines after it.
+- **NAMECASE1226**: a program name is read in any case (`RM -rf x`, `/BIN/RM`, `R"M"`, `GIT push --force`), because the macOS disk does not
+  tell them apart. A subcommand and a flag are not: `git PUSH` and `find -DELETE` do not run. The commands that take data are known in
+  lower case only, so `ECHO 'rm -rf x'` is refused.
 - The credential folders and `.env` are refused in any case (`~/.SSH`): the macOS disk does not tell them apart.
 
 ## Switching it on and off

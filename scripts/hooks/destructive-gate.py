@@ -1228,7 +1228,7 @@ def _shell_words(text):
 
 
 def _is_shell(word):
-    return os.path.basename(word) in _SHELLS or bool(re.match(r'\$\{?(?:SHELL|BASH)\b', word))
+    return _program(word) in _SHELLS or bool(re.match(r'\$\{?(?:SHELL|BASH)\b', word))
 
 
 def _command_scripts(words):
@@ -1236,14 +1236,14 @@ def _command_scripts(words):
     k = 0
     while k < len(words) and (words[k] in _KEYWORDS or re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', words[k])):
         k += 2 if words[k] == 'function' else 1
-    name, args = (os.path.basename(words[k]), words[k + 1:]) if k < len(words) else ('', [])
+    name, args = (_program(words[k]), words[k + 1:]) if k < len(words) else ('', [])
     if name == 'eval':
         return [' '.join(args)]
     if name == 'find':
         starts = [j + 1 for j, w in enumerate(args) if w in _FIND_EXEC]
         return [s for j in starts for s in _command_scripts(args[j:])]
     if name in _WRAPPERS or name == 'busybox':
-        inner = next((j for j, w in enumerate(args) if _is_shell(w) or os.path.basename(w) in ('eval', 'find', 'su', 'runuser', 'fish')), None)
+        inner = next((j for j, w in enumerate(args) if _is_shell(w) or _program(w) in ('eval', 'find', 'su', 'runuser', 'fish')), None)
         return [] if inner is None else _command_scripts(args[inner:])
     if name in ('su', 'runuser', 'fish'):    # these take the word after -c, or what is glued to it
         out = []
@@ -1298,7 +1298,7 @@ def _dollar_names(text):
     if "$'" not in text and '$"' not in text:
         return set()
     words = [_shell_words(t) for t in re.split(r'[\s;|&()`<>]+', text) if "$'" in t or '$"' in t]
-    return {os.path.basename(w[0][0]) for w in words if w} & _JUDGED
+    return {_program(w[0][0]) for w in words if w} & _JUDGED
 
 
 def _data_word(args, j, name):
@@ -1309,7 +1309,7 @@ def _data_word(args, j, name):
     i = j - 1
     while i >= 0 and args[i][:1] == '-':
         i -= 1
-    return i >= 0 and name != 'ssh' and os.path.basename(args[i]) in _NAME_ONLY and (i == 0 or args[i - 1][:1] != '-')
+    return i >= 0 and _program(name) != 'ssh' and os.path.basename(args[i]) in _NAME_ONLY and (i == 0 or args[i - 1][:1] != '-')
 
 
 def _tail_scripts(words, dollar_names):
@@ -1327,14 +1327,14 @@ def _tail_scripts(words, dollar_names):
     m = _BRACE_RE.fullmatch(words[k])
     if m:                                    # {rm,-rf,x}
         return [_command_line([m.group(1) + part + m.group(3) for part in m.group(2).split(',')] + args)]
-    out = [_command_line(words[k:])] if name in dollar_names else []
-    if name == 'find':
+    out = [_command_line(words[k:])] if _program(name) in dollar_names else []
+    if _program(name) == 'find':
         return out + [s for j, w in enumerate(args) if w in _FIND_EXEC for s in _tail_scripts(args[j + 1:], dollar_names)]
     if name in _DATA_HEADS or _is_shell(words[k]) or (name == 'command' and re.match(r'-\w*[vV]', ' '.join(args))):     # command -v rm mv: only asks
         return out
     if name == 'command':                    # what follows stands where a command stands: command {rm,-rf,x}
         return out + _tail_scripts(args[next((j for j, w in enumerate(args) if w[:1] != '-'), len(args)):], dollar_names | _JUDGED)
-    judged = [j for j, w in enumerate(args[:-1]) if os.path.basename(w) in _JUDGED or os.path.basename(w) in HOOKS_MUTATORS]
+    judged = [j for j, w in enumerate(args[:-1]) if _program(w) in _JUDGED or _program(w) in HOOKS_MUTATORS]
     if len(judged) > _MAX_TAILS:
         block('Tul sok parancsnev egyetlen parancs argumentumai kozott (%d): a kapu nem tudja vegigkovetni, ezert nem engedi at.' % len(judged))
     for j in range(len(args) - 1, -1, -1):
@@ -1932,6 +1932,28 @@ HOOKS_MUTATORS = {'chmod', 'chown', 'chattr', 'mv', 'rm', 'cp', 'ln', 'install',
 # (`.git/config`, `config.worktree`) es a felhasznaloi gitconfig. A `printf ... >> .git/config`
 # ugyanolyan tartos kikapcsolas, mint a `git config core.hooksPath X`, csak a parancsnev nem
 # `git` (Sam, SULYOS 2).
+# NAMECASE1226: the macOS disk does not tell `RM` from `rm`, so a program name is compared folded. A subcommand and a flag are not: `git PUSH`
+# and `find -DELETE` do not run. Neither are the names in _DATA_HEADS: folding those would let more through.
+_PROGRAM_NAMES = frozenset(_JUDGED | HOOKS_MUTATORS | set(_WRAPPERS) | INTERPRETERS | MULTICALL_CMDS | {'csh', 'tcsh', 'ssh'})
+_NAME_RE = re.compile(r"""[^\s;|&()<>'"`\\{},=$]+""")
+
+
+def _program(word):
+    """The program that `word` runs: its last part, in the gate's own spelling if it is a name that the gate knows."""
+    base = os.path.basename(word)
+    if base.isascii() and base == base.lower():
+        return base
+    name = _fold(base)
+    return name if name in _PROGRAM_NAMES or name.rstrip('.0123456789') in _PROGRAM_NAMES else base
+
+
+def _fold_names(text):
+    """`text` with the known program names in the gate's own spelling."""
+    if text.isascii() and text == text.lower():
+        return text
+    return _NAME_RE.sub(lambda m: m.group()[:m.group().rfind('/') + 1] + _program(m.group()), text)
+
+
 _GITCFG = (r'(\.git/(hooks(/|$|[\s\'"])|config($|[\s\'"]|\.worktree))'
            r'|\.gitconfig($|[\s\'"])|\.config/git/config($|[\s\'"]))')
 _HOOKS_PATH = re.compile(r'(^|[\s/\'"=])' + _GITCFG)
@@ -2497,6 +2519,10 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False):
     if not _depth:
         _tails_seen.clear()
     if not shell:
+        # NAMECASE1226: `RM -rf x` runs rm. Checked with the names folded too, not instead.
+        folded = _fold_names(cmd)
+        if folded != cmd:
+            check_bash(folded, _depth, cwd)
         bare_cmd = list(cmd)
         for a, b in _shell_lex(cmd)[1]:
             bare_cmd[a:b] = [' ' if c in '\'"`\\' else c for c in bare_cmd[a:b]]
@@ -2565,10 +2591,10 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False):
                   'Nem az ugynok dontese.')
 
         for name, argstart in names:
-            base = os.path.basename(name.replace('\\', ''))      # \rm is rm without its alias
+            base = _program(name.replace('\\', ''))      # \rm is rm without its alias
             plain = bare and argstart == idx + 1 and calm[seg_no]
             if base in MULTICALL_CMDS and argstart < len(toks) and not toks[argstart][1]:
-                base, argstart = os.path.basename(toks[argstart][0]), argstart + 1
+                base, argstart = _program(toks[argstart][0]), argstart + 1
             if base == 'find' and any(t == '-delete' for t, _sp in toks[argstart:]):
                 # DESTRUNLINK1130: a `find -delete` a kiindulo utak alatt torol, tehat azokra
                 # all az rm szabalya. A kiindulo utak a kifejezes elso eleme elott allnak;

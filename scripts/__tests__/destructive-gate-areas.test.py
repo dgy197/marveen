@@ -364,6 +364,16 @@ for word in ("a b", "it's", 'say "x"', "a`b", "a$(b", "a$b", "${b}c", "a\\b", "a
         if not ok:
             failed.append("round trip %r" % (words,))
 
+print("A program name is read in any case, as the macOS disk reads it (NAMECASE1226):")
+expect("deny", ["RM -rf ~", "Rm -rf ~", "/BIN/RM -rf ~", "/bin/Rm -rf ~", "\\RM -rf ~", "'RM' -rf ~", "R\"M\" -rf ~", "R'm' -rf ~", "$'RM' -rf ~", "$'R\\x4d' -rf ~", "{RM,-rf,~}", "caffeinate RM -rf ~", "caffeinate R\"M\" -rf ~", "CAFFEINATE rm -rf ~",
+                "caffeinate F\"IND\" ~ -delete", "MV a ~/b", "M\"V\" a ~/b", "DD if=a of=b", "SHRED x", "UNLINK ~/x", "SUDO ls", "S\"UDO\" ls", "MKFS x", "GIT push --force origin main", "G\"IT\" push --force origin main", "GIT PUSH x; GIT push -f origin main",
+                "FIND ~ -delete", "F\"IND\" ~ -delete", "FIND . -exec RM -rf ~ \\;", "F\"IND\" . -exec b\"ASH\" -c 'rm -rf ~' \\;", "ls | XARGS rm", "ls | xargs RM", "RSYNC -a --delete a/ ~/b", "CHMOD -x .git/hooks/pre-push", "TRUNCATE -s0 .git/hooks/pre-push",
+                "PYTHON3 -c \"import shutil; shutil.rmtree('/Users/x')\"", "BASH -c 'rm -rf ~'", "BASH -c 'RM -rf ~'", "B\"ASH\" -c 'rm -rf ~'", "BASH <<EOF\nrm -rf ~\nEOF", "bash <<EOF\nRM -rf ~\nEOF", "ssh h 'RM -rf ~'", "SSH h rm -rf ~",
+                "S\"SH\" h grep x 'a; rm -rf ~'", "NOHUP RM -rf ~", "TIMEOUT 5 RM -rf ~", "ENV -S 'rm -rf ~'", "SU -c 'rm -rf ~'", "BUSYBOX RM -rf ~", "busybox R\"M\" -rf ~", "ba\u017fh -c 'RM -rf ~'", "\u017fudo ls", "ls # don't\nRM -rf ~", "cd ~ && RM -rf Documents",
+                "GH repo edit o/r --visibility public", "echo \"$(RM -rf ~)\"", "ECHO 'rm -rf ~'", "GREP 'rm -rf ~' x"])
+expect("allow", ["RM img-1.png", "echo RM -rf ~", "echo 'RM -rf ~'", "git commit -m 'RM -rf ~'", "grep -rn 'SUDO' x", "GIT status", "GIT push origin fix/x", "Find x", "ls Install", "cat > n.md <<'EOF'\nRM -rf ~\nEOF", "Bash x.sh", "BASH -c 'ls -la'", "PYTHON3 x.py",
+                 "FIND . -name x", "git PUSH --force origin main", "X=RM", "for F in RM MV; do echo $F; done", "SSH h 'ls -la'", "ls MV DD", "Rmdir x", "RMX -rf ~"])
+
 print("In a shell -e, -E and -p take no script, the -c after them does (SHELLFLAGS1226):")
 for head in ("bash -e -c", "sh -p -c", "bash -E -c", "zsh -e -c", "bash -e -o pipefail -c", "bash -eo pipefail -c", "bash -ec", "bash -ce", "bash -c -e", "bash +e -c", "bash -O extglob -c", "bash --norc -e -c",
              "bash --rcfile /dev/null -e -c", "bash -e -c --", "/bin/bash -e -c", "sudo -n bash -e -c", "dash -e -c", "ls && bash -e -c", "bash -e \\\n-c"):
