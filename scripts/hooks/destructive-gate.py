@@ -74,7 +74,7 @@ Regresszios teszt: scripts/__tests__/destructive-gate.test.py
 
 Blokkolas: exit 2 + indoklas a stderr-re (a Claude Code ezt visszaadja az agensnek).
 """
-import fnmatch, json, os, re, sys, unicodedata
+import fnmatch, functools, json, os, re, sys, unicodedata
 
 # Parancsok, amelyeket nem az agens dont el. Nem stilus-kerdes: mindegyik adatot vagy
 # allapotot semmisit meg visszafordithatatlanul.
@@ -159,8 +159,8 @@ PROTECTED_READ = ('.ssh', '.aws', '.gnupg', '.gmail-mcp')
 # A hataroloval egyutt illesztunk: a puszta minta ELENGEDTE a zaro perjel nelkuli alakot,
 # pedig pont az volt az eles eset 2026-09-08-an. A hatarolo azert kell, hogy a
 # hasonlo kezdetu, de mas nevu konyvtar NE illeszkedjen.
-PROTECTED_RE = re.compile(r'/\.(ssh|aws|gnupg|gmail-mcp)(?=/|\s|$|["\'])')
-ENV_RE = re.compile(r'(?:^|[\s=:])(?:[^\s"\']*/)?\.env(?=$|[\s"\'`,;)\]}])')
+PROTECTED_RE = re.compile(r'/\.(ssh|aws|gnupg|gmail-mcp)(?=/|\s|$|["\'])', re.I)      # ~/.SSH is the same folder on macOS
+ENV_RE = re.compile(r'(?:^|[\s=:])(?:[^\s"\']*/)?\.env(?=$|[\s"\'`,;)\]}])', re.I)
 
 # Amelyik parancs a heredoc-torzset VEGREHAJTJA, nem fajlba irja. Csak ezeknel marad
 # bent a torzs a vizsgalt szovegben.
@@ -275,8 +275,150 @@ def _heredoc_opener_runs_body(head):
     return True
 
 
+def _arith_ends(cmd):
+    """{start: end} of what closes as arithmetic: `((...))` by its first parenthesis, `[...]` by its bracket."""
+    ends, opened = {}, {')': [], ']': []}
+    for k, c in enumerate(cmd):
+        if c in '([':
+            opened[')' if c == '(' else ']'].append(k)
+        elif c in ')]' and opened[c]:
+            i = opened[c].pop()
+            ends[i] = k + 1
+    return {i: e for i, e in ends.items() if cmd[i] == '[' or ends.get(i + 1) == e - 1}
+
+
+def _heredoc_word(cmd, i):
+    """The delimiter after `<<`, without its quotes: (word, end)."""
+    out, n = [], len(cmd)
+    while i < n and cmd[i] not in ' \t\n;|&<>()':
+        if cmd[i] == '\\':
+            out.append(cmd[i + 1:i + 2].replace('\n', ''))
+            i += 2
+        elif cmd[i] in '\'"':
+            e = cmd.find(cmd[i], i + 1)
+            e = n if e < 0 else e
+            out.append(cmd[i + 1:e])
+            i = e + 1
+        else:
+            out.append(cmd[i])
+            i += 1
+    return ''.join(out), min(i, n)
+
+
+@functools.lru_cache(maxsize=64)
+def _shell_lex(cmd):
+    """HEREDOCLEX1226: ([(body start, body end, is it a program)], plain), read the way the shell reads it. In the ranges of
+    `plain` (a comment, an escape in $'...') a quote character opens and closes nothing.
+
+    `echo '<<X'`, `ls # <<X`, `echo $((1<<X))` and `cat <<<X` open no heredoc: the lines after them RUN. A body ends at the
+    exact delimiter line, and one line can open several.
+    """
+    bodies, plain, pending, stack = [], [], [], ['']
+    i, n, line, arith = 0, len(cmd), 0, _arith_ends(cmd)
+    while i < n:
+        c, ctx = cmd[i], stack[-1]
+        quoted = ctx == '"' or ctx == '"{'
+        if c == '\\':
+            i += 2
+        elif c == '"':
+            stack.pop() if ctx == '"' else stack.append('"')
+            i += 1
+        elif c == "'" and not quoted:
+            e = cmd.find("'", i + 1)
+            i = n if e < 0 else e + 1
+        elif cmd.startswith('$$', i):
+            i += 2
+        elif cmd.startswith("$'", i) and not quoted:
+            i += 2
+            while i < n and cmd[i] != "'":
+                if cmd[i] == '\\':
+                    plain.append((i, i + 2))
+                    i += 1
+                i += 1
+            i += 1
+        elif cmd.startswith(('$((', '$['), i) and i + 1 in arith:
+            i = arith[i + 1]
+        elif cmd.startswith('$(', i):
+            stack.append('(')
+            i += 2
+        elif cmd.startswith('${', i):
+            stack.append('"{' if quoted else '{')
+            i += 2
+        elif c == '`':
+            stack.pop() if ctx == '`' else stack.append('`')
+            i += 1
+        elif c == '}' and ctx in ('{', '"{'):
+            stack.pop()
+            i += 1
+        elif quoted or ctx == '{':
+            i += 1
+        elif cmd.startswith('((', i) and i in arith:
+            i = arith[i]
+        elif c == '(':
+            stack.append('(')
+            i += 1
+        elif c == ')':
+            if ctx == '(':
+                stack.pop()
+            i += 1
+        elif c == '#' and (i == 0 or cmd[i - 1] in ' \t\n;|&()`'):
+            e = cmd.find('\n', i)
+            plain.append((i, n if e < 0 else e))
+            i = plain[-1][1]
+        elif cmd.startswith('<<<', i):
+            i += 3
+        elif cmd.startswith('<<', i):
+            dash = cmd.startswith('<<-', i)
+            k = i + 2 + dash
+            while k < n and cmd[k] in ' \t':
+                k += 1
+            word, end = _heredoc_word(cmd, k)
+            if end > k:
+                pending.append((word, dash, i))
+            if len(pending) > 20:
+                block('Tobb mint 20 heredoc nyilik egy sorban: a kapu nem olvassa vegig, ezert nem engedi at.')
+            i = max(end, i + 2)
+        elif c == '\n':
+            i += 1
+            for word, dash, at in pending:
+                start = i
+                while i < n:
+                    e = cmd.find('\n', i)
+                    e = n if e < 0 else e
+                    here = cmd[i:e]
+                    if (here.lstrip('\t') if dash else here) == word:
+                        break
+                    i = min(e + 1, n)
+                bodies.append((start, i, _heredoc_opener_runs_body(cmd[line:at].replace('\\\n', ' '))))
+                e = cmd.find('\n', i)
+                i = n if e < 0 else e + (at != pending[-1][2])
+            line = i + 1 if pending else i
+            del pending[:]
+        else:
+            i += 1
+    return bodies, plain
+
+
 def _heredoc_body_ranges(cmd):
-    """(adat-torzsek, ertelmezo-torzsek) karaktertartomanyai.
+    """(data bodies, interpreter bodies): text that both readings below take for a heredoc body.
+
+    What only one of them hides stays in the checked text, so neither can hide a line that runs on its own.
+    """
+    old_data, old_code = _line_heredocs(cmd)
+    old = sorted([(a, b, False) for a, b in old_data] + [(a, b, True) for a, b in old_code])
+    data, code, k = [], [], 0
+    for a, b, runs in _shell_lex(cmd)[0]:
+        while k < len(old) and old[k][1] < a:
+            k += 1
+        j = k
+        while j < len(old) and old[j][0] <= b:
+            (code if runs or old[j][2] else data).append((max(a, old[j][0]), min(b, old[j][1])))
+            j += 1
+    return data, code
+
+
+def _line_heredocs(cmd):
+    """(adat-torzsek, ertelmezo-torzsek) karaktertartomanyai, soronkenti regexszel (idezojel-tudat nelkul).
 
     A kulonbseg az, hogy a nyito sor parancsa VEGREHAJTJA-e a torzset:
       cat > fajl <<EOF   -> adat      (fajlba megy, semmi nem futtatja)
@@ -997,7 +1139,7 @@ def _calm_before(cmd, text, foreign):
 
     The gate resolves links when the hook runs. `mv link q && rm -f q/x`, or a python, cp, tar or git call before the rm,
     makes the link only after that. Where the order of the text is not the order of the run (a function, a
-    subshell, a background job, a block in a pipeline), every other segment counts as "before"; in a plain pipeline the
+    subshell, a background job, a block or a heredoc next to a pipe), every other segment counts as "before"; in a plain pipeline the
     other members do.
     """
     split = _split_at(text, foreign)
@@ -1015,7 +1157,8 @@ def _calm_before(cmd, text, foreign):
                     for i, c in enumerate(text))
     piped = ['|' in d for d, _a, _b in split]
     if any(piped):                           # a pipe can join a whole block: { ...; } | mv, if ...; fi | mv
-        unordered = unordered or any(w in _BLOCK_WORDS for s in segs for w, _sp in _bare_tokens(s))
+        # and `rm x | cat <<EOF |` takes the command AFTER the body into the pipeline
+        unordered = unordered or '<<' in cmd.replace('\\\n', '') or any(w in _BLOCK_WORDS for s in segs for w, _sp in _bare_tokens(s))
     if unordered:                            # a loop or `function f` opens with a segment that is not calm by itself
         loud = calm.count(False)
         return [loud == (not c) for c in calm]
@@ -1147,7 +1290,8 @@ def _area_args(toks, argstart, short, long_ok):
 
 
 def _is_handoff(path):
-    """The caller's own HANDOFF.md, also through a glob. Only `rm` asks: mv replaces or renames it, nothing is lost."""
+    """The caller's own HANDOFF.md, also through a glob. Only `rm` asks. A `mv` over it is how a new
+    handoff is put in place; the old text is lost then too, on purpose."""
     own = _own_agent_dir()
     return own is not None and os.path.dirname(path) == own and fnmatch.fnmatchcase('handoff.md', _fold(os.path.basename(path)))
 
@@ -2002,6 +2146,13 @@ _FIND_DELETE_SUBST_RE = re.compile(r'(?<![\w/.\-"\x27])find\b[^;&|\n]*(?:\$\(|`)
 
 
 def check_bash(cmd, _depth=0, cwd=None):
+    # COMMENTQUOTE1226: `ls # don't` opens no quote, `$'\\''` closes none: the next line runs. Checked without those marks too,
+    # not instead.
+    bare_cmd = list(cmd)
+    for a, b in _shell_lex(cmd)[1]:
+        bare_cmd[a:b] = [' ' if c in '\'"`\\' else c for c in bare_cmd[a:b]]
+    if ''.join(bare_cmd) != cmd:
+        check_bash(''.join(bare_cmd), _depth, cwd)
     text = scannable(cmd)
     if _FIND_DELETE_SUBST_RE.search(text):
         block('find -delete egy parancs-helyettesitessel ($(...) vagy backtick) a soraban: a kiindulo utat a kapu '
@@ -2140,6 +2291,7 @@ def check_bash(cmd, _depth=0, cwd=None):
 
 
 def check_read(path):
+    path = _fold(path)
     m = PROTECTED_RE.search(path if path.endswith('/') else path + '/')
     if m:
         block('Hitelesito adatokat tartalmazo konyvtar: .%s' % m.group(1))
@@ -2160,10 +2312,10 @@ def check_search(tool, inp, cwd):
     places = {path, os.path.normpath(path), os.path.realpath(path)} if path else set()
     for p in places:
         check_read(p)
-    for part in re.split(r'[/,{}]', pattern):
+    for part in re.split(r'[/,{}]', _fold(pattern)):
         if part.startswith(('.', '[.')) and any(fnmatch.fnmatchcase(n, part) for n in PROTECTED_READ + ('.env',)):
             block('Hitelesito adatokat tartalmazo konyvtar vagy fajl a keresesi mintaban: %s' % part[:60])
-    if tool == 'Grep' and any((HOME + '/.ssh').startswith(p.rstrip('/') + '/') for p in places):
+    if tool == 'Grep' and any(_fold(HOME + '/.ssh').startswith(_fold(p).rstrip('/') + '/') for p in places):
         block('Grep a home-on vagy folotte (%s): a rejtett konyvtarakat is olvassa, koztuk a ~/.ssh-t. Adj meg szukebb '
               'konyvtarat a path-ban.' % path)
 

@@ -32,7 +32,7 @@ disposable work areas:
 |---|---|---|
 | `<root>-wt/<one tree>` and below | `rm`, `rm -r`, `mv`, `find -delete`, `git clean -f`, `rsync --delete` into it | the `-wt` root, a glob over the trees, `.git`; a full clone (its `.git` is a folder) as a whole; the loose files at the top |
 | own scratchpad: `/private/tmp/claude-<uid>/<own project>/<session>/scratchpad/...` | the same, without `git clean` | another agent's scratchpad, the rest of `/private/tmp` |
-| own folder `agents/<name>` | `rm` and `mv` of single files | anything recursive, `.claude*`, `CLAUDE.md`, `SOUL.md`, `agent-config*`, `.mcp*`, `.env*`, `.dashboard-token`, `memory`; `rm HANDOFF.md` (a `mv` over it or away is fine) |
+| own folder `agents/<name>` | `rm` and `mv` of single files | anything recursive, `.claude*`, `CLAUDE.md`, `SOUL.md`, `agent-config*`, `.mcp*`, `.env*`, `.dashboard-token`, `memory`; `rm HANDOFF.md` (a `mv` over it or away is allowed: that is how a new handoff is put in place, and the old text is lost with it) |
 
 The target must be readable from the text: no variable or substitution, no `..`, no glob above the last name, no wrapper
 (`sudo`, `xargs`, `env`, `bash -c`), no `ln` in the same command. A symlink is judged by where it leads: `link/`, `link/.`,
@@ -40,7 +40,8 @@ and for `find` and `rsync` the link itself. **LINKSWAP1226**: the gate resolves 
 cleanup is allowed only if nothing before it can make or move one: after `cd`, `ls`, `echo`, `test`, `cat`, `grep`,
 `mkdir`, `rm` and the like yes, after `mv`, `cp`, `git`, `tar`, `python3`, a script or a variable no. In a function, a
 subshell or next to a background job every other command counts, in a pipeline its other members (`rm x; git log | head` is
-fine), and in a loop it is refused. The way out: the
+fine; with a heredoc in the command the whole of it counts, because in `rm x | cat <<EOF |` the command after the body is a member
+too), and in a loop it is refused. The way out: the
 cleanup in a call of its own. **Not seen**: a background process started in an EARLIER call (`(sleep 3; mv link q) &`) that
 moves a link while the cleanup of the next call runs. A check of the text alone cannot close that. A relative path counts only when the folder is certain:
 `cd X && rm y` yes, `cd X | ...; rm y` no. The owner of a scratchpad or folder is the hook's `CLAUDE_PROJECT_DIR`, which the
@@ -59,6 +60,12 @@ harness sets, not the command.
   Grep on the home folder or above it, because it reads hidden folders.
 - **COMMANDSTART1226**: the command after a lone `&`, in `<(...)`, a function body, a case branch, `eval`, `\rm`, or in a
   `"$(...)"` is judged too. All of these let `rm -rf ~` through before.
+- **HEREDOCLEX1226**: only a real heredoc hides its lines. `echo '<<X'`, `ls # <<X`, `$((1<<X))` and `cat <<<X` open none, and the
+  lines after them are judged. The body also ends where the shell ends it. A heredoc inside a quoted script
+  (`bash -c 'cat > f <<EOF ...'`) is judged as a command, its data too: write the file in a call of its own.
+- **COMMENTQUOTE1226**: a quote in a comment at the end of a line (`ls # don't`) or an escaped one in `$'...'` does not hide the
+  lines after it.
+- The credential folders and `.env` are refused in any case (`~/.SSH`): the macOS disk does not tell them apart.
 
 ## Switching it on and off
 
@@ -66,7 +73,9 @@ The switch is `"destructiveGate"` in `templates/profiles/<profile>.json`. Agents
 of the profile. The dashboard writes it into the agent's `settings.json` at its next start and at a dashboard start.
 
 - `true`: the hook is wired. The main agent never gets it.
-- absent: nothing is wired, nothing is removed.
+- absent: nothing is wired, nothing is removed. So it is in the `applier`, `developer-junior` and `sub-dev` profiles. An agent with
+  `team.role` "leader" and no profile of its own gets `applier`, that is, no gate (there is no such agent on 2026-12-26). An
+  agent folder without an `agent-config.json` gets `default`, with the gate.
 - `false`: **the way back.** The hook is taken out of the agent's settings, every other hook stays. Merge the `false`, build,
   restart the dashboard, restart the agents of the profile, and check that `destructive-gate.py` is gone from their
   `settings.json`. A plain revert of the `true` is not enough: absent does not remove.

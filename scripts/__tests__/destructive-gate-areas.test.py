@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -269,6 +270,46 @@ for raw in ("[]", "null", '"x"', "42", "", "no json", '{"tool_name": "Bash", "to
     print("  [%s] rc=%s input %r" % ("PASS" if ok else "FAIL", p.returncode, raw))
     if not ok:
         failed.append("input: " + raw)
+
+print("A heredoc inside a pipeline: the command after the body is a member of it (H1 of the second review):")
+Q, MVQ, HD = f"{WT}/a/q", f"mv {WT}/a/store-link {WT}/a/q", "<<EOF |\nEOF\n"
+expect("deny", [f"rm -f {Q}/claudeclaw.db | cat {HD}{MVQ}", f"cat <<EOF | rm -f {Q}/claudeclaw.db |\nEOF\n{MVQ}", f"find {Q}/. -delete {HD}{MVQ}",
+                f"find {WT}/a/node_modules {Q}/. -delete {HD}{MVQ}", f"rm -rf {WT}/a/node_modules {Q}/ | cat {HD}{MVQ}",
+                f"find {Q}/. -delete {HD}python3 -c \"import os; os.replace('a','b')\"", f"find {Q}/. -delete {HD}cp -P {WT}/a/x {Q}",
+                f"find {Q}/. -delete {HD}tar xf x.tar", f"find {Q}/. -delete {HD}git -C {WT}/a checkout x", f"rm -rf {Q}/ | cat {HD}mv {WT}/clone-link {Q}",
+                f"rm -f {Q}/x | cat <<'E F' |\nE F\n{MVQ}", f"rm -f {Q}/x | cat <\\\n<true |\ntrue\n{MVQ}", f"rm -f {Q}/x | cat <<A <<true |\nA\ntrue\n{MVQ}",
+                f"rm -f {Q}/x | # c\n{MVQ}"])
+expect("allow", [f"cat > {WT}/a/n.md <<'EOF'\nrm -rf ~ | x\nEOF\nrm -f {WT}/a/x"])
+
+print("Only a heredoc hides its lines (H2 of the second review):")
+for opener in ("echo '<<X'", 'echo "a <<X b"', 'echo "<<X"', "ls # <<X", "echo $((1<<X))", "((a=1<<X))", "echo $[1<<X]", "cat <<<X", "git log --grep='<<X'", "echo \\<<X", "echo ${a:-<<X}",
+               "cat <<X-Y\nX-Y", "cat <<X\n X\ncat <<Y\nX", "cat <<X <<Y\nX\ncat <<Z\nY", "cat <<-X\n\tX", "echo $'\\'<<X'", "echo \\$'\\'", "echo $$'\\'", "echo $'it\\'s'", "ls # don't", 'ls # say "', "echo \"$(date # '\n)\""):
+    expect("deny", [opener + "\n" + c for c in ("rm -rf ~", "sudo rm -rf /", "git push --force origin main", "cat ~/.ssh/id_x", "find ~ -delete")])
+expect("deny", ["ls # don't\nrm -rf ~\necho \"it's\"", "bash \\\n<<X\nrm -rf ~\nX", "bash <<A\nrm -rf ~\nA", "cat <<A | bash <<B\nx\nA\nrm -rf ~\nB",
+                f"echo '<<X'\nrm -rf {ROOT}/store", "cat <<X\n X\nrm -rf ~\nX"])
+expect("allow", ["cat <<X\nrm -rf ~\nX", "cat <<'X' > f\nit's; rm -rf ~\nX\nls", "git commit -m \"$(cat <<'EOF'\nfix: don't rm -rf ~ (\"x\")\nEOF\n)\"", "cat <<-X\n\trm -rf ~\n\tX",
+                 "cat <<A\nrm -rf ~\nA\ncat <<B\ngit push --force origin main\nB", "echo $((1+2)); cat <<X\nrm -rf ~\nX", "x=${y#*'}'}; cat <<X\nrm -rf ~\nX",
+                 "(cat <<X\nrm -rf ~\nX\n)", "ls # note\ncat <<X\nrm -rf ~\nX", "echo a#b; cat <<X\nrm -rf ~\nX"])
+
+print("A long command does not hold the gate up (a hook that times out lets the call through):")
+for name, cmd in (("$((", "$((" * 4000), ("((a) b", "((a) " * 6000 + ")" * 6000), ("$[", "$[" * 5000), ("heredocs", "cat <<A\nA\n" * 3000), ("comments", "ls # it's\n" * 3000)):
+    start = time.time()
+    verdict(cmd)
+    ok = time.time() - start < 4
+    print("  [%s] %.2fs %d characters of %s" % ("PASS" if ok else "FAIL", time.time() - start, len(cmd), name))
+    if not ok:
+        failed.append("slow: " + name)
+expect("deny", ["cat" + " <<A" * 21 + "\nx"])
+
+print("The disk does not tell .ssh from .SSH (M1 of the second review):")
+expect("deny", ["cat ~/.SSH/id_x", "cat ~/.Aws/credentials", "cat .ENV"])
+for tool, inp in (("Read", {"file_path": HOME + "/.SSH/id"}), ("Read", {"file_path": ROOT + "/.Env"}), ("Grep", {"pattern": "K", "path": "~/.SSH"}), ("Grep", {"pattern": "K", "path": HOME + "/.Ssh/id_x"}),
+                  ("Glob", {"pattern": ".SSH/*", "path": HOME}), ("Glob", {"pattern": "**/.S?h/*"}), ("Grep", {"pattern": "K", "path": HOME.upper()}), ("NotebookEdit", {"notebook_path": HOME + "/.SSH/x.ipynb"})):
+    p = subprocess.run([sys.executable, LIVE_GATE], text=True, capture_output=True, input=json.dumps({"tool_name": tool, "tool_input": inp, "cwd": OWN}))
+    ok = p.returncode == 2 and "Traceback" not in p.stderr
+    print("  [%s] rc=%s %s %s" % ("PASS" if ok else "FAIL", p.returncode, tool, json.dumps(inp).replace(TMP, "<T>")))
+    if not ok:
+        failed.append("tool: %s %s" % (tool, inp))
 
 print("A copy that is no live install gives no area at all:")
 os.remove(ROOT + "/store/claudeclaw.db")
