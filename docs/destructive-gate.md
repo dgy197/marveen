@@ -63,6 +63,9 @@ harness sets, not the command.
 - **HEREDOCLEX1226**: only a real heredoc hides its lines. `echo '<<X'`, `ls # <<X`, `$((1<<X))` and `cat <<<X` open none, and the
   lines after them are judged. The body also ends where the shell ends it. A heredoc inside a quoted script
   (`bash -c 'cat > f <<EOF ...'`) is judged as a command, its data too: write the file in a call of its own.
+- **HEREDOCQUOTE1226**: a quote in the body of a heredoc with an unusual delimiter (`<<\EOF`, `<<1`, `<<'my eof'`) does not
+  hide the lines after the body. Such a command is judged twice, with the body in the text and with the shell's reading of it;
+  one refusal is enough. So the body of a `<<\EOF` is still judged as a command: use `<<'EOF'` for data.
 - **COMMENTQUOTE1226**: a quote in a comment at the end of a line (`ls # don't`) or an escaped one in `$'...'` does not hide the
   lines after it.
 - The credential folders and `.env` are refused in any case (`~/.SSH`): the macOS disk does not tell them apart.

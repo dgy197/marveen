@@ -291,8 +291,23 @@ expect("allow", ["cat <<X\nrm -rf ~\nX", "cat <<'X' > f\nit's; rm -rf ~\nX\nls",
                  "cat <<A\nrm -rf ~\nA\ncat <<B\ngit push --force origin main\nB", "echo $((1+2)); cat <<X\nrm -rf ~\nX", "x=${y#*'}'}; cat <<X\nrm -rf ~\nX",
                  "(cat <<X\nrm -rf ~\nX\n)", "ls # note\ncat <<X\nrm -rf ~\nX", "echo a#b; cat <<X\nrm -rf ~\nX"])
 
+print("A quote in a heredoc that only the shell reading knows hides nothing after it (HEREDOCQUOTE1226):")
+for op, end in (("<<\\EOF", "EOF"), ("<< \\EOF", "EOF"), ("<<-\\EOF", "\tEOF"), ("<<1", "1"), ("<<'1'", "1"), ("<<'my eof'", "my eof"), ('<<"E O"', "E O"), ("<<.", "."),
+                ("<<@@", "@@"), ("<<E\\OF", "EOF"), ("<<'E'OF", "EOF"), ("<<X", " X\nit's\nX")):
+    for body in ("it's", 'x"y'):
+        expect("deny", [f"cat {op}\n{body}\n{end}\n{c}" for c in ("rm -rf ~", "git push --force origin main", f"rm -rf {ROOT}/store # '", "cat ~/.ssh/id_x")])
+expect("deny", ["git commit -F - <<\\MSG\nit's\nMSG\nrm -rf ~", "cat <<\\EOF > /tmp/x\nx\"y\nEOF\nrm -rf ~", "x=\"$(cat <<\\EOF\nit's\nEOF\n)\"; rm -rf ~",
+                "cat <<\\A <<\\B\nit's\nA\nx\nB\nrm -rf ~", "ls # don't\ncat <<\\EOF\nit's\nEOF\nrm -rf ~", "bash -c \"cat <<1\nit's\n1\nrm -rf ~\"",
+                "python3 - <<\\PY\nimport shutil; shutil.rmtree('/Users/x')\nPY", "python3 - <<\\PY\nx = \"it's\"\nPY\nrm -rf ~", "bash <<\\EOF\necho it\\'s\nEOF\nrm -rf ~",
+                f"cat <<1\nit's $(mv {WT}/clone-link {Q})\n1\nrm -f {Q}/x"])
+expect("allow", ["cat <<\\EOF\nit's fine\nEOF\nls", "cat > f <<\\EOF\nsay \"rm -rf ~ is bad\"\nEOF\nls", "git commit -F - <<'my eof'\nfix: don't\nmy eof\ngit log", f"cat > {WT}/a/n.md <<\\EOF\nit's\nEOF",
+                 f"cat <<\\EOF\nit's\nEOF\nrm -f {WT}/a/x", "python3 - <<\\PY\nprint(\"it's\")\nPY\nls", "cat <<\\A\nit's\nA\npython3 - <<\\PY\ny = a&rm -rf\nPY",
+                 "cat <<\\A\nit's\nA\npython3 - <<\\PY\nprint(\"a $(rm -rf ~) b\")\nPY"])
+expect("allow", ["cat <<\\EOF\nit's\nEOF\nrm -f src/x.ts"], cwd=WT + "/a")
+expect("deny", ["cat <<\\EOF\nit's\nEOF\nrm -rf Documents"], cwd=HOME)
+
 print("A long command does not hold the gate up (a hook that times out lets the call through):")
-for name, cmd in (("$((", "$((" * 4000), ("((a) b", "((a) " * 6000 + ")" * 6000), ("$[", "$[" * 5000), ("heredocs", "cat <<A\nA\n" * 3000), ("comments", "ls # it's\n" * 3000)):
+for name, cmd in (("$((", "$((" * 4000), ("((a) b", "((a) " * 6000 + ")" * 6000), ("$[", "$[" * 5000), ("heredocs", "cat <<A\nA\n" * 3000), ("comments", "ls # it's\n" * 3000), ("quoted heredocs", "cat <<\\A\nit's\nA\n" * 2000)):
     start = time.time()
     verdict(cmd)
     ok = time.time() - start < 4

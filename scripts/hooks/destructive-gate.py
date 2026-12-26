@@ -399,11 +399,15 @@ def _shell_lex(cmd):
     return bodies, plain
 
 
-def _heredoc_body_ranges(cmd):
+def _heredoc_body_ranges(cmd, shell=False):
     """(data bodies, interpreter bodies): text that both readings below take for a heredoc body.
 
     What only one of them hides stays in the checked text, so neither can hide a line that runs on its own.
+    With `shell` the bodies are those of _shell_lex alone: the second check of HEREDOCQUOTE1226.
     """
+    if shell:
+        found = _shell_lex(cmd)[0]
+        return [(a, b) for a, b, runs in found if not runs], [(a, b) for a, b, runs in found if runs]
     old_data, old_code = _line_heredocs(cmd)
     old = sorted([(a, b, False) for a, b in old_data] + [(a, b, True) for a, b in old_code])
     data, code, k = [], [], 0
@@ -593,13 +597,13 @@ def _wrapper_script_ranges(text):
     return out
 
 
-def scannable(cmd):
+def scannable(cmd, shell=False):
     """A parancs azon resze, amely TENYLEG lefut. Lasd a modul-fejlec 1-4. pontjat."""
-    data, _code = _heredoc_body_ranges(cmd)
+    data, _code = _heredoc_body_ranges(cmd, shell)
     text = _blank_ranges(cmd, data)
     text = _blank_ranges(text, _comment_ranges(text))
     keep = _script_arg_ranges(text) + _wrapper_script_ranges(text)
-    text = _blank_ranges(text, _prose_quote_ranges(text, keep, _foreign_ranges(cmd)))   # in a shell body $(...) runs
+    text = _blank_ranges(text, _prose_quote_ranges(text, keep, _foreign_ranges(cmd, shell)))   # in a shell body $(...) runs
     return text
 
 
@@ -612,10 +616,10 @@ def segments(text, foreign=()):
     return [text[a:b] for _delims, a, b in _split_at(text, foreign)]
 
 
-def _foreign_ranges(cmd):
+def _foreign_ranges(cmd, shell=False):
     """The heredoc bodies a NON-shell interpreter runs: `a&rm` is a set operation there, not a background job."""
     out = []
-    for a, b in _heredoc_body_ranges(cmd)[1]:
+    for a, b in _heredoc_body_ranges(cmd, shell)[1]:
         opener = cmd[:max(0, a - 1)].rsplit('\n', 1)[-1]
         if re.search(r'\b(?:python[\d.]*|node|perl|ruby|php)\b', opener) and not re.search(r'\b(?:ba|z|da|k)?sh\b', opener):
             out.append((a, b))
@@ -1134,7 +1138,7 @@ def _calm_segment(seg):
     return name in _CALM_CMDS and not (name == 'find' and {w for w, _sp in toks} & _FIND_WRITES)
 
 
-def _calm_before(cmd, text, foreign):
+def _calm_before(cmd, text, foreign, shell=False):
     """For every segment: can nothing that runs before it change where a path leads (LINKSWAP1226)?
 
     The gate resolves links when the hook runs. `mv link q && rm -f q/x`, or a python, cp, tar or git call before the rm,
@@ -1148,7 +1152,7 @@ def _calm_before(cmd, text, foreign):
         return [False] * len(segs)           # a heredoc body is not in the text, but its $(...) runs
     if any(not _calm_segment(s) for sub in _quoted_substitutions(text, foreign) for s in segments(sub)):
         return [False] * len(segs)
-    data, code = _heredoc_body_ranges(cmd)
+    data, code = _heredoc_body_ranges(cmd, shell)
     closers = {b for _a, b in data + code}   # the line that ends a heredoc is no command
     calm = [a + len(s) - len(s.lstrip()) in closers or _calm_segment(s) for (_d, a, _b), s in zip(split, segs)]
     state = _quote_map(text)
@@ -2026,7 +2030,7 @@ def _balanced_arg(text, open_idx):
     return text[open_idx + 1:]
 
 
-def interpreter_payloads(cmd):
+def interpreter_payloads(cmd, shell=False):
     """Minden szovegdarab, amit egy ERTELMEZO fog vegrehajtani.
 
     Harom forras, mind a harom a kartyan nevesitve:
@@ -2039,7 +2043,7 @@ def interpreter_payloads(cmd):
     A kommentsorok es az ADAT-heredocok itt is ki vannak fehérítve, mielott
     barmit kinyernenk: egy kikommentezett sor a payloadon belul sem fut le.
     """
-    data, code = _heredoc_body_ranges(cmd)
+    data, code = _heredoc_body_ranges(cmd, shell)
     text = _blank_ranges(cmd, data)
     text = _blank_ranges(text, _comment_ranges(text))
     out = [text[a:b] for a, b in code]
@@ -2145,15 +2149,20 @@ _FIND_DELETE_SUBST_RE = re.compile(r'(?<![\w/.\-"\x27])find\b[^;&|\n]*(?:\$\(|`)
                                    r'(?<![\w/.\-"\x27])find\b[^;&|\n]*-delete\b[^;&|\n]*(?:\$\(|`)')
 
 
-def check_bash(cmd, _depth=0, cwd=None):
+def check_bash(cmd, _depth=0, cwd=None, shell=False):
     # COMMENTQUOTE1226: `ls # don't` opens no quote, `$'\\''` closes none: the next line runs. Checked without those marks too,
     # not instead.
-    bare_cmd = list(cmd)
-    for a, b in _shell_lex(cmd)[1]:
-        bare_cmd[a:b] = [' ' if c in '\'"`\\' else c for c in bare_cmd[a:b]]
-    if ''.join(bare_cmd) != cmd:
-        check_bash(''.join(bare_cmd), _depth, cwd)
-    text = scannable(cmd)
+    if not shell:
+        bare_cmd = list(cmd)
+        for a, b in _shell_lex(cmd)[1]:
+            bare_cmd[a:b] = [' ' if c in '\'"`\\' else c for c in bare_cmd[a:b]]
+        if ''.join(bare_cmd) != cmd:
+            check_bash(''.join(bare_cmd), _depth, cwd)
+        # HEREDOCQUOTE1226: a body that only the shell reading knows (`<<\EOF`, `<<1`, `<<'my eof'`) stays in the text, and a
+        # lone quote in it would hide the lines after it. Checked with the bodies of that reading too, not instead.
+        if [sorted(r) for r in _heredoc_body_ranges(cmd, True)] != [sorted(r) for r in _heredoc_body_ranges(cmd)]:
+            check_bash(cmd, _depth, cwd, True)
+    text = scannable(cmd, shell)
     if _FIND_DELETE_SUBST_RE.search(text):
         block('find -delete egy parancs-helyettesitessel ($(...) vagy backtick) a soraban: a kiindulo utat a kapu '
               'nem tudja eldonteni, ezert nem engedi at.')
@@ -2163,13 +2172,13 @@ def check_bash(cmd, _depth=0, cwd=None):
     if cwd is not None:
         cwd = os.path.normpath(os.path.expanduser(cwd))
     entry_cwd, saw_cd = cwd, False
-    foreign = _foreign_ranges(cmd)
+    foreign = _foreign_ranges(cmd, shell)
     segs = segments(text, foreign)
     cwd_sets = _cwd_sets(text, entry_cwd, foreign)
     # Own-area cleanup (OWNAREA1226): only in the command itself, and not next to a symlink it makes.
     areas = (_depth == 0 and len(cwd_sets) == len(segs) and _live_install(PROJECT_ROOT)
              and not re.search(r'(?<![\w.-])(?:ln|symlink)\b', text))
-    calm = _calm_before(cmd, text, foreign) if _live_install(PROJECT_ROOT) else [True] * len(segs)
+    calm = _calm_before(cmd, text, foreign, shell) if _live_install(PROJECT_ROOT) else [True] * len(segs)
     for seg_no, seg in enumerate(segs):
         toks = _bare_tokens(seg)
         idx, wrap_scripts = _wrapper_walk(toks)
@@ -2274,7 +2283,7 @@ def check_bash(cmd, _depth=0, cwd=None):
     # mert nem a parancsnevrol szol: a burok parancsneve legitim (python3), a
     # payload tartalma nem. A payload a TELJES parancsbol jon, nem egy szegmensbol,
     # ezert ha barhol allt benne `cd`, a munkakonyvtar nem eldontheto -- None.
-    for payload in interpreter_payloads(cmd):
+    for payload in interpreter_payloads(cmd, shell):
         check_payload(payload, _depth, None if saw_cd else entry_cwd)
 
     # A mutalo parancs csovezetekbol kapja a listat: a hook-ut nem az o argumentuma.
