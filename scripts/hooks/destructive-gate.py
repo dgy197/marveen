@@ -311,7 +311,8 @@ def _heredoc_word(cmd, i):
     return ''.join(out), min(i, n)
 
 
-_FOREIGN_RE = re.compile(r'\b(?:python[\d.]*|node|perl|ruby|php)\b')
+_FOREIGN_RE = re.compile(r'(?:python[\d.]*|node|perl|ruby|php)', re.I)
+_HASH_IN_BRACE_RE = re.compile(r'(?:[^\n"\'`$\\}]|\$(?!\()|\\[^\n])*')     # the same in `${x:-...}` outside a quote, up to its `}`
 _HASH_LINE_RE = re.compile(r'(?:\A|(?<=\n))[^\S\n]*(#)')
 _HASH_TEXT_RE = re.compile(r'(?:[^\n"`$\\]|\$(?!\()|\\[^\n])*')      # up to the end of the quote, of the line, or a substitution
 
@@ -381,7 +382,7 @@ def _shell_lex(cmd):
             i += 1
         elif quoted or ctx == '{':
             if c == '#' and bisect.bisect(starts, i) > bisect.bisect_left(starts, i):
-                hashes.append((i, _HASH_TEXT_RE.match(cmd, i).end()))
+                hashes.append((i, (_HASH_TEXT_RE if quoted else _HASH_IN_BRACE_RE).match(cmd, i).end()))
             i += 1
         elif cmd.startswith('((', i) and i in arith:
             i = arith[i]
@@ -423,7 +424,10 @@ def _shell_lex(cmd):
                         break
                     i = min(e + 1, n)
                 bodies.append((start, i, _heredoc_opener_runs_body(cmd[line:at].replace('\\\n', ' '))))
-                if bodies[-1][2] and not _FOREIGN_RE.search(cmd[line:at]):       # a script of its own, with its own quotes
+                opener = cmd[line:at]
+                names = [w for w in re.split(r'[;|&(`]', opener)[-1].split() if '=' not in w][:1]
+                foreign = names and _FOREIGN_RE.fullmatch(os.path.basename(names[0])) and not re.search(r'[\'"\\]', opener)
+                if bodies[-1][2] and not foreign:            # a script of its own, with its own quotes; not the program of a python
                     hashes += [(start + a, start + b) for a, b in _shell_lex(cmd[start:i])[3]]
                 e = cmd.find('\n', i)
                 i = n if e < 0 else e + (at != pending[-1][2])
@@ -2947,7 +2951,9 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False, _hashes
             if _depth >= _MAX_NEST:
                 block('Tul melyen agyazott parancs (%d szint): a kapu nem tudja '
                       'vegigkovetni, ezert nem engedi at.' % _depth)
-            check_bash(sub, _depth + 1, cwd)
+            if (sub, cwd, _depth) not in _tails_seen:        # the other readings of this command have the same scripts
+                check_bash(sub, _depth + 1, cwd)
+                _tails_seen.add((sub, cwd, _depth))
             checked.append(sub)
 
     # SHELLWORDS1226: the prose filter above drops a quoted script that it does not find by its shape (`bash '-c' '...'`), and
@@ -2960,7 +2966,10 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False, _hashes
                 continue
             if _depth >= _MAX_NEST:
                 block('Tul melyen agyazott parancs (%d szint): a kapu nem tudja vegigkovetni, ezert nem engedi at.' % _depth)
-            check_bash(sub, _depth + 1, cwd if cds in ([], [0]) else None)
+            where = cwd if cds in ([], [0]) else None
+            if (sub, where, _depth) not in _tails_seen:
+                check_bash(sub, _depth + 1, where)
+                _tails_seen.add((sub, where, _depth))
             checked.append(sub)
         # GITWORDS1226: and the git and gh commands as the words the shell gets. Checked too, not instead.
         script_of_git = '' if _written_out else _git_script(commands, cmd)

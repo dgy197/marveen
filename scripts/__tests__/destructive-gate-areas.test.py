@@ -438,7 +438,7 @@ expect("deny", ["cat <<\\EOF\nit's\nEOF\nrm -rf Documents"], cwd=HOME)
 
 print("A long command does not hold the gate up (a hook that times out lets the call through):")
 for name, cmd in (("$((", "$((" * 4000), ("((a) b", "((a) " * 6000 + ")" * 6000), ("$[", "$[" * 5000), ("heredocs", "cat <<A\nA\n" * 3000), ("comments", "ls # it's\n" * 3000), ("quoted heredocs", "cat <<\\A\nit's\nA\n" * 2000),
-                  ("joined end lines", "cat <<A\nx \\\nA\n" * 1500), ("$( in a body", "cat <<A\n" + "$(" * 5000 + "\nA"), ("$(${ in a body", "cat <<A\n" + "$(${ ) " * 3000 + "\nA"), ("$(echo ${X}) in a body", "cat <<A\n" + "$(echo ${X:-)}) " * 700 + "\nA"), ("nested $(${", "cat <<A\n" + "$(: ${X:-)" * 1000 + "})" * 1000 + "\nA"), ("# in quotes", "git commit -m 'a\n# b'\n" * 1000), ("# in one quote", "echo '" + "a\n# b\n" * 4000 + "'"), ("plain git", "".join("git log -%d\n" % k for k in range(1500))), ("quoted -C", "git -C '/a b' branch -d x\n" * 1000), ("-C, all different", "".join("git -C \"/a %d\" branch -d x\n" % k for k in range(1000))), ("` in a body", "cat <<A\n" + "`" * 5001 + "\nA"), ("$(ls) in a body", "cat <<A\n" + "".join("$(ls %d)\n" % k for k in range(1500)) + "A")):
+                  ("joined end lines", "cat <<A\nx \\\nA\n" * 1500), ("$( in a body", "cat <<A\n" + "$(" * 5000 + "\nA"), ("$(${ in a body", "cat <<A\n" + "$(${ ) " * 3000 + "\nA"), ("$(echo ${X}) in a body", "cat <<A\n" + "$(echo ${X:-)}) " * 700 + "\nA"), ("nested $(${", "cat <<A\n" + "$(: ${X:-)" * 1000 + "})" * 1000 + "\nA"), ("# in quotes", "git commit -m 'a\n# b'\n" * 1000), ("# in one quote", "echo '" + "a\n# b\n" * 4000 + "'"), ("a sandboxed bash -c", "/x/run.sh bash -c '" + "".join("cat > f%d <<\"EOF\"\n# what it does\nx = [\"a b\"]\nEOF\npython3 f%d | head -3\n" % (k, k) for k in range(200)) + "'"), ("plain git", "".join("git log -%d\n" % k for k in range(1500))), ("quoted -C", "git -C '/a b' branch -d x\n" * 1000), ("-C, all different", "".join("git -C \"/a %d\" branch -d x\n" % k for k in range(1000))), ("` in a body", "cat <<A\n" + "`" * 5001 + "\nA"), ("$(ls) in a body", "cat <<A\n" + "".join("$(ls %d)\n" % k for k in range(1500)) + "A")):
     start = time.time()
     verdict(cmd)
     ok = time.time() - start < 4
@@ -542,6 +542,12 @@ expect("deny", ["it's\n# '\nrm -rf ~", "echo \"a\n# $(rm -rf ~)\"", "echo \"a\n#
 expect("deny", ["# it's\nrm -rf ~", "echo a \\\n# it's\nrm -rf ~", "echo 'a' # it's\nrm -rf ~", "$(\n# it's\nrm -rf ~\n)"])
 expect("allow", ["echo 'a\n# b'\nls", "bash <<'EOF'\necho 'a\n# rm -rf ~'\nls\nEOF", "bash <<'EOF'\nbash -c '\n# rm -rf ~\nls'\nEOF", "bash -c \"\n# \\\" rm -rf ~\nls\"", "python3 - <<'EOF'\nx = \"it's\"\ny = 'a\n# rm -rf ~'\nEOF", "git commit -m 'subject\n\n# rm -rf ~\n\nbody'", "git commit -m \"subject\n\n# git push --force\n# $X rm -rf ~\" && git status", "bash -c '\n# rm -rf ~\nls'", "bash -c \"\n# rm -rf ~\nls\"", "python3 -c '\n# shutil.rmtree(x)\nprint(1)'",
                  "# rm -rf ~\nls", "echo a \\\n# b; rm -rf ~", "cat <<'EOF'\n# rm -rf ~\nit's\nEOF\nls", "gh pr create --body '## What\n\n# rm -rf ~\n- `x`' --title t", "echo \"a\n# $(date)\"\nls"])
+expect("deny", ["echo ${x:-\n# }; rm -rf ~", "echo ${x:-a\n# b} && rm -rf ~", "echo ${x:-\n# 'a'}; rm -rf ~", "echo ${x:-\n# ${y} }; rm -rf ~", "echo ${x:-'a\n# b'}; rm -rf ~", "echo ${x:-\n# a}\nrm -rf ~", "echo ${x:-\n# 'a}'}; rm -rf ~"])
+# Card a5e0592b: `ssh <host> <<EOF` and `bash -s '...' <<EOF` pass without a # too, so they have no row here.
+for op in ("bash -s python", "cat python.txt; bash", "python3 x.py; bash", "python3 x.py && bash", "env python=1 bash", "node=1 bash", "node -v | bash", "sudo -u php bash"):
+    expect("deny", [op + " <<'EOF'\necho 'a\n# b'\nrm -rf ~\nEOF"])
+expect("deny", [f"bash -c 'git branch -D x'; cd {ROOT}; bash -c 'git branch -D x'"], cwd=OTHER)
+expect("allow", ["echo ${x:-\n# rm -rf ~}; ls", "python3 - <<'EOF'\nx = 'a\n# rm -rf ~'\nEOF", "/usr/bin/python3.9 - <<'EOF'\n# rm -rf ~ isn't run\nEOF\nls"])
 
 print("A copy that is no live install gives no area at all:")
 os.remove(ROOT + "/store/claudeclaw.db")
