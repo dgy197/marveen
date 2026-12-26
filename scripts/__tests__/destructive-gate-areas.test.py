@@ -324,7 +324,7 @@ for head, tail in (("\\bash -c '", "'"), ("b\\ash -c '", "'"), ("'bash' -c '", "
                    ("\\eval '", "'"), ("'eval' '", "'"), ("eval 'ls'\"; ", '"')):
     expect("deny", [f"{head}{c}{tail}" for c in ("rm -rf ~", "ls; rm -rf ~", "git push --force origin main")])
     expect("allow", [f"{head}{c}{tail}" for c in ("echo hi", "ls -la; git status")])
-expect("deny", ["echo a#b; bash '-c' 'rm -rf ~'", "ba\\\nsh '-c' 'rm -rf ~'", 'bash \'-c\' "echo \\"hi; \\"; rm -rf ~"', 'bash \'-c\' "$(echo \')\' "a b"); rm -rf ~"', 'bash \'-c\' "$(echo \\) "a b"); rm -rf ~"',
+expect("deny", ["echo a#b; bash '-c' 'rm -rf ~'", "bash -c $'echo \\'\"\\' ; rm -rf ~ #\"'", "ba\\\nsh '-c' 'rm -rf ~'", 'bash \'-c\' "echo \\"hi; \\"; rm -rf ~"', 'bash \'-c\' "$(echo \')\' "a b"); rm -rf ~"', 'bash \'-c\' "$(echo \\) "a b"); rm -rf ~"',
                 "\\eval 'ls;' 'rm -rf ~'", "bash --rcfile /dev/null '-c' 'rm -rf ~'", "bash --posix '-c' 'rm -rf ~'", "bash '-c' -e 'rm -rf ~'", "function f { bash '-c' 'rm -rf ~'; }; f", "f() { bash '-c' 'rm -rf ~'; }; f",
                 "case x in x) bash '-c' 'rm -rf ~';; esac", "coproc bash '-c' 'rm -rf ~'", "bash -c $'\\x72m -rf ~'", "bash -c $'\\162m -rf ~'", "bash -c $'echo \\'; rm -rf ~'\"'\"", 'bash -c "echo \\"hi\\"; rm -rf \\"$HOME\\""', "bash -c 'r'm\\ -rf\\ ~", 'bash \'-c\' "ls $(echo ")"); rm -rf ~"',
                 "bash '-c' \"echo `echo '\"'` ; rm -rf ~\"", "bash '-c' 'cd /; rm -rf Users'", 'bash \'-c\' "$(echo "$(echo ")" "a b")" \')\' \\) (x))"\'; rm -rf ~\''])
