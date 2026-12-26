@@ -45,7 +45,7 @@ describe('WRAPPERCHDIR1226: a wrapper that changes the directory of its command'
       `/usr/bin/env -C ${p}`, `genv -C ${p}`, `ENV -C ${p}`, `command env -C ${p}`, `exec env -C ${p}`, `nice env -C ${p} nohup`, `timeout 5 env -C ${p}`, `A=1 env -C ${p}`, `env -C \\\n ${p}`, `env -C $'${p}'`,
       `env -C /tmp -C ${p}`, `env -C ${root} env -C .claude`, `env -C ${root} nice env -C .claude`, 'env -C ../../.claude', `env -C ${p}/x/..`, `cd ${root} && env -C .claude`, `X=1 cd ${root} && env -C .claude`,
       `D=${p}; env -C "$D"`, 'env -C "$D"', 'env -C "$(cat /tmp/d)"', 'env -C `cat /tmp/d`', 'env $O', `env {-C,${p}}`, `env -C ${p} $O`,
-      `sudo -D${p}`, `sudo --chdir=${p}`, `sudo --chdir ${p}`, `sudo -u root -D ${p}`, `sudo -nD ${p}`, `sudo --user root -D ${p}`, `sudo env -C ${p}`]
+      `sudo -D${p}`, `sudo --chdir=${p}`, `sudo --chdir ${p}`, `sudo -u root -D ${p}`, `sudo -nD ${p}`, `sudo --user root -D ${p}`, `sudo -C 3 -D ${p}`, `sudo env -C ${p}`]
     for (const f of forms) expect(denied(`${f} tee ${F} < /tmp/a`), f).toBe(true)
     expect(denied(`env < /tmp/a -C ${p} tee ${F}`), 'a redirection in the middle').toBe(true)
   })
@@ -90,13 +90,14 @@ describe('WRAPPERCHDIR1226: a wrapper that changes the directory of its command'
     expect(wrapperDirReading('env -C /a -C /b tee x')).toBe('(cd /b && tee x)')
     expect(wrapperDirReading('env -C /a nice env -C b tee x < y; ls')).toBe('(cd /a && nice ; (cd b && tee x < y)); ls')
     expect(wrapperDirReading("env -C /a sh -c 'env -C b tee x' | cat")).toBe("(cd /a && sh -c '; (cd b && tee x)') | cat")
+    expect(wrapperDirReading("sh -c 'env -C b tee x' | cat", false)).toBe("sh -c '; (cd b && tee x') | cat") // without the bounds of the quotes
     expect(wrapperDirReading('ls | env -C /a tee x')).toBe('ls | : ; (cd /a && tee x)')
     expect(wrapperDirReading('env -C /a $X y; ls')).toBe('; (cd /a && $X y) ; (cd "$UNKNOWN" && y); ls')
     for (const same of ['ls', 'env A=1 ls', 'env -u C ls', 'env', 'env -C /a', 'printenv -C /a x', 'sudo -C 3 ls', 'env ls -C /a']) expect(wrapperDirReading(same), same).toBe(same)
   })
 
   it('a long command is read in linear time', () => {
-    for (const long of ['env -u X '.repeat(4000) + 'x', 'env A=1 '.repeat(4000) + 'x', 'env ('.repeat(4000), "env '".repeat(4000), 'env -C /a '.repeat(4000) + 'x', 'env -C $X '.repeat(4000) + 'x', 'env -C /a nice '.repeat(3000) + 'x', 'env -C /a x; '.repeat(3000)]) {
+    for (const long of ['env -u X '.repeat(4000) + 'x', 'env A=1 '.repeat(4000) + 'x', 'env ('.repeat(4000), "env '".repeat(4000), 'env -C /a '.repeat(4000) + 'x', 'env -C $X '.repeat(4000) + 'x', 'env -C /a nice '.repeat(9000) + 'x', 'env -C /a x; '.repeat(3000)]) {
       const at = performance.now()
       wrapperDirReading(long)
       expect(performance.now() - at, long.slice(0, 12)).toBeLessThan(1000)

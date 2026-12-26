@@ -5994,7 +5994,6 @@ export function wrapperDirReading(command, bounded = true, round = 0) {
         dir = '"$UNKNOWN"'
         if (!v.startsWith('-')) continue
       }
-      if (v === '--') { w = nextWord(w.end); break }
       if (!v.startsWith('-')) { if (/^[A-Za-z_]\w*=/.test(v)) continue; break }
       if (v === '-') continue
       let opt = null // the option of this word that takes a value: { key, glued }
@@ -6016,13 +6015,11 @@ export function wrapperDirReading(command, bounded = true, round = 0) {
         // env splits this text itself and reads options in it: it stands in the command as its own words
         if (round >= SPLIT_ROUNDS) return 'undecidable'
         const inner = /^(['"])([^'"]*|(?:(?!\1)[^])*)\1$/.exec(arg)
-        const lead = v.startsWith('--') ? '' : v.slice(0, v.indexOf('S'))
-        const text = s.slice(0, at) + (lead.length > 1 ? lead + ' ' : '') + (inner ? inner[2] : bareWord(arg)).replace(/\\[_tnrfv]/g, ' ') + s.slice(w.end)
+        const text = s.slice(0, at) + (inner ? inner[2] : bareWord(arg)).replace(/\\[_tnrfv]/g, ' ') + s.slice(w.end)
         const read = wrapperDirReading(text, bounded, round + 1)
         return read === text && moved < 0 ? command : read
       }
     }
-    if (either && !w) w = { at: s.length }
     if (dir === null || !w) { i = Math.max(i + 1, end); continue }
     upTo(i)
     if (either) out += `; (cd ${either.dir} && ${either.words.join(' ')}) ; `
