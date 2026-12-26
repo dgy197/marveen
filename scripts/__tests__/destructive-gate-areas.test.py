@@ -457,6 +457,36 @@ for tool, inp in (("Read", {"file_path": HOME + "/.SSH/id"}), ("Read", {"file_pa
     if not ok:
         failed.append("tool: %s %s" % (tool, inp))
 
+print("A forced branch deletion in the repository of the install, and a deletion through gh (BRANCHDELETE1226, GHDELETE1226):")
+OTHER = os.path.join(HOME, "other repo")
+for d in (ROOT + "/.git/worktrees/w", WT + "/w/src", OTHER + "/.git", HOME + "/plain", OTHER + "-2", HOME + "/bad"):
+    os.makedirs(d, exist_ok=True)
+for d, to in ((WT + "/w", ROOT + "/.git/worktrees/w"), (OTHER + "-2", OTHER + "/.git/worktrees/x"), (HOME + "/bad", None)):
+    with open(d + "/.git", "w", encoding="utf-8") as f:
+        f.write("gitdir: %s\n" % to if to else "")
+os.symlink(WT + "/w", HOME + "/link")
+for c in (OWN, ROOT, WT + "/w", WT + "/w/src", ROOT + "/.git", HOME + "/link", HOME + "/bad", HOME + "/not there"):
+    expect("deny", ["git branch -D x"], cwd=c)
+expect("deny", ["git branch %s x" % f for f in ("-D", "--delete --force", "-d -f", "-df", "-fd", "-f -d", "-rD", "-qD", "--del --forc", "-d --force", "--force -d")] + ["git branch x -D", "git update-ref -d refs/heads/x", "G\"IT\" branch -D x", "GIT branch -D x"])
+expect("deny", [f"git -C {WT}/w branch -D x", f"git -C {WT} -C w branch -D x", f"cd {WT}/w && git branch -D x", f"cd '{OTHER}' && git -C {ROOT} branch -D x", f"cd '{OTHER}' && git branch -D x", f"git -C '{ROOT}/a b' branch -D x", f"git -C '{OTHER}' status; git -C '{WT}/w/s rc' branch -D x", "git -c a.b=c --no-pager branch -D x", "git -C $X branch -D x", "cd $X && git branch -D x",
+                f"git --git-dir={ROOT}/.git branch -D x", f"git --git-dir {ROOT}/.git branch -D x", f"cd '{OTHER}' && GIT_DIR={ROOT}/.git git branch -D x", f"export GIT_DIR={ROOT}/.git; git -C '{OTHER}' branch -D x", "git branch | grep x | xargs git branch -D",
+                "caffeinate git branch -D x", "bash -c 'git branch -D x'", 'echo "$(git branch -D x)"', "cat <<EOF\n$(git branch -D x)\nEOF", "for b in a b; do git branch -D $b; done", f"git worktree add {WT}/new && git -C {WT}/new branch -D x", f"git -C {ROOT.upper()} branch -D x"])
+expect("allow", [f"git -C '{OTHER}' branch -D x", f"git -C \"{OTHER}\" branch --delete --force x", f"git -C '{OTHER}-2' branch -D x", f"git -C {HOME}/plain branch -D x", f"git -C '{OTHER}' update-ref -d refs/heads/x", f"cd $X; git -C '{OTHER}' branch -D x", f"cd {HOME}/plain && git branch -D x", f"git -C '{OTHER}' status; git -C '{OTHER}-2' branch -D x"])
+os.makedirs(ROOT + "/a b", exist_ok=True)
+os.symlink(WT + "/w/src", HOME + "/link2"); os.makedirs(HOME + "/$X")
+expect("deny", [f"git -C {HOME}/link2 branch -D x", f"git -C {HOME}/plain --git-dir={ROOT}/.git branch -D x", f"git -C {HOME}/plain --git-dir {ROOT}/.git branch -D x", f"git -C {HOME}/$X branch -D x"])
+os.makedirs(HOME + "/other rep2/.git"); os.makedirs(WT + "/w/abcd ef", exist_ok=True)
+assert len(WT + "/w/abcd ef") != len(OTHER)
+expect("deny", [f"git -C '{ROOT}/a b' branch -D x", f"git -C '{OTHER}' status; git -C '{HOME}/other rep2' branch -D x"])
+expect("allow", ["git branch -D x"], cwd=OTHER)
+expect("allow", ["git branch -d x", "git branch --delete x", "git branch -f x HEAD", "git branch", "git branch -a", "git branch --list 'D*'", "git branch -uDev/d", "git branch --set-upstream-to=o/D x", "git branch -- -D", "git branch x-D", "git branch -vv --format='%(refname)'", "git update-ref refs/heads/x HEAD",
+                 "echo 'git branch -D x'", "git commit -m 'git branch -D x'", "git log --grep 'branch -D'", "git worktree remove --force x", "git diff -D"])
+expect("deny", ["gh repo delete o/r --yes", "gh repo delete", "gh -R o/r repo delete", "gh repo --yes delete o/r", "GH repo delete o/r", "gh api -X DELETE repos/o/r", "gh api -XDELETE /repos/o/r/", "gh api repos/o/r --method=DELETE", "gh api --method delete repos/{owner}/{repo}", "gh api -X DELETE repos/$R",
+                "gh api -X DELETE https://api.github.com/repos/o/r", "gh api -X DELETE repositories/12", "gh api -X DELETE $P", "gh api -X DELETE 'repos/o/r?x=1'", "gh api -X DELETE repos/o/r/git/refs/heads/x", "gh api -X DELETE repos/$R/git/refs/heads/x", "gh api -X DELETE repos/o/r/git/refs/tags/v1",
+                "gh api -p nebula -X DELETE repos/o/r", "gh api graphql -f query='mutation{deleteRef(input:{refId:\"x\"}){clientMutationId}}'", "gh api graphql -f query='mutation($i: ID!) { deleteRepository(input: {repositoryId: $i}) { clientMutationId } }'", "bash -c 'gh repo delete o/r'", "echo $(gh repo delete o/r)"])
+expect("allow", ["gh repo view o/r", "gh repo delete --help", "gh api repos/o/r", "gh api repos/o/r/git/refs/heads/x", "gh api -X DELETE repos/o/r/issues/comments/1", "gh api -X DELETE repos/o/r/labels/x", "gh api -X DELETE repos/o/r/actions/runs/1", "gh api graphql -f query='{viewer{login}}'",
+                 "gh pr create --title 'gh repo delete'", "gh issue list --search 'repo delete'", "echo 'gh repo delete o/r'", "gh repo archive o/r", "gh pr merge 1 --delete-branch"])
+
 print("A copy that is no live install gives no area at all:")
 os.remove(ROOT + "/store/claudeclaw.db")
 expect("deny", [f"rm -rf {WT}/a/dist", f"rm -f {SCR}/x", f"mv {OWN}/x {OWN}/y"])

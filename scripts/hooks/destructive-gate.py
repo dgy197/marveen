@@ -2007,6 +2007,70 @@ def _cd_target(toks, argstart, cwd):
     return tgt
 
 
+def _git_common_dir(path):
+    """The shared `.git` of the repository around `path`: '' if there is none, None if it cannot be told."""
+    d = os.path.realpath(path)
+    try:
+        if not os.path.isdir(d):
+            return None                      # not there yet: the same command may make it, `git worktree add x && git -C x ...`
+        while not os.path.lexists(os.path.join(d, '.git')):
+            if os.path.dirname(d) == d:
+                return ''
+            d = os.path.dirname(d)
+        git = os.path.join(d, '.git')
+        if os.path.isdir(git):
+            return os.path.realpath(git)
+        m = re.match(r'gitdir: (.+)', open(git, encoding='utf-8').read())
+        git = os.path.realpath(os.path.join(d, m.group(1).strip()))
+        parent = os.path.dirname(git)
+        return os.path.dirname(parent) if os.path.basename(parent) == 'worktrees' else git
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _check_git_branch(toks, argstart, cwds, cmd):
+    """BRANCHDELETE1226: `git branch -D` drops a branch that is merged nowhere. All worktrees share the branches of the install,
+    so it is refused in every one of them, and where the repository cannot be told. `-d` keeps unmerged work, it passes."""
+    i, dirs = argstart, list(cwds)
+    clear = not re.search(r'\bGIT_(?:COMMON_)?DIR\b', cmd)
+    while i < len(toks) and toks[i][0].startswith('-'):
+        t = toks[i][0]
+        if t == '-C' and i + 1 < len(toks):
+            to = os.path.expanduser(toks[i + 1][0])
+            if toks[i + 1][1]:               # a quoted word with a space in it is blank here: take it from the words of the shell
+                same = {w[k + 1] for w in _shell_words(cmd) for k in range(len(w) - 1) if w[k] == '-C' and len(w[k + 1]) == len(to)}
+                to = same.pop() if len(same) == 1 else '$'
+            known = not any(c in to for c in RM_UNRESOLVABLE + ('*', '?', '[', '{'))
+            dirs = [os.path.join(d or '/', to) if known and (d is not None or os.path.isabs(to)) else None for d in dirs]
+        elif t.startswith('--git-dir'):
+            clear = False
+        i += 2 if t in ('-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path') else 1
+    name, args = toks[i][0] if i < len(toks) else '', [t for t, _sp in toks[i + 1:]]
+    if '--' in args:
+        args = args[:args.index('--')]
+    short = ''.join(a[1:].split('u')[0] for a in args if re.match(r'-[A-Za-z]', a))       # -u takes the rest as its value
+    long = [a for a in args if len(a) > 2 and a.startswith('--')]
+    if name == 'branch':
+        delete = 'd' in short or any('--delete'.startswith(a) for a in long)
+        if not ('D' in short or delete and ('f' in short or any('--force'.startswith(a) for a in long))):
+            return
+    elif not (name == 'update-ref' and 'd' in short):
+        return
+    install = _git_common_dir(PROJECT_ROOT)
+    if install == '':
+        return
+    for d in dirs if clear else [None]:
+        common = _git_common_dir(d) if d is not None else None
+        try:
+            if common == '' or common and install and not os.path.samefile(common, install):
+                continue
+        except OSError:
+            pass
+        block('git %s: be nem olvasztott ag torlese a telepites repojaban (az agak minden worktree-ben kozosek), vagy olyan helyen, '
+              'amelyet a kapu nem tud eldonteni. A beolvasztott ag torlese (git branch -d) szabad; mas repoban add meg a mappat szo '
+              'szerint: git -C <mappa> branch -D <ag>.' % ' '.join([name] + args)[:80])
+
+
 def _git_push_index(toks, argstart):
     """A 'push' alparancs indexe, a git sajat kapcsoloin (-C ut, -c kulcs=ertek) atlepve."""
     i = argstart
@@ -2361,7 +2425,7 @@ def _flag_value(args, name):
     return None
 
 
-def _check_gh(toks, argstart):
+def _check_gh(toks, argstart, cmd=''):
     raw = [t for t, _sp in toks[argstart:]]
     # Az egybeirt rovid kapcsolo (`-XPATCH`, `-Fprivate=false`, `-X=PATCH`) ugyanaz, mint a
     # kulon szavas: a pflag igy is elfogadja (tipp, gh-val nem futtattam), a kapu pedig ne.
@@ -2384,6 +2448,9 @@ def _check_gh(toks, argstart):
             continue
         words.append(a)
 
+    # GHDELETE1226: a repository or a remote ref that is gone cannot be given back. `git push --delete` is refused as well.
+    if words[:2] == ['repo', 'delete'] and '--help' not in args:
+        block('gh repo delete: a repo torlese nem az ugynok dontese.')
     if words[:2] == ['repo', 'edit']:
         vis = _flag_value(args, '--visibility')
         if vis is not None:
@@ -2408,6 +2475,14 @@ def _check_gh(toks, argstart):
         has_input = _flag_value(args, '--input') is not None
         if method is None:
             method = 'POST' if (fields or has_input) else 'GET'
+        if method.upper() == 'DELETE':
+            for w in words[1:]:
+                w = re.sub(r'^(?:https?://[^/]+)?/*(?:api/v3/+)?', '', w)
+                if w[:1] in '$`' or re.match(r'(?:repos/[^/]+(?:/[^/?]+)?|repositories/[^/?]+)/*(?:\?|$)|.*/git/refs(?:/|$)', w):
+                    block('gh api DELETE %s: repo vagy tavoli ag/cimke torlese, vagy olyan ut, amelyet a kapu nem lat. '
+                          'Nem az ugynok dontese.' % w[:60])
+        if path == 'graphql' and re.search(r'\bdelete(?:Repository|Ref)\b', cmd or ' '.join(raw)):
+            block('gh api graphql deleteRef/deleteRepository: repo vagy tavoli ag torlese. Nem az ugynok dontese.')
         if method.upper() == 'GET':
             return
         if re.match(r'^repos/[^/]+/[^/]+/?$', path):
@@ -2740,12 +2815,13 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False):
             _check_hooks_dir(base, toks, argstart, seg, cwd)
             if base == 'git':
                 _check_git_clean(toks, argstart, cwds, plain and _depth == 0, cwd)
+                _check_git_branch(toks, argstart, cwds, cmd)
                 _check_git(toks, argstart, cwd, idx)
                 continue
             if base == 'rsync':
                 _check_rsync(toks, argstart, cwds, plain and _depth == 0, cwd)
             if base == 'gh':
-                _check_gh(toks, argstart)
+                _check_gh(toks, argstart, cmd)
                 continue
             if base in RM_LIKE_CMDS:
                 ok, why = _rm_allowed(toks, argstart, cwd)

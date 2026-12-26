@@ -89,6 +89,12 @@ harness sets, not the command.
   `\$(` and `` \` `` do not run and pass. A line that ends in a backslash is joined to the next one before the delimiter is looked for.
   In a heredoc that stands in backticks `\$(` runs, and is refused.
   Not covered: `${ command; }`, which only ksh and bash 5.3 run.
+- **BRANCHDELETE1226**: `git branch -D` (also `-d -f`, `--delete --force`) and `git update-ref -d` are refused in the repository of the
+  install: in the main checkout and in every worktree, which share the branches. Where the folder cannot be told (`-C $X`, `GIT_DIR`,
+  `--git-dir`, a folder that is not there yet) they are refused too. Another repository and `git branch -d` are free. Not covered: a
+  git alias, `git branch -f` and `-M` over an existing branch, `git update-ref --stdin`, `git worktree remove --force`.
+- **GHDELETE1226**: `gh repo delete`, and `gh api -X DELETE` on a repository or a `git/refs` path (what `git push --delete` does), and the
+  graphql `deleteRef` / `deleteRepository`. Other deletions through `gh api` pass. Not covered: a query from a file or `--input`.
 - **NAMECASE1226**: a program name is read in any case (`RM -rf x`, `/BIN/RM`, `R"M"`, `GIT push --force`), because the macOS disk does not
   tell them apart. A subcommand and a flag are not: `git PUSH` and `find -DELETE` do not run. The commands that take data are known in
   lower case only, so `ECHO 'rm -rf x'` is refused.
