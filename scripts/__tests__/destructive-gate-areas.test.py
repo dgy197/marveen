@@ -391,6 +391,15 @@ expect("allow", [DOC % ("EOF", b) for b in (
     "\\$(rm -rf ~)", "\\`rm -rf ~\\`", "\\\\\\$(rm -rf ~)", "\\$\\\n(rm -rf ~)", "rm -rf ~", "it's rm -rf ~", "$(date) $(git status -s) `pwd`", "$((1+2)) ${X} $X $(( 16#ff ))", "costs $5 (rm -rf ~)", "$ (rm -rf ~)", "$(git log -1 # last\n) and it's done",
     "$(grep -c '#' f) it's", "$(echo 'rm -rf ~')", "x \\\ny", "$((1<<2))\nrm -rf ~")])
 expect("allow", ["git commit -F - <<'EOF'\nfix: `rm -rf dist` and $(mv a b)\nEOF", 'git commit -m "$(cat <<\'EOF\'\nfix `rm -rf dist`\nEOF\n)"', "cat <<'A' <<B\n$(rm -rf ~)\nA\n$(date)\nB", "cat <<<EOF\nls"])
+expect("deny", [DOC % ("EOF", b) for b in (              # a `)` that does not end the `$(`
+    "$(echo $'\\')'; rm -rf ~)", "$(: $'\\'' ')'; rm -rf ~)", "$(echo $'a\\'b)'; rm -rf ~)", "$(echo ${X:-)}; rm -rf ~)", "$(echo ${X#)}; rm -rf ~)", "$(echo ${X:-${Y})}; rm -rf ~)", '$(echo "${X:-")"}"; rm -rf ~)', '$(echo "`echo ")"`"; rm -rf ~)',
+    "$(echo $'\\')' # )\nrm -rf ~\n)", "$(echo \"${X:-')}\"; rm -rf ~)", "$(echo \"it's\" $'\\')'; rm -rf ~)", "$(echo ${X:-')}'}; rm -rf ~)", "$(echo ${X:-(})}; rm -rf ~)", "$( (echo ${X:-)}); rm -rf ~)")])
+expect("allow", [DOC % ("EOF", b) for b in (
+    "$(cat ${F})\nmv a b\n" * 8, "$(echo 'a\\')\nrm -rf ~", '$(echo "it\'s")\nrm -rf ~', '$(echo "${X:-it\'s}")\nrm -rf ~', '$(echo "(")\nrm -rf ~', '$(echo "${X:-y}" `pwd`)\nrm -rf ~', "$(echo $'\\')') it's done\nrm -rf ~", '$(awk \'{print $1}\' f)\nrm -rf ~')] + ["cat <<EOF\nx \\\nEOF\ncat <<Y\nY\\\n\nrm -rf ~\nY\nEOF"])
+expect("deny", ["y=`cat <<EOF\n\\$(rm -rf ~)\nEOF\n`", "y=`echo $(cat <<EOF\n\\$(rm -rf ~)\nEOF\n)`", DOC % ("EOF", "$(echo ${ )\n" * 6), "y=`cat <<EOF\n\\`rm -rf ~\\`\nEOF\n`", 'echo "`cat <<EOF\n\\$(rm -rf ~)\nEOF\n`"', "echo `echo \\`cat <<EOF\n\\\\\\$(rm -rf ~)\nEOF\n\\``", "cat <<EOF\nit's\nEOF\ny=`cat <<EOF\n\\$(rm -rf ~)\nEOF\n`",
+                "ls # `\ny=`cat <<EOF\n\\$(rm -rf ~)\nEOF\n`", "bash -c 'y=`cat <<EOF\n\\$(rm -rf ~)\nEOF\n`'"])
+expect("allow", ["y=`cat <<'EOF'\n\\$(rm -rf ~)\nEOF\n`", "y=$(cat <<EOF\n\\$(rm -rf ~)\nEOF\n)", "y=`cat <<EOF\n\\\\\\$(rm -rf ~)\nEOF\n`", "y=`echo a`; cat <<EOF\n\\$(rm -rf ~)\nEOF\nz=`echo b`", "ls # `\ncat <<EOF\n\\$(rm -rf ~)\nEOF", "echo '`'; cat <<EOF\n\\$(rm -rf ~)\nEOF",
+                 "y=`cat <<EOF\n\\$(date)\nEOF\n`"])
 p = subprocess.run([sys.executable, LIVE_GATE], text=True, capture_output=True, input=json.dumps({"tool_name": "Bash", "tool_input": {"command": DOC % ("EOF", "`rm -rf ~`")}, "cwd": OWN}))
 for name, ok in (("the refusal of a bare heredoc names the quoted delimiter", p.returncode == 2 and p.stderr.count("<<'EOF'") == 1), ("another refusal does not", not getattr(gate, "_hints", []))):
     print("  [%s] %s" % ("PASS" if ok else "FAIL", name))
@@ -429,7 +438,7 @@ expect("deny", ["cat <<\\EOF\nit's\nEOF\nrm -rf Documents"], cwd=HOME)
 
 print("A long command does not hold the gate up (a hook that times out lets the call through):")
 for name, cmd in (("$((", "$((" * 4000), ("((a) b", "((a) " * 6000 + ")" * 6000), ("$[", "$[" * 5000), ("heredocs", "cat <<A\nA\n" * 3000), ("comments", "ls # it's\n" * 3000), ("quoted heredocs", "cat <<\\A\nit's\nA\n" * 2000),
-                  ("joined end lines", "cat <<A\nx \\\nA\n" * 1500), ("$( in a body", "cat <<A\n" + "$(" * 5000 + "\nA"), ("` in a body", "cat <<A\n" + "`" * 5001 + "\nA"), ("$(ls) in a body", "cat <<A\n" + "".join("$(ls %d)\n" % k for k in range(1500)) + "A")):
+                  ("joined end lines", "cat <<A\nx \\\nA\n" * 1500), ("$( in a body", "cat <<A\n" + "$(" * 5000 + "\nA"), ("$(${ in a body", "cat <<A\n" + "$(${ ) " * 3000 + "\nA"), ("$(echo ${X}) in a body", "cat <<A\n" + "$(echo ${X:-)}) " * 700 + "\nA"), ("` in a body", "cat <<A\n" + "`" * 5001 + "\nA"), ("$(ls) in a body", "cat <<A\n" + "".join("$(ls %d)\n" % k for k in range(1500)) + "A")):
     start = time.time()
     verdict(cmd)
     ok = time.time() - start < 4

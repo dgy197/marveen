@@ -314,7 +314,7 @@ def _heredoc_word(cmd, i):
 def _shell_lex(cmd):
     """HEREDOCLEX1226: ([(body start, body end, is it a program)], plain, opens), read the way the shell reads it. In the ranges
     of `plain` (a comment, an escape in $'...') a quote character opens and closes nothing. `opens` has, for every body, where
-    its line starts, where its `<<` starts and its delimiter ends, and where the line ends.
+    its line starts, where its `<<` starts and its delimiter ends, where the line ends, and whether it stands in backticks.
 
     `echo '<<X'`, `ls # <<X`, `echo $((1<<X))` and `cat <<<X` open no heredoc: the lines after them RUN. A body ends at the
     exact delimiter line, and one line can open several.
@@ -380,16 +380,16 @@ def _shell_lex(cmd):
                 k += 1
             word, end = _heredoc_word(cmd, k)
             if end > k:
-                pending.append((word, dash, i, end))
+                pending.append((word, dash, i, end, '`' in stack))
             if len(pending) > 20:
                 block('Tobb mint 20 heredoc nyilik egy sorban: a kapu nem olvassa vegig, ezert nem engedi at.')
             i = max(end, i + 2)
         elif c == '\n':
             eol = i
             i += 1
-            for word, dash, at, end in pending:
+            for word, dash, at, end, ticks in pending:
                 start = i
-                opens.append((line, at, end, eol))
+                opens.append((line, at, end, eol, ticks))
                 while i < n:
                     e = cmd.find('\n', i)
                     e = n if e < 0 else e
@@ -445,7 +445,7 @@ def _shell_script(cmd, _inner=False):
     bodies, plain, opens = _shell_lex(cmd)
     text = _blank_ranges(cmd, [r for r in plain if cmd[r[0]] == '#']).replace('\\\n', '  ')
     edits, found = [(a, b, ''.join(' ' if c in '\'"`\\' else c for c in cmd[a:b])) for a, b in plain], _inner
-    for k, ((a, b, runs), (line, at, end, eol)) in enumerate(zip(bodies, opens)):
+    for k, ((a, b, runs), (line, at, end, eol, _ticks)) in enumerate(zip(bodies, opens)):
         last = max(j for j in range(k, min(k + 21, len(opens))) if opens[j][3] == eol)
         rest, nxt = text[end:eol], text.find('\n', bodies[last][1])
         while rest.rstrip().endswith('|') and nxt >= 0:      # `cat <<EOF |`: the pipeline goes on after the body
@@ -1161,7 +1161,7 @@ def _heredoc_substs(cmd):
     """
     bodies, _plain, opens = _shell_lex(cmd)
     out, line, after = [], None, 0
-    for (a, b, _runs), (opener, at, end, _eol) in zip(bodies, opens):
+    for (a, b, _runs), (opener, at, end, _eol, ticks) in zip(bodies, opens):
         if opener == line:
             a = after                                       # the second body of one line starts where the first one ends
         elif at < after:
@@ -1182,13 +1182,58 @@ def _heredoc_substs(cmd):
         else:
             after = len(cmd)
         if bare:
-            out += _body_substs(cmd[a:max(stop, b)])
+            body = cmd[a:max(stop, b)]
+            out += _body_substs(body)
+            # Backticks take one backslash from `\\$(` before the heredoc is read, nested ones take one more.
+            for _level in range(ticks + (ticks and '\\`' in cmd[:at])):
+                body = _in_backticks(body)
+                out += _body_substs(body)
             if after < b:
                 out.append(cmd[after:b])
     return [s for s in out if s.strip()]
 
 
 _JOINED_LINE_RE = re.compile(r'(?:[^\\\n]+|\\.|\\\Z)*', re.S)
+
+
+def _in_backticks(text):
+    """`text` as the shell reads it when it stands between backticks."""
+    return re.sub(r'\\([$`\\])', r'\1', text)
+
+
+def _subst_close(text, i):
+    """The position after the `)` that closes the `$(` before i. Unlike _subst_end it knows `$'\\')'`, `${X:-)}` and "`echo ")"`"."""
+    stack, n = ['('], len(text)
+    while i < n:
+        c, ctx = text[i], stack[-1]
+        quoted = ctx in ('"', '"{')
+        if c == '\\':
+            i += 1
+        elif c == '"':
+            stack.pop() if ctx == '"' else stack.append('"')
+        elif c == "'" and not quoted:
+            ansi = text[i - 1] == '$'
+            i += 1
+            while i < n and text[i] != "'":
+                i += 2 if ansi and text[i] == '\\' else 1
+        elif text.startswith('$(', i):
+            stack.append('(')
+            i += 1
+        elif text.startswith('${', i):
+            stack.append('"{' if quoted else '{')
+            i += 1
+        elif c == '`':
+            stack.pop() if ctx == '`' else stack.append('`')
+        elif c == '}' and ctx in ('{', '"{'):
+            stack.pop()
+        elif c == '(' and ctx == '(':
+            stack.append('(')
+        elif c == ')' and ctx == '(':
+            stack.pop()
+            if not stack:
+                return i + 1
+        i += 1
+    return n
 
 
 def _body_substs(body):
@@ -1201,18 +1246,22 @@ def _body_substs(body):
         elif body.startswith('$(', i):
             e = _subst_end(body, i + 1)
             script = body[i + 2:e - 1] if body[e - 1] == ')' else body[i + 2:e]
-            if e < len(body) and i + 1 not in arith and re.search(r'(?:^|[\s;|&(])(?:#|case\s)|<<', script):
+            close = max(e, _subst_close(body, i + 2))
+            wide = body[i + 2:close - 1]
+            if e < len(body) and i + 1 not in arith and (close == len(body) or re.search(r'(?:^|[\s;|&(])(?:#|case\s)|<<', wide)):
                 # A `)` in a comment, a `case` or a heredoc may not be the end: read on to the end of the body.
                 script, open_ended = body[i + 2:], open_ended + 1
                 if open_ended > 5:
                     block('Tobb mint 5 olyan $(...) egy heredoc torzseben, amelynek a veget a kapu nem tudja eldonteni: nem engedi at.')
+            elif close > e:
+                out.append(wide)
             out.append(script)
             i = e
         elif body[i] == '`':
             e = i + 1
             while e < len(body) and body[e] != '`':
                 e += 2 if body[e] == '\\' else 1
-            out.append(re.sub(r'\\([$`\\])', r'\1', body[i + 1:e]))
+            out.append(_in_backticks(body[i + 1:e]))
             i = e + 1
         else:
             i += 1
