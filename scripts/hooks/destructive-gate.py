@@ -410,7 +410,8 @@ _NAME_ONLY = {'cat', 'tee', 'grep', 'egrep', 'fgrep', 'rg', 'sed', 'awk', 'head'
 
 def _shell_on_stdin(stage):
     """Does this member of a pipeline start a shell that reads its script from stdin (`bash`, `sudo sh -x`, `ssh h 'bash -s'`)?"""
-    words = [w.strip('(){}') for t, _sp in _tokens(_REDIR_RE.sub(' ', stage)) for w in t.split()]
+    stage = re.sub(r'\$(?:(?:BA)?SH(?:ELL)?\b|\{(?:BASH|SHELL)\})', 'bash', _REDIR_RE.sub(' ', stage))
+    words = [w.strip('(){}\\') for t, _sp in _tokens(stage) for w in t.split()]
     words = [w for w in words if w and not re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', w)]
     while words and os.path.basename(words[0]) in _TRANSPARENT:
         words.pop(0)
@@ -421,7 +422,7 @@ def _shell_on_stdin(stage):
     for w in rest:
         if w in ('-', '-s'):
             return True
-        if re.match(r'^[-+]\w*[oO]$', w):
+        if re.match(r'^([-+]\w*[oO]|--rcfile|--init-file)$', w):
             next(rest, None)                 # -o pipefail
         elif w in SCRIPT_FLAGS or w[0] not in '-+':
             return False                     # its script is an argument or a file: the body is only the input of that

@@ -295,7 +295,7 @@ print("A heredoc body that a shell runs is read as the script it is (SHELLBODY12
 _quotes = ("ls # don't", 'ls # say "', "echo $'\\''", "cat <<X\nit's\nX", "cat <<\\X\nit's\nX", "python3 - <<P\nx = 1  # don't\nP", "sh <<X\nls # don't\nX")
 for head, tail in (("bash <<EOF", "EOF"), ("sh <<'EOF'", "EOF"), ("zsh -s <<\\EOF", "EOF"), ("bash <<1", "1"), ("timeout 5 bash <<EOF", "EOF"), ("ssh h bash <<EOF", "EOF"),
                    ("ssh h 'bash -s' <<EOF", "EOF"), ("cd /tmp && bash <<EOF", "EOF"), ("bash 2>&1 <<EOF", "EOF"), ("bash <<EOF 2>&1 | tail -3", "EOF"), ("bash -euo pipefail <<EOF", "EOF"),
-                   ("dash <<EOF", "EOF"), ("<<EOF bash", "EOF"), ("v=$(bash <<EOF", "EOF\n)"), ("if bash <<EOF", "EOF\nthen ls; fi"), ("cat <<EOF | bash", "EOF"), ("cat <<'EOF' | bash -s", "EOF"),
+                   ("dash <<EOF", "EOF"), ("\\bash <<EOF", "EOF"), ("$SHELL <<EOF", "EOF"), ('"${BASH}" -x <<EOF', "EOF"), ("bash --rcfile /dev/null <<EOF", "EOF"), ("<<EOF bash", "EOF"), ("v=$(bash <<EOF", "EOF\n)"), ("if bash <<EOF", "EOF\nthen ls; fi"), ("cat <<EOF | bash", "EOF"), ("cat <<'EOF' | bash -s", "EOF"),
                    ("cat <<EOF | tee /tmp/x | bash", "EOF"), ("sed 's/a|b/c/' <<EOF | sh -x", "EOF"), ("cat <<EOF | ssh h bash", "EOF"), ("cat <<EOF | ssh h 'bash -s'", "EOF"),
                    ("cat <<EOF |& bash", "EOF"), ("cat <<EOF 2>&1 | bash", "EOF"), ("cat <<EOF |", "EOF\nbash"), ("cat <<EOF | # note", "EOF\n\n# more\nbash"), ("cat <<EOF \\\n| bash", "EOF"),
                    ("cat <<A; cat <<EOF | bash\nit's\nA", "EOF"), ("cat <<EOF | FOO=1 bash", "EOF"), ("cat <<EOF | (bash)", "EOF")):
