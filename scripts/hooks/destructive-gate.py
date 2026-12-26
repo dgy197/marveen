@@ -307,13 +307,14 @@ def _heredoc_word(cmd, i):
 
 @functools.lru_cache(maxsize=64)
 def _shell_lex(cmd):
-    """HEREDOCLEX1226: ([(body start, body end, is it a program)], plain), read the way the shell reads it. In the ranges of
-    `plain` (a comment, an escape in $'...') a quote character opens and closes nothing.
+    """HEREDOCLEX1226: ([(body start, body end, is it a program)], plain, opens), read the way the shell reads it. In the ranges
+    of `plain` (a comment, an escape in $'...') a quote character opens and closes nothing. `opens` has, for every body, where
+    its line starts, where its `<<` starts and its delimiter ends, and where the line ends.
 
     `echo '<<X'`, `ls # <<X`, `echo $((1<<X))` and `cat <<<X` open no heredoc: the lines after them RUN. A body ends at the
     exact delimiter line, and one line can open several.
     """
-    bodies, plain, pending, stack = [], [], [], ['']
+    bodies, plain, opens, pending, stack = [], [], [], [], ['']
     i, n, line, arith = 0, len(cmd), 0, _arith_ends(cmd)
     while i < n:
         c, ctx = cmd[i], stack[-1]
@@ -374,14 +375,16 @@ def _shell_lex(cmd):
                 k += 1
             word, end = _heredoc_word(cmd, k)
             if end > k:
-                pending.append((word, dash, i))
+                pending.append((word, dash, i, end))
             if len(pending) > 20:
                 block('Tobb mint 20 heredoc nyilik egy sorban: a kapu nem olvassa vegig, ezert nem engedi at.')
             i = max(end, i + 2)
         elif c == '\n':
+            eol = i
             i += 1
-            for word, dash, at in pending:
+            for word, dash, at, end in pending:
                 start = i
+                opens.append((line, at, end, eol))
                 while i < n:
                     e = cmd.find('\n', i)
                     e = n if e < 0 else e
@@ -396,7 +399,78 @@ def _shell_lex(cmd):
             del pending[:]
         else:
             i += 1
-    return bodies, plain
+    return bodies, plain, opens
+
+
+_REDIR_RE = re.compile(r'&>>?\s*[^\s;|&]+|\d*<<-?\s*[^\s;|&<]+|\d*[<>]&[\d-]+|\d*>[>|]?\s*[^\s;|&<>()]+')
+# Commands that take a shell's name as text (`grep bash`), and never start it.
+_NAME_ONLY = {'cat', 'tee', 'grep', 'egrep', 'fgrep', 'rg', 'sed', 'awk', 'head', 'tail', 'sort', 'uniq', 'wc', 'tr', 'cut', 'jq', 'echo', 'printf',
+              'less', 'git', 'gh', 'curl', 'mail', 'python', 'python3', 'node', 'perl', 'ruby', 'php'}
+
+
+def _shell_on_stdin(stage):
+    """Does this member of a pipeline start a shell that reads its script from stdin (`bash`, `sudo sh -x`, `ssh h 'bash -s'`)?"""
+    words = [w.strip('(){}') for t, _sp in _tokens(_REDIR_RE.sub(' ', stage)) for w in t.split()]
+    words = [w for w in words if w and not re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', w)]
+    while words and os.path.basename(words[0]) in _TRANSPARENT:
+        words.pop(0)
+    at = next((k for k, w in enumerate(words) if os.path.basename(w) in _SHELLS), None)
+    if at is None or os.path.basename(words[0]) in _NAME_ONLY:
+        return False
+    rest = iter(words[at + 1:])
+    for w in rest:
+        if w in ('-', '-s'):
+            return True
+        if re.match(r'^[-+]\w*[oO]$', w):
+            next(rest, None)                 # -o pipefail
+        elif w in SCRIPT_FLAGS or w[0] not in '-+':
+            return False                     # its script is an argument or a file: the body is only the input of that
+    return True
+
+
+def _shell_script(cmd, _inner=False):
+    """SHELLBODY1226: the command with each heredoc body that a shell runs in place, as a script, or None if there is no such body.
+
+    `bash <<EOF`, and `cat <<EOF | bash` as well. In that script a quote in a comment is no quote, and what is in the heredocs of
+    the script is data again, unless a shell runs that too. Every other body is blank here: the other checks read those.
+    """
+    bodies, plain, opens = _shell_lex(cmd)
+    text = _blank_ranges(cmd, [r for r in plain if cmd[r[0]] == '#']).replace('\\\n', '  ')
+    edits, found = [(a, b, ''.join(' ' if c in '\'"`\\' else c for c in cmd[a:b])) for a, b in plain], _inner
+    for k, ((a, b, runs), (line, at, end, eol)) in enumerate(zip(bodies, opens)):
+        last = max(j for j in range(k, min(k + 21, len(opens))) if opens[j][3] == eol)
+        rest, nxt = text[end:eol], text.find('\n', bodies[last][1])
+        while rest.rstrip().endswith('|') and nxt >= 0:      # `cat <<EOF |`: the pipeline goes on after the body
+            e = text.find('\n', nxt + 1)
+            rest, nxt = rest + ' ' + text[nxt + 1:len(text) if e < 0 else e], e
+        state, stages, i = _quote_map(rest), [re.split(r'[;|(`]|&(?![\d>-])', text[line:at])[-1] + ' '], 0
+        while i < len(rest):
+            c = rest[i]
+            if not state[i] and (c == ';' or rest.startswith('||', i) or (c == '&' and rest[i - 1:i] not in ('<', '>', '|') and rest[i + 1:i + 2] != '>')):
+                break
+            if not state[i] and c == '|':
+                stages.append('')
+            elif not (c == '&' and rest[i - 1:i] == '|'):
+                stages[-1] += c
+            i += 1
+        reader = next((j for j, s in enumerate(stages) if _shell_on_stdin(s)), None)
+        body, close = cmd[a:b], cmd.find('\n', b)
+        if reader is None:
+            edits.append((a, b, _blank_ranges(body, [(0, len(body))])))
+        else:
+            found = True
+            if not re.search(r'[\'"\\]', cmd[at:end]):
+                body = re.sub(r'\\([\\$`\n])', lambda m: m.group(1).strip('\n'), body)      # the outer shell takes these first
+            edits.append((a, b, _shell_script(body, True)))
+        if _inner or reader or (reader == 0 and not runs):    # no heredoc to the checks: its lines are plain commands
+            edits += [(at, end, ' ' * (end - at)), (b, len(cmd) if close < 0 else close, '')]
+    if not found:
+        return None
+    out, pos = [], 0
+    for a, b, new in sorted(edits):
+        out += [cmd[pos:a], new]
+        pos = b
+    return ''.join(out) + cmd[pos:]
 
 
 def _heredoc_body_ranges(cmd, shell=False):
@@ -2167,6 +2241,10 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False):
         around = _blank_ranges(cmd, [(a, b) for a, b, _runs in _shell_lex(cmd)[0]])
         if around != cmd:
             check_bash(around, _depth, cwd, True)
+        # SHELLBODY1226: and the body that a shell runs is a script of its own, with its own comments and heredocs.
+        script = _shell_script(cmd)
+        if script is not None and script != cmd:
+            check_bash(script, _depth, cwd, True)
     text = scannable(cmd, shell)
     if _FIND_DELETE_SUBST_RE.search(text):
         block('find -delete egy parancs-helyettesitessel ($(...) vagy backtick) a soraban: a kiindulo utat a kapu '

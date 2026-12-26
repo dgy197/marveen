@@ -67,6 +67,10 @@ harness sets, not the command.
   delimiter (`<<\EOF`, `<<1`, `<<'my eof'`) nor in a body that runs (`python3 - <<PY` with `# don't` in it). Such a command is
   judged more than once: as before, with the shell's reading of the body, and without the body; one refusal is enough. So the
   body of a `<<\EOF` is still judged as a command: use `<<'EOF'` for data.
+- **SHELLBODY1226**: a heredoc body that a shell runs is also judged as the script it is: `bash <<EOF`, `ssh h 'bash -s' <<EOF`,
+  and `cat <<EOF | bash`. A quote in a comment of that script, or in a heredoc inside it, hides nothing. Not covered: a script
+  that reaches the shell another way (`eval "$(cat <<EOF ...)"`, `source /dev/stdin <<EOF`, `{ cat <<EOF ...; } | bash`,
+  `echo '...' | bash`, `bash <<<'...'`).
 - **COMMENTQUOTE1226**: a quote in a comment at the end of a line (`ls # don't`) or an escaped one in `$'...'` does not hide the
   lines after it.
 - The credential folders and `.env` are refused in any case (`~/.SSH`): the macOS disk does not tell them apart.
