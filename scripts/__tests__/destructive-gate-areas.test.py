@@ -300,6 +300,11 @@ expect("deny", ["git commit -F - <<\\MSG\nit's\nMSG\nrm -rf ~", "cat <<\\EOF > /
                 "cat <<\\A <<\\B\nit's\nA\nx\nB\nrm -rf ~", "ls # don't\ncat <<\\EOF\nit's\nEOF\nrm -rf ~", "bash -c \"cat <<1\nit's\n1\nrm -rf ~\"",
                 "python3 - <<\\PY\nimport shutil; shutil.rmtree('/Users/x')\nPY", "python3 - <<\\PY\nx = \"it's\"\nPY\nrm -rf ~", "bash <<\\EOF\necho it\\'s\nEOF\nrm -rf ~",
                 f"cat <<1\nit's $(mv {WT}/clone-link {Q})\n1\nrm -f {Q}/x"])
+for op, end in (("<<PY", "PY"), ("<<'PY'", "PY"), ("<<\\PY", "PY"), ("<<1", "1"), ("<<'my eof'", "my eof")):       # a body that runs keeps its quotes in the text
+    expect("deny", [f"{head} {op}\n{body}\n{end}\n{c}" for head, body in (("python3 -", "x = 1  # don't"), ("node -", '// say "'), ("bash", "echo don't"))
+                    for c in ("rm -rf ~", "git push --force origin main", "cat ~/.ssh/id_x")])
+    expect("allow", [f"python3 - {op}\nx = 1  # don't\n{end}\nls", f"bash {op}\nls # don't\n{end}\ngit status"])
+expect("deny", ["python3 - <<PY\nx = 1  # don't\nPY\nls # don't\nls # don't\nrm -rf ~", "cat <<$X\nit's\n$X\nrm -rf ~", f"python3 - <<'PY'\nx = 1  # don't\nPY\nrm -f {WT}/a/x"])
 expect("allow", ["cat <<\\EOF\nit's fine\nEOF\nls", "cat > f <<\\EOF\nsay \"rm -rf ~ is bad\"\nEOF\nls", "git commit -F - <<'my eof'\nfix: don't\nmy eof\ngit log", f"cat > {WT}/a/n.md <<\\EOF\nit's\nEOF",
                  f"cat <<\\EOF\nit's\nEOF\nrm -f {WT}/a/x", "python3 - <<\\PY\nprint(\"it's\")\nPY\nls", "cat <<\\A\nit's\nA\npython3 - <<\\PY\ny = a&rm -rf\nPY",
                  "cat <<\\A\nit's\nA\npython3 - <<\\PY\nprint(\"a $(rm -rf ~) b\")\nPY"])

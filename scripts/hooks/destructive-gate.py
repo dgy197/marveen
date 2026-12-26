@@ -2162,6 +2162,11 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False):
         # lone quote in it would hide the lines after it. Checked with the bodies of that reading too, not instead.
         if [sorted(r) for r in _heredoc_body_ranges(cmd, True)] != [sorted(r) for r in _heredoc_body_ranges(cmd)]:
             check_bash(cmd, _depth, cwd, True)
+        # A body that runs (`python3 - <<PY`) is in the text of both, with its quotes: `# don't`. So the lines around the bodies
+        # are checked by themselves as well, in the shell's reading: the old one takes the end of a `<<\EOF` for a command.
+        around = _blank_ranges(cmd, [(a, b) for a, b, _runs in _shell_lex(cmd)[0]])
+        if around != cmd:
+            check_bash(around, _depth, cwd, True)
     text = scannable(cmd, shell)
     if _FIND_DELETE_SUBST_RE.search(text):
         block('find -delete egy parancs-helyettesitessel ($(...) vagy backtick) a soraban: a kiindulo utat a kapu '
