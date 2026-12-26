@@ -438,7 +438,7 @@ expect("deny", ["cat <<\\EOF\nit's\nEOF\nrm -rf Documents"], cwd=HOME)
 
 print("A long command does not hold the gate up (a hook that times out lets the call through):")
 for name, cmd in (("$((", "$((" * 4000), ("((a) b", "((a) " * 6000 + ")" * 6000), ("$[", "$[" * 5000), ("heredocs", "cat <<A\nA\n" * 3000), ("comments", "ls # it's\n" * 3000), ("quoted heredocs", "cat <<\\A\nit's\nA\n" * 2000),
-                  ("joined end lines", "cat <<A\nx \\\nA\n" * 1500), ("$( in a body", "cat <<A\n" + "$(" * 5000 + "\nA"), ("$(${ in a body", "cat <<A\n" + "$(${ ) " * 3000 + "\nA"), ("$(echo ${X}) in a body", "cat <<A\n" + "$(echo ${X:-)}) " * 700 + "\nA"), ("` in a body", "cat <<A\n" + "`" * 5001 + "\nA"), ("$(ls) in a body", "cat <<A\n" + "".join("$(ls %d)\n" % k for k in range(1500)) + "A")):
+                  ("joined end lines", "cat <<A\nx \\\nA\n" * 1500), ("$( in a body", "cat <<A\n" + "$(" * 5000 + "\nA"), ("$(${ in a body", "cat <<A\n" + "$(${ ) " * 3000 + "\nA"), ("$(echo ${X}) in a body", "cat <<A\n" + "$(echo ${X:-)}) " * 700 + "\nA"), ("nested $(${", "cat <<A\n" + "$(: ${X:-)" * 1000 + "})" * 1000 + "\nA"), ("quoted -C", "git -C '/a b' branch -d x\n" * 1000), ("-C, all different", "".join("git -C \"/a %d\" branch -d x\n" % k for k in range(1000))), ("` in a body", "cat <<A\n" + "`" * 5001 + "\nA"), ("$(ls) in a body", "cat <<A\n" + "".join("$(ls %d)\n" % k for k in range(1500)) + "A")):
     start = time.time()
     verdict(cmd)
     ok = time.time() - start < 4
@@ -486,6 +486,38 @@ expect("deny", ["gh repo delete o/r --yes", "gh repo delete", "gh -R o/r repo de
                 "gh api -p nebula -X DELETE repos/o/r", "gh api graphql -f query='mutation{deleteRef(input:{refId:\"x\"}){clientMutationId}}'", "gh api graphql -f query='mutation($i: ID!) { deleteRepository(input: {repositoryId: $i}) { clientMutationId } }'", "bash -c 'gh repo delete o/r'", "echo $(gh repo delete o/r)"])
 expect("allow", ["gh repo view o/r", "gh repo delete --help", "gh api repos/o/r", "gh api repos/o/r/git/refs/heads/x", "gh api -X DELETE repos/o/r/issues/comments/1", "gh api -X DELETE repos/o/r/labels/x", "gh api -X DELETE repos/o/r/actions/runs/1", "gh api graphql -f query='{viewer{login}}'",
                  "gh pr create --title 'gh repo delete'", "gh issue list --search 'repo delete'", "echo 'gh repo delete o/r'", "gh repo archive o/r", "gh pr merge 1 --delete-branch"])
+
+print("git and gh as the words the shell gets (GITWORDS1226), and the findings of the reviews of a31fe1f7 and 0947601a:")
+for c in (ROOT, WT + "/w"):
+    expect("deny", ["git branch -\\D x", "git b\\ranch -D x", "git branch \"-\"D x", "git branch -''D x", "git branch --dele\\te --for\\ce x", "git update-ref -\\d refs/heads/x", "git --attr-source HEAD branch -D x", "git --config-env a.b=HOME branch -D x", "git update-ref refs/heads/x " + "0" * 40,
+                    "git update-ref -m why refs/heads/x " + "0" * 64], cwd=c)
+expect("deny", ["git pu\\sh --force origin main", "git push --for\\ce origin x", "git --config-env a.b=HOME push --force origin main", "git --attr-source HEAD -C . push origin --delete x", "git -C . --attr-source HEAD push origin --delete x", "git -c core.hooks\\Path=x status", "git cl\\ean -fd", "env git pu\\sh --force origin main",
+                "bash -c 'git pu\\sh --force origin main'", "caffeinate git pu\\sh --force origin main", "A=1 git pu\\sh --force origin main", "if true; then git pu\\sh --force origin main; fi", "git status \"a b\"; git pu\\sh --force origin main", "git $'pu\\x73h' --force origin main",
+                "gh repo dele\\te o/r", "gh api -X DELE\\TE repos/o/r", "gh api -X DELETE re\\pos/o/r", "gh api graphql -f query='mutation{delete''Ref(a)}'", "gh api graphql -f query=$'mutation{\\x64eleteRef(a)}'",
+                "gh api -X GET -X DELETE repos/o/r", "gh api -X DELETE -X GET repos/o/r", "gh api --method GET --method DELETE repos/o/r", "gh api -XGET --method=DELETE repos/o/r", "gh api https://api.github.com/graphql -f query='mutation{deleteRef(a)}'",
+                "gh api -X DELETE HTTPS://API.GITHUB.COM/repos/o/r", "gh api -X DELETE REPOS/o/r", "gh api -X DELETE repos/o/r/git/REFS/heads/x", "gh api -X DELETE repos/o/r/git/refs%2Fheads%2Fx", "gh api -X DELETE repos//o/r", "gh api -X DELETE repos/o/r/.", "gh api -X DELETE repos/./o/r"])
+for v in ("GIT_D''IR", "GIT_D\"\"IR", "GIT_D\\IR", "GIT_COMMON_D''IR"):
+    expect("deny", [f"env {v}={ROOT}/.git git branch -D x", f"export {v}={ROOT}/.git; git branch -D x"], cwd=OTHER)
+expect("allow", ["git branch -\\D x", "git --attr-source HEAD branch -D x", "git update-ref refs/heads/x " + "0" * 40], cwd=OTHER)
+expect("allow", ["git clean -f\\d"], cwd=WT + "/w")
+expect("allow", ["git commit -m \"push --force\"", "git commit -m \"git branch -D x\"", "git log --grep \"branch -D\"", "git push origin \"fix/x\"", "git update-ref refs/heads/x HEAD " + "0" * 40, "git update-ref -m why refs/heads/x HEAD", "git --config-env a.b=HOME status", "git a\\dd x",
+                 "git commit -m $'a\\nb' && git push origin fix/x", "gh api -X PATCH -X GET repos/o/r/issues/1", "gh api -X DELETE repos/o/r/issues//comments/1", "gh pr create --title \"delete the repo\" --body \"gh repo delete\"", "grep 'git pu\\sh --force' x", "gh api https://api.github.com/graphql -f query='{viewer{login}}'"])
+expect("deny", ["cat <<E\\\nOF\n$(rm -rf ~)\nEOF", "cat <<EOF\\\n\n$(rm -rf ~)\nEOF", "cat <<EO\\\nF x\n$(rm -rf ~)\nEOF", "cat <<-E\\\nOF\n\t$(rm -rf ~)\n\tEOF", "cat <<E\\\nOF\n`rm -rf ~`\nEOF", "y=`cat <<E\\\nOF\n\\$(rm -rf ~)\nEOF\n`", "cat <<\\\nEOF\n$(rm -rf ~)\nEOF"])
+expect("allow", ["cat <<'E\\\nOF'\nx\nE\\\nOF", "cat <<E\\\nOF\n$(date)\nEOF"])
+expect("deny", [DOC % ("EOF", b) for b in ("$( (:)#)\nrm -rf ~\n)", "$( ((1))#)\nrm -rf ~\n)", "$(f() (:)#)\nrm -rf ~\n)", "$(:&&(:)#)\nrm -rf ~\n)")])
+
+
+def nest(level, payload):
+    """`payload` in a heredoc inside `level` backtick levels, with the backslashes that every level takes."""
+    s = "cat <<EOF\n\\" + payload + "\nEOF\n"
+    for k in range(level - 1):
+        s = "echo `" + s + "`"
+        s = s.replace("\\", "\\\\").replace("`", "\\`").replace("$", "\\$") if k < level - 1 else s
+    return "echo `" + s + "`"
+
+
+expect("deny", [nest(k, "$(rm -rf ~)") for k in range(1, 9)] + ["cat <<EOF\nx\nEOF\necho `echo \\`cat <<EOF\n" + "\\" * 300 + "$(date)\nEOF\n\\``"])
+expect("allow", [nest(k, "$(date)") for k in range(1, 5)])
 
 print("A copy that is no live install gives no area at all:")
 os.remove(ROOT + "/store/claudeclaw.db")

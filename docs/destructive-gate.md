@@ -87,12 +87,15 @@ harness sets, not the command.
 - **HEREDOCSUBST1226**: in the body of a heredoc with a bare delimiter (`cat <<EOF`) a `$(...)` and a backtick run, in quotes too, so
   they are judged as commands. Text that only names a command goes behind a quoted delimiter (`<<'EOF'`), and the refusal says so;
   `\$(` and `` \` `` do not run and pass. A line that ends in a backslash is joined to the next one before the delimiter is looked for.
-  In a heredoc that stands in backticks `\$(` runs, and is refused.
+  In a heredoc that stands in backticks `\$(` runs, and is refused. Nested backticks are read down to 6 levels, a deeper body is refused.
   Not covered: `${ command; }`, which only ksh and bash 5.3 run.
 - **BRANCHDELETE1226**: `git branch -D` (also `-d -f`, `--delete --force`) and `git update-ref -d` are refused in the repository of the
   install: in the main checkout and in every worktree, which share the branches. Where the folder cannot be told (`-C $X`, `GIT_DIR`,
   `--git-dir`, a folder that is not there yet) they are refused too. Another repository and `git branch -d` are free. Not covered: a
   git alias, `git branch -f` and `-M` over an existing branch, `git update-ref --stdin`, `git worktree remove --force`.
+- **GITWORDS1226**: a git or gh command is also judged as the words the shell gets, whatever their quoting (`git pu\sh`, `git branch "-"D x`,
+  `gh repo dele\te`, `env GIT_D''IR=...`), and without `--config-env` and `--attr-source`, which take a word of their own. Not covered: a
+  subcommand from a variable (`git $P --force`), git and gh aliases.
 - **GHDELETE1226**: `gh repo delete`, and `gh api -X DELETE` on a repository or a `git/refs` path (what `git push --delete` does), and the
   graphql `deleteRef` / `deleteRepository`. Other deletions through `gh api` pass. Not covered: a query from a file or `--input`.
 - **NAMECASE1226**: a program name is read in any case (`RM -rf x`, `/BIN/RM`, `R"M"`, `GIT push --force`), because the macOS disk does not

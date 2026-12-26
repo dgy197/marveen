@@ -1168,7 +1168,7 @@ def _heredoc_substs(cmd):
             continue                                        # inside a body that is longer than _shell_lex reads it
         line, after = opener, b
         dash = cmd.startswith('<<-', at)
-        bare = not re.search(r'[\\\'"]', cmd[at:end])
+        bare = not re.search(r'[\\\'"]', cmd[at:end].replace('\\\n', ''))       # a joined line quotes nothing
         word = _heredoc_word(cmd, at + 2 + dash + len(re.match(r'[ \t]*', cmd[at + 2 + dash:end]).group()))[0]
         i, stop = a, len(cmd)
         while i < len(cmd):
@@ -1184,15 +1184,20 @@ def _heredoc_substs(cmd):
         if bare:
             body = cmd[a:max(stop, b)]
             out += _body_substs(body)
-            # Backticks take one backslash from `\\$(` before the heredoc is read, nested ones take one more.
-            for _level in range(ticks + (ticks and '\\`' in cmd[:at])):
-                body = _in_backticks(body)
+            # Backticks take one backslash from `\\$(` before the heredoc is read. Nested ones take more: read every level.
+            for level in range((_MAX_TICKS if '\\`' in cmd[:at] else 1) if ticks else 0):
+                was, body = body, _in_backticks(body)
+                if body == was:
+                    break
+                if level == _MAX_TICKS - 1:
+                    block('Heredoc tobb mint %d szintu backtickben: a kapu nem bontja tovabb, ezert nem engedi at.' % (_MAX_TICKS - 1))
                 out += _body_substs(body)
             if after < b:
                 out.append(cmd[after:b])
     return [s for s in out if s.strip()]
 
 
+_MAX_TICKS = 7
 _JOINED_LINE_RE = re.compile(r'(?:[^\\\n]+|\\.|\\\Z)*', re.S)
 
 
@@ -1239,7 +1244,7 @@ def _subst_close(text, i):
 def _body_substs(body):
     """The scripts of the `$(...)` and backticks in a heredoc body."""
     body = re.sub(r'\\(.)', lambda m: '' if m.group(1) == '\n' else m.group(), body, flags=re.S)
-    out, i, open_ended, arith = [], 0, 0, _arith_ends(body)
+    out, i, open_ended, extra, arith = [], 0, 0, 0, _arith_ends(body)
     while i < len(body):
         if body[i] == '\\':
             i += 2
@@ -1248,12 +1253,15 @@ def _body_substs(body):
             script = body[i + 2:e - 1] if body[e - 1] == ')' else body[i + 2:e]
             close = max(e, _subst_close(body, i + 2))
             wide = body[i + 2:close - 1]
-            if e < len(body) and i + 1 not in arith and (close == len(body) or re.search(r'(?:^|[\s;|&(])(?:#|case\s)|<<', wide)):
+            if e < len(body) and i + 1 not in arith and (close == len(body) or re.search(r'(?:^|[\s;|&()`])(?:#|case\s)|<<', wide)):
                 # A `)` in a comment, a `case` or a heredoc may not be the end: read on to the end of the body.
                 script, open_ended = body[i + 2:], open_ended + 1
                 if open_ended > 5:
                     block('Tobb mint 5 olyan $(...) egy heredoc torzseben, amelynek a veget a kapu nem tudja eldonteni: nem engedi at.')
             elif close > e:
+                extra += len(wide)
+                if extra > 2 * len(body) + 2000:             # nested ones: every level reads the rest again
+                    block('Tul sok egymasba agyazott, nehezen zarhato $(...) egy heredoc torzseben: a kapu nem olvassa vegig, nem engedi at.')
                 out.append(wide)
             out.append(script)
             i = e
@@ -1953,7 +1961,7 @@ def _check_git_clean(toks, argstart, cwds, plain, cwd):
             dirs = [p for g in got for p in (g or [None])]
         elif t not in ('--no-pager', '-P'):
             clear = False                # --git-dir, --work-tree, -c: another tree, or another meaning of clean
-        i += 2 if t in ('-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path') else 1
+        i += 2 if t in _GIT_VALUE_FLAGS else 1
     if i >= len(toks) or toks[i][0] != 'clean':
         return
     if _clean_is_dry([t for t, _sp in toks[i + 1:]]):
@@ -2007,6 +2015,48 @@ def _cd_target(toks, argstart, cwd):
     return tgt
 
 
+# The global options of git with a value in a word of its own. The rules skip the first ones. The later ones (git 2.50) are taken out of
+# the rewritten line only, so the first reading of a command stays as it was.
+_GIT_VALUE_FLAGS = ('-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path')
+_GIT_LATER_VALUE_FLAGS = ('--config-env', '--attr-source')
+_GIT_DIR_RE = re.compile(r'\bGIT_(?:COMMON_)?DIR\b')
+
+
+def _git_script(commands, cmd):
+    """GITWORDS1226: the git and gh commands among `commands`, written out from the words the shell gets: `git pu\\sh`, `git branch "-"D x`,
+    `gh repo dele\\te` and `env GIT_D''IR=x git ...` are what they run as. Only those that are not in the text like that already."""
+    env = [] if _GIT_DIR_RE.search(cmd) else [w for words in commands for w in words if re.match(r'GIT_(?:COMMON_)?DIR=', w)][:1]
+    lines = []
+    for words in commands:
+        k = 0
+        while k < len(words) and (words[k] in _KEYWORDS or re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', words[k])):
+            k += 1
+        j = next((j for j in range(k, len(words)) if _program(words[j]) in ('git', 'gh')), None)
+        if j is None or j > k and _program(words[k]) not in _WRAPPERS:       # behind an unknown command: TAILCHECK1226
+            continue
+        words, j = list(words), j + 1
+        while j < len(words) and words[j].startswith('-'):
+            if words[j] in _GIT_LATER_VALUE_FLAGS:
+                del words[j:j + 2]
+            else:
+                j += 2 if words[j] in _GIT_VALUE_FLAGS else 1
+        line = _command_line(env + words)
+        if line not in cmd:
+            lines.append(line)
+    return '\n'.join(dict.fromkeys(lines))
+
+
+@functools.lru_cache(maxsize=16)
+def _dash_c_words(cmd):
+    """The words after a `-C` in `cmd`, by length."""
+    out = {}
+    for words in _shell_words(cmd):
+        for flag, w in zip(words, words[1:]):
+            if flag == '-C':
+                out.setdefault(len(w), set()).add(w)
+    return out
+
+
 def _git_common_dir(path):
     """The shared `.git` of the repository around `path`: '' if there is none, None if it cannot be told."""
     d = os.path.realpath(path)
@@ -2032,19 +2082,19 @@ def _check_git_branch(toks, argstart, cwds, cmd):
     """BRANCHDELETE1226: `git branch -D` drops a branch that is merged nowhere. All worktrees share the branches of the install,
     so it is refused in every one of them, and where the repository cannot be told. `-d` keeps unmerged work, it passes."""
     i, dirs = argstart, list(cwds)
-    clear = not re.search(r'\bGIT_(?:COMMON_)?DIR\b', cmd)
+    clear = not _GIT_DIR_RE.search(cmd)
     while i < len(toks) and toks[i][0].startswith('-'):
         t = toks[i][0]
         if t == '-C' and i + 1 < len(toks):
             to = os.path.expanduser(toks[i + 1][0])
             if toks[i + 1][1]:               # a quoted word with a space in it is blank here: take it from the words of the shell
-                same = {w[k + 1] for w in _shell_words(cmd) for k in range(len(w) - 1) if w[k] == '-C' and len(w[k + 1]) == len(to)}
-                to = same.pop() if len(same) == 1 else '$'
+                same = _dash_c_words(cmd).get(len(to), ())
+                to = next(iter(same)) if len(same) == 1 else '$'
             known = not any(c in to for c in RM_UNRESOLVABLE + ('*', '?', '[', '{'))
             dirs = [os.path.join(d or '/', to) if known and (d is not None or os.path.isabs(to)) else None for d in dirs]
         elif t.startswith('--git-dir'):
             clear = False
-        i += 2 if t in ('-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path') else 1
+        i += 2 if t in _GIT_VALUE_FLAGS else 1
     name, args = toks[i][0] if i < len(toks) else '', [t for t, _sp in toks[i + 1:]]
     if '--' in args:
         args = args[:args.index('--')]
@@ -2054,7 +2104,11 @@ def _check_git_branch(toks, argstart, cwds, cmd):
         delete = 'd' in short or any('--delete'.startswith(a) for a in long)
         if not ('D' in short or delete and ('f' in short or any('--force'.startswith(a) for a in long))):
             return
-    elif not (name == 'update-ref' and 'd' in short):
+    elif name == 'update-ref':
+        plain = [a for k, a in enumerate(args) if a[:1] != '-' and args[k - 1:k] != ['-m']]
+        if 'd' not in short and not re.fullmatch('0{40}|0{64}', ''.join(plain[1:2])):         # all zeros as the new value: a deletion
+            return
+    else:
         return
     install = _git_common_dir(PROJECT_ROOT)
     if install == '':
@@ -2076,7 +2130,7 @@ def _git_push_index(toks, argstart):
     i = argstart
     while i < len(toks):
         t = toks[i][0]
-        if t in ('-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path'):
+        if t in _GIT_VALUE_FLAGS:
             i += 2
             continue
         if t.startswith('-'):
@@ -2207,7 +2261,7 @@ def _hooks_tamper_git(toks, argstart=0):
         if t == '-c' and i + 1 < len(toks) and any(k in toks[i + 1][0].lower() for k in _TAMPER_KEYS):
             block('git -c core.hooksPath=...: a pre-push/pre-commit kapukat kikapcsolo alak. '
                   'Nem az ugynok dontese.')
-        if t in ('-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path'):
+        if t in _GIT_VALUE_FLAGS:
             i += 2
             continue
         if t.startswith('-'):
@@ -2475,13 +2529,15 @@ def _check_gh(toks, argstart, cmd=''):
         has_input = _flag_value(args, '--input') is not None
         if method is None:
             method = 'POST' if (fields or has_input) else 'GET'
-        if method.upper() == 'DELETE':
+        methods = [b for a, b in zip(args, args[1:]) if a in ('-X', '--method')] + [a.split('=', 1)[1] for a in args if a.startswith('--method=')]
+        if 'DELETE' in [m.upper() for m in methods]:             # which of two counts is up to gh: one is enough
             for w in words[1:]:
-                w = re.sub(r'^(?:https?://[^/]+)?/*(?:api/v3/+)?', '', w)
-                if w[:1] in '$`' or re.match(r'(?:repos/[^/]+(?:/[^/?]+)?|repositories/[^/?]+)/*(?:\?|$)|.*/git/refs(?:/|$)', w):
+                w = re.sub(r'^(?:https?://[^/]+)?/*(?:api/v3/+)?', '', re.sub('%2f', '/', w, flags=re.I), flags=re.I)
+                w = re.sub(r'/(?:\.?/)+|/\.$', '/', w)
+                if w[:1] in '$`' or re.match(r'(?:repos/[^/]+(?:/[^/?]+)?|repositories/[^/?]+)/*(?:\?|$)|.*/git/refs(?:/|$)', w, re.I):
                     block('gh api DELETE %s: repo vagy tavoli ag/cimke torlese, vagy olyan ut, amelyet a kapu nem lat. '
                           'Nem az ugynok dontese.' % w[:60])
-        if path == 'graphql' and re.search(r'\bdelete(?:Repository|Ref)\b', cmd or ' '.join(raw)):
+        if any(re.search(r'(?:^|/)graphql/*$', w, re.I) for w in words[1:]) and re.search(r'\bdelete(?:Repository|Ref)\b', cmd or ' '.join(raw)):
             block('gh api graphql deleteRef/deleteRepository: repo vagy tavoli ag torlese. Nem az ugynok dontese.')
         if method.upper() == 'GET':
             return
@@ -2875,6 +2931,10 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False):
                 block('Tul melyen agyazott parancs (%d szint): a kapu nem tudja vegigkovetni, ezert nem engedi at.' % _depth)
             check_bash(sub, _depth + 1, cwd if cds in ([], [0]) else None)
             checked.append(sub)
+        # GITWORDS1226: and the git and gh commands as the words the shell gets. Checked too, not instead.
+        script_of_git = _git_script(commands, cmd)
+        if script_of_git:
+            check_bash(script_of_git, _depth, cwd if cds in ([], [0]) else None)
         # TAILCHECK1226: and what stands behind a command that the gate does not know.
         dollar_names = _dollar_names(around if script is None else script)
         for sub in [s for words in commands for s in _tail_scripts(words, dollar_names)]:
