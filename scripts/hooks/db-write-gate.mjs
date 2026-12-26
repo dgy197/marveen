@@ -4662,7 +4662,7 @@ function installFileDenyReading(command, opts = {}, literalCd = false) {
           || ((consumer.kind === 'xargs' || consumer.kind === 'awk' || consumer.kind === 'interp') && heredoc)
           || (consumer.kind === 'shell' && seg.own.includes('<<<') && OPAQUE_RX.test(seg.own))
         // a template (xargs -I@ rm @) may place a name anywhere, so a literal feed is no exception there
-        const literalFeed = !fileIn && !consumer.template && !innerReached && !xargsSplits && at > 0 && (segs[at - 1].sep === '|' || segs[at - 1].sep === '|&') && literalPrinter(segs[at - 1])
+        const literalFeed = !fileIn && !consumer.template && !innerReached && !chdirReached && !xargsSplits && at > 0 && (segs[at - 1].sep === '|' || segs[at - 1].sep === '|&') && literalPrinter(segs[at - 1])
         // XARGSFEED: an xargs is denied when its names may be protected, or when they are output the gate cannot bound and
         // the program it runs changes the names it is handed; names under unprotected operands, and output it cannot bound
         // handed to a program that only reads or prints (docker inspect, ps, a script), go on to the rules below. A shell
@@ -5902,6 +5902,8 @@ const CHDIR_WRAPPERS = {
 }
 CHDIR_WRAPPERS.genv = CHDIR_WRAPPERS.env
 const bareWord = (raw) => raw.replace(/\\\r?\n|["'\\]/g, '')
+// a wrapper that begins its command needs no `;` in front of the cd: the first command of the text stays the first
+const COMMAND_START_RX = /(?:^|[;(\n]|&&|\|\||(?:^|[\s;(])(?:then|do|else|elif|if|while|until|!|\{)[ \t])[ \t]*$/
 const MAYBE_OPTION_RX = /^(?:[$`][^=]*$|-[^=]*[$`]|[^=]*\{[^{}]*,)/
 const SPLIT_ROUNDS = 8
 export function wrapperDirReading(command, round = 0) {
@@ -5965,7 +5967,8 @@ export function wrapperDirReading(command, round = 0) {
       }
     }
     if (dir === null || !w) { i = Math.max(i + 1, end); continue }
-    out += s.slice(from, i) + (moved === i ? '' : '; ') + `cd ${dir} && `
+    out += s.slice(from, i)
+    out += (moved === i || COMMAND_START_RX.test(out.slice(-40)) ? '' : '; ') + `cd ${dir} && `
     from = i = moved = w.at
   }
   return moved < 0 ? command : out + s.slice(from)
