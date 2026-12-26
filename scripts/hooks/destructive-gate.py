@@ -995,7 +995,7 @@ def _calm_before(cmd, text, foreign):
 
     The gate resolves links when the hook runs. `mv link q && rm -f q/x`, or a python, cp, tar or git call before the rm,
     makes the link only after that. Where the order of the text is not the order of the run (a function, a
-    subshell, a background job), every other segment counts as "before".
+    subshell, a pipeline, a background job), every other segment counts as "before".
     """
     split = _split_at(text, foreign)
     segs = [text[a:b] for _d, a, b in split]
@@ -1010,7 +1010,7 @@ def _calm_before(cmd, text, foreign):
     unordered = any(not state[i] and (c in '()`' or (c == '&' and '&' not in (text[i - 1:i], text[i + 1:i + 2])
                                                      and '>' not in (text[i - 1:i], text[i + 1:i + 2])))
                     for i, c in enumerate(text))
-    if unordered:                            # a loop or `function f` opens with a segment that is not calm by itself
+    if unordered or any('|' in d for d, _a, _b in split):   # a loop or `function f` opens with a segment that is not calm by itself
         loud = calm.count(False)
         return [loud == (not c) for c in calm]
     out, so_far = [], True

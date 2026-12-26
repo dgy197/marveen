@@ -133,6 +133,16 @@ expect("deny", [f"mv {WT}/a/store-link {WT}/a/q; {RMQ}", f"mv {WT}/a/store-link 
                 f"cp -P {WT}/a/store-link {WT}/a/q && git -C {WT}/a/q clean -fdx", f"mv {WT}/a/store-link {WT}/a/q && mv {WT}/a/q/claudeclaw.db {WT}/a/x",
                 f"cp -P {WT}/a/store-link {WT}/a/q; find {WT}/a/q/ -delete", f"find {WT}/a -fprint {HOME}/Brainy/x -delete"])
 expect("deny", ["mv munka/hl munka/q && rm -f munka/q/.zshrc"])
+print("... nor may a command that runs at the same time, in a pipeline:")
+SLOW = f"{{ sleep 2; {RMQ}; }}"
+expect("deny", [f"{SLOW} | mv {WT}/a/store-link {WT}/a/q", f"{SLOW} | cp -P {WT}/a/store-link {WT}/a/q", f"{SLOW} |& mv {WT}/a/store-link {WT}/a/q",
+                f"{SLOW} | python3 -c \"import os;os.symlink('{ROOT}/store','{WT}/a/q')\"", f"sleep 2 && {RMQ} | mv {WT}/a/store-link {WT}/a/q",
+                f"{{ sleep 2; find {WT}/a/q/. -delete; }} | mv {WT}/a/store-link {WT}/a/q", f"{{ sleep 2; mv {WT}/a/q/x {WT}/a/y; }} | cp -P {WT}/a/store-link {WT}/a/q",
+                f"{{ sleep 2; rsync -a --delete /tmp/e/ {WT}/a/q/; }} | mv {WT}/a/store-link {WT}/a/q",
+                f"{{ sleep 2; git -C {WT}/a/q clean -fdx; }} | mv {WT}/a/store-link {WT}/a/q",
+                f"{{ sleep 2; rm -f {SCR}/d/q/x; }} | mv {SCR}/d/l {SCR}/d/q", "{ sleep 2; rm -f munka/q/x; } | mv munka/hl munka/q"])
+expect("allow", [f"ls {WT}/a | head -3; rm -rf {WT}/a/dist", f"rm -rf {WT}/a/dist; ls {WT}/a | grep -c x", f"test -d {WT}/a || exit 1; rm -rf {WT}/a/dist; python3 x.py",
+                 f"rm -f {WT}/a/x || python3 x.py"])
 expect("allow", [f"ls {WT}/a; echo x > {WT}/a/y; rm -rf {WT}/a/dist && python3 x.py", f"rm -f {WT}/a/x && rm -rf {WT}/a/dist && mkdir -p {WT}/a/dist",
                  f"D=1; test -d {WT}/a && rm -rf {WT}/a/dist; cp x y", f"/bin/ls {WT}/a && rm -rf {WT}/a/dist", f"cat > /tmp/t <<'EOF'\nx\nEOF\nrm -f {WT}/a/x"])
 

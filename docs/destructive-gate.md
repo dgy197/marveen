@@ -16,6 +16,7 @@ Known forms that still pass (independent review, 2026-12-26; the gate before thi
   `source <(echo ...)`, a `$(rm -rf ~)` in the body of an unquoted data heredoc, `dash`/`ksh`/`fish <<EOF`.
 - a command name or text that comes from somewhere else: `X=rm; $X -rf ~`, `$(echo rm) -rf ~`, `eval "$X"`,
   `eval "$(echo rm -rf ~)"`.
+- a deletion the shell keeps for later: `trap 'rm -rf ~' EXIT`.
 - `git clean` behind a git alias (`git -c alias.x=clean x -fdx`) or with `GIT_WORK_TREE=<root>` in the environment. This
   gate does not see them; whether the db-write gate does in every form was not measured.
 - a file emptied instead of deleted: `truncate -s0`, `: > file`, `cp /dev/null file`.
@@ -36,8 +37,9 @@ The target must be readable from the text: no variable or substitution, no `..`,
 and for `find` and `rsync` the link itself. **LINKSWAP1226**: the gate resolves links before the command runs, so the
 cleanup is allowed only if nothing before it can make or move one: after `cd`, `ls`, `echo`, `test`, `cat`, `grep`,
 `mkdir`, `rm` and the like yes, after `mv`, `cp`, `git`, `tar`, `python3`, a script or a variable no. In a function, a
-subshell or next to a background job every other command counts, and in a loop it is refused. The way out: the cleanup in
-a call of its own. A relative path counts only when the folder is certain:
+subshell, a pipeline or next to a background job every other command counts, and in a loop it is refused. The way out: the
+cleanup in a call of its own. **Not seen**: a background process started in an EARLIER call (`(sleep 3; mv link q) &`) that
+moves a link while the cleanup of the next call runs. A check of the text alone cannot close that. A relative path counts only when the folder is certain:
 `cd X && rm y` yes, `cd X | ...; rm y` no. The owner of a scratchpad or folder is the hook's `CLAUDE_PROJECT_DIR`, which the
 harness sets, not the command.
 
