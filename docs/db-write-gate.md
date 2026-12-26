@@ -227,6 +227,14 @@ Upstream relaxations the fork does not take (the gate stays stricter; the matchi
   extract and the pipe rules. Only a relative WORD is read from the literal directory, and only when nothing but plain
   literal assignments (and a `set -e` line) stands before the cd, the use is `"$D"` or `"$D/sub"` in double quotes, and the
   directory exists. Before, `commands/x.sh` written from a worktree on another disk was denied as the install's commands/.
+- WRAPPERCHDIR1226 (card 1cf1eb54): `env -C DIR CMD` (`--chdir`, `-CDIR`, inside `-S` too) and `sudo -D DIR CMD` run CMD in DIR,
+  and its relative names are read there: `env -C <install>/store tee <gate file>` is denied like `cd <install>/store && tee
+  <gate file>`. The command is judged a second time with the wrapper written as `(cd DIR && CMD)`; the command as written is
+  judged unchanged, so this can only deny. The next command is read in the caller's directory again. A directory in a variable, and a word that may hold the option (`env $OPTS CMD`),
+  is an unknown directory, as after `cd "$D"`. Denied as undecidable: more than 8 levels of `env -S`, and more than 8 times
+  `env -C DIR $X ...` in one command. A literal name piped into `env -C DIR xargs rm` is denied when DIR is relative, unknown
+  or leads to a protected place, whatever the name is; way out: name the file in the command. Not seen: `env` itself in a
+  variable or a substitution, and code from a file (`env -C DIR sh -c "$(cat f)"`), which is not seen after a cd either.
 - PREFIXCD1225 (card be5917b9): a cd, pushd or popd behind something else moves the shell as well. Assignments, `env` with its
   options, `command`, `builtin`, `time`, `!`, `noglob`, `nocorrect`, `-` and redirections in front of it are taken off, and the
   result is judged as an additive text: the command as written is judged unchanged, so this can only deny. Three readings (cards

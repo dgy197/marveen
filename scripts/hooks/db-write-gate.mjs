@@ -5889,9 +5889,9 @@ export function prefixedCdReadings(command) {
 
 // Card 1cf1eb54, WRAPPERCHDIR1226: `env -C DIR CMD` and `sudo -D DIR CMD` run CMD in DIR, but the rules above read its relative
 // names at the caller's directory, so `env -C <protected folder> tee <gate file>` passed. The command is judged once more
-// with the wrapper written as `; cd DIR && CMD`: every rule that follows a cd then follows it. A second text, so it only adds
-// denies. It keeps the directory for the rest of the text (a later relative write is read there too), and a redirection of the
-// same command is read at both places: the stricter side. The last -C counts, as env has it. A word that may hold the option
+// with the wrapper written as `(cd DIR && CMD)`: every rule that follows a cd then follows it, and the next command is back in
+// the caller's directory. A second text, so it only adds denies. A redirection of the same command is read at both places: the
+// stricter side. The last -C counts, as env has it. A word that may hold the option
 // (`env $OPTS CMD`, `env {-C,DIR} CMD`) is a directory the gate does not know. Not seen: a wrapper named by a variable.
 const CHDIR_WRAPPER_HINT_RX = /e["'\\\n]*n["'\\\n]*v|s["'\\\n]*u["'\\\n]*d["'\\\n]*o/i
 const CHDIR_WRAPPERS = {
@@ -5902,14 +5902,32 @@ const CHDIR_WRAPPERS = {
 }
 CHDIR_WRAPPERS.genv = CHDIR_WRAPPERS.env
 const bareWord = (raw) => raw.replace(/\\\r?\n|["'\\]/g, '')
-// a wrapper that begins its command needs no `;` in front of the cd: the first command of the text stays the first
-const COMMAND_START_RX = /(?:^|[;(\n]|&&|\|\||(?:^|[\s;(])(?:then|do|else|elif|if|while|until|!|\{)[ \t])[ \t]*$/
+// a wrapper that begins its command needs no `;` in front of the group: the first command of the text stays the first.
+// Behind a | the pipe gets a `:` of its own: a pipe into a group is denied as such, and this one is judged in the command as written.
+const COMMAND_START_RX = /(?:^|[;(\n&]|\|\||(?:^|[\s;(])(?:then|do|else|elif|if|while|until|!|\{)[ \t])[ \t]*$/
 const MAYBE_OPTION_RX = /^(?:[$`][^=]*$|-[^=]*[$`]|[^=]*\{[^{}]*,)/
 const SPLIT_ROUNDS = 8
-export function wrapperDirReading(command, round = 0) {
+const EITHER_LIMIT = 8 // how many `env -C DIR $X ...` one text may hold: each one writes its command twice
+// The last character of the innermost quotes or brackets around each position (the text length outside all). A guess where an
+// apostrophe stands in a comment or a heredoc body, so decide reads the text with these bounds and without them.
+function enclosing(s, step) {
+  const limit = new Array(s.length + 1).fill(s.length)
+  const open = []
+  for (let i = 0; i < s.length;) {
+    while (open.length && open[open.length - 1] <= i) open.pop()
+    const top = open.length ? open[open.length - 1] : s.length
+    limit[i] = top
+    if (s[i] === '\\') { limit[i + 1] = top; i += 2; continue }
+    if (step[i] > i + 1 && step[i] - 1 < top) open.push(step[i] - 1)
+    i++
+  }
+  return limit
+}
+export function wrapperDirReading(command, bounded = true, round = 0) {
   const s = String(command ?? '')
   if (!CHDIR_WRAPPER_HINT_RX.test(s)) return command
-  const { value } = openEnds(s)
+  const { value, step } = openEnds(s)
+  const limit = bounded ? enclosing(s, step) : null
   const gapEnd = (i) => { PREFIX_GAP_RX.lastIndex = i; return PREFIX_GAP_RX.test(s) ? PREFIX_GAP_RX.lastIndex : -1 }
   const wordEnd = (i) => (value[i] < 0 ? s.length : value[i])
   // the next word of the command from i (redirections stepped over), or null at its end
@@ -5924,8 +5942,37 @@ export function wrapperDirReading(command, round = 0) {
       return end > at ? { at, end, raw: s.slice(at, end) } : null
     }
   }
+  // the end of the command that goes on at i: past its words and redirections. Each word is walked once.
+  const ends = new Map()
+  const commandEnd = (i) => {
+    const path = []
+    let end = -1
+    for (; end < 0;) {
+      if (ends.has(i)) { end = ends.get(i); break }
+      path.push(i)
+      const g = gapEnd(i)
+      const at = g < 0 ? i : g
+      PREFIX_REDIRECT_RX.lastIndex = at
+      const next = PREFIX_REDIRECT_RX.test(s) ? wordEnd(PREFIX_REDIRECT_RX.lastIndex) : g < 0 && path.length > 1 ? i : wordEnd(at)
+      if (next <= at) end = i
+      else i = next
+    }
+    for (const at of path) ends.set(at, end)
+    return end
+  }
+  const closing = [] // where the open groups end, the innermost last
+  const upTo = (i) => {
+    while (closing.length && closing[closing.length - 1] <= i) {
+      const at = Math.max(from, closing.pop())
+      out += s.slice(from, at) + ')'
+      from = at
+    }
+    out += s.slice(from, i)
+    from = i
+  }
   let out = ''
   let from = 0
+  let eithers = 0
   let moved = -1 // where the text goes on after the last rewritten wrapper
   for (let i = 0; i < s.length;) {
     if (i && !/[\s;&|(){}'"`]/.test(s[i - 1])) { i++; continue }
@@ -5934,10 +5981,19 @@ export function wrapperDirReading(command, round = 0) {
     const spec = CHDIR_WRAPPERS[name.slice(name.lastIndexOf('/') + 1).toLowerCase()]
     if (!spec) { i++; continue }
     let dir = null
+    let either = null // from a word that is an option or already the command (`env -C DIR $X name`): { dir, words }
     let w = nextWord(end)
     for (; w; w = nextWord(w.end)) {
       const v = bareWord(w.raw)
-      if (MAYBE_OPTION_RX.test(v)) { dir = '"$UNKNOWN"'; if (!v.startsWith('-')) continue }
+      if (MAYBE_OPTION_RX.test(v)) {
+        if (!v.startsWith('-') && dir !== null && !either) {
+          if (++eithers > EITHER_LIMIT) return 'undecidable'
+          either = { dir, words: [] }
+          for (let x = w; x; x = nextWord(x.end)) either.words.push(x.raw)
+        }
+        dir = '"$UNKNOWN"'
+        if (!v.startsWith('-')) continue
+      }
       if (v === '--') { w = nextWord(w.end); break }
       if (!v.startsWith('-')) { if (/^[A-Za-z_]\w*=/.test(v)) continue; break }
       if (v === '-') continue
@@ -5955,23 +6011,31 @@ export function wrapperDirReading(command, round = 0) {
       const at = w.at
       let arg = opt.glued
       if (arg === null) { w = nextWord(w.end); if (!w) break; arg = w.raw } else arg = `"${arg}"`
-      if (opt.key === spec.dir) dir = arg
+      if (opt.key === spec.dir) dir = arg.includes('`') ? '"$UNKNOWN"' : arg
       else if (opt.key === 'S' && spec.dir === 'C') {
         // env splits this text itself and reads options in it: it stands in the command as its own words
         if (round >= SPLIT_ROUNDS) return 'undecidable'
         const inner = /^(['"])([^'"]*|(?:(?!\1)[^])*)\1$/.exec(arg)
         const lead = v.startsWith('--') ? '' : v.slice(0, v.indexOf('S'))
-        const text = s.slice(0, at) + (lead.length > 1 ? lead + ' ' : '') + (inner ? inner[2] : bareWord(arg)) + s.slice(w.end)
-        const read = wrapperDirReading(text, round + 1)
-        return read === text && moved < 0 ? command : read === text ? wrapperDirReading(out + s.slice(from, at) + text.slice(at), round + 1) : read
+        const text = s.slice(0, at) + (lead.length > 1 ? lead + ' ' : '') + (inner ? inner[2] : bareWord(arg)).replace(/\\[_tnrfv]/g, ' ') + s.slice(w.end)
+        const read = wrapperDirReading(text, bounded, round + 1)
+        return read === text && moved < 0 ? command : read
       }
     }
+    if (either && !w) w = { at: s.length }
     if (dir === null || !w) { i = Math.max(i + 1, end); continue }
-    out += s.slice(from, i)
-    out += (moved === i || COMMAND_START_RX.test(out.slice(-40)) ? '' : '; ') + `cd ${dir} && `
+    upTo(i)
+    if (either) out += `; (cd ${either.dir} && ${either.words.join(' ')}) ; `
+    if (moved !== i || either) {
+      out += (COMMAND_START_RX.test(out.slice(-40)) ? '' : /\|\s*$/.test(out.slice(-40)) ? ': ; ' : '; ') + '('
+      closing.push(Math.min(commandEnd(w.at), limit?.[w.at] ?? s.length, closing[closing.length - 1] ?? s.length))
+    }
+    out += `cd ${dir} && `
     from = i = moved = w.at
   }
-  return moved < 0 ? command : out + s.slice(from)
+  if (moved < 0) return command
+  upTo(s.length)
+  return out
 }
 
 function decide(toolName, toolInput, opts = {}, depth = 0, reading = false, moved = false, wrapped = false) {
@@ -6008,9 +6072,10 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false, move
       const r = decide('Bash', { ...toolInput, command: text }, opts, depth, reading, true)
       if (r.deny) return r
     }
-    const inDir = wrapped ? command : wrapperDirReading(command) // WRAPPERCHDIR1226
-    if (inDir === 'undecidable') return { deny: true, reason: 'quote-undecidable' }
-    if (inDir !== command) {
+    const inDirs = new Set(wrapped ? [] : [wrapperDirReading(command), wrapperDirReading(command, false)]) // WRAPPERCHDIR1226
+    inDirs.delete(command)
+    for (const inDir of inDirs) {
+      if (inDir === 'undecidable') return { deny: true, reason: 'quote-undecidable' }
       const r = decide('Bash', { ...toolInput, command: inDir }, opts, depth, reading, true, true)
       if (r.deny) return r
     }
