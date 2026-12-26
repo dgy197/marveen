@@ -438,7 +438,7 @@ expect("deny", ["cat <<\\EOF\nit's\nEOF\nrm -rf Documents"], cwd=HOME)
 
 print("A long command does not hold the gate up (a hook that times out lets the call through):")
 for name, cmd in (("$((", "$((" * 4000), ("((a) b", "((a) " * 6000 + ")" * 6000), ("$[", "$[" * 5000), ("heredocs", "cat <<A\nA\n" * 3000), ("comments", "ls # it's\n" * 3000), ("quoted heredocs", "cat <<\\A\nit's\nA\n" * 2000),
-                  ("joined end lines", "cat <<A\nx \\\nA\n" * 1500), ("$( in a body", "cat <<A\n" + "$(" * 5000 + "\nA"), ("$(${ in a body", "cat <<A\n" + "$(${ ) " * 3000 + "\nA"), ("$(echo ${X}) in a body", "cat <<A\n" + "$(echo ${X:-)}) " * 700 + "\nA"), ("nested $(${", "cat <<A\n" + "$(: ${X:-)" * 1000 + "})" * 1000 + "\nA"), ("# in quotes", "git commit -m 'a\n# b'\n" * 1000), ("# in one quote", "echo '" + "a\n# b\n" * 4000 + "'"), ("a sandboxed bash -c", "/x/run.sh bash -c '" + "".join("cat > f%d <<\"EOF\"\n# what it does\nx = [\"a b\"]\nEOF\npython3 f%d | head -3\n" % (k, k) for k in range(200)) + "'"), ("plain git", "".join("git log -%d\n" % k for k in range(1500))), ("quoted -C", "git -C '/a b' branch -d x\n" * 1000), ("-C, all different", "".join("git -C \"/a %d\" branch -d x\n" % k for k in range(1000))), ("` in a body", "cat <<A\n" + "`" * 5001 + "\nA"), ("$(ls) in a body", "cat <<A\n" + "".join("$(ls %d)\n" % k for k in range(1500)) + "A")):
+                  ("joined end lines", "cat <<A\nx \\\nA\n" * 1500), ("$( in a body", "cat <<A\n" + "$(" * 5000 + "\nA"), ("$(${ in a body", "cat <<A\n" + "$(${ ) " * 3000 + "\nA"), ("$(echo ${X}) in a body", "cat <<A\n" + "$(echo ${X:-)}) " * 700 + "\nA"), ("nested $(${", "cat <<A\n" + "$(: ${X:-)" * 1000 + "})" * 1000 + "\nA"), ("# in quotes", "git commit -m 'a\n# b'\n" * 1000), ("# in one quote", "echo '" + "a\n# b\n" * 4000 + "'"), ("a sandboxed bash -c", "/x/run.sh bash -c '" + "".join("cat > f%d <<\"EOF\"\n# what it does\nx = [\"a b\"]\nEOF\npython3 f%d | head -3\n" % (k, k) for k in range(200)) + "'"), ("# in backticks", "x=`ls\n# c`\n" * 1000), ("# in quoted backticks", "echo \"" + "`ls # c` " * 400 + "\""), ("plain git", "".join("git log -%d\n" % k for k in range(1500))), ("quoted -C", "git -C '/a b' branch -d x\n" * 1000), ("-C, all different", "".join("git -C \"/a %d\" branch -d x\n" % k for k in range(1000))), ("` in a body", "cat <<A\n" + "`" * 5001 + "\nA"), ("$(ls) in a body", "cat <<A\n" + "".join("$(ls %d)\n" % k for k in range(1500)) + "A")):
     start = time.time()
     verdict(cmd)
     ok = time.time() - start < 4
@@ -558,6 +558,13 @@ N = "eval " * gate._MAX_NEST + "ls"       # the bash rows above do not pin the k
 expect("allow", [N])
 expect("deny", [N + "; eval " + N])
 expect("allow", ["echo ${x:-\n# rm -rf ~}; ls", "python3 - <<'EOF'\nx = 'a\n# rm -rf ~'\nEOF", "/usr/bin/python3.9 - <<'EOF'\n# rm -rf ~ isn't run\nEOF\nls"])
+
+print("A comment in backticks ends at the closing backtick (L1 of the review of ae06dcc1):")
+expect("deny", ["x=`\n# c`; rm -rf ~", "echo `\n#`; rm -rf ~", "echo \"`\n# c`\"; rm -rf ~", "x=`ls\n# c` && rm -rf ~", "x=`ls # c`; rm -rf ~", "x=`ls # it's`; rm -rf ~", "x=`\n# it's`\nrm -rf ~", "x=`\n# a \\\\ b`; rm -rf ~",
+                "x=`echo \\`ls\n# c\\`; rm -rf ~`", "x=`\n# c`; y=`\n# d`; rm -rf ~", "x=`\n# c\nrm -rf ~`", "bash <<'EOF'\nx=`ls # c`; rm -rf ~\nEOF", "echo 'a\n# b' `ls # c`; rm -rf ~"])
+# here only the readings without the backtick comments see the rm: they stay, and the third one takes nothing back
+expect("deny", ["echo 'a\n# b'\n: ` \" ` #`\nrm -rf ~\n#'", "echo \"a\n# b\"\n: \\\\`'`' # c'`'\\\\`\nrm -rf ~\n#\"", "echo 'a\n# b'\necho \\\\` \" ;# c\n#  \\` \\\\` #`\nrm -rf ~\nEOF"])
+expect("allow", ["x=`\n# rm -rf ~`; ls", "x=`ls # rm -rf ~`; ls", "x=`ls\n# rm -rf ~\n`; ls", "# a `b\nls", "echo \"see `date # now` ok\"", "git commit -m 'a\n# `rm -rf ~` b'"])
 
 print("A copy that is no live install gives no area at all:")
 os.remove(ROOT + "/store/claudeclaw.db")

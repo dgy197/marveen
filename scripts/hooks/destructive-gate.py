@@ -313,17 +313,19 @@ def _heredoc_word(cmd, i):
 
 _FOREIGN_RE = re.compile(r'(?:python[\d.]*|node|perl|ruby|php)')
 _HASH_IN_BRACE_RE = re.compile(r'(?:[^\n"\'`$\\}]|\$(?!\()|\\[^\n])*')     # the same in `${x:-...}` outside a quote, up to its `}`
+_HASH_IN_TICKS_RE = re.compile(r'(?:[^\\`\n]|\\[^`\n])*(?=\\?`)')     # a comment in backticks, up to the backtick that closes them
 _HASH_LINE_RE = re.compile(r'(?:\A|(?<=\n))[^\S\n]*(#)')
 _HASH_TEXT_RE = re.compile(r'(?:[^\n"`$\\]|\$(?!\()|\\[^\n])*')      # up to the end of the quote, of the line, or a substitution
 
 
 @functools.lru_cache(maxsize=64)
-def _shell_lex(cmd):
+def _shell_lex(cmd, in_ticks=False):
     """HEREDOCLEX1226: ([(body start, body end, is it a program)], plain, opens, hashes), read the way the shell reads it. In the ranges
     of `plain` (a comment, an escape in $'...') a quote character opens and closes nothing. `opens` has, for every body, where
     its line starts, where its `<<` starts and its delimiter ends, where the line ends, and whether it stands in backticks.
     `hashes` has the text from a `#` that starts a line and no comment (QUOTEDHASH1226): in a quote, or in a word joined over the line.
     `shorter` has the nearer end of those in an unquoted `${...}`, by their start.
+    With `in_ticks` a comment in backticks ends where they do, `hashes` has it too, and what follows is read on from there.
 
     `echo '<<X'`, `ls # <<X`, `echo $((1<<X))` and `cat <<<X` open no heredoc: the lines after them RUN. A body ends at the
     exact delimiter line, and one line can open several.
@@ -397,6 +399,11 @@ def _shell_lex(cmd):
                 stack.pop()
             i += 1
         elif c == '#' and (i == 0 or cmd[i - 1] in ' \t\n;|&()`'):
+            ticks = _HASH_IN_TICKS_RE.match(cmd, i) if in_ticks and '`' in stack else None
+            if ticks:
+                hashes.append((i, ticks.end()))
+                i = ticks.end()
+                continue
             e = cmd.find('\n', i)
             plain.append((i, n if e < 0 else e))
             i = plain[-1][1]
@@ -431,7 +438,7 @@ def _shell_lex(cmd):
                 names = [w for w in re.split(r'[;|&(`]', opener)[-1].split() if '=' not in w][:1]
                 foreign = names and _FOREIGN_RE.fullmatch(os.path.basename(names[0])) and not re.search(r'[\'"\\]', opener)
                 if bodies[-1][2] and not foreign:            # a script of its own, with its own quotes; not the program of a python
-                    inner = _shell_lex(cmd[start:i])
+                    inner = _shell_lex(cmd[start:i], in_ticks)
                     hashes += [(start + a, start + b) for a, b in inner[3]]
                     shorter.update((start + a, start + b) for a, b in inner[4].items())
                 e = cmd.find('\n', i)
@@ -2798,7 +2805,7 @@ _FIND_DELETE_SUBST_RE = re.compile(r'(?<![\w/.\-"\x27])find\b[^;&|\n]*(?:\$\(|`)
                                    r'(?<![\w/.\-"\x27])find\b[^;&|\n]*-delete\b[^;&|\n]*(?:\$\(|`)')
 
 
-def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False, _hashes=True):
+def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False, _hashes=True, _ticks=True):
     # COMMENTQUOTE1226: `ls # don't` opens no quote, `$'\\''` closes none: the next line runs. Checked without those marks too,
     # not instead.
     if not _depth:
@@ -2845,9 +2852,14 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False, _hashes
     # In `${x:-...}` the text may end at the `}`: with that end too, as a reading of its own, each shows what the other hides.
     hashes, shorter = _shell_lex(cmd)[3:] if _hashes else ([], {})
     if hashes:
-        check_bash(_blank_ranges(cmd, hashes), _depth, cwd, shell, _written_out)
+        check_bash(_blank_ranges(cmd, hashes), _depth, cwd, shell, _written_out, _ticks=False)
     if shorter:
-        check_bash(_blank_ranges(cmd, [(a, shorter.get(a, b)) for a, b in hashes]), _depth, cwd, shell, _written_out)
+        check_bash(_blank_ranges(cmd, [(a, shorter.get(a, b)) for a, b in hashes]), _depth, cwd, shell, _written_out, _ticks=False)
+    # TICKHASH1226: a comment in backticks ends at the closing one, and what stands behind it runs. A third reading, only added:
+    # the two above stay as they are, and this one does not start itself again.
+    ticks = _shell_lex(cmd, True)[3] if _hashes and _ticks and '`' in cmd else hashes
+    if ticks != hashes:
+        check_bash(_blank_ranges(cmd, ticks), _depth, cwd, shell, _written_out, _ticks=False)
     text = scannable(cmd, shell)
     if _FIND_DELETE_SUBST_RE.search(text):
         block('find -delete egy parancs-helyettesitessel ($(...) vagy backtick) a soraban: a kiindulo utat a kapu '
