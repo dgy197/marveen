@@ -6056,6 +6056,31 @@ function defaultArms(text) {
 }
 const starsNamingNoFile = (text) => defaultArms(text.replace(NEWLINE_WORD, 'x'))
 
+// Card b96f849b: three exact lines of python that the shell reading takes for file patterns, read as what they are. Only in
+// a python program that a quoted heredoc hands to `python3 -I -S -B -`, as the last command of a script that a quoted
+// heredoc hands to bash over ssh; any other text, and any other word of that program, keeps its reading. The structure is
+// the scope; no form needs it to be harmless: each names no file of ours where a shell reads it too.
+//   def f(a, *, b=None):          the keyword-only marker; as a glob, a name that ends in a comma.
+//   require(x == ['a', 'b-c'])    a list of plain names; as a glob, one character. The brackets go, the names stay to be judged.
+//   require([...] == [...] * n)   a list repeated: this one line only, a syntax error in a shell.
+const PY_SSH_LINE = /^ssh(?: -(?:T|[ipF] [\w./~-]+|o [A-Za-z]+=\w+))+ [\w-]+@[\w.-]+ '\/usr\/bin\/bash --noprofile --norc -s' <<'(\w+)'$/
+const PY_STDIN_LINE = /^\/usr\/bin\/env -i(?: [A-Z_]+=[\w./:]+)+ \/usr\/bin\/timeout(?: --kill-after=\d+s)? \d+s \/[\w./-]+\/python3 -I -S -B - (?:2>\/dev\/null )?<<'(\w+)'$/
+// a script line whose quotes close on it and that opens no heredoc, comment, escape or group
+const PY_PLAIN_LINE = /^(?:[^'"\\`#<()]|'[^']*'|"(?:[^"\\`(]|\$\([^'"\\`()]*\))*"|\$\([^'"\\`#<()]*\))*$/
+const PY_KEYWORD_ONLY = /^( *def \w+\((?:[\w=., ()]*, )?)\*(?=, [\w=., ()]*\):$)/
+const PY_NAME_LIST = /^( *require\(\w+ == )\[('[\w.-]+'(?:, '[\w.-]+')*)\]\)$/
+const PY_REPEATED_LIST = /^( *require\(\[line for line in lines if line\.startswith\(key \+ ':'\)\] == \[key \+ ': ' \+ value\] )\*(?= count\)$)/
+export function pythonWordsNamingNoFile(command) {
+  const lines = command.replace(/\n+$/, '').split('\n')
+  const outer = PY_SSH_LINE.exec(lines[0])?.[1]
+  if (!outer || lines.indexOf(outer) !== lines.length - 1) return command
+  const at = lines.findIndex((l, i) => i > 0 && !PY_PLAIN_LINE.test(l))
+  const inner = PY_STDIN_LINE.exec(lines[at] ?? '')?.[1]
+  if (!inner || lines.indexOf(inner, at + 1) !== lines.length - 2) return command
+  return lines.map((l, i) => (i <= at ? l
+    : l.replace(PY_KEYWORD_ONLY, '$1_').replace(PY_NAME_LIST, '$1 $2 )').replace(PY_REPEATED_LIST, '$1_'))).join('\n')
+}
+
 function decide(toolName, toolInput, opts = {}, depth = 0, reading = false, moved = false, wrapped = false) {
   const name = String(toolName ?? '')
   if (/^mcp__/i.test(name)) return mcpDecision(name, toolInput, opts) ?? { deny: false }
@@ -6067,7 +6092,7 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false, move
     return r ? { deny: true, reason: r } : { deny: false }
   }
   if (name === 'Bash') {
-    const command = String(toolInput?.command ?? '')
+    const command = pythonWordsNamingNoFile(String(toolInput?.command ?? '')) // b96f849b
     // DBGATEANSIC1212: the command as bash and as zsh hand it on (each $'...' / $"..." decoded) is judged too. A reading
     // is not read again (one level: its spans are already decoded); the shell code inside it is, from its own top level.
     const readings = reading ? null : ansiCReadings(command.replace(NEWLINE_WORD, 'x')) // a2a73649: decoded, the word is no longer the exact form
