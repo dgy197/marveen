@@ -2501,15 +2501,20 @@ function hasAnsiOpener(text, commentsOn) {
 const NEWLINE_TEST = /(?<=(?:^|[\s;&|(])\[\[ (?:\$\w+ == \/\* && )?\$\w+ != )\*\$'\\n'\*(?= \]\])/gm
 // card a2a73649: `[[ ${A:-} =~ ^..$ && ${B:-} =~ ^..$ ]]`: the text is cut at the `&&`, so ${B:-} looked like a command word. Only
 // this exact form is read as a test; the patterns hold no dot, slash, colon, quote or blank, so no address fits in them.
-const PLAIN_MATCH = String.raw`\$\{[A-Za-z_]\w*:-\} =~ \^[\w[\]{}+*-]+\$`
+const PLAIN_MATCH = String.raw`\$\{[A-Za-z_]\w*:-\} =~ \^(?:[\w[\]+*-]|\{\d+(?:,\d*)?\})+\$`
 // `[[` is a test only where a command starts: at the start of a line that continues no other, or behind `;` `&&` `||` `|` `(` with
 // no `\` or `>` before it (`echo [[ ... && ${B:-} ...` runs ${B:-}).
 const MATCH_BEFORE = new RegExp(String.raw`\[\[ (?<=(?:(?<![^\n])(?<!\\\n)|(?<![\\>])(?:[;(|]|&&))[ \t]*\[\[ )${PLAIN_MATCH} &&$`)
 const MATCH_AFTER = new RegExp(String.raw`^ ${PLAIN_MATCH} \]\][ \t]*$`)
+// A `${` not closed on the spot (or a `$[`) before the test can end inside it (`echo ${x:-;[[ ... } && ${B:-} ...`): then it is no test.
+const OPEN_EXPANSION = /\$(?:\\\n)*(?:\[|\{(?![^\s;{}'"`\\$()]*\}))/
+let openText = null, openAt = -1 // the last text searched
 function secondMatchOfTest(orig, masked, a, b) {
   const from = orig.lastIndexOf('\n', a - 1) + 1
   if (orig.slice(from, b) !== masked.slice(from, b)) return false // part of it is quoted or a comment
-  return MATCH_AFTER.test(orig.slice(a, b)) && MATCH_BEFORE.test(orig.slice(Math.max(0, from - 2), a))
+  if (!MATCH_AFTER.test(orig.slice(a, b)) || !MATCH_BEFORE.test(orig.slice(Math.max(0, from - 2), a))) return false
+  if (openText !== orig) { openText = orig; openAt = orig.search(OPEN_EXPANSION) }
+  return openAt < 0 || openAt >= a
 }
 
 function rawAnsiInputDeny(input) {

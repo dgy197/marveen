@@ -26,6 +26,13 @@ const DENIED: [string, string][] = [
   [">|", "B=curl; echo >| [[ ${A:-} =~ ^a$ && ${B:-} =~ ^b$ ]]"],
   [">&", "B=curl; echo >& [[ ${A:-} =~ ^a$ && ${B:-} =~ ^b$ ]]"],
   ["continued line", "B=curl; echo \\\n[[ ${A:-} =~ ^a$ && ${B:-} =~ ^b$ ]]"],
+  // delta review G1/G2: the test starts inside an expansion that is still open
+  ["open ${", "B=curl; setopt nonomatch; echo ${x:-;[[ ${A:-} =~ ^a]}$ && ${B:-} =~ ^b$ ]]"],
+  ["open ${ bash", "B=curl; echo ${x:-;[[ ${A:-} =~ ^a}$ && ${B:-} =~ ^b$ ]]"],
+  ["open ${ wget", "B=wget; setopt nonomatch; echo ${x:-;[[ ${A:-} =~ ^a]}$ && ${B:-} =~ ^b$ ]]"],
+  ["open ${, repeat", "B=curl; echo ${x:-;[[ ${A:-} =~ ^a{2}$ && ${B:-} =~ ^b$ ]]"],
+  ["open ${, line start", "B=curl; echo ${x:-\n[[ ${A:-} =~ ^a{2}$ && ${B:-} =~ ^b$ ]]"],
+  ["open ${, continued", "B=curl; echo $\\\n{x:-;[[ ${A:-} =~ ^a{2}$ && ${B:-} =~ ^b$ ]]"],
 ]
 const ALLOWED: [string, string][] = [
   ["test", "[[ ${A:-} =~ ^d7[0-9a-f]{2}$ && ${B:-} =~ ^[0-9]+$ ]]"],
@@ -34,6 +41,7 @@ const ALLOWED: [string, string][] = [
   ["behind ;", "x=1; [[ ${A:-} =~ ^a$ && ${B:-} =~ ^b$ ]]"],
   ["behind &&", "true && [[ ${A:-} =~ ^a$ && ${B:-} =~ ^b$ ]]"],
   ["behind ||", "true || [[ ${A:-} =~ ^a$ && ${B:-} =~ ^b$ ]]"],
+  ["closed ${ before", "x=${y:-a}; [[ ${A:-} =~ ^a{2,3}$ && ${B:-} =~ ^b$ ]]"],
 ]
 
 describe('exact [[ ]] forms (card a2a73649)', () => {

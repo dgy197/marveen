@@ -123,6 +123,24 @@ const DENIED: [string, string][] = [
   ["psql host", "ssh -i ~/.ssh/k -p 2222 -F none -T -o BatchMode=yes u@192.0.2.7 'A=1 bash --noprofile --norc -s' <<'E'\ndocker exec -i --user postgres \"$ID\" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin psql -h db.example -c x\n[[ $t != *$'\\n'* ]]\nE"],
   ["psql -c", "ssh -i ~/.ssh/k -p 2222 -F none -T -o BatchMode=yes u@192.0.2.7 'A=1 bash --noprofile --norc -s' <<'E'\ndocker exec -i --user postgres \"$ID\" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin psql -X -w -qAt -1 -c x\n[[ $t != *$'\\n'* ]]\nE"],
   ["comm and more at the bound", "echo \"$(echo \"$(echo \"$(echo \"$(cat /proc/1/comm; sendmail -t <f)\")\")\")\""],
+  // delta review G1/G2: the test starts inside an expansion that is still open
+  ["open ${", "S=sendmail; echo ${x:-;[[ x } && $S == \"-t\" ]] < mail.eml"],
+  ["open ${ msmtp", "S=msmtp; echo ${x:-;[[ x } && $S == \"-t\" ]] < mail.eml"],
+  ["open ${ bash -c", "bash -c 'S=sendmail; echo ${x:-;[[ x } && $S == \"-t\" ]] < mail.eml'"],
+  ["open $(", "S=sendmail; echo $(:;[[ x ) && $S == \"-t\" ]] < mail.eml"],
+  ["open ${ |", "S=sendmail; echo ${x:-|[[ x } && $S == \"-t\" ]] < mail.eml"],
+  ["open ${ &&", "S=sendmail; echo ${x:-&&[[ x } && $S == \"-t\" ]] < mail.eml"],
+  ["open ${ (", "S=sendmail; echo ${x:-([[ x } && $S == \"-t\" ]] < mail.eml"],
+  ["open ${ zsh", "S=sendmail; setopt nonomatch; echo ${x:-;[[ x] } && $S == \"-t\" ]] < mail.eml"],
+  ["open ${ bash -c, outer name", "S=sendmail; bash -c 'echo ${x:-;[[ x } && $S == \"-t\" ]] < mail.eml'"],
+  ["open ${ =~", "S=sendmail; echo ${x:-;[[ x } && $S =~ ^a$ ]] < mail.eml"],
+  ["open ${, repeat", "S=sendmail; echo ${x:-;[[ x{40} && $S == \"-t\" ]] < mail.eml"],
+  ["open ${, line start", "S=sendmail; echo ${x:-\n[[ x{40} && $S == \"-t\" ]] < mail.eml"],
+  ["open ${, continued", "S=sendmail; echo $\\\n{x:-;[[ x{40} && $S == \"-t\" ]] < mail.eml"],
+  ["open ${, quote in comment", "S=sendmail # it's\necho ${x:-\\';[[ x{40} && $S == \"-t\" ]] < mail.eml"],
+  ["open ${ blank", "S=sendmail; echo ${ :;[[ x{40} && $S == \"-t\" ]] < mail.eml"],
+  ["open $[", "S=sendmail; echo $[;[[ x ] && $S == \"-t\" ]] < mail.eml"],
+  ["open <(", "S=sendmail; cat <(:;[[ x ) && $S == \"-t\" ]] < mail.eml"],
 ]
 const ALLOWED: [string, string][] = [
   ["logs", "ssh -i ~/.ssh/k -p 2222 -F none -T -o BatchMode=yes u@192.0.2.7 'A=1 bash --noprofile --norc -s' <<'E'\ndocker logs --timestamps --since \"$1\" \"$ID\" 2>&1\n[[ $t != *$'\\n'* ]]\nE"],
@@ -133,6 +151,7 @@ const ALLOWED: [string, string][] = [
   ["awk", "ssh -i ~/.ssh/k -p 2222 -F none -T -o BatchMode=yes u@192.0.2.7 'A=1 bash --noprofile --norc -s' <<'E'\ndocker logs \"$1\" \"$E\" 2>&1 | LC_ALL=C awk '\n index($0,\"x\"){n++}\n END {print n+0}'\n[[ $t != *$'\\n'* ]]\nE"],
   ["test", "ssh -i ~/.ssh/k -p 2222 -F none -T -o BatchMode=yes u@192.0.2.7 'A=1 bash --noprofile --norc -s' <<'E'\n[[ ${E:-} =~ ^d7[0-9a-f]{52}$ && ${C:-} =~ ^[0-9]+$ ]] || exit 1\ndocker inspect --format '{{.State}}' x\nE"],
   ["psql fixed args", "ssh -i ~/.ssh/k -p 2222 -F none -T -o BatchMode=yes u@192.0.2.7 'A=1 bash --noprofile --norc -s' <<'E'\ndocker exec -i --user postgres \"$ID\" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin psql -X -w -qAt -1 -P pager=off -v ON_ERROR_STOP=1 -h /var/run/postgresql -p 5432 -U u -d d -f - <<'S'\nSELECT 1;\nS\n[[ $t != *$'\\n'* ]]\nE"],
+  ["repeat in the test", "ssh -i ~/.ssh/k -p 2222 -F none -T -o BatchMode=yes u@192.0.2.7 'A=1 bash --noprofile --norc -s' <<'E'\nb=$(docker inspect --type container --format \"$1\" \"$E\")\n[[ ${E:-} == x && $n =~ ^[a-f0-9]{40}$ && $b == \"$r/_data\" ]] || exit 0\n[[ $t != *$'\\n'* ]]\nE"],
 ]
 
 describe('a read-only ssh heredoc (card a2a73649)', () => {

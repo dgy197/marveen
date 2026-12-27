@@ -3630,9 +3630,15 @@ const mayRenameDocker = (cmd) => DOCKER_OTHER.test(cmd.replaceAll(' /usr/bin/env
 // `[[` is a test only where a command starts: at the start of a line that continues no other, or behind `;` `&&` `||` `|` `(` with no
 // `\` or `>` before it (`echo [[ x && $S ...` runs $S). A lone `&` or `|` in the test ends the command for a shell without `[[`.
 const TEST_OPERAND = /(\[\[ (?<=(?:(?<![^\n])(?<!\\\n)|(?<![\\>])(?:[;(|]|&&))[ \t]*\[\[ )(?:[^\n;&|`'"]|&&){0,400}? && )\$\w+(?= == "(?:[^"`\n$]|\$(?!\())*" \]\]| =~ \^(?:[\w{}+*-]|\[[\w.-]+\])+\$ (?:&&|\]\])| != \*\$'\\n'\* \]\])/gm
+// An expansion that is still open before the test (`echo ${x:-;[[ x } && $S ...`, `$(:;[[ x ) && $S ...`) can end inside it, and $S
+// then runs. So the test holds no lone { } ( ), and because a repeat like {40} would also end a `${`, no `${` that is not closed
+// on the spot (and no `$[`) stands anywhere before it. Raw text, no quote state: a quote in a comment cannot shift the answer.
+const OPEN_EXPANSION = /\$(?:\\\n)*(?:\[|\{(?![^\s;{}'"`\\$()]*\}))/
+const loneBracket = (test) => /[{}()]/.test(test.replace(/\$\{\w+(?::-)?\}|\{\d+(?:,\d*)?\}/g, ''))
 function plainTestOperands(cmd) {
   for (let round = 0; round < 8; round++) { // one operand of a test per round
-    const next = cmd.replace(TEST_OPERAND, (m, before) => (before.includes(']]') || before.includes('$(') ? m : `${before}operand`))
+    const open = cmd.search(OPEN_EXPANSION)
+    const next = cmd.replace(TEST_OPERAND, (m, before, at) => (before.includes(']]') || loneBracket(before) || (open >= 0 && open < at) ? m : `${before}operand`))
     if (next === cmd) break
     cmd = next
   }
