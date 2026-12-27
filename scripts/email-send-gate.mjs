@@ -3627,10 +3627,12 @@ const mayRenameDocker = (cmd) => DOCKER_OTHER.test(cmd.replaceAll(' /usr/bin/env
 // operand of these three exact tests is given a plain name, nothing runs in it: == "text" at the end (no $( or backtick in it),
 // =~ ^pattern$ (letters, digits, repeats and [classes], so no address and no blank), != *$'\n'* at the end. What stands before
 // it in the test holds no quote, `;`, backtick or $(.
-const TEST_OPERAND = /((?:^|[\s;&|(])\[\[ [^\n;`'"]{0,400}? && )\$\w+(?= == "(?:[^"`\n$]|\$(?!\())*" \]\]| =~ \^(?:[\w{}+*-]|\[[\w.-]+\])+\$ (?:&&|\]\])| != \*\$'\\n'\* \]\])/gm
+// `[[` is a test only where a command starts: at the start of a line that continues no other, or behind `;` `&&` `||` `|` `(` with no
+// `\` or `>` before it (`echo [[ x && $S ...` runs $S). A lone `&` or `|` in the test ends the command for a shell without `[[`.
+const TEST_OPERAND = /(\[\[ (?<=(?:(?<![^\n])(?<!\\\n)|(?<![\\>])(?:[;(|]|&&))[ \t]*\[\[ )(?:[^\n;&|`'"]|&&){0,400}? && )\$\w+(?= == "(?:[^"`\n$]|\$(?!\())*" \]\]| =~ \^(?:[\w{}+*-]|\[[\w.-]+\])+\$ (?:&&|\]\])| != \*\$'\\n'\* \]\])/gm
 function plainTestOperands(cmd) {
   for (let round = 0; round < 8; round++) { // one operand of a test per round
-    const next = cmd.replace(TEST_OPERAND, (m, before) => (before.includes(' ]]') || before.includes('$(') ? m : `${before}operand`))
+    const next = cmd.replace(TEST_OPERAND, (m, before) => (before.includes(']]') || before.includes('$(') ? m : `${before}operand`))
     if (next === cmd) break
     cmd = next
   }

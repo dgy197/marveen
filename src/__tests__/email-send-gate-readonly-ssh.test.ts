@@ -98,6 +98,31 @@ const DENIED: [string, string][] = [
   ["operand2", "[[ a && $(sendmail a@example.com) == \"x\" ]]"],
   ["operand4", "x=$(f); [[ a ]] && $x == \"$(sendmail -t < f)\" ]]"],
   ["sub4", "ssh -i ~/.ssh/k -p 2222 -F none -T -o BatchMode=yes u@192.0.2.7 'A=1 bash --noprofile --norc -s' <<'E'\ndocker exec --user postgres \"$ID\" sh -ec 'test \"$(cat /proc/1/comm; x)\" = postgres'\n[[ $t != *$'\\n'* ]]\nE"],
+  // review F1/F2: `[[` as a plain word, a test closed early, and the mutants that were alive
+  ["echo [[", "S=sendmail; echo [[ x && $S == \"-t\" ]] < mail.eml"],
+  ["tab ]]", "S=sendmail; [[ -n 1\t]] && $S == \"-t\" ]] < f"],
+  ["echo [[ msmtp", "M=msmtp; echo [[ x && $M == \"-t\" ]] < mail.eml"],
+  ["tab ]] msmtp", "M=msmtp; [[ -n 1\t]] && $M == \"-t\" ]] < f"],
+  ["paren ]]", "S=sendmail; [[ (-n 1)]] && $S == \"-t\" ]] < f"],
+  ["echo do", "S=sendmail; echo do [[ x && $S == \"-t\" ]] < mail.eml"],
+  ["echo then", "S=sendmail; echo then [[ x && $S == \"-t\" ]] < mail.eml"],
+  ["echo else", "S=sendmail; echo else [[ x && $S == \"-t\" ]] < mail.eml"],
+  ["echo {", "S=sendmail; echo { [[ x && $S == \"-t\" ]] < mail.eml"],
+  ["escaped ;", "S=sendmail; echo \\; [[ x && $S == \"-t\" ]] < mail.eml"],
+  ["escaped |", "S=sendmail; echo \\| [[ x && $S == \"-t\" ]] < mail.eml"],
+  ["escaped (", "S=sendmail; echo \\( [[ x && $S == \"-t\" ]] < mail.eml"],
+  [">|", "S=sendmail; echo >| [[ x && $S == \"-t\" ]] < mail.eml"],
+  [">&", "S=sendmail; echo >& [[ x && $S == \"-t\" ]] < mail.eml"],
+  ["continued line", "S=sendmail; echo \\\n[[ x && $S == \"-t\" ]] < mail.eml"],
+  ["line separator char", "S=sendmail; echo a\u2028[[ x && $S == \"-t\" ]] < mail.eml"],
+  ["carriage return", "S=sendmail; echo a\r[[ x && $S == \"-t\" ]] < mail.eml"],
+  ["dash ||", "S=sendmail; [[ x || true && $S == \"-t\" ]] < f"],
+  ["dash &", "S=sendmail; [[ x & true && $S == \"-t\" ]] < f"],
+  ["if", "S=sendmail; if [[ x && $S == \"-t\" ]] < mail.eml"],
+  ["Command= option", "ssh -i ~/.ssh/k -p 2222 -F none -T -o ProxyCommand=x u@192.0.2.7 'A=1 bash --noprofile --norc -s' <<'E'\ndocker ps\n[[ $t != *$'\\n'* ]]\nE"],
+  ["psql host", "ssh -i ~/.ssh/k -p 2222 -F none -T -o BatchMode=yes u@192.0.2.7 'A=1 bash --noprofile --norc -s' <<'E'\ndocker exec -i --user postgres \"$ID\" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin psql -h db.example -c x\n[[ $t != *$'\\n'* ]]\nE"],
+  ["psql -c", "ssh -i ~/.ssh/k -p 2222 -F none -T -o BatchMode=yes u@192.0.2.7 'A=1 bash --noprofile --norc -s' <<'E'\ndocker exec -i --user postgres \"$ID\" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin psql -X -w -qAt -1 -c x\n[[ $t != *$'\\n'* ]]\nE"],
+  ["comm and more at the bound", "echo \"$(echo \"$(echo \"$(echo \"$(cat /proc/1/comm; sendmail -t <f)\")\")\")\""],
 ]
 const ALLOWED: [string, string][] = [
   ["logs", "ssh -i ~/.ssh/k -p 2222 -F none -T -o BatchMode=yes u@192.0.2.7 'A=1 bash --noprofile --norc -s' <<'E'\ndocker logs --timestamps --since \"$1\" \"$ID\" 2>&1\n[[ $t != *$'\\n'* ]]\nE"],
@@ -107,6 +132,7 @@ const ALLOWED: [string, string][] = [
   ["inert", "ssh -i ~/.ssh/k -p 2222 -F none -T -o BatchMode=yes u@192.0.2.7 'A=1 bash --noprofile --norc -s' <<'E'\ndocker ps\n[[ $t != *$'\\n'* ]]\nE"],
   ["awk", "ssh -i ~/.ssh/k -p 2222 -F none -T -o BatchMode=yes u@192.0.2.7 'A=1 bash --noprofile --norc -s' <<'E'\ndocker logs \"$1\" \"$E\" 2>&1 | LC_ALL=C awk '\n index($0,\"x\"){n++}\n END {print n+0}'\n[[ $t != *$'\\n'* ]]\nE"],
   ["test", "ssh -i ~/.ssh/k -p 2222 -F none -T -o BatchMode=yes u@192.0.2.7 'A=1 bash --noprofile --norc -s' <<'E'\n[[ ${E:-} =~ ^d7[0-9a-f]{52}$ && ${C:-} =~ ^[0-9]+$ ]] || exit 1\ndocker inspect --format '{{.State}}' x\nE"],
+  ["psql fixed args", "ssh -i ~/.ssh/k -p 2222 -F none -T -o BatchMode=yes u@192.0.2.7 'A=1 bash --noprofile --norc -s' <<'E'\ndocker exec -i --user postgres \"$ID\" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin psql -X -w -qAt -1 -P pager=off -v ON_ERROR_STOP=1 -h /var/run/postgresql -p 5432 -U u -d d -f - <<'S'\nSELECT 1;\nS\n[[ $t != *$'\\n'* ]]\nE"],
 ]
 
 describe('a read-only ssh heredoc (card a2a73649)', () => {
