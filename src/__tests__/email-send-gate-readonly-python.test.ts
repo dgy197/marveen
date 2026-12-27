@@ -128,6 +128,10 @@ const PACKAGES_DENIED: [string, string, string][] = [
   ['another path', LOOP, "md.distributions(path=['/tmp'])"],
   ...['execv', 'execve', 'execvp', 'execvpe', 'execl', 'execle', 'execlp', 'execlpe', 'spawnv', 'spawnlp', 'posix_spawn', 'posix_spawnp']
     .map((f): [string, string, string] => [f, END, `base.${f}('/usr/bin/id', ['id'])\nprint(hashlib`]),
+  // a frame holds every builtin, under a name that can be built
+  ['a builtin through a frame', END, "sys._getframe().f_builtins['ex'+'ec']('x')\nprint(hashlib"],
+  ...['_getframe', 'f_builtins', 'f_globals', 'f_locals', 'f_back', 'tb_frame', 'gi_frame', 'cr_frame']
+    .map((f): [string, string, string] => [f, END, `print(base.${f})\nprint(hashlib`]),
 ]
 
 describe('installed packages in an ssh heredoc (card 5475bbcf)', () => {

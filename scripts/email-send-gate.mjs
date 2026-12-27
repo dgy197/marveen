@@ -6122,6 +6122,7 @@ function pythonOnlyReads(text) {
   if (text.split('\n').some((l) => /\bimport\b/.test(l) && !PY_READS.test(l))) return false
   const body = PY_READ_CALLS.reduce((t, re) => t.replace(re, ' 0 '), text)
   if (/\b(?:subprocess|flags|importlib|md)\b/.test(body)) return false
+  if (/\b(?:_getframe|f_(?:builtins|globals|locals|back)|(?:tb|gi|cr)_frame)\b/.test(body)) return false // a frame holds every builtin
   if (/__|\\|\b(?:os|exec|exec[lv]\w*|(?:posix_)?spawn\w*|eval|compile|getattr|globals|locals|vars|modules|system|popen|write\w*|unlink|breakpoint|input)\b/.test(body)) return false
   return [...body.matchAll(/\bopen\s*\(/g)].every((m) => /^open\(sys\.argv\[1\],'rb'\)/.test(body.slice(m.index)))
 }
