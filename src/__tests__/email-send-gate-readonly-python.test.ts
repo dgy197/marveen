@@ -143,6 +143,77 @@ describe('installed packages in an ssh heredoc (card 5475bbcf)', () => {
   })
 })
 
+// Card 49134a01: the words of a python part are a closed list, so no attribute of an allowed object leads to a program or a write.
+const FACTS = `import json,sys
+try:
+    with open(sys.argv[1],'rb') as f: data=json.load(f)
+except (OSError,ValueError,RecursionError):
+    data={}
+value=data.get('age');print('age',value if type(value) is int and value>=0 else 'unknown')`
+const FACTS_COMMAND = COMMAND.replace(PYTHON, () => FACTS).replace('-B - 2>/dev/null', '-B - "$F"')
+const before = (line: string): [string, string] => [END, `${line}\nprint(hashlib`]
+const WORDS_DENIED: [string, string, string][] = [
+  // the installed packages: a program through an entry point, a file through a path
+  ['EntryPoint.load', ...before("for ep in dist.entry_points: ep.load()('x')")],
+  ['load alone', ...before('for ep in base: ep.load()')],
+  ['load on x.json', ...before('for ep in base: ep.json.load()')],
+  ['load, not called', ...before('f = base.load')],
+  ['entry_points', ...before('print(dist.entry_points)')],
+  ['dist.read_text', ...before("print(dist.read_text('RECORD'))")],
+  ['dist.locate_file', ...before("print(dist.locate_file('x'))")],
+  ['dist.files', ...before('print(dist.files)')],
+  // type(): a class of its own, a function from a code object
+  ['type() with three arguments', ...before("c = type('C', (), {})")],
+  ['type() called', ...before("c = type(base)('/tmp/x')")],
+  ['type() kept', ...before('c = type(base)')],
+  ['type under another name', ...before("t = type\nc = t('C', (), {})")],
+  // a write through pathlib
+  ...["touch()", "mkdir()", "rmdir()", "rename('/tmp/y')", "replace('/tmp/y')", 'chmod(511)', "symlink_to('/tmp/y')", "hardlink_to('/tmp/y')", 'open(mode)', "copy('/tmp/y')", "move('/tmp/y')"]
+    .map((c): [string, string, string] => [`Path.${c}`, ...before(`base.${c}`)]),
+  ['Path.replace, not called', ...before('f = base.replace')],
+  ['Path.touch over two lines', ...before('(base.\n  touch)()')],
+  // a builtin under another name or in a place that is not a call
+  ['open under another name', ...before("o = open\no('/tmp/x', 'w')")],
+  ['open in brackets', ...before("(open)('/tmp/x', 'w')")],
+  ['open in a list', ...before("[open][0]('/tmp/x', 'w')")],
+  ...['setattr', 'delattr', 'hasattr', 'dir', 'help', 'object', 'super', 'map', 'bytes', 'memoryview', 'exit']
+    .map((n): [string, string, string] => [n, ...before(`print(${n})`)]),
+  ['a builtin hidden in another scope', ...before("def f(setattr): return 0\nsetattr(sys, 'x', 1)")],
+  ['a module name given again', ...before('for json in base: json.load(0)')],
+  ['a name that is not known', ...before('print(credits_)')],
+  // the grammar
+  ['an f-string', ...before("f = 1\nprint(f'{base}')")],
+  ['an rf-string', ...before("rf = 1\nprint(rf'{base}')")],
+  ['a triple quote', ...before("print('''x''')")],
+  ['a comment', ...before('# x')],
+  ['lambda', ...before('f = lambda: 0')],
+  ['class', ...before('class C: x = 1')],
+  ['a decorator', ...before('@print\ndef f(): return 0')],
+  ['a walrus', ...before('print((sys := base))')],
+  ['a dict spread', ...before('print(**{})')],
+  ['an attribute of a number', ...before('print(1.real)')],
+  // the other modules
+  ...['sys.settrace', 'sys.path', 'sys.meta_path', 'sys.stdin', 'sys.exc_info', 'sys.addaudithook', 'hashlib.file_digest', 'pathlib.io']
+    .map((c): [string, string, string] => [c, ...before(`print(${c})`)]),
+]
+
+describe('a closed list of words in the python part (card 49134a01)', () => {
+  it('allowed: the facts file is read', () => { expect(deny(FACTS_COMMAND)).toBe(false) })
+  it('allowed: a path is asked and read', () => {
+    expect(deny(PACKAGES_COMMAND.replace(...before("p = base / 'x'\nif p.is_file() and not p.is_symlink(): print(p.read_bytes())")))).toBe(false)
+  })
+  it.each(WORDS_DENIED)('denied: %s', (_name, from, to) => {
+    const command = PACKAGES_COMMAND.replace(from, () => to)
+    expect(command).not.toBe(PACKAGES_COMMAND)
+    expect(deny(command)).toBe(true)
+  })
+  it.each([["'rb'", "'wb'"], ["'rb'", "'rb', 0"], ['argv[1]', 'argv[2]'], ['json.load(f)', 'f.load()'], ['value) is', 'value)(']])('denied: %s -> %s', (from, to) => {
+    const command = FACTS_COMMAND.replace(from, () => to)
+    expect(command).not.toBe(FACTS_COMMAND)
+    expect(deny(command)).toBe(true)
+  })
+})
+
 describe('a read-only python part in an ssh heredoc (card 76741322)', () => {
   it('allowed: list-timers and a directory listing', () => { expect(deny(COMMAND)).toBe(false) })
   it.each(DENIED)('denied: %s', (_name, from, to) => {

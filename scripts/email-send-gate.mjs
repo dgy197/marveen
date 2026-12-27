@@ -6117,6 +6117,63 @@ const PY_READ_CALLS = [
   /\bsubprocess\.SubprocessError\b/g,
   /\bmd\.distributions\(path=\[str\(base\)\]\)/g,
 ]
+// card 49134a01: the words a read-only python part may use, a closed list taken from the blocks in use. A word that is not on it
+// (a builtin, a keyword, an attribute) keeps the deny: `EntryPoint.load`, `read_text`, `Path.touch` or `rename` are not here.
+const PY_WORDS = new Set(('and as continue def elif else except finally for if in is not or return try with True False None ' +
+  'FileNotFoundError OSError RecursionError ValueError bool dict enumerate float int isinstance len list next open print sorted str type ' +
+  'datetime hashlib json pathlib re stat sys').split(' '))
+const PY_ATTRS = new Set(('Path S_ISDIR S_ISLNK S_ISREG append argv datetime executable fromtimestamp get hexdigest is_file is_symlink ' +
+  'isoformat load loads lower metadata name parent read_bytes replace sha256 split st_mode st_mtime st_size startswith stat stdout strip sub ' +
+  'timezone utc version version_info').split(' '))
+// Every other builtin of python 3.9 - 3.15. A text may name its own values freely, but not with one of these: a value bound in one
+// scope would hide the builtin that the same word means in another.
+const PY_BUILTINS = new Set(('ArithmeticError AssertionError AttributeError BaseException BaseExceptionGroup BlockingIOError ' +
+  'BrokenPipeError BufferError BytesWarning ChildProcessError ConnectionAbortedError ConnectionError ConnectionRefusedError ' +
+  'ConnectionResetError DeprecationWarning EOFError Ellipsis EncodingWarning EnvironmentError Exception ExceptionGroup FileExistsError ' +
+  'FloatingPointError FutureWarning GeneratorExit IOError ImportCycleError ImportError ImportWarning IndentationError IndexError InterruptedError ' +
+  'IsADirectoryError KeyError KeyboardInterrupt LookupError MemoryError ModuleNotFoundError NameError NotADirectoryError NotImplemented ' +
+  'NotImplementedError OverflowError PendingDeprecationWarning PermissionError ProcessLookupError PythonFinalizationError ReferenceError ' +
+  'ResourceWarning RuntimeError RuntimeWarning StopAsyncIteration StopIteration SyntaxError SyntaxWarning SystemError SystemExit TabError ' +
+  'TimeoutError TypeError UnboundLocalError UnicodeDecodeError UnicodeEncodeError UnicodeError UnicodeTranslateError UnicodeWarning ' +
+  'UserWarning Warning ZeroDivisionError abs aiter all anext any ascii bin breakpoint bytearray bytes callable chr classmethod compile ' +
+  'complex copyright credits delattr dir divmod eval exec exit filter format frozendict frozenset getattr globals hasattr hash help hex id input ' +
+  'issubclass iter license locals map max memoryview min object oct ord pow property quit range repr reversed round sentinel set setattr slice ' +
+  'staticmethod sum super tuple vars zip').split(' '))
+// One token: blanks, a plain or b / r string on one line, a name, a number, a sign. An f-string, a triple quote, a comment, `:=`, `**`,
+// `@` and the like are no token here. A name right before a quote is a string prefix that is not known.
+const PY_TOKEN = /[ \n]+|(?:[bB][rR]?|[rR][bB]?)?(?:'[^'\n]*'(?!')|"[^"\n]*"(?!"))|[A-Za-z_]\w*(?!['"\w])|\d+(?:\.\d+)?(?![\w.])|[<>=!]=|:(?!=)|\*(?!\*)|[-+/%<>=.,;()[\]{}]/y
+function pythonWordsKnown(body) {
+  const toks = []
+  for (let i = 0; i < body.length;) {
+    PY_TOKEN.lastIndex = i
+    const m = PY_TOKEN.exec(body)
+    if (!m) return false
+    i += m[0].length
+    if (m[0].trim()) toks.push(m[0])
+  }
+  const isName = (t) => /^[A-Za-z_]\w*$/.test(t ?? '')
+  const at = (i, ...want) => want.every((w, k) => (w instanceof RegExp ? w.test(toks[i + k] ?? '') : toks[i + k] === w))
+  const own = new Set() // the names the text gives: NAME =, as NAME, def NAME(NAMES), for NAMES in
+  for (let i = 0; i < toks.length; i++) {
+    if (isName(toks[i]) && toks[i - 1] !== '.' && toks[i + 1] === '=') own.add(toks[i])
+    if (toks[i] === 'as' && isName(toks[i + 1])) own.add(toks[i + 1])
+    const end = { def: ')', for: 'in' }[toks[i]]
+    if (end) for (let k = i + 1; k < toks.length && toks[k] !== end; k++) if (isName(toks[k])) own.add(toks[k])
+  }
+  if ([...own].some((n) => PY_WORDS.has(n) || PY_BUILTINS.has(n))) return false
+  return toks.every((t, i) => {
+    if (t === '.') return PY_ATTRS.has(toks[i + 1])
+    if (!isName(t)) return true
+    if (toks[i - 1] === '.') {
+      if (t === 'load') return at(i - 2, 'json') && toks[i - 3] !== '.' // an EntryPoint has a load() too, and it imports
+      if (t === 'replace') return at(i - 4, 'lower', '(', ')') // on a string; Path.replace moves a file
+      return true
+    }
+    if (t === 'open') return at(i, 'open', '(', 'sys', '.', 'argv', '[', '1', ']', ',', "'rb'", ')') // under another name it would write
+    if (t === 'type') return at(i, 'type', '(', /^[A-Za-z_]\w*$/, ')', /^(?:is|not|in|==|!=)$/) // compared, never called: type() makes classes
+    return PY_WORDS.has(t) || own.has(t)
+  })
+}
 function pythonOnlyReads(text) {
   if (/[^\n\x20-\x7e]/.test(text)) return false // python reads a full-width letter in a name as the plain one
   if (text.split('\n').some((l) => /\bimport\b/.test(l) && !PY_READS.test(l))) return false
@@ -6124,7 +6181,8 @@ function pythonOnlyReads(text) {
   if (/\b(?:subprocess|flags|importlib|md)\b/.test(body)) return false
   if (/\b(?:_getframe|f_(?:builtins|globals|locals|back)|(?:tb|gi|cr)_frame)\b/.test(body)) return false // a frame holds every builtin
   if (/__|\\|\b(?:os|exec|exec[lv]\w*|(?:posix_)?spawn\w*|eval|compile|getattr|globals|locals|vars|modules|system|popen|write\w*|unlink|breakpoint|input)\b/.test(body)) return false
-  return [...body.matchAll(/\bopen\s*\(/g)].every((m) => /^open\(sys\.argv\[1\],'rb'\)/.test(body.slice(m.index)))
+  if (![...body.matchAll(/\bopen\s*\(/g)].every((m) => /^open\(sys\.argv\[1\],'rb'\)/.test(body.slice(m.index)))) return false
+  return pythonWordsKnown(body)
 }
 const PG_ENV = /^(?:PATH=\/usr\/local\/bin:\/usr\/bin:\/bin|LC_ALL=C|PGPASSFILE=[\w/.-]+|PGCONNECT_TIMEOUT=\d+|PGOPTIONS=[\w =-]*default_transaction_read_only=on[\w =-]*)$/
 const PG_ARGS = /^psql -X -w -qAt -1 -P pager=off -v ON_ERROR_STOP=1 -h \/var\/run\/postgresql -p \d+ -U \w+ -d \w+ -f -$/
