@@ -1,5 +1,5 @@
-// Card a2a73649: three exact forms whose star can name no protected file: count(*), the line-break pattern of a `[[ ]]`, and the
-// default arm of an open `case`. Any other star, and a real write next to one of the forms, keeps its deny. Only text is judged.
+// Card a2a73649: two exact forms whose star can name no protected file: the line-break pattern of a `[[ ]]`, and the default arm
+// of an open `case`. count(*) is not one of them (write count(1)). Any other star, and a real write next to one of the forms, keeps its deny. Only text is judged.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { gateDecision } from '../../scripts/hooks/db-write-gate.mjs'
@@ -29,20 +29,17 @@ const DENIED: [string, string][] = [
   ["case comment", "bash -s <<'E'\ncase \"$k\" in # c\n  'a') x=1 ;;\n  *) x ;;\nesac\nE"],
   ["arm rm", "bash -s <<'E'\ncase \"$k\" in\n  'a') x=1 ;;\n  *) rm * ;;\nesac\nE"],
   ["arm env", "bash -s <<'E'\ncase \"$k\" in\n  'a') x=1 ;;\n  *) echo x > @ROOT@/.env ;;\nesac\nE"],
-  ["sql + rm", "bash -s <<'E'\npsql -f - <<'S'\nSELECT count(*) FROM t;\nSELECT a,count(*)\nS\nrm *\nE"],
-  ["sql + env", "bash -s <<'E'\npsql -f - <<'S'\nSELECT count(*) FROM t;\nSELECT a,count(*)\nS\nrm @ROOT@/.env\nE"],
   ["nl + env", "bash -s <<'E'\n[[ $t == /* && $t != *$'\\n'* ]] || exit 0\necho x >> @ROOT@/.env\nE"],
   ["nl + rm", "bash -s <<'E'\n[[ $t == /* && $t != *$'\\n'* ]] || exit 0\nrm *\nE"],
   ["eq form", "bash -s <<'E'\n[[ $t == *$'\\n'* ]]\nE"],
   ["rm nl", "bash -s <<'E'\nrm *$'\\n'*\nE"],
   ["plain rm", "rm *"],
   ["plain env", "rm @ROOT@/.env"],
-  ["cp", "bash -s <<'E'\npsql -f - <<'S'\nSELECT count(*) FROM t;\nSELECT a,count(*)\nS\ncp x .claude/settings.json\nE"],
   ["hash", "bash -s <<'E'\ncase \"$k\" in\n  'a') x=1 ;;\n  # ;;\n  *) x\nesac\nE"],
-]
-const ALLOWED: [string, string][] = [
   ["sql ssh", "ssh -p 2222 u@192.0.2.7 'bash -s' <<'E'\npsql -f - <<'S'\nSELECT count(*) FROM t;\nSELECT a,count(*)\nS\nE"],
   ["sql local", "bash -s <<'E'\npsql -f - <<'S'\nSELECT count(*) FROM t;\nSELECT a,count(*)\nS\nE"],
+]
+const ALLOWED: [string, string][] = [
   ["nl ssh", "ssh -p 2222 u@192.0.2.7 'bash -s' <<'E'\n[[ $t == /* && $t != *$'\\n'* ]] || exit 0\nE"],
   ["nl local", "bash -s <<'E'\n[[ $t == /* && $t != *$'\\n'* ]] || exit 0\nE"],
   ["case", "ssh -p 2222 u@192.0.2.7 'bash -s' <<'E'\ncase \"$k\" in\n  'a') x=1 ;;\n  *) printf 'x\\n'; exit 1 ;;\nesac\nE"],

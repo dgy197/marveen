@@ -6035,15 +6035,12 @@ export function wrapperDirReading(command, bounded = true, round = 0) {
   return out
 }
 
-// card a2a73649: three exact forms whose `*` can name no protected file, wherever the text ends up. They are taken out of the
+// card a2a73649: two exact forms whose `*` can name no protected file, wherever the text ends up. They are taken out of the
 // text the PATH rules read (installFileDeny, readerRunGap); every other rule reads the command as written, and any other star
 // keeps its reading.
-//   count(*)                   a word of its own (a blank or a comma before it, a blank, comma or semicolon after it): as a
-//                              zsh glob it is a name that starts with "count". `^count(*)` and `.claude/count(*)` are not it.
 //   [[ $name != *$'\n'* ]]     the pattern asks for a line break; as a glob, a file name that holds one.
 //   *)                         the default arm of a `case ... in` opened on an earlier line and not closed by `esac`, right
 //                              after a line that ends an arm with `;;`. A `#` on either line leaves it as it was.
-const COUNT_STAR = /(?<![^\s,])count\(\*\)(?![^\s;,])/g
 const NEWLINE_WORD = /(?<=(?:^|[\s;&|(])\[\[ (?:\$\w+ == \/\* && )?\$\w+ != )\*\$'\\n'\*(?= \]\])/gm
 const CASE_OPEN = /^[ \t]*case [^\n#]* in[ \t]*$/
 function defaultArms(text) {
@@ -6057,7 +6054,7 @@ function defaultArms(text) {
   }
   return lines.join('\n')
 }
-const starsNamingNoFile = (text) => defaultArms(text.replace(COUNT_STAR, 'count(1)').replace(NEWLINE_WORD, 'x'))
+const starsNamingNoFile = (text) => defaultArms(text.replace(NEWLINE_WORD, 'x'))
 
 function decide(toolName, toolInput, opts = {}, depth = 0, reading = false, moved = false, wrapped = false) {
   const name = String(toolName ?? '')
