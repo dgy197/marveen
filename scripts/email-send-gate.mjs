@@ -5977,7 +5977,7 @@ function refMayTouchQuote(flat) {
 // forms below; whatever the reader does not follow (another program, a program word from a variable, eval, a backtick, `<(`,
 // another redirection, a comment) keeps the old answer. The options name no program, the host is an IPv4 number, never a name.
 const SSH_DEST = /^(ssh(?:[ \t]+(?:-T|-F[ \t]+none|-[ip][ \t]+[\w~/.-]+|-o[ \t]+(?!\w*[Cc][Oo][Mm][Mm][Aa][Nn][Dd]=)\w+=\w+))*[ \t]+)\w[\w-]*@(?:\d{1,3}\.){3}\d{1,3}(?=[ \t]+\S)/
-const SSH_BODY = /^[ \t]+'(?:(?!PATH=|IFS=|ENV=|BASH|LD_|SHELLOPTS=|PS4=)[A-Z_]+=[\w./-]+ )*bash --noprofile --norc -s' <<'(\w+)'\n/
+const SSH_BODY = /^[ \t]+'(?:(?!PATH=|IFS=|ENV=|BASH|LD_|SHELLOPTS=|PS4=|PY=(?!\/usr\/bin\/python3(?:\.\d+)? ))[A-Z_]+=[\w./-]+ )*bash --noprofile --norc -s' <<'(\w+)'\n/
 // The simple commands of a shell text as word lists (an expansion reads as \0, a quoted heredoc body hangs on its command),
 // or null for anything not followed. One pass; $( ) and ( ) are read as commands of their own.
 function shellCommands(text) {
@@ -6063,6 +6063,7 @@ function shellCommands(text) {
       if (start && w.v === 'case' && !w.quoted) { if (!caseBlock()) return false; close(); continue }
       if (start && !w.quoted && !w.dyn && text.startsWith('()', i)) { if (!/^\w+$/.test(w.v)) return false; defs.add(w.v); i += 2; continue }
       if (start && /^\w+=/.test(text.slice(at)) && !/^(?:PATH|IFS|BASH_ENV|ENV|LD_\w+|DYLD_\w+)=/.test(text.slice(at))) { cur.env = true; continue }
+      w.src = text.slice(at, i)
       cur.push(w); start = false
     }
   }
@@ -6254,13 +6255,23 @@ const READ_FORMS = new Map(Object.entries({
   busctl: first('get-property'), loginctl: first('show-user'), openssl: first('version'), systemctl: first('show', '--version'),
   'systemd-analyze': first('cat-config'), timedatectl: first('show'),
 }))
+// card 635d3312: "$PY" is the one variable that may name the interpreter, and only where the text gives it no value but
+// /usr/bin/python3. A value can also come in by a name put together at run time (`local "$a$b=/bin/sh"`, a `local -n`, a
+// `printf $v`), so with "$PY" those keep the deny. A PY the text does not set is the remote account's own.
+function pyVariableKnown(text, cmds) {
+  const rest = text.replace(/\$\{PY:-\}|\$PY\b/g, ' ').replace(/(?<![^\s;(])PY=\/usr\/bin\/python3(?:\.\d+)?(?![^\s;)])/g, ' ')
+  if (/\bPY\b/.test(rest)) return false
+  return cmds.every(([head, ...args]) => ![head, ...args].some((w) => /\bPY\b/.test(w.v))
+    && (head.v !== 'local' || args.every((w) => /^\w+(?:=|$)/.test(w.v)))
+    && (head.v !== 'printf' || !args[0]?.dyn))
+}
 function onlyReads(text, depth = 0) {
   if (text.length > 20000) return false
   const read = shellCommands(text)
   return read !== null && read.cmds.length > 0 && read.cmds.every((words) => {
     const [head, ...args] = words
     const line = args.map((w) => w.v)
-    if ((head.dyn ? head.v === '\0' : /^\/usr\/bin\/python3(?:\.\d+)?$/.test(head.v))) {
+    if ((head.dyn ? head.src === '"$PY"' && pyVariableKnown(text, read.cmds) : /^\/usr\/bin\/python3(?:\.\d+)?$/.test(head.v))) {
       if (line.slice(0, 3).join(' ') !== '-I -S -B') return false
       if (line[3] === '--version') return !head.dyn && line.length === 4
       return line[3] === '-' && line.length <= 5 && words.body !== undefined && pythonOnlyReads(words.body)
