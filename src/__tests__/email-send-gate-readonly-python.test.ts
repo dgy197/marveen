@@ -100,6 +100,45 @@ const DENIED: [string, string, string][] = [
   ['open()', LAST, "open('/tmp/x', 'w')"],
 ]
 
+// Card 5475bbcf: a python part that lists the installed packages. `importlib.metadata` is known only as `md`, and only in
+// the one call; `importlib` itself can load any module.
+const PACKAGES = `import hashlib, importlib.metadata as md, pathlib, sys
+base = pathlib.Path(sys.executable).parent.parent / 'lib' / ('python%d.%d' % sys.version_info[:2]) / 'site-packages'
+for dist in md.distributions(path=[str(base)]):
+    name = dist.metadata['Name'].lower().replace('_','-')
+    if name in {'asyncpg','mcp'}:
+        print(name,dist.version)
+print(hashlib.sha256((base / 'mcp/types.py').read_bytes()).hexdigest())`
+const PACKAGES_COMMAND = COMMAND.replace(PYTHON, () => PACKAGES)
+const IMPORT = 'import hashlib, importlib.metadata as md, pathlib, sys'
+const LOOP = 'md.distributions(path=[str(base)])'
+const END = 'print(hashlib'
+const PACKAGES_DENIED: [string, string, string][] = [
+  ['importlib.import_module', PACKAGES, "import importlib.metadata\nm = importlib.import_module('o'+'s')\nm.execv('/usr/bin/id', ['id'])"],
+  ['importlib.import_module, no exec', PACKAGES, "import importlib.metadata\nprint(importlib.import_module('o'+'s').getpid())"],
+  ['the import alone, no alias', PACKAGES, 'import importlib.metadata\nprint(1)'],
+  ['both imports', IMPORT, `${IMPORT}, importlib.metadata`],
+  ...['os', 'subprocess', 'flags', 'm', 'mdx'].map((n): [string, string, string] => [`import as ${n}`, PACKAGES, `import importlib.metadata as ${n}\nprint(1)`]),
+  ['importlib alone', IMPORT, 'import hashlib, importlib, pathlib, sys'],
+  ['importlib.util', IMPORT, 'import hashlib, importlib.util as md, pathlib, sys'],
+  ['importlib by name', END, 'x = importlib\nprint(hashlib'],
+  ['md.import_module', END, "md.import_module('o'+'s').getpid()\nprint(hashlib"],
+  ['another name for md', END, 'x = md\nprint(hashlib'],
+  ['another md call', LOOP, "md.entry_points(group='x')"],
+  ['another path', LOOP, "md.distributions(path=['/tmp'])"],
+  ...['execv', 'execve', 'execvp', 'execvpe', 'execl', 'execle', 'execlp', 'execlpe', 'spawnv', 'spawnlp', 'posix_spawn', 'posix_spawnp']
+    .map((f): [string, string, string] => [f, END, `base.${f}('/usr/bin/id', ['id'])\nprint(hashlib`]),
+]
+
+describe('installed packages in an ssh heredoc (card 5475bbcf)', () => {
+  it('allowed: md.distributions of one path', () => { expect(deny(PACKAGES_COMMAND)).toBe(false) })
+  it.each(PACKAGES_DENIED)('denied: %s', (_name, from, to) => {
+    const command = PACKAGES_COMMAND.replace(from, () => to)
+    expect(command).not.toBe(PACKAGES_COMMAND)
+    expect(deny(command)).toBe(true)
+  })
+})
+
 describe('a read-only python part in an ssh heredoc (card 76741322)', () => {
   it('allowed: list-timers and a directory listing', () => { expect(deny(COMMAND)).toBe(false) })
   it.each(DENIED)('denied: %s', (_name, from, to) => {

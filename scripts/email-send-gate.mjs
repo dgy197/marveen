@@ -6102,10 +6102,12 @@ function awkOnlyReads(args) {
   if (/\\"|\bsystem\b|\bgetline\b|@/.test(p) || [...p.matchAll(/"([^"]*)"/g)].some((m) => m[1].includes('/'))) return false
   return !/>|(?<!\|)\|(?!\|)/.test(p.replace(/\/\^(?:\\.|[^/\\\n])*\//g, ' '))
 }
-const PY_READS = /^import (?:(?:datetime|hashlib|json|os|pathlib|re|stat|subprocess|sys|importlib\.metadata(?: as \w+)?)(?:, ?|$))+$/
+const PY_READS = /^import (?:(?:datetime|hashlib|json|os|pathlib|re|stat|subprocess|sys|importlib\.metadata as md)(?:, ?|$))+$/
 // card 76741322: the only uses of `os` and `subprocess` that are known, each to the letter: a directory opened read-only and
 // listed, and one `systemctl list-timers` call with all of its arguments. They are taken out of the text; an `os`, a
 // `subprocess` or a `flags` that is left (another program or flag, a new name for the module) keeps the old answer.
+// card 5475bbcf: `import importlib.metadata` binds `importlib` itself, and `md` has an `import_module` of its own, so the
+// one import form is `as md` and its one use is the list of installed packages.
 const PY_READ_CALLS = [
   /^import .*$/gm,
   /^    flags = os\.O_DIRECTORY \| os\.O_NOFOLLOW \| os\.O_RDONLY$/gm,
@@ -6113,13 +6115,14 @@ const PY_READ_CALLS = [
   /\bos\.(?:close|scandir)\(fd\)/g,
   /\bsubprocess\.run\(\['\/usr\/bin\/systemctl', 'list-timers', '--all', '--no-pager', '--no-legend', '--output=json'\],\n +stdin=subprocess\.DEVNULL, stdout=subprocess\.PIPE, stderr=subprocess\.DEVNULL,\n +timeout=\d+, check=True, env=\{'PATH':'\/usr\/bin:\/bin', 'LC_ALL':'C'\}\)/g,
   /\bsubprocess\.SubprocessError\b/g,
+  /\bmd\.distributions\(path=\[str\(base\)\]\)/g,
 ]
 function pythonOnlyReads(text) {
   if (/[^\n\x20-\x7e]/.test(text)) return false // python reads a full-width letter in a name as the plain one
   if (text.split('\n').some((l) => /\bimport\b/.test(l) && !PY_READS.test(l))) return false
   const body = PY_READ_CALLS.reduce((t, re) => t.replace(re, ' 0 '), text)
-  if (/\b(?:subprocess|flags)\b/.test(body)) return false
-  if (/__|\\|\b(?:os|exec|eval|compile|getattr|globals|locals|vars|modules|system|popen|write\w*|unlink|breakpoint|input)\b/.test(body)) return false
+  if (/\b(?:subprocess|flags|importlib|md)\b/.test(body)) return false
+  if (/__|\\|\b(?:os|exec|exec[lv]\w*|(?:posix_)?spawn\w*|eval|compile|getattr|globals|locals|vars|modules|system|popen|write\w*|unlink|breakpoint|input)\b/.test(body)) return false
   return [...body.matchAll(/\bopen\s*\(/g)].every((m) => /^open\(sys\.argv\[1\],'rb'\)/.test(body.slice(m.index)))
 }
 const PG_ENV = /^(?:PATH=\/usr\/local\/bin:\/usr\/bin:\/bin|LC_ALL=C|PGPASSFILE=[\w/.-]+|PGCONNECT_TIMEOUT=\d+|PGOPTIONS=[\w =-]*default_transaction_read_only=on[\w =-]*)$/
