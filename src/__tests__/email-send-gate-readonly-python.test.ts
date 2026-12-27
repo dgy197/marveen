@@ -214,6 +214,51 @@ describe('a closed list of words in the python part (card 49134a01)', () => {
   })
 })
 
+// Card 27e6ae1e: how the python part may give a name, and the one `replace` it may call.
+const NAMES_DENIED: [string, string, string][] = [
+  ['a lower() of its own', ...before("def lower(): return base / 'x'\nlower().replace('/tmp/y', 'z')")],
+  ['lower as an attribute', ...before("def g(): return base / 'x'\ndef h(): return 0\nh.lower = g\nh.lower().replace('/tmp/y', 'z')")],
+  ['lower as an attribute, by for', ...before("def g(): return base / 'x'\ndef h(): return 0\nfor h.lower in [g]: h.lower().replace('/tmp/y', 'z')")],
+  ['lower as an attribute, by with', ...before("def h(): return 0\nwith base as h.lower: print(h)")],
+  ['replace with one argument', ...before("print('a'.lower().replace('/tmp/y'))")],
+  ['replace with a name', ...before("k = 'a'\nprint('a'.lower().replace(k, 'b'))")],
+  ['replace, not called', ...before("k = 'a'.lower().replace")],
+  ['a module in a tuple', ...before('json, k = base, 0')],
+  ['a module second in a tuple', ...before('k, json = 0, base')],
+  ['a module in brackets', ...before('(sys) = base')],
+  ['a module in a list', ...before('[sys] = [base]')],
+  ['a module with an annotation', ...before('k = 0\nsys: k = base')],
+  ['a module after a semicolon', ...before('k = 0; json, k = base, 0')],
+  ['a module in a block', ...before('k = 0\nif k: json, k = base, 0')],
+  ['a module in a chain', ...before('k = json, k = base, 0')],
+  ['a module with a sign', ...before('json += base')],
+  ['a module by with', ...before('k = 0\nwith base as (json, k): print(k)')],
+  ['a starred name', ...before('k = 0\n*json, k = [base, 0]')],
+  ['sys.argv', ...before("sys.argv = ['x', '/etc/hostname']")],
+  ['an item of sys.argv', ...before("sys.argv[1] = '/etc/hostname'")],
+  ['sys.stdout', ...before('sys.stdout = base')],
+]
+const NAMES_ALLOWED: [string, string][] = [
+  ['one name, a tuple, a chain', 'k = 1\nv = 2\nk, v = v, k\nk = v = 3; k = 4'],
+  ['a sign, an item', "k = 1\nk += 2\nd = {}\nd['x'] = k\nd[k] = 0"],
+  ['in a block', "k = 1\nif k == 1: k = 2\nelse: k = 3\nfor (a, b) in [(1, 2)]: k = a"],
+  ['over two lines', "k = dict(\n  a=1,\n  b=2)\nprint(k)"],
+  ['lower and replace', "print('A_b'.lower().replace('_', '-'))"],
+]
+
+describe('the names a python part gives (card 27e6ae1e)', () => {
+  it.each(NAMES_ALLOWED)('allowed: %s', (_name, line) => {
+    const command = PACKAGES_COMMAND.replace(...before(line))
+    expect(command).not.toBe(PACKAGES_COMMAND)
+    expect(deny(command)).toBe(false)
+  })
+  it.each(NAMES_DENIED)('denied: %s', (_name, from, to) => {
+    const command = PACKAGES_COMMAND.replace(from, () => to)
+    expect(command).not.toBe(PACKAGES_COMMAND)
+    expect(deny(command)).toBe(true)
+  })
+})
+
 describe('a read-only python part in an ssh heredoc (card 76741322)', () => {
   it('allowed: list-timers and a directory listing', () => { expect(deny(COMMAND)).toBe(false) })
   it.each(DENIED)('denied: %s', (_name, from, to) => {

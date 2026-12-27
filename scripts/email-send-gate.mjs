@@ -6142,14 +6142,50 @@ const PY_BUILTINS = new Set(('ArithmeticError AssertionError AttributeError Base
 // One token: blanks, a plain or b / r string on one line, a name, a number, a sign. An f-string, a triple quote, a comment, `:=`, `**`,
 // `@` and the like are no token here. A name right before a quote is a string prefix that is not known.
 const PY_TOKEN = /[ \n]+|(?:[bB][rR]?|[rR][bB]?)?(?:'[^'\n]*'(?!')|"[^"\n]*"(?!"))|[A-Za-z_]\w*(?!['"\w])|\d+(?:\.\d+)?(?![\w.])|[<>=!]=|:(?!=)|\*(?!\*)|[-+/%<>=.,;()[\]{}]/y
+// card 27e6ae1e: a name is given in few ways: NAME = / NAME, NAME = / NAME += / NAME[KEY] = at the start of a statement, `as NAME`,
+// `for NAMES in`. No target is an attribute (`h.lower = g` makes a `lower()` of its own), is in brackets, has an annotation or a
+// star, and none is a word of the lists above.
+const PY_BLOCK = new Set('def elif else except finally for if try with'.split(' '))
+const PY_NAME = /^[A-Za-z_]\w*$/
+const PY_TEXT = /^[rR]?['"]/
+function pythonTargetsKnown(toks, starts) {
+  const free = (n) => PY_NAME.test(n) && !PY_WORDS.has(n) && !PY_BUILTINS.has(n)
+  const target = (part) => {
+    if (part.length === 4 && part[1] === '[' && part[3] === ']') return free(part[0]) && (PY_NAME.test(part[2]) || PY_TEXT.test(part[2]) || /^\d+$/.test(part[2]))
+    if (part.length === 2 && /^[-+]$/.test(part[1])) return free(part[0])
+    return part.length > 0 && part.every((t, k) => (k % 2 ? t === ',' : free(t)))
+  }
+  for (let i = 0; i < toks.length; i++) {
+    if (toks[i] === 'as' && !(free(toks[i + 1]) && /^[:,)]$/.test(toks[i + 2] ?? ''))) return false
+    if (toks[i] === 'for') for (let k = i + 1; toks[k] !== 'in'; k++) if (!(toks[k] === ',' || toks[k] === '(' || toks[k] === ')' || free(toks[k] ?? ''))) return false
+  }
+  let depth = 0
+  let from = 0 // where the statement, or the next target of it, starts
+  let head = false // in the head of a block, up to its colon
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i]
+    if (starts.has(i)) { if (head) return false; from = i; head = PY_BLOCK.has(t) }
+    if (/^[([{]$/.test(t)) depth++
+    else if (/^[)\]}]$/.test(t)) { if (--depth < 0) return false }
+    else if (depth === 0 && t === ':') { if (!head) return false; head = false; from = i + 1 }
+    else if (depth === 0 && t === ';') from = i + 1
+    else if (depth === 0 && t === '=') { if (head || !target(toks.slice(from, i))) return false; from = i + 1 }
+  }
+  return depth === 0 && !head
+}
 function pythonWordsKnown(body) {
   const toks = []
+  const starts = new Set([0]) // the tokens that start a line outside brackets
+  let depth = 0
   for (let i = 0; i < body.length;) {
     PY_TOKEN.lastIndex = i
     const m = PY_TOKEN.exec(body)
     if (!m) return false
     i += m[0].length
+    if (/^[([{]$/.test(m[0])) depth++
+    if (/^[)\]}]$/.test(m[0])) depth--
     if (m[0].trim()) toks.push(m[0])
+    else if (depth === 0 && m[0].includes('\n')) starts.add(toks.length)
   }
   const isName = (t) => /^[A-Za-z_]\w*$/.test(t ?? '')
   const at = (i, ...want) => want.every((w, k) => (w instanceof RegExp ? w.test(toks[i + k] ?? '') : toks[i + k] === w))
@@ -6161,12 +6197,13 @@ function pythonWordsKnown(body) {
     if (end) for (let k = i + 1; k < toks.length && toks[k] !== end; k++) if (isName(toks[k])) own.add(toks[k])
   }
   if ([...own].some((n) => PY_WORDS.has(n) || PY_BUILTINS.has(n))) return false
+  if (!pythonTargetsKnown(toks, starts)) return false
   return toks.every((t, i) => {
     if (t === '.') return PY_ATTRS.has(toks[i + 1])
     if (!isName(t)) return true
     if (toks[i - 1] === '.') {
       if (t === 'load') return at(i - 2, 'json') && toks[i - 3] !== '.' // an EntryPoint has a load() too, and it imports
-      if (t === 'replace') return at(i - 4, 'lower', '(', ')') // on a string; Path.replace moves a file
+      if (t === 'replace') return at(i - 5, '.', 'lower', '(', ')', '.', 'replace', '(', PY_TEXT, ',', PY_TEXT, ')') // on a string; Path.replace moves a file
       return true
     }
     if (t === 'open') return at(i, 'open', '(', 'sys', '.', 'argv', '[', '1', ']', ',', "'rb'", ')') // under another name it would write
