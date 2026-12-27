@@ -3618,12 +3618,33 @@ function varargsHiddenGlob(w) {
 // card 354b8fc7 (S4/S5, E2): set when the hidden-head reading denied a glob in program position, so the deny reason can say
 // how to name the program instead (the decision for a Bash command resets it before the read).
 let hiddenGlobHeadSeen = false
+// card a2a73649: set per top-level command: it defines a function or an alias, hashes a name or sets a PATH, so `docker` may be
+// another program. The one PATH the read-only psql call hands to `env -i` is not such a PATH.
+let dockerMayBeOther = true
+const DOCKER_OTHER = /docker['"\\]*\s*\(|\bfunction\s+\S*docker|\balias\b|\bhash\b|\bPATH=|\bPATH\b/
+const mayRenameDocker = (cmd) => DOCKER_OTHER.test(cmd.replaceAll(' /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin ', ' '))
+// `[[ ... && $name == "text" ]]` on one line: the text is cut at the `&&`, so `$name` looked like a program word. Only the
+// operand of these three exact tests is given a plain name, nothing runs in it: == "text" at the end (no $( or backtick in it),
+// =~ ^pattern$ (letters, digits, repeats and [classes], so no address and no blank), != *$'\n'* at the end. What stands before
+// it in the test holds no quote, `;`, backtick or $(.
+const TEST_OPERAND = /((?:^|[\s;&|(])\[\[ [^\n;`'"]{0,400}? && )\$\w+(?= == "(?:[^"`\n$]|\$(?!\())*" \]\]| =~ \^(?:[\w{}+*-]|\[[\w.-]+\])+\$ (?:&&|\]\])| != \*\$'\\n'\* \]\])/gm
+function plainTestOperands(cmd) {
+  for (let round = 0; round < 8; round++) { // one operand of a test per round
+    const next = cmd.replace(TEST_OPERAND, (m, before) => (before.includes(' ]]') || before.includes('$(') ? m : `${before}operand`))
+    if (next === cmd) break
+    cmd = next
+  }
+  return cmd
+}
 function varargsHiddenHead(toks, names = null) {
   let k = 0
   while (k < toks.length && ENV_ASSIGN.test(toks[k])) k++
   if (toks.length - k < 2) return false
   const head = toks[k]
   const hb = basename(head)
+  // card a2a73649: the literal `docker logs` prints a log and starts no program, whatever its operands are. Every other docker
+  // subcommand (exec, run, compose ...) keeps the reading below. Intended difference from the python twin, which counts it.
+  if (k === 0 && head === 'docker' && toks[1] === 'logs' && !dockerMayBeOther) return false
   if (CMD_POSITION_KEYWORDS.has(head) || ['(', '[[', 'coproc', 'time'].includes(head)) return false
   // card 354b8fc7 (S4/S5, E2): a glob word in program position (`g?g $V`, `./run-*.sh $V`) is a pure head, like `$G`: the
   // shell expands it to a program the line does not name. A `#` or `-` word is no program.
@@ -5879,7 +5900,9 @@ export function isSendInvocation(cmd, depth = 0, inheritedNames = null) {
   return withBothReadings(() => isSendInvocationImpl(cmd, depth, inheritedNames))
 }
 
-function isSendInvocationImpl(cmd, depth = 0, inheritedNames = null) {
+function isSendInvocationImpl(cmdIn, depth = 0, inheritedNames = null) {
+  if (depth === 0) dockerMayBeOther = mayRenameDocker(cmdIn)
+  const cmd = plainTestOperands(cmdIn)
   // CURLRCDEFAULT1116 (card c1a86f44): the variables / cds of the whole line (and of the lines around a nested string)
   const prevCurlrc = curlrcCtx
   curlrcCtx = curlrcCollect(cmd, prevCurlrc)
@@ -5940,10 +5963,210 @@ function refMayTouchQuote(flat) {
   if (!flat.includes("}'") || !flat.includes('${')) return false
   return [REF_APART, PLAIN_TEST, PLAIN_ARG].reduce((t, re) => t.replace(re, ' '), flat).search(LOOSE_EXPANSION) >= 0
 }
+// card a2a73649: `ssh <plain options> user@192.0.2.7 '... bash --noprofile --norc -s' <<'TAG'` at the very start of the
+// command: the destination word has the shape of an address, and it alone made a read-only heredoc with a `$'` or a `}'` in it a
+// send. The word is set aside ONLY when the whole body is read to its end and every command in it is one of the read-only
+// forms below; whatever the reader does not follow (another program, a program word from a variable, eval, a backtick, `<(`,
+// another redirection, a comment) keeps the old answer. The options name no program, the host is an IPv4 number, never a name.
+const SSH_DEST = /^(ssh(?:[ \t]+(?:-T|-F[ \t]+none|-[ip][ \t]+[\w~/.-]+|-o[ \t]+(?!\w*[Cc][Oo][Mm][Mm][Aa][Nn][Dd]=)\w+=\w+))*[ \t]+)\w[\w-]*@(?:\d{1,3}\.){3}\d{1,3}(?=[ \t]+\S)/
+const SSH_BODY = /^[ \t]+'(?:(?!PATH=|IFS=|ENV=|BASH|LD_|SHELLOPTS=|PS4=)[A-Z_]+=[\w./-]+ )*bash --noprofile --norc -s' <<'(\w+)'\n/
+// The simple commands of a shell text as word lists (an expansion reads as \0, a quoted heredoc body hangs on its command),
+// or null for anything not followed. One pass; $( ) and ( ) are read as commands of their own.
+function shellCommands(text) {
+  const cmds = [], defs = new Set()
+  let i = 0, nest = 0
+  const KEY = new Set(['if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', '!', '{', '}', 'esac'])
+  // a word from i: its value (quotes taken off), and whether an expansion stands in it; $( ) is read as commands of its own
+  function word() {
+    let v = '', dyn = false, quoted = false
+    for (;;) {
+      const c = text[i]
+      if (c === undefined || /[\s;&|()<>]/.test(c)) break
+      if (c === '`') return null
+      if (c === '\\') { v += text[i + 1] ?? ''; i += 2; quoted = true; continue }
+      if (c === "'") { const e = text.indexOf("'", i + 1); if (e < 0) return null; v += text.slice(i + 1, e); i = e + 1; quoted = true; continue }
+      if (c === '"') {
+        i++; quoted = true
+        while (text[i] !== '"') {
+          if (text[i] === undefined || text[i] === '`') return null
+          if (text[i] === '\\') { v += text[i + 1] ?? ''; i += 2; continue }
+          if (text[i] === '$') { if (!dollar()) return null; dyn = true; v += '\0'; continue }
+          v += text[i++]
+        }
+        i++; continue
+      }
+      if (c === '$') {
+        if (text.startsWith("$'\\n'", i)) { v += '\n'; i += 5; quoted = true; continue }
+        if (text[i + 1] === "'" || text[i + 1] === '"') return null
+        if (!dollar()) return null
+        dyn = true; v += '\0'; continue
+      }
+      v += c; i++
+    }
+    return { v, dyn, quoted }
+  }
+  function dollar() { // at a $: a plain name, ${name} / ${name:-}, or $( commands )
+    const m = /^\$(?:\w+|\{\w+(?::-)?\})/.exec(text.slice(i, i + 80))
+    if (m) { i += m[0].length; return true }
+    if (text.startsWith('$((', i)) return false
+    if (text.startsWith('$(', i)) { i += 2; return list(')') }
+    if (/[\s"]/.test(text[i + 1] ?? ' ')) { i++; return true } // a lone $
+    return false
+  }
+  function list(end) { // commands up to `end` (undefined: the end of the text)
+    if (++nest > 200) return false // a count of the lists read, so a deep nest ends here and not on the stack
+    let cur = [], here = [], start = true
+    const close = () => { if (cur.length) cmds.push(cur); cur = []; start = true }
+    for (;;) {
+      const c = text[i]
+      if (c === undefined) { close(); return end === undefined }
+      if (c === ' ' || c === '\t') { i++; continue }
+      if (c === '\n') {
+        close(); i++
+        for (const tag of here) { // a quoted heredoc: its body is kept as one word of the command it feeds
+          const e = text.indexOf('\n' + tag.t + '\n', i - 1)
+          const last = e < 0 && text.endsWith('\n' + tag.t) ? text.length - tag.t.length - 1 : e
+          if (last < 0) return false
+          tag.cmd.body = text.slice(i, Math.max(i, last)); i = last + 1 + tag.t.length
+        }
+        here = []; continue
+      }
+      if (c === '#' ) return false
+      if (c === ')') { close(); i++; if (end === ')') return true; return false }
+      if (c === '(') { if (!start) return false; i++; if (!list(')')) return false; continue }
+      if (text.startsWith('[[ ', i) && start) { // a test: its $( ) are commands, its operators are not
+        i += 3
+        for (;;) {
+          while (/[ \t]/.test(text[i] ?? '')) i++
+          if (text.startsWith(']]', i)) { i += 2; break }
+          if (text.startsWith('&&', i) || text.startsWith('||', i)) { i += 2; continue }
+          if (text[i] === '<' || text[i] === '>' || text[i] === '(' || text[i] === ')' || text[i] === '\n' || text[i] === ';' || text[i] === '&') return false
+          if (!testWord()) return false
+        }
+        cur = [{ v: '[[', dyn: false }]; start = false; continue
+      }
+      if (c === ';' || c === '|' || c === '&') { close(); i++; continue }
+      const redir = /^(?:\d?>&\d|\d?>\/dev\/null|<<'(\w+)'|<[ ]?(\/proc\/1\/cmdline)(?=\s))/.exec(text.slice(i, i + 60))
+      if (redir) { i += redir[0].length; if (redir[1]) here.push({ t: redir[1], cmd: cur }); continue }
+      if (c === '<' || c === '>') return false
+      const at = i, w = word()
+      if (w === null || i === at) return false
+      if (start && !w.quoted && !w.dyn && KEY.has(w.v)) continue
+      if (start && w.v === 'case' && !w.quoted) { if (!caseBlock()) return false; close(); continue }
+      if (start && !w.quoted && !w.dyn && text.startsWith('()', i)) { if (!/^\w+$/.test(w.v)) return false; defs.add(w.v); i += 2; continue }
+      if (start && /^\w+=/.test(text.slice(at)) && !/^(?:PATH|IFS|BASH_ENV|ENV|LD_\w+|DYLD_\w+)=/.test(text.slice(at))) { cur.env = true; continue }
+      cur.push(w); start = false
+    }
+  }
+  function testWord() { // inside [[ ]]: a word, where a pattern may hold ( ) and |
+    const at = i
+    while (text[i] !== undefined && !/[\s;&<>]/.test(text[i])) {
+      if (/[()|]/.test(text[i])) { i++; continue }
+      const p = i
+      if (word() === null || i === p) return false
+    }
+    return i > at
+  }
+  function caseBlock() { // case WORD in  'a') list ;; ... esac
+    while (text[i] === ' ') i++
+    if (word() === null || !text.startsWith(' in\n', i)) return false
+    i += 4
+    for (;;) {
+      while (/\s/.test(text[i] ?? '')) i++
+      if (text.startsWith('esac', i)) { i += 4; return true }
+      const m = /^(?:'[^'\n]*'|\*|[\w|-]+)\)/.exec(text.slice(i, i + 200))
+      if (!m) return false
+      i += m[0].length
+      const e = text.indexOf(';;', i)
+      if (e < 0) return false
+      const sub = shellCommands(text.slice(i, e))
+      if (sub === null) return false
+      cmds.push(...sub.cmds); i = e + 2
+    }
+  }
+  return list(undefined) ? { cmds, defs } : null
+}
+const noProgramIn = (s) => !/[\\`]|\bprogram\b/i.test(s) // psql: no \! \o \g, no COPY ... TO PROGRAM
+function awkOnlyReads(args) {
+  const text = args.filter((w) => !/^-F.$/.test(w.v))
+  if (text.some((w) => w.dyn && w !== text.at(-1)) || text.some((w, n) => n < 1 && (w.dyn || w.v.startsWith('-')))) return false
+  const p = text[0]?.v ?? ''
+  if (/\\"|\bsystem\b|\bgetline\b|@/.test(p) || [...p.matchAll(/"([^"]*)"/g)].some((m) => m[1].includes('/'))) return false
+  return !/>|(?<!\|)\|(?!\|)/.test(p.replace(/\/\^(?:\\.|[^/\\\n])*\//g, ' '))
+}
+const PY_READS = /^import (?:(?:hashlib|json|pathlib|sys|importlib\.metadata(?: as \w+)?)(?:, ?|$))+$/
+function pythonOnlyReads(body) {
+  if (/__|\\|\b(?:os|exec|eval|compile|getattr|globals|locals|vars|modules|system|popen|write\w*|unlink|breakpoint|input)\b/.test(body)) return false
+  if (body.split('\n').some((l) => /\bimport\b/.test(l) && !PY_READS.test(l))) return false
+  return [...body.matchAll(/\bopen\s*\(/g)].every((m) => /^open\(sys\.argv\[1\],'rb'\)/.test(body.slice(m.index)))
+}
+const PG_ENV = /^(?:PATH=\/usr\/local\/bin:\/usr\/bin:\/bin|LC_ALL=C|PGPASSFILE=[\w/.-]+|PGCONNECT_TIMEOUT=\d+|PGOPTIONS=[\w =-]*default_transaction_read_only=on[\w =-]*)$/
+const PG_ARGS = /^psql -X -w -qAt -1 -P pager=off -v ON_ERROR_STOP=1 -h \/var\/run\/postgresql -p \d+ -U \w+ -d \w+ -f -$/
+function dockerOnlyReads(args, depth) {
+  const v = args.map((w) => w.v)
+  if (args[0]?.dyn) return false
+  if (['inspect', 'logs', 'info', 'ps'].includes(v[0])) return true
+  if (v[0] === 'image') return v[1] === 'inspect'
+  if (v[0] !== 'exec') return false
+  let k = 1
+  if (v[k] === '-i') k++
+  if (v[k] !== '--user' || !/^\w+$/.test(v[k + 1] ?? '')) return false
+  k += 3 // --user NAME CONTAINER
+  if (args[k - 1]?.v.startsWith('-') || args.slice(k).some((w) => w.dyn)) return false
+  if (v[k] === 'sh') return v[k + 1] === '-ec' && args.length === k + 3 && depth < 1 && onlyReads(v[k + 2], depth + 1)
+  if (v[k] !== '/usr/bin/env' || v[k + 1] !== '-i') return false
+  k += 2
+  while (PG_ENV.test(v[k] ?? '')) k++
+  return PG_ARGS.test(v.slice(k).join(' '))
+}
+const any = () => true
+const first = (...names) => (args) => !args[0]?.dyn && names.includes(args[0]?.v)
+const READ_FORMS = new Map(Object.entries({
+  '[[': any, test: any, for: any, local: any, exit: any, return: any, cat: any, df: any, findmnt: any, getconf: any, id: any,
+  sha256sum: any, stat: any, tr: any, uname: any, wc: any, awk: awkOnlyReads,
+  set: (a) => a.every((w) => /^(?:-eu|-o|pipefail)$/.test(w.v)),
+  printf: (a) => a.every((w) => !/\\(?!n)|`|\bprogram\b/i.test(w.v)) && !a[0]?.v.startsWith('-'),
+  date: (a) => a[0]?.v === '-u' && a.slice(1).every((w) => w.v.startsWith('+')),
+  command: (a) => a.length === 2 && a[0].v === '-v',
+  ss: (a) => a[0]?.v === '-H' && a[1]?.v === '-ltn' && a.slice(2).every((w) => !w.v.startsWith('-')),
+  swapon: (a) => a.length > 0 && a.every((w) => /^--(?:noheadings|show(?:=\w+)?)$/.test(w.v)),
+  busctl: first('get-property'), loginctl: first('show-user'), openssl: first('version'), systemctl: first('show', '--version'),
+  'systemd-analyze': first('cat-config'), timedatectl: first('show'),
+}))
+function onlyReads(text, depth = 0) {
+  if (text.length > 20000) return false
+  const read = shellCommands(text)
+  return read !== null && read.cmds.length > 0 && read.cmds.every((words) => {
+    const [head, ...args] = words
+    const line = args.map((w) => w.v)
+    if ((head.dyn ? head.v === '\0' : /^\/usr\/bin\/python3(?:\.\d+)?$/.test(head.v))) {
+      if (line.slice(0, 3).join(' ') !== '-I -S -B') return false
+      if (line[3] === '--version') return !head.dyn && line.length === 4
+      return line[3] === '-' && line.length <= 5 && words.body !== undefined && pythonOnlyReads(words.body)
+    }
+    if (head.dyn || (words.body !== undefined && !noProgramIn(words.body))) return false
+    if (head.v === 'docker') return dockerOnlyReads(args, depth)
+    if (READ_FORMS.has(head.v)) return READ_FORMS.get(head.v)(args)
+    return read.defs.has(head.v) // a function of this text: its body was read with the rest
+  })
+}
+// The command with the ssh destination set aside, or as it is.
+function withoutReadOnlySshDest(flat) {
+  const m = SSH_DEST.exec(flat)
+  if (!m) return flat
+  const rest = flat.slice(m[0].length)
+  const b = SSH_BODY.exec(rest)
+  if (!b || !rest.endsWith(`\n${b[1]}`)) return flat
+  const body = rest.slice(b[0].length, rest.length - b[1].length - 1)
+  if (body.split('\n').includes(b[1]) || !onlyReads(body)) return flat
+  const out = `${m[1]}host${rest}`
+  return ansiCViews(out).some(sendMarkText) ? flat : out
+}
 function ansiCSendMark(cmd) {
-  const flat = cmd.replaceAll('\\\n', '')
+  const whole = cmd.replaceAll('\\\n', '')
   // `${d}'...` with d=$ is a $' the shell builds at runtime (G08x): a braced reference closed right before a quote counts too
-  if (!flat.includes("$'") && !refMayTouchQuote(flat)) return false
+  if (!whole.includes("$'") && !refMayTouchQuote(whole)) return false
+  const flat = withoutReadOnlySshDest(whole)
   const bare = flat.replace(/["'\\]/g, '')
   if (ANSI_C_ADDRESS_FLAG.test(bare) || hasEmailShape(bare)) return true
   // card 276b9996: the decoded views. Intended difference from the python twin, which takes a bare `@domain.tld`: a
@@ -6070,7 +6293,8 @@ function isSendInvocationLine(cmd, depth = 0, inheritedNames = null) {
   // CCDA9C57 (addition A, B): the substitutions the shell runs inside double quotes are commands one
   // level deeper; at the depth bound they are out of sight, so they count as a send (fail-closed).
   const qsubs = quotedSubstitutions(cmd)
-  if (qsubs.length && (depth >= 3 || isSendInvocation(qsubs.join('\n'), depth + 1, names))) return true
+  // card a2a73649: `cat /proc/1/comm`, to the letter, is known even at the bound; any other substitution there still counts
+  if (qsubs.length && (depth >= 3 ? qsubs.some((s) => s !== 'cat /proc/1/comm') : isSendInvocation(qsubs.join('\n'), depth + 1, names))) return true
   // QUOTEPARITY1018: read with and without shell comments; a send in EITHER
   // reading counts (see is_send_invocation in hooks/outgoing-copy-gate.py).
   for (const segments of readings) {

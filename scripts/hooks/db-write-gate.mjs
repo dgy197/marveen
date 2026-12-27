@@ -6035,6 +6035,30 @@ export function wrapperDirReading(command, bounded = true, round = 0) {
   return out
 }
 
+// card a2a73649: three exact forms whose `*` can name no protected file, wherever the text ends up. They are taken out of the
+// text the PATH rules read (installFileDeny, readerRunGap); every other rule reads the command as written, and any other star
+// keeps its reading.
+//   count(*)                   a word of its own (a blank or a comma before it, a blank, comma or semicolon after it): as a
+//                              zsh glob it is a name that starts with "count". `^count(*)` and `.claude/count(*)` are not it.
+//   [[ $name != *$'\n'* ]]     the pattern asks for a line break; as a glob, a file name that holds one.
+//   *)                         the default arm of a `case ... in` opened on an earlier line and not closed by `esac`, right
+//                              after a line that ends an arm with `;;`. A `#` on either line leaves it as it was.
+const COUNT_STAR = /(?<![^\s,])count\(\*\)(?![^\s;,])/g
+const NEWLINE_WORD = /(?<=(?:^|[\s;&|(])\[\[ (?:\$\w+ == \/\* && )?\$\w+ != )\*\$'\\n'\*(?= \]\])/gm
+const CASE_OPEN = /^[ \t]*case [^\n#]* in[ \t]*$/
+function defaultArms(text) {
+  if (!text.includes('*)') || !text.includes('esac')) return text
+  const lines = text.split('\n')
+  let open = 0
+  for (let i = 0; i < lines.length; i++) {
+    if (CASE_OPEN.test(lines[i])) open++
+    else if (/^[ \t]*esac\b/.test(lines[i])) open = Math.max(0, open - 1)
+    else if (open > 0 && /^[ \t]*\*\)(?=[ \t])/.test(lines[i]) && /^[^#]*;;[ \t]*$/.test(lines[i - 1])) lines[i] = lines[i].replace('*)', '_)')
+  }
+  return lines.join('\n')
+}
+const starsNamingNoFile = (text) => defaultArms(text.replace(COUNT_STAR, 'count(1)').replace(NEWLINE_WORD, 'x'))
+
 function decide(toolName, toolInput, opts = {}, depth = 0, reading = false, moved = false, wrapped = false) {
   const name = String(toolName ?? '')
   if (/^mcp__/i.test(name)) return mcpDecision(name, toolInput, opts) ?? { deny: false }
@@ -6049,7 +6073,7 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false, move
     const command = String(toolInput?.command ?? '')
     // DBGATEANSIC1212: the command as bash and as zsh hand it on (each $'...' / $"..." decoded) is judged too. A reading
     // is not read again (one level: its spans are already decoded); the shell code inside it is, from its own top level.
-    const readings = reading ? null : ansiCReadings(command)
+    const readings = reading ? null : ansiCReadings(command.replace(NEWLINE_WORD, 'x')) // a2a73649: decoded, the word is no longer the exact form
     // GATEUNDECMSG1213: the same deny, with its own reason and text: the agent learns what to rewrite, not install-file.
     if (readings === 'undecidable') return { deny: true, reason: 'quote-undecidable' }
     for (const text of readings ?? []) {
@@ -6083,7 +6107,7 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false, move
     if (scheduleSurfaceDeny(command, { surface: 'security', projectRoot: opts.root ?? INSTALL_ROOT })) return { deny: true, reason: 'db' }
     scriptDetail = null
     // Brainy 16000: VARDEFDB1121 not taken (it allowed a git fetch to an external host)
-    const paths = command
+    const paths = starsNamingNoFile(command)
     const file = installFileDeny(paths, opts)
     // a git denied only for a sub-agent (PLUGINDIRGIT1125: its work tree holds a named plugin folder) is that list's deny
     if ((file === true || file === 'git') && subOnly() && !installFileDeny(paths, { ...opts, subAgent: false })) return { deny: true, reason: 'subagent-file' }

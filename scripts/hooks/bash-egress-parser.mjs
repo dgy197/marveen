@@ -2496,7 +2496,22 @@ function hasAnsiOpener(text, commentsOn) {
 
 // Check raw input, including feeds, before any transformation can hide an ANSI prefix.
 // Only a complete literal echo/printf command is exempt; unknown execution contexts deny.
-function rawAnsiInputDeny(raw) {
+// card a2a73649: the one exact test word `*$'\\n'*` of `[[ $name != *$'\\n'* ]]` (alone or behind `$name == /* && `) asks whether a
+// value holds a line break. It is no program text in any reading, so it is not looked at here; any other `$'` still counts.
+const NEWLINE_TEST = /(?<=(?:^|[\s;&|(])\[\[ (?:\$\w+ == \/\* && )?\$\w+ != )\*\$'\\n'\*(?= \]\])/gm
+// card a2a73649: `[[ ${A:-} =~ ^..$ && ${B:-} =~ ^..$ ]]`: the text is cut at the `&&`, so ${B:-} looked like a command word. Only
+// this exact form is read as a test; the patterns hold no dot, slash, colon, quote or blank, so no address fits in them.
+const PLAIN_MATCH = String.raw`\$\{[A-Za-z_]\w*:-\} =~ \^[\w[\]{}+*-]+\$`
+const MATCH_BEFORE = new RegExp(String.raw`(?:^|[\s;(])\[\[ ${PLAIN_MATCH} &&$`)
+const MATCH_AFTER = new RegExp(String.raw`^ ${PLAIN_MATCH} \]\][ \t]*$`)
+function secondMatchOfTest(orig, masked, a, b) {
+  const from = orig.lastIndexOf('\n', a - 1) + 1
+  if (orig.slice(from, b) !== masked.slice(from, b)) return false // part of it is quoted or a comment
+  return MATCH_AFTER.test(orig.slice(a, b)) && MATCH_BEFORE.test(orig.slice(from, a))
+}
+
+function rawAnsiInputDeny(input) {
+  const raw = input.replace(NEWLINE_TEST, 'x')
   const joined = joinShellLines(raw)
   const readings = [raw, joined, overestimatingAnsiJoin(raw)]
   if (!readings.some((r) => hasAnsiOpener(r, true) || hasAnsiOpener(r, false))) return false
@@ -2721,7 +2736,8 @@ function classifyCommand(command, depth, vendorHosts, vendorDomains, stdinTainte
       // Class 3: a command word bash expands (a `$` this command does not assign, a brace expansion,
       // a glob) is a program this hook cannot name. If the expansion CAN be curl or wget, it denies;
       // a `$` always can (#1931 delta review 5529333917: fail closed, nothing proves the URL).
-      if (!insideQuote(orig, a) && !loopOnly && !/^\d*[<>]/.test(word) && /[$*?[{]/.test(word) && mayBeFetcher(word)) {
+      if (!insideQuote(orig, a) && !loopOnly && !/^\d*[<>]/.test(word) && /[$*?[{]/.test(word) && mayBeFetcher(word)
+        && !secondMatchOfTest(orig, masked, a, b)) {
         return { deny: true, reason: 'expanded-command', hosts: [`<command word expanded at run time: ${word.slice(0, 40)}>`] }
       }
       // An IFS set in this command re-splits every unquoted expansion, so a command word that was a
