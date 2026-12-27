@@ -70,6 +70,8 @@ const DENIED: [string, string, string][] = [
   // the call or the module in another form
   ['another systemctl verb', "'list-timers'", "'start', 'mail.service'"],
   ['systemctl on another host', "'--all'", "'--all', '-H', 'h'"],
+  ['list-timers --now', "'list-timers', ", "'list-timers', '--now', "],
+  ['an argument at the end', "'--output=json'", "'--output=json', '--now'"],
   ['executable=', 'check=True', "check=True, executable='/usr/sbin/sendmail'"],
   ['shell=', 'check=True', 'check=True, shell=True'],
   ['another PATH', "'/usr/bin:/bin'", "'/tmp'"],
@@ -86,6 +88,11 @@ const DENIED: [string, string, string][] = [
   // a file that may be written
   ['a write flag', FLAGS, 'os.O_WRONLY | os.O_CREAT'],
   ['a write flag added', FLAGS, `${FLAGS} | os.O_CREAT`],
+  ...['O_WRONLY', 'O_RDWR', 'O_CREAT', 'O_TRUNC'].flatMap((f): [string, string, string][] => [
+    [`${f} for O_RDONLY`, 'os.O_RDONLY', `os.${f}`],
+    [`${f} added`, FLAGS, `${FLAGS} | os.${f}`],
+    [`${f} in the call`, 'os.open(part, flags,', `os.open(part, os.${f},`],
+  ]),
   ['flags set again', '    fd = os.open(', '    flags = 1\n    fd = os.open('],
   ['flags from a loop', '    fd = os.open(', '    for flags in (1, 2): pass\n    fd = os.open('],
   ['flags in the call', "os.open('/', flags)", "os.open('/tmp/x', 1)"],
