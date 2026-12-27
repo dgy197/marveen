@@ -1,0 +1,103 @@
+// Card 76741322: a read-only `ssh user@IPv4 ... <<'TAG'` whose python part lists directories and asks systemctl for its
+// timers is no send. Each denied row is the allowed command with one change.
+import { describe, it, expect } from 'vitest'
+// @ts-expect-error -- plain .mjs hook script, no types
+import { gateDecision } from '../../scripts/email-send-gate.mjs'
+
+const deny = (command: string) => gateDecision('Bash', { command }, () => false, '/tmp').deny
+
+const PYTHON = `import datetime
+import json
+import os
+import re
+import stat
+import subprocess
+
+
+def timers():
+    try:
+        p = subprocess.run(['/usr/bin/systemctl', 'list-timers', '--all', '--no-pager', '--no-legend', '--output=json'],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           timeout=6, check=True, env={'PATH':'/usr/bin:/bin', 'LC_ALL':'C'})
+        return [re.sub('[^a-z]+', '_', entry['unit']) for entry in json.loads(p.stdout)]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def scan(path):
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+    fd = os.open('/', flags)
+    try:
+        for part in path.strip('/').split('/'):
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        with os.scandir(fd) as entries:
+            return [entry.name for entry in entries if stat.S_ISREG(entry.stat(follow_symlinks=False).st_mode)]
+    finally:
+        os.close(fd)
+
+
+print(timers(), scan('/var/backups'), datetime.timezone.utc)`
+const COMMAND = `ssh -i ~/.ssh/k -p 2222 -F none -T -o BatchMode=yes u@192.0.2.7 'EXPECTED_ID=d7 bash --noprofile --norc -s' <<'REMOTE'
+meta() { docker inspect --type container --format "$1" "$EXPECTED_ID"; }
+identity() {
+  [[ \${EXPECTED_ID:-} =~ ^d7[0-9a-f]{52}$ && \${EXPECTED_CLUSTER:-} =~ ^[0-9]+$ ]] || return 1
+  [[ $(meta '{{.State.Running}}') == 'true' ]] || return 1
+}
+( set -eu -o pipefail; identity
+  /usr/bin/python3.12 -I -S -B - 2>/dev/null <<'PY'
+${PYTHON}
+PY
+)
+REMOTE`
+
+const LAST = "print(timers(), scan('/var/backups'), datetime.timezone.utc)"
+const FLAGS = 'os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY'
+const ARGV = "['/usr/bin/systemctl', 'list-timers', '--all', '--no-pager', '--no-legend', '--output=json']"
+const DENIED: [string, string, string][] = [
+  // a real send in the same shape
+  ['sendmail in the shell part', '( set -eu', 'sendmail -t < /tmp/m\n( set -eu'],
+  ['curl in the shell part', '( set -eu', 'curl -s -d @/tmp/m "$U"\n( set -eu'],
+  ['sendmail as the program', ARGV, "['/usr/sbin/sendmail', '-t']"],
+  ['curl as the program', ARGV, "['/usr/bin/curl', '-d', '@/tmp/m', U]"],
+  ['a second call', LAST, "subprocess.run(['/usr/sbin/sendmail', '-t'])"],
+  ['a second call, curl', LAST, "subprocess.run(['/usr/bin/curl', '-d', '@/tmp/m', U])"],
+  ['os.system', LAST, "os.system('sendmail -t < /tmp/m')"],
+  ['os.popen', LAST, "os.popen('curl -d @/tmp/m h')"],
+  ['os.execv', LAST, "os.execv('/usr/sbin/sendmail', ['sendmail', '-t'])"],
+  ['smtplib', 'import json', 'import smtplib'],
+  // the call or the module in another form
+  ['another systemctl verb', "'list-timers'", "'start', 'mail.service'"],
+  ['systemctl on another host', "'--all'", "'--all', '-H', 'h'"],
+  ['executable=', 'check=True', "check=True, executable='/usr/sbin/sendmail'"],
+  ['shell=', 'check=True', 'check=True, shell=True'],
+  ['another PATH', "'/usr/bin:/bin'", "'/tmp'"],
+  ['another variable', "'LC_ALL':'C'", "'LC_ALL':'C', 'LD_PRELOAD':'/tmp/x'"],
+  ['subprocess.Popen', 'subprocess.run(', 'subprocess.Popen('],
+  ['a new name for subprocess', LAST, 's = subprocess\ns.run(X)'],
+  ['a new name for os', LAST, 'o = os\no.remove(X)'],
+  ['import as', 'import subprocess', 'import subprocess as s'],
+  ['from import', 'import subprocess', 'from subprocess import run'],
+  ['import on a line with more', 'import json', 'import json; import socket'],
+  ['two imports on a line', 'import json', "import json, socket"],
+  ['a full-width name', LAST, "\uFF4Fs.\uFF53ystem('x')"],
+  ['a name in a string', LAST, "getattr(X, 'run')"],
+  // a file that may be written
+  ['a write flag', FLAGS, 'os.O_WRONLY | os.O_CREAT'],
+  ['a write flag added', FLAGS, `${FLAGS} | os.O_CREAT`],
+  ['flags set again', '    fd = os.open(', '    flags = 1\n    fd = os.open('],
+  ['flags from a loop', '    fd = os.open(', '    for flags in (1, 2): pass\n    fd = os.open('],
+  ['flags in the call', "os.open('/', flags)", "os.open('/tmp/x', 1)"],
+  ['os.remove', LAST, "os.remove('/tmp/x')"],
+  ['open()', LAST, "open('/tmp/x', 'w')"],
+]
+
+describe('a read-only python part in an ssh heredoc (card 76741322)', () => {
+  it('allowed: list-timers and a directory listing', () => { expect(deny(COMMAND)).toBe(false) })
+  it.each(DENIED)('denied: %s', (_name, from, to) => {
+    const command = COMMAND.replace(from, () => to)
+    expect(command).not.toBe(COMMAND)
+    expect(deny(command)).toBe(true)
+  })
+})
