@@ -84,3 +84,13 @@ describe('card c8f4eb14: env read as env reads itself', () => {
     }
   })
 })
+
+describe('card ff558ffb: a quote in a comment inside $(...) opens nothing', () => {
+  it('the cd behind such a value is followed', () => {
+    for (const [value, tail] of [['"$(: # "\n)"', ` ; echo '"' z`]]) {
+      both(`Y=${value} cd ${store} && ${WRITE}${tail}`, true)
+      both(`Y=${value} cd ${work} && ${WRITE}${tail}`, false)
+    }
+    both(`Y=$(: # "\n) cd ${work} && cat notes.md`, false)
+  })
+})

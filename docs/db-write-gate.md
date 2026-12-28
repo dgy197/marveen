@@ -240,7 +240,8 @@ Upstream relaxations the fork does not take (the gate stays stricter; the matchi
   `$(...)`, an unknown directory. The wrapper reading is also made as `env` reads itself: `\c` ends the `-S` text, its control
   characters are blanks, every prefix of `--chdir` counts, a literal absolute DIR with `..` is resolved physically, and a pipe
   into `xargs` sees an env written with `-S` or an abbreviation as `env -C DIR`. Not read: a function body with braces of its
-  own (`${...}` aside) or in `( )`, and `..` behind a symlink in a relative DIR or in a plain `cd`.
+  own (`${...}` aside) or in `( )`, and `..` behind a symlink in a relative DIR or in a plain `cd`. A value in front of a
+  cd is also read with no quote counting in a comment inside `$(...)` (card ff558ffb).
 - PREFIXCD1225 (card be5917b9): a cd, pushd or popd behind something else moves the shell as well. Assignments, `env` with its
   options, `command`, `builtin`, `time`, `!`, `noglob`, `nocorrect`, `-` and redirections in front of it are taken off, and the
   result is judged as an additive text: the command as written is judged unchanged, so this can only deny. Three readings (cards

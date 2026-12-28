@@ -5764,8 +5764,11 @@ function readingsOf(src, spans, loose = false) {
 //
 // For every position, where a quote, a substitution or a value that is open there ends (-1: nowhere). Filled from the end of
 // the text, one step per position, so a text made of openings costs no more than any other.
-function openEnds(s, zsh = false) {
+// loose (card ff558ffb) is one more reading, made only for a text that may need it (prefixedCdReadings), next to the one
+// above: a comment inside (...) or $(...) holds no quote and no ).
+function openEnds(s, zsh = false, loose = false) {
   const n = s.length
+  let eol = n // loose: the next newline at or behind i
   const table = () => new Int32Array(n + 2).fill(-1)
   const [single, ansi, tick, double, paren, brace, bracket, value, step, separator] = Array.from({ length: 10 }, table)
   const [softBrace, softBracket, softParen] = zsh ? [table(), table(), table()] : [brace, bracket] // an apostrophe is a letter in these
@@ -5786,7 +5789,8 @@ function openEnds(s, zsh = false) {
         : c === '(' ? paren[i + 1] : two === '<(' || two === '>(' ? paren[i + 2] : -1
     const next = piece >= 0 ? piece + 1 : plain
     double[i] = c === '"' ? i : double[subst >= 0 ? subst + 1 : plain]
-    paren[i] = c === ')' ? i : paren[next]
+    if (c === '\n') eol = i
+    paren[i] = c === ')' ? i : paren[loose && c === '#' && (!i || /[\s;&|()]/.test(s[i - 1])) ? eol : next]
     brace[i] = c === '}' ? i : brace[next]
     bracket[i] = c === ']' ? i : bracket[c === '[' && bracket[i + 1] >= 0 ? bracket[i + 1] + 1 : next]
     if (zsh) {
@@ -5894,10 +5898,10 @@ function outerWalk(s, step, paren, seen) {
   const taken = (from, to) => { for (let i = s.indexOf('<<', from); i >= 0 && i < to; i = s.indexOf('<<', i)) i = s[i + 2] === '<' ? i + 3 : heredoc(i) }
   return { onward, taken }
 }
-export function withoutCdPrefix(command, outer = false, narrow = false, seen = {}, zsh = false) {
+export function withoutCdPrefix(command, outer = false, narrow = false, seen = {}, zsh = false, loose = false) {
   const s = String(command ?? '')
   if (!s.includes('d')) return command
-  const { value, bracket, step, separator, paren } = openEnds(s, zsh)
+  const { value, bracket, step, separator, paren } = openEnds(s, zsh, loose)
   const after = (rx, i) => { rx.lastIndex = i; return rx.test(s) ? rx.lastIndex : -1 }
   // the end of the one prefix word that begins at i, or -1
   const wordEnd = (i) => {
@@ -5981,13 +5985,18 @@ export function prefixedCdReadings(command) {
   const out = new Set()
   const seen = { lost: false }
   const ways = [[false, false], [true, false], [false, true]]
-  if (/\$(?:[{[]|\(\()/.test(command) && command.includes("'")) ways.push(...ways.map((way) => [...way, true]))
+  const soft = /\$(?:[{[]|\(\()/.test(command) && command.includes("'")
+  // the loose reading of openEnds costs nothing on a text without its triggers
+  const comment = command.includes('$(') && /(?:^|[\s;&|()])#/.test(command)
+  const plain = ways.slice()
+  if (soft) ways.push(...plain.map((way) => [...way, true]))
+  if (comment) for (const zsh of soft ? [false, true] : [false]) ways.push(...plain.map((way) => [...way, zsh, true]))
   for (const start of new Set([command, otherCdReading(command)])) {
     out.add(start)
-    for (const [outer, narrow, zsh] of ways) {
+    for (const [outer, narrow, zsh, loose] of ways) {
       let text = start
       for (let round = 0; ; round++) {
-        const next = withoutCdPrefix(text, outer, narrow, seen, zsh)
+        const next = withoutCdPrefix(text, outer, narrow, seen, zsh, loose)
         if (next === text) break
         if (round === PREFIX_ROUNDS) return 'undecidable'
         if (!round) out.add(next)
