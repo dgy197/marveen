@@ -23,6 +23,12 @@ const ALLOWED: [string, string][] = [
   ['local with plain names', `f() {\nlocal a b=$x c="$(id -un)"\n}\nf`],
   ['printf with a written format', `printf '%s %d%%\\n' "$a" "$b"`],
   ['printf with a percent sign before a word', `printf '5%%name\\n'`],
+  ['test, a brace, a star and ~ in quotes', `test "$x" = '{a,b}*?[c]~'`],
+  ['test, ~ inside a word', `test -f a~`],
+  ['printf with braces and stars as text', `printf '%s {a,b} * %5.2f %-10s %x\\n' {a,b} * $x`],
+  ['cat and stat with a pattern', `cat /etc/*.conf; stat -c %s {a,b}`],
+  ['date and ss as they are used', `date -u +%FT%TZ; date -u "+$x"; ss -H -ltn "$x"`],
+  ['docker inspect of a value', `docker inspect $x`],
   ['a subshell in a subshell', `( (id) )`],
 ]
 const DENIED: [string, string][] = [
@@ -68,9 +74,36 @@ const DENIED_ELSEWHERE: [string, string][] = [
   ['(( ))', `((cat a['$(id)']))`],
   ['(( )) after &&', `id && ((cat a['$(id)']))`],
 ]
+// one written word that the shell makes more or other words of: a brace, a file pattern, a leading ~, a value that splits
+const DENIED_WORDS: [string, string][] = [
+  ['test, -v in braces', `test {-v,${SUB}}`],
+  ['test, ! and -v in braces', `test {!,-v,${SUB}}`],
+  ['test, -v in braces with a quote', `test {'-v',${SUB}}`],
+  ['test, a brace sequence', `test {a..c}`],
+  ['test, a brace in the middle', `test x{=,-eq}y`],
+  ['test, ? for a letter', `test ?v ${SUB}`],
+  ['test, a set of letters', `test [-]v ${SUB}`],
+  ['test, a star', `test * = x`],
+  ['test, a star after quotes', `test "x"* = x`],
+  ['test, ~ with a HOME', `HOME=-v\ntest ~ ${SUB}`],
+  ['printf, -v in braces', `printf {-v,${SUB}} x`],
+  ['printf, ? for a letter', `printf ?v ${SUB} x`],
+  ['printf, ~ with a HOME', `HOME=-v\nprintf ~ ${SUB} x`],
+  ['printf %n with an apostrophe', `printf "%'n" PATH`],
+  ['printf %n after a known conversion', `printf '%s%hhn' a PATH`],
+  ['printf %n after a percent sign', `printf '%%%n' PATH`],
+  ['printf, a conversion that is not known', `printf '%(%s)T' 1`],
+  ['ss, an option in braces', `ss -H -ltn {x,-K}`],
+  ['ss, an option from a value', `x=-K\nss -H -ltn $x`],
+  ['date, a value that splits', `x='s -s 0'\ndate -u +%$x`],
+  ['awk, an option in braces', `awk {-f,/tmp/x} y`],
+  ['docker exec, the container in braces', `docker exec --user u {c,apt} sh -ec 'id'`],
+  ['docker exec, a container that splits', `x='c apt y'\ndocker exec --user u $x sh -ec 'id'`],
+]
 
 describe('no arithmetic in a read-only ssh text (card d7e5da6a)', () => {
   it.each(ALLOWED)('allowed: %s', (_name, script) => { expect(deny(remote(script))).toBe(false) })
   it.each(DENIED)('denied: %s', (_name, script) => { expect(deny(remote(script))).toBe(true) })
   it.each(DENIED_ELSEWHERE)('denied: %s', (_name, script) => { expect(deny(remote(script))).toBe(true) })
+  it.each(DENIED_WORDS)('denied: %s', (_name, script) => { expect(deny(remote(script))).toBe(true) })
 })

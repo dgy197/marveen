@@ -5987,8 +5987,8 @@ function shellCommands(text) {
   const cmds = [], defs = new Set()
   let i = 0, nest = 0
   const KEY = new Set(['if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', '!', '{', '}', 'esac'])
-  // a word from i: its value (quotes taken off), whether an expansion stands in it, and whether one stands outside quotes, where
-  // the shell splits it into more words; $( ) is read as commands of its own
+  // a word from i: its value (quotes taken off), whether an expansion stands in it, and `bare`: outside quotes there is an expansion,
+  // a brace, a file pattern or a leading ~, so the shell may hand on more words or other ones (`{-v,x}`, `?v`, ~ with HOME=-v); $( ) is read as commands of its own
   function word() {
     let v = '', dyn = false, quoted = false, bare = false
     for (;;) {
@@ -6013,6 +6013,7 @@ function shellCommands(text) {
         if (!dollar()) return null
         dyn = bare = true; v += '\0'; continue
       }
+      if (/[{}*?[]/.test(c) || (c === '~' && !v && !quoted)) bare = true
       v += c; i++
     }
     return { v, dyn, quoted, bare }
@@ -6105,6 +6106,7 @@ const noProgramIn = (s) => !/[\\`]|\bprogram\b/i.test(s) // psql: no \! \o \g, n
 function awkOnlyReads(args) {
   const text = args.filter((w) => !/^-F.$/.test(w.v))
   if (text.some((w) => w.dyn && w !== text.at(-1)) || text.some((w, n) => n < 1 && (w.dyn || w.v.startsWith('-')))) return false
+  if (text[0]?.bare) return false // {-f,x} is an option
   const p = text[0]?.v ?? ''
   if (/\\"|\bsystem\b|\bgetline\b|@/.test(p) || [...p.matchAll(/"([^"]*)"/g)].some((m) => m[1].includes('/'))) return false
   return !/>|(?<!\|)\|(?!\|)/.test(p.replace(/\/\^(?:\\.|[^/\\\n])*\//g, ' '))
@@ -6235,7 +6237,7 @@ function dockerOnlyReads(args, depth) {
   if (args[0]?.dyn) return false
   if (['inspect', 'logs', 'info', 'ps'].includes(v[0])) return true
   if (v[0] === 'image') return v[1] === 'inspect'
-  if (v[0] !== 'exec') return false
+  if (v[0] !== 'exec' || args.some((w) => w.bare)) return false // more words before the program would be another program
   let k = 1
   if (v[k] === '-i') k++
   if (v[k] !== '--user' || !/^\w+$/.test(v[k + 1] ?? '')) return false
@@ -6263,11 +6265,11 @@ const READ_FORMS = new Map(Object.entries({
   '[[': (a) => a.length === 0, test: testOnlyCompares, for: any, local: localOnlyNames, exit: any, return: any, cat: any, df: any, findmnt: any, getconf: any, id: any,
   sha256sum: any, stat: any, tr: any, uname: any, wc: any, awk: awkOnlyReads,
   set: (a) => a.every((w) => /^(?:-eu|-o|pipefail)$/.test(w.v)),
-  // the format is written out and has no %n: that one and `-v` give a value to a name, and the name can hold a subscript
-  printf: (a) => a.every((w) => !/\\(?!n)|`|\bprogram\b/i.test(w.v)) && !a[0]?.dyn && !/^-|%[-+ #0-9.*]*[hlLjzt]*n/.test(a[0]?.v.replaceAll('%%', '') ?? ''),
-  date: (a) => a[0]?.v === '-u' && a.slice(1).every((w) => w.v.startsWith('+')),
+  // the format is written out, with conversions of a closed list: %n and `-v` give a value to a name, and the name can hold a subscript
+  printf: (a) => a.every((w) => !/\\(?!n)|`|\bprogram\b/i.test(w.v)) && !a[0]?.dyn && !a[0]?.bare && !a[0]?.v.startsWith('-') && !/%/.test(a[0]?.v.replace(/%(?:%|[-+ #0-9.*]*(?:hh?|ll?|[jztL])?[sdiuxXocbqfFeEgGaA])/g, '') ?? ''),
+  date: (a) => a[0]?.v === '-u' && a.slice(1).every((w) => !w.bare && w.v.startsWith('+')),
   command: (a) => a.length === 2 && a[0].v === '-v',
-  ss: (a) => a[0]?.v === '-H' && a[1]?.v === '-ltn' && a.slice(2).every((w) => !w.v.startsWith('-')),
+  ss: (a) => a[0]?.v === '-H' && a[1]?.v === '-ltn' && a.slice(2).every((w) => !w.bare && !w.v.startsWith('-')),
   swapon: (a) => a.length > 0 && a.every((w) => /^--(?:noheadings|show(?:=\w+)?)$/.test(w.v)),
   busctl: first('get-property'), loginctl: first('show-user'), openssl: first('version'), systemctl: first('show', '--version'),
   'systemd-analyze': first('cat-config'), timedatectl: first('show'),
