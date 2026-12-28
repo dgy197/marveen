@@ -2578,7 +2578,7 @@ def _check_gh(toks, argstart, cmd=''):
                 if w[:1] in '$`' or re.match(r'(?:repos/[^/]+(?:/[^/?]+)?|repositories/[^/?]+)/*(?:\?|$)|.*/git/refs(?:/|$)', w, re.I):
                     block('gh api DELETE %s: repo vagy tavoli ag/cimke torlese, vagy olyan ut, amelyet a kapu nem lat. '
                           'Nem az ugynok dontese.' % w[:60])
-        if any(re.search(r'(?:^|/)graphql/*$', w, re.I) for w in words[1:]) and re.search(r'\bdelete(?:Repository|Ref)\b', cmd or ' '.join(raw)):
+        if any(re.search(r'(?:^|/)graphql/*$', w, re.I) for w in words[1:]) and re.search(r'\b(?:delete(?:Repository|Ref)|updateRefs)\b', cmd or ' '.join(raw)):    # updateRefs deletes too
             block('gh api graphql deleteRef/deleteRepository: repo vagy tavoli ag torlese. Nem az ugynok dontese.')
         if method.upper() == 'GET':
             return
