@@ -5994,7 +5994,8 @@ export function prefixedCdReadings(command) {
   const ways = [[false, false], [true, false], [false, true]]
   const soft = /\$(?:[{[]|\(\()/.test(command) && command.includes("'")
   // the loose reading of openEnds costs nothing on a text without its triggers
-  const quoted = (command.includes('$(') && /(?:^|[\s;&|()])#/.test(command)) || /\$\{[^}($]*[($]/.test(command)
+  const braces = command.indexOf('${') // any ( behind it: cheap, and no quoted } can hide one
+  const quoted = (command.includes('$(') && /(?:^|[\s;&|()])#/.test(command)) || (braces >= 0 && command.includes('(', braces))
   const math = command.includes("'") && /\$(?:\\\r?\n)*(?:\[|\((?:\\\r?\n)*\()/.test(command)
   const plain = ways.slice()
   if (soft) ways.push(...plain.map((way) => [...way, true]))
