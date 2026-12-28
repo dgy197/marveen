@@ -99,7 +99,7 @@ import { mcpFileTargets } from './mcp-file-targets.mjs'
 // card ff8723f2 A3: the getopt reader and the carrier reader (xargs, env -S, python -c, find -exec, tmux, ssh, ...) of the
 // Keychain and dashboard-user rules; scripts/hooks/lib/ because a module directly in scripts/hooks/ would need a
 // hook-registration EXEMPT entry (hook-registration-completeness.test.ts reads that directory, not its subdirectories).
-import { carrierRead, getoptRead, GETOPT_SPECS, securityCallVerdict, CLAUDE_LOGIN_ANYWHERE_RX } from './lib/command-carriers.mjs'
+import { carrierRead, getoptRead, programName, GETOPT_SPECS, securityCallVerdict, CLAUDE_LOGIN_ANYWHERE_RX } from './lib/command-carriers.mjs'
 
 // The install this gate guards: scripts/hooks/ -> scripts/ -> root.
 export const INSTALL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -2244,6 +2244,78 @@ function gitWords(words) {
   return commandName(rest) === 'git' ? rest : null
 }
 
+// Card 02b86d67: a wrapper in front of git / rm hid it (`nohup git reset --hard` passed). These readings only ADD denies:
+// no peeled reading ever leads to a `continue`, an 'allow' or a `return false`.
+const wrapSpec = (flags = '', values = '', extra = {}) => ({ flags, values, stopAtOperand: true, longPrefix: true, ...extra })
+const WRAP_RUN_SPECS = {
+  __proto__: null,
+  nohup: wrapSpec(), nice: wrapSpec('', 'n', { numeric: true, longValues: ['--adjustment'] }),
+  time: wrapSpec('plahvq', 'fo', { longValues: ['--format', '--output'], longFlags: ['--portability', '--verbose', '--quiet', '--append'] }),
+  command: wrapSpec('pvV'), builtin: wrapSpec(), exec: wrapSpec('cl', 'a'),
+  setsid: wrapSpec('cfw', '', { longFlags: ['--ctty', '--fork', '--wait'] }),
+  stdbuf: wrapSpec('', 'ioe', { longValues: ['--input', '--output', '--error'] }),
+  timeout: wrapSpec('fpv', 'sk', { longValues: ['--signal', '--kill-after'], longFlags: ['--foreground', '--preserve-status', '--verbose'] }),
+  sudo: wrapSpec('ABbEeHiKklNnPSsVv', 'CDghpRrtTUu', { longValues: ['--user', '--group', '--host', '--prompt', '--close-from', '--chdir', '--chroot', '--role', '--type', '--command-timeout', '--other-user'],
+    longFlags: ['--preserve-env', '--background', '--login', '--shell', '--set-home', '--non-interactive', '--stdin'] }),
+  doas: wrapSpec('Lns', 'aCu'),
+  ionice: wrapSpec('t', 'cnpPu', { longValues: ['--class', '--classdata', '--pid', '--pgid', '--uid'], longFlags: ['--ignore'] }),
+  caffeinate: wrapSpec('dimsu', 'tw'),
+  env: wrapSpec('i0v', 'uCSP', { longValues: ['--unset', '--chdir', '--split-string'], longFlags: ['--ignore-environment', '--null', '--debug'] }),
+  taskpolicy: wrapSpec('abBsxX', 'cdglpt'), unbuffer: wrapSpec('p'),
+  fakeroot: wrapSpec('uhv', 'bils', { longValues: ['--lib', '--faked'], longFlags: ['--unknown-is-real'] }),
+  noglob: wrapSpec(), nocorrect: wrapSpec(), '-': wrapSpec(), arch: wrapSpec(),
+}
+for (const n of ['nice', 'nohup', 'stdbuf', 'timeout', 'env', 'time']) WRAP_RUN_SPECS['g' + n] = WRAP_RUN_SPECS[n]
+const WRAP_LEAD = new Set(['do', 'then', 'else', '{', '!', 'if', 'elif', 'while', 'until'])
+
+// The commands a wrapper at the head of `words` may start, as word lists ([] when the head is no wrapper).
+function wrappedRuns(words) {
+  const all = Array.from(words ?? [])
+  let cur = all
+  let layers = 0
+  let undecidable = false
+  for (;;) {
+    let i = 0
+    while (i < cur.length && (ASSIGN_RX.test(cur[i].value) || WRAP_LEAD.has(cur[i].value))) i++
+    cur = cur.slice(i)
+    if (!cur.length) break
+    // the rough reading keeps a backslash, and has taken `time` off as a control word, which leaves its options in front
+    if (cur[0].rough && cur[0].value.length > 1 && cur[0].value.startsWith('-')) { undecidable = true; layers++; cur = cur.slice(1); continue }
+    const name = programName(cur[0].value.replace(/^\\+/, ''))
+    const spec = WRAP_RUN_SPECS[name]
+    if (!spec) break
+    if (layers >= 32) { undecidable = true; break }
+    layers++
+    const args = cur.slice(1)
+    // arch [-<arch> | -arch a] [-c] [-d n] [-e n=v] [-h] cmd
+    if (name === 'arch') {
+      let j = 0
+      while (j < args.length && args[j].value.startsWith('-')) j += ['-arch', '-d', '-e'].includes(args[j].value) ? 2 : 1
+      cur = args.slice(j)
+      continue
+    }
+    const r = getoptRead(args, spec)
+    if (r.undecidable) undecidable = true
+    if (name === 'command' && r.opts.some((o) => o.name === 'v' || o.name === 'V')) return []
+    // `env -C DIR` / `sudo -D DIR` run elsewhere: the wrapper-directory reading (WRAPPERCHDIR1226) reads those in DIR
+    if (r.opts.some((o) => o.name === 'chdir' || (o.name === 'C' && spec === WRAP_RUN_SPECS.env) || (o.name === 'D' && name === 'sudo'))) return []
+    cur = r.operandAt >= 0 ? args.slice(r.operandAt) : []
+    if (name === 'timeout' || name === 'gtimeout') cur = cur.slice(1) // DURATION
+  }
+  if (!layers) return []
+  const runs = cur.length ? [cur] : []
+  if (undecidable) {
+    for (let i = 1; i < all.length; i++) {
+      const n = programName(all[i])
+      if (n === 'git' || DIR_CHANGERS.has(n)) runs.push(all.slice(i))
+    }
+  }
+  return runs.map((run) => Object.assign(run.slice(), { redirects: words.redirects ?? [] }))
+}
+
+// Every git reading of a segment: the plain one and those behind a wrapper. For the places that only look for a deny.
+const gitReadings = (words) => [gitWords(words), ...wrappedRuns(words).map(gitWords)].filter(Boolean)
+
 // The directory after a segment (cwdAfterSegment), and one thing it cannot see: a cd joined to the next command by ";" or a
 // newline, not "&&", that may FAIL. bash then runs the next command in the old directory, so "cd <dir>; git ..." would
 // write the install when <dir> is missing (found while measuring Dani 60251's case 4). A target that does not exist now is
@@ -4200,8 +4272,7 @@ function installFileDenyReading(command, opts = {}, literalCd = false) {
   // in its place.
   for (const inner of liveSubstitutions(cmd)) {
     for (const words of roughCommands(inner)) {
-      const git = gitWords(words)
-      if (git && gitDecision(git, ctx) === 'deny') return 'git'
+      if (gitReadings(words).some((git) => gitDecision(git, ctx) === 'deny')) return 'git'
       if (writesIntoCwd(words, commandName(words)) && cwdReaches(ctx.cwd)) return true
     }
     if (roughExtracts(inner)) return true // UNKCWDEXTRACT1121 (review N3): its cd followed
@@ -4213,8 +4284,7 @@ function installFileDenyReading(command, opts = {}, literalCd = false) {
   // The git rule and the implicit writer rule run from the followed cwd too, every command of a substitution from each
   // of those cwds (Dani 57368: measured from the caller's cwd, `cd <root>; tar -xf ...; echo "$(date $y)"` passed).
   const writes = (words, cw) => {
-    const git = gitWords(words)
-    return (git && gitDecision(git, cw) === 'deny') || (writesIntoCwd(words, commandName(words)) && cwdReaches(cw.cwd))
+    return gitReadings(words).some((git) => gitDecision(git, cw) === 'deny') || (writesIntoCwd(words, commandName(words)) && cwdReaches(cw.cwd))
   }
   const ancestorOnlyHolds = (text) => {
     const subs = liveSubstitutions(text)
@@ -4329,8 +4399,7 @@ function installFileDenyReading(command, opts = {}, literalCd = false) {
     if (/[|<]/.test(cmd) && (ctx.cwdLost || DIR_CHANGE_RX.test(cmd) || cwdReaches(ctx.cwd))
       && consumerCommandWords(cmd).some((words) => { const lead = unwrapRun(words).rest; return lead.length && stdinConsumer(lead, commandName(lead), !!words.heredocProgram, !!words.rough) })) return true
     for (const words of roughCommands(cmd)) {
-      const git = gitWords(words)
-      if (git && gitDecision(git, ctx) === 'deny') return 'git'
+      if (gitReadings(words).some((git) => gitDecision(git, ctx) === 'deny')) return 'git'
       if (writesIntoCwd(words, commandName(words)) && cwdReaches(ctx.cwd)) return true
       if (landingDenied(words, commandName(words))) return true
     }
@@ -4529,8 +4598,7 @@ function installFileDenyReading(command, opts = {}, literalCd = false) {
     // roughly, so they reach the git rule.
     if (!words) {
       for (const rough of roughCommands(own)) {
-        const g = gitWords(rough)
-        if (g && gitDecision(g, ctx) === 'deny') return 'git'
+        if (gitReadings(rough).some((g) => gitDecision(g, ctx) === 'deny')) return 'git'
       }
       if (roughExtracts(own)) return true // UNKCWDEXTRACT1121 (review N3)
     }
@@ -4545,6 +4613,14 @@ function installFileDenyReading(command, opts = {}, literalCd = false) {
       // making the whole command unreadable. An unconditional `cd /existing; git ...` is not affected (#2384).
       if (g === 'deny' || (ctx.gitAltCwd && gitDecision(git, { ...ctx, cwd: ctx.gitAltCwd }) === 'deny')) return 'git'
       if (g === 'allow') continue
+    }
+    // Card 02b86d67: the same rules for a command a wrapper starts
+    const runs = words ? wrappedRuns(words) : []
+    for (const run of runs) {
+      const g = gitWords(run)
+      if (g && (gitDecision(g, ctx) === 'deny' || (ctx.gitAltCwd && gitDecision(g, { ...ctx, cwd: ctx.gitAltCwd }) === 'deny'))) return 'git'
+      const n = commandName(run)
+      if (DIR_CHANGERS.has(n) && (both(() => claudeDirCopyIn(run, ctx)) || both(() => landingDenied(run, n)))) return true
     }
     if (words && words.length && !usesTainted && both(() => landingDenied(words, name))) return true
     // INSTRWRITEEXEC1105: a file this segment writes and a later segment of the same command runs or feeds (a script)
@@ -4628,7 +4704,7 @@ function installFileDenyReading(command, opts = {}, literalCd = false) {
     // WRITEGATERELPATH1115 reads a relative word after such a cd); behind a wrapper and in a shell's code too (review N2, N3)
     if (words && words.length) {
       const bemenet = [pipedInText(segs.indexOf(seg)), ...seg.bodies].filter(Boolean).join('\n')
-      if (extractDenied(words, bemenet, 0, [own, bemenet].join('\n'))) return true
+      if ([words, ...runs].some((w) => extractDenied(w, bemenet, 0, [own, bemenet].join('\n')))) return true
     }
     // Pipe consumers: a stage that acts on names it reads from a pipe or a file (an xargs that runs a non-reader, a shell reading
     // stdin) in a cwd that reaches a protected place, or is lost: the names land there, and the gate cannot see them. It passes
@@ -4713,7 +4789,12 @@ function installFileDenyReading(command, opts = {}, literalCd = false) {
     if (!usesTainted && name === 'cp' && cpOnlyReadsProtected(words, ctx)) { moveCwd(ownMove, seg, ctx, cwdReaches, headCd?.at === at ? headCd.dir : null); continue }
     const hitWords = new Set(hits.map((h) => h.word))
     if (!usesTainted && isExecOf(words, name, hitWords)) continue
-    if (!usesTainted && hits.every((h) => h.kind === 'ancestor') && !DIR_CHANGERS.has(name)) continue
+    // ...unless a wrapper here starts a directory changer that does more than read (card 02b86d67)
+    const wrappedChanger = runs.some((run) => {
+      const n = commandName(run)
+      return DIR_CHANGERS.has(n) && !isReadOnlyFsCommand(run, n) && !(n === 'cp' && cpOnlyReadsProtected(run, ctx))
+    })
+    if (!usesTainted && hits.every((h) => h.kind === 'ancestor') && !DIR_CHANGERS.has(name) && !wrappedChanger) continue
     return true
   }
   // (A path inside a $(...) is not lost to the parser: keepSubst above keeps
