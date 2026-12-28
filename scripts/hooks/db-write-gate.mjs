@@ -1222,7 +1222,23 @@ export function classifyWord(word, ctx) {
   const from = ctx.cwd ?? (ctx.cwdLost && ctx.lostDir) // LOSTCWDLITERAL1225
   const abs = w.startsWith('/') ? w : (from ? resolve(from, w) : null)
   if (!abs) return ctx.cwdLost ? lostCwdRel(w, list) : null
-  const key = pathKey(abs)
+  return classifyKey(pathKey(abs), list, rootKey)
+}
+
+// A resolved path against the list. The answer hangs on the path and the list alone, so one decision works it out once per
+// path: the readings of a command name the same paths over and over (card c8f4eb14).
+const keyMemo = new WeakMap() // a decision's targetsMemo -> list -> path -> answer
+function classifyKey(key, list, rootKey) {
+  if (!targetsMemo) return classifyKeyNow(key, list, rootKey)
+  let byList = keyMemo.get(targetsMemo)
+  if (!byList) keyMemo.set(targetsMemo, (byList = new Map()))
+  let byKey = byList.get(list)
+  if (!byKey) byList.set(list, (byKey = new Map()))
+  const k = JSON.stringify(key)
+  if (!byKey.has(k)) byKey.set(k, classifyKeyNow(key, list, rootKey))
+  return byKey.get(k)
+}
+function classifyKeyNow(key, list, rootKey) {
   let best = null
   for (const t of list) {
     if (t.pattern) {
