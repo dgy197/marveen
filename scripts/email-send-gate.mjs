@@ -3037,11 +3037,14 @@ function namesFromHead(h, names, depth) {
     for (const t of h.slice(1)) {
       if (!t.startsWith('-') && !t.startsWith('<') && !t.startsWith('>')) addRuntime(names, t)
     }
-  } else if (w === 'printf') {
+  } else if (w === 'printf' || w === 'print') {
     let k = 1
     while (k < h.length) {
-      if (h[k] === '-v' && k + 1 < h.length) { addRuntime(names, h[k + 1]); k += 2 }
-      else if (h[k].startsWith('-v') && h[k].length > 2) { addRuntime(names, h[k].slice(2)); k += 1 }
+      // card 09e84166: zsh `print -v NAME TEXT` sets NAME like printf -v; its v may stand behind other options (`-r -v`, `-rv`)
+      const v = w === 'print' ? /^-[abcDilmnNoOpPrRsSzv]*?v/.exec(h[k]) : /^-v/.exec(h[k])
+      if (v && h[k].length > v[0].length) { addRuntime(names, h[k].slice(v[0].length)); k += 1 }
+      else if (v && k + 1 < h.length) { addRuntime(names, h[k + 1]); k += 2 }
+      else if (w === 'print' && /^-[A-Za-z]+$/.test(h[k])) k += /[CfuxX]$/.test(h[k]) ? 2 : 1
       else break
     }
   } else if (w === 'getopts') {
@@ -4550,7 +4553,50 @@ function runnerCallStrings(prog, rest) {
   return [...new Set(out)]
 }
 
-function segmentIsSend(toksIn, depth, names = null, prev = null, structural = false, nostdin = false) {
+// card 09e84166: a word of nothing but expansions (`$e`, `"${e}"`, `$a$b`, `$(x)`, an empty quoted word) may be no word
+// at all, and the shell then runs what stands behind it (`$e curl ...`). Such words at a head are dropped and the rest is one
+// more reading: it can only add a deny. A name the line assigns a non-blank literal stays (runtimeWordSends judges it).
+// Every `$e nohup $e nohup ...` turn is one call, so past MAX_EMPTY_DROPS turns the segment is a send (fail-closed).
+// Mirrors _may_be_no_word in hooks/outgoing-copy-gate.py. One pass, brackets are counted: linear.
+const MAX_EMPTY_DROPS = 8 // a turn may be read twice (the redirections-moved reading): 2^8 calls at most
+function mayBeNoWord(w) {
+  let i = 0
+  while (i < w.length) {
+    if (w[i] === '`') {
+      const end = w.indexOf('`', i + 1)
+      if (end < 0) return false
+      i = end + 1
+      continue
+    }
+    if (w[i] !== '$') return false
+    const c = w[i + 1]
+    if (c === '{' || (c === '(' && w[i + 2] !== '(')) { // `$((...))` is a number, never empty
+      const close = c === '{' ? '}' : ')'
+      let level = 0
+      for (i += 1; i < w.length; i++) {
+        if (w[i] === c) level++
+        else if (w[i] === close && --level === 0) break
+      }
+      if (level) return false
+      i++
+    } else if (c !== undefined && /[0-9@*]/.test(c)) i += 2
+    else if (c !== undefined && /[A-Za-z_]/.test(c)) for (i += 2; i < w.length && /\w/.test(w[i]); i++);
+    else return false
+  }
+  return true
+}
+
+// How many words at the start of the head h may be no word at all.
+function emptyRun(h, names) {
+  let n = 0
+  for (; n < h.length && mayBeNoWord(h[n]); n++) {
+    const mt = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/.exec(h[n])
+    if (mt && names && names.lit && names.lit.has(mt[1]) && !names.rt.has(UNSET_MARK + mt[1]) && !names.lit.get(mt[1]).some((v) => BLANK_LITERAL.test(v))) break
+  }
+  return n
+}
+
+function segmentIsSend(toksIn, depth, names = null, prev = null, structural = false, nostdin = false, drops = 0) {
   const cont = toksIn.cont === true // CCDA9C57 (N4b, S): a continuation is no command start: R1/R2 skip it
   if (toksIn.some((t) => t.includes('\0'))) return true // the NUL marker kept by nulSegments: eval / source / . read the text themselves
   const stdin = prev !== null || toksIn.some((t) => t.includes('<<<')) // a pipe into this segment, or a here-string in it
@@ -4592,6 +4638,15 @@ function segmentIsSend(toksIn, depth, names = null, prev = null, structural = fa
     if (h && h.length && !comment && !nostdin && readsProgramFromStdin(h) && stdinIsOpaque(h, prev, structural, names)) return true // HIGH-2
     if (stdin && h && h.length && stdinSends(h, prev, depth, names)) return true
     if (h && h.length && !cont && (runtimeWordSends(h, depth, names, prev, structural) || opaqueVarHead(h, names, prev, structural))) return true
+    const n = h ? emptyRun(h, names) : 0 // card 09e84166
+    // a sender or `mail` right behind them stays with senderAnyPositionSends, which reads it behind a hidden head
+    // (`$W sendmail kapu` is prose)
+    if (n && n < h.length && !SENDER_PROG.test(basename(h[n])) && !MAIL_PROG.test(basename(h[n]))) {
+      if (drops >= MAX_EMPTY_DROPS) return true
+      const rest = sliceTok(h, n)
+      for (const a of ['cont', 'piped', 'grp']) if (toksIn[a] !== undefined) rest[a] = toksIn[a]
+      if (segmentIsSend(rest, depth, names, prev, structural, nostdin, drops + 1)) return true
+    }
   }
   if (stdin && !cont && !comment) {
     // 42d8f042 (N1): the consumer of a pipe behind a wrapper the head walk does not step over (`| arch -arm64 bash`),
@@ -4625,7 +4680,7 @@ function segmentIsSend(toksIn, depth, names = null, prev = null, structural = fa
   if (!redirs.length || k >= toksIn.length) return false
   const moved = pickTok(toksIn, [...front, ...Array.from({ length: toksIn.length - k }, (_, i) => k + i), ...redirs])
   for (const a of ['cont', 'piped', 'grp']) if (toksIn[a] !== undefined) moved[a] = toksIn[a]
-  return segmentIsSend(moved, depth, names, prev, structural, nostdin)
+  return segmentIsSend(moved, depth, names, prev, structural, nostdin, drops)
 }
 
 // Literal values are seen in the ORDER of the line (the shell expands `$s a@b.hu; s=sendmail` before
