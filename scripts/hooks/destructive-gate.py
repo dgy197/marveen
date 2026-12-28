@@ -1880,7 +1880,7 @@ def _brace_hashes(text):
         elif t == '}' and opened:
             found = opened.pop()
             out += found
-        elif t == '#' and opened and text[m.start() - 1] in ' \t\n;|&()`':
+        elif t == '#' and opened and text[m.start() - 1] in ' \t;|&()`':   # a line of its own: see QUOTEDHASH
             opened[-1].append(m.start())
     return out
 
@@ -1911,6 +1911,8 @@ _CODE_FLAGS = {'python': 'c', 'node': 'ep', 'perl': 'eE', 'ruby': 'e', 'php': 'r
 _CODE_VALUE_FLAGS = {'python': ('-W', '-X'), 'node': ('-r', '--require'), 'perl': ('-I',), 'ruby': ('-I', '-r'), 'php': ('-c', '-d')}
 _PRINT_FORMAT_RE = re.compile(r'(?:%[-+ #0-9.]*[a-zA-Z%]|\\[ntr]|\s)*')
 _SSH_VALUE_LETTERS = 'BbcDEeFIiJLlmOopPQRSWw'
+# `cat <<EOF && bash`: the body is the input of the first command, and nothing feeds that bare shell.
+_UNFED_RE = re.compile(r'(<<-?[ \t]*[\'"]?\w+[\'"]?[ \t]*)(?:&&|\|\|)[ \t]*(?:ba|z|da|k)?sh[ \t]*(?=\n|\Z)')
 
 
 def _substituted(word):
@@ -2023,7 +2025,7 @@ def _fed_kinds(commands):
         words = todo.pop()
         k = _command_word(words)
         if words[k:k + 1] in (['builtin'], ['command']) and words[k + 1:k + 2] not in (['-v'], ['-V']):
-            k += 1
+            words, k = words[k + 1:], 0                         # `command grep bash` is a grep
         if k >= len(words) or words[k] == 'command':
             continue
         if words[k] in ('eval', 'source', '.'):
@@ -2066,7 +2068,10 @@ def _fed_texts(cmd, text):
     here-strings, those inside `$(...)` and backticks in double quotes too."""
     out = {}
     bodies, _plain, opens = _shell_lex(cmd)[:3]
+    foreign = set(_foreign_ranges(cmd, True))                # the program of a python or node is no data
     for (a, b, _runs), (_line, at, end, _eol, _ticks) in zip(bodies, opens):
+        if (a, b) in foreign:
+            continue
         out[cmd[a:b]] = None
         if not re.search(r'[\'"\\]', cmd[at:end]):
             out[re.sub(r'\\([\\$`\n])', lambda m: m.group(1).strip('\n'), cmd[a:b])] = None
@@ -3631,15 +3636,15 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False, _hashes
                 _tails_seen.add(('payload', payload, where, _depth))
         # REMOTECMD (575910f8): the folder over there is not known, so a relative path cannot be judged. Checked too, not instead.
         for sub in _remote_scripts(commands):
-            if sub == cmd or (sub, None) in _tails_seen:
+            if sub == cmd or (sub, None) in _tails_seen or not re.search(r'\s', sub.strip()):    # `ssh h rm` has no target
                 continue
             if _depth >= _MAX_NEST:
                 block('Tul melyen agyazott parancs (%d szint): a kapu nem tudja vegigkovetni, ezert nem engedi at.' % _depth)
             check_bash(sub, _depth + 1, None)
             _tails_seen.add((sub, None))
         # FEDPROG (575910f8, a5e0592b): a consumer in the line makes its data a program. Checked too, not instead.
-        kinds = _fed_kinds(commands)
-        for data in _fed_texts(cmd, around if script is None else script) if kinds else ():
+        kinds = _fed_kinds(_shell_words(_UNFED_RE.sub(r'\1', around)))
+        for data in _fed_texts(cmd, around) if kinds else ():
             if 'sh' in kinds and data != cmd and (data, None) not in _tails_seen:
                 if _depth >= _MAX_NEST:
                     block('Tul melyen agyazott parancs (%d szint): a kapu nem tudja vegigkovetni, ezert nem engedi at.' % _depth)
