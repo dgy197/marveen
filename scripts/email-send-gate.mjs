@@ -5980,8 +5980,15 @@ const SSH_DEST = /^(ssh(?:[ \t]+(?:-T|-F[ \t]+none|-[ip][ \t]+[\w~/.-]+|-o[ \t]+
 const SSH_BODY = /^[ \t]+'(?:(?!PATH=|IFS=|ENV=|BASH|LD_|SHELLOPTS=|PS4=|PY=(?!\/usr\/bin\/python3(?:\.\d+)? ))[A-Z_]+=[\w./-]+ )*bash --noprofile --norc -s' <<'(\w+)'\n/
 // The simple commands of a shell text as word lists (an expansion reads as \0, a quoted heredoc body hangs on its command),
 // or null for anything not followed. One pass; $( ) and ( ) are read as commands of their own.
-function shellCommands(text) {
-  const cmds = [], defs = new Set()
+// card f874cc69: a function name stands for its body only where the definition has run for certain: earlier in the same list of
+// commands or in one around it (the text, a ( ), a $( ), a case arm), with no if, loop, group or function around it in that list,
+// no && || | before it and no & | after it. Anywhere else the name is the program of that name. A shell looks these names up
+// before its functions, some only in posix mode:
+const NO_FUNCTION = /^(?:break|continue|eval|exec|exit|export|readonly|return|set|shift|source|times|trap|unset|time|coproc|function|select|in|if|then|else|elif|fi|do|done|while|until|for|case|esac)$/
+const BLOCK_END = { if: 'fi', while: 'done', until: 'done', for: 'done', '{': '}' }
+function shellCommands(text, outer) { // outer: the functions known around a case arm
+  const cmds = []
+  let defs = outer ?? new Set() // of the list being read
   let i = 0, nest = 0
   const KEY = new Set(['if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', '!', '{', '}', 'esac'])
   // a word from i: its value (quotes taken off), and whether an expansion stands in it; $( ) is read as commands of its own
@@ -6024,13 +6031,17 @@ function shellCommands(text) {
   function list(end) { // commands up to `end` (undefined: the end of the text)
     if (++nest > 200) return false // a count of the lists read, so a deep nest ends here and not on the stack
     let cur = [], here = [], start = true
+    const open = [] // the words that close the blocks around this place, 'def' for a function
+    const around = defs
+    defs = new Set(around)
     const close = () => { if (cur.length) cmds.push(cur); cur = []; start = true }
     for (;;) {
       const c = text[i]
-      if (c === undefined) { close(); return end === undefined }
+      if (c === undefined) { close(); return end === undefined && !open.length }
       if (c === ' ' || c === '\t') { i++; continue }
       if (c === '\n') {
-        close(); i++
+        const joined = cur.joined && !cur.length && !cur.env // a && at the end of a line goes on in the next one
+        close(); i++; cur.joined = joined
         for (const tag of here) { // a quoted heredoc: its body is kept as one word of the command it feeds
           const e = text.indexOf('\n' + tag.t + '\n', i - 1)
           const last = e < 0 && text.endsWith('\n' + tag.t) ? text.length - tag.t.length - 1 : e
@@ -6040,7 +6051,7 @@ function shellCommands(text) {
         here = []; continue
       }
       if (c === '#' ) return false
-      if (c === ')') { close(); i++; if (end === ')') return true; return false }
+      if (c === ')') { close(); i++; defs = around; return end === ')' && !open.length }
       if (c === '(') { if (!start) return false; i++; if (!list(')')) return false; continue }
       if (text.startsWith('[[ ', i) && start) { // a test: its $( ) are commands, its operators are not
         i += 3
@@ -6053,17 +6064,31 @@ function shellCommands(text) {
         }
         cur = [{ v: '[[', dyn: false }]; start = false; continue
       }
-      if (c === ';' || c === '|' || c === '&') { close(); i++; continue }
+      if (c === ';' || c === '|' || c === '&') { close(); i++; cur.joined = c !== ';'; continue }
       const redir = /^(?:\d?>&\d|\d?>\/dev\/null|<<'(\w+)'|<[ ]?(\/proc\/1\/cmdline)(?=\s))/.exec(text.slice(i, i + 60))
-      if (redir) { i += redir[0].length; if (redir[1]) here.push({ t: redir[1], cmd: cur }); continue }
+      if (redir) { i += redir[0].length; if (start) cur.env = true; if (redir[1]) here.push({ t: redir[1], cmd: cur }); continue }
       if (c === '<' || c === '>') return false
       const at = i, w = word()
       if (w === null || i === at) return false
+      if (start && !w.quoted && !w.dyn && (KEY.has(w.v) || w.v === 'for' || w.v === 'case')) {
+        if (cur.env) return false // after NAME=VALUE or a redirection the shell takes it as a program name
+        if (BLOCK_END[w.v]) open.push(BLOCK_END[w.v])
+        else if (/^(?:fi|done|\}|esac)$/.test(w.v)) {
+          const last = open.pop()
+          if (last === 'def' ? w.v !== '}' || !/^[ \t]*(?:[;\n]|$)/.test(text.slice(i, i + 200)) : last !== w.v) return false
+        }
+      }
       if (start && !w.quoted && !w.dyn && KEY.has(w.v)) continue
       if (start && w.v === 'case' && !w.quoted) { if (!caseBlock()) return false; close(); continue }
-      if (start && !w.quoted && !w.dyn && text.startsWith('()', i)) { if (!/^\w+$/.test(w.v)) return false; defs.add(w.v); i += 2; continue }
+      if (start && !w.quoted && !w.dyn && text.startsWith('()', i)) {
+        const body = /^\(\)[ \t\n]*\{(?=[ \t\n])/.exec(text.slice(i, i + 200))
+        if (!body || cur.env || !/^\w+$/.test(w.v) || NO_FUNCTION.test(w.v)) return false
+        if (!open.length && !cur.joined) defs.add(w.v)
+        open.push('def'); i += body[0].length; continue
+      }
       if (start && /^\w+=/.test(text.slice(at)) && !/^(?:PATH|IFS|BASH_ENV|ENV|LD_\w+|DYLD_\w+)=/.test(text.slice(at))) { cur.env = true; continue }
       w.src = text.slice(at, i)
+      if (!cur.length) cur.known = defs.has(w.v)
       cur.push(w); start = false
     }
   }
@@ -6088,12 +6113,12 @@ function shellCommands(text) {
       i += m[0].length
       const e = text.indexOf(';;', i)
       if (e < 0) return false
-      const sub = shellCommands(text.slice(i, e))
+      const sub = shellCommands(text.slice(i, e), defs)
       if (sub === null) return false
       cmds.push(...sub.cmds); i = e + 2
     }
   }
-  return list(undefined) ? { cmds, defs } : null
+  return list(undefined) ? { cmds } : null
 }
 const noProgramIn = (s) => !/[\\`]|\bprogram\b/i.test(s) // psql: no \! \o \g, no COPY ... TO PROGRAM
 function awkOnlyReads(args) {
@@ -6279,7 +6304,7 @@ function onlyReads(text, depth = 0) {
     if (head.dyn || (words.body !== undefined && !noProgramIn(words.body))) return false
     if (head.v === 'docker') return dockerOnlyReads(args, depth)
     if (READ_FORMS.has(head.v)) return READ_FORMS.get(head.v)(args)
-    return read.defs.has(head.v) // a function of this text: its body was read with the rest
+    return words.known // a function of this text: its body was read with the rest
   })
 }
 // The command with the ssh destination set aside, or as it is.
