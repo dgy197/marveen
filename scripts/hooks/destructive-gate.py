@@ -1789,6 +1789,54 @@ def _variable_scripts(commands):
     return list(out)
 
 
+def _level_scripts(text):
+    """`echo "$(echo ")"; rm -rf x)"`: inside `$(` in double quotes a new level of quoting starts."""
+    text = _blank_ranges(text, [r for r in _shell_lex(text)[1] if text[r[0]] == '#'])
+    out, quoted, i, n = [], False, 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == '\\':
+            i += 2
+        elif c == "'" and not quoted:
+            e = text.find("'", i + 1)
+            i = n if e < 0 else e + 1
+        elif quoted and text.startswith('$(', i) and not text.startswith('$((', i):
+            end = _subst_end(text, i + 1)
+            body = text[i + 2:end - 1 if text[end - 1:end] == ')' else end]
+            if '"' in body or "'" in body:               # without a quote the other readings have the same text
+                out.append(body)
+            i = max(end, i + 2)
+        else:
+            quoted = quoted != (c == '"')
+            i += 1
+    return out
+
+
+def _expansion_quotes(text):
+    """`"${X:-'}")'}"; rm -rf x`: the text with what two apostrophes hold inside `${...}` in double quotes blanked."""
+    ranges, quoted, braces, i, n = [], False, 0, 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == '\\':
+            i += 2
+            continue
+        if c == "'" and (braces or not quoted):
+            e = text.find("'", i + 1)
+            if e >= 0:
+                if braces:
+                    ranges.append((i, e + 1))
+                i = e
+        elif c == '"':
+            quoted = not quoted
+        elif quoted and text.startswith('${', i):
+            braces += 1
+            i += 1
+        elif c == '}' and braces:
+            braces -= 1
+        i += 1
+    return _blank_ranges(text, ranges)
+
+
 def _open_scripts(commands):
     return (_alias_scripts(commands) + _positional_scripts(commands) + _brace_scripts(commands) + _ssh_scripts(commands)
             + _git_alias_scripts(commands) + _variable_scripts(commands))
@@ -3081,7 +3129,7 @@ _FIND_DELETE_SUBST_RE = re.compile(r'(?<![\w/.\-"\x27])find\b[^;&|\n]*(?:\$\(|`)
                                    r'(?<![\w/.\-"\x27])find\b[^;&|\n]*-delete\b[^;&|\n]*(?:\$\(|`)')
 
 
-def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False, _hashes=True, _ticks=True):
+def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False, _hashes=True, _ticks=True, _quotes=True):
     # COMMENTQUOTE1226: `ls # don't` opens no quote, `$'\\''` closes none: the next line runs. Checked without those marks too,
     # not instead.
     if not _depth:
@@ -3122,6 +3170,10 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False, _hashes
         script = _shell_script(cmd)
         if script is not None and script != cmd:
             check_bash(script, _depth, cwd, True)
+        # OPENFORMS (48484f3f): an apostrophe inside `${...}` in double quotes may quote a `"` or a `}`. Checked too, not instead.
+        unquoted = _expansion_quotes(cmd) if _quotes and _hashes else cmd
+        if unquoted != cmd:
+            check_bash(unquoted, _depth, cwd, _quotes=False)
     # QUOTEDHASH1226: `echo 'a\n# b'`: that line is no comment, and blanking it takes the end of the quote away, so what follows
     # would be prose. Checked with only the text in the quote blanked too, not instead. The variants above do not start it again
     # (`_hashes`): it has the same variants itself.
@@ -3273,7 +3325,8 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False, _hashes
             check_bash(script_of_git, _depth, cwd if cds in ([], [0]) else None, _written_out=True)
         # TAILCHECK1226: and what stands behind a command that the gate does not know.
         dollar_names = _dollar_names(around if script is None else script)
-        for sub in [s for words in commands for s in _tail_scripts(words, dollar_names)] + _open_scripts(commands):
+        for sub in [s for words in commands for s in _tail_scripts(words, dollar_names)] + _open_scripts(commands) + _level_scripts(
+                around if script is None else script):
             where = cwd if cds in ([], [0]) else None
             if not sub.strip() or sub == cmd or (sub, where) in _tails_seen:
                 continue
