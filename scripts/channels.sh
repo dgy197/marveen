@@ -2331,6 +2331,16 @@ _answer_accept_dialog() {
 }
 
 _eperm_restarted=0
+# Card a719cfbd: the EPERM branch below is for a launch that FAILED. Once the input
+# prompt is drawn the launch succeeded and the guard ends, so an error text the
+# working session prints can no longer kill it. If a library cannot be loaded the
+# guard works as before.
+_boot_up_known=0
+# shellcheck source=lib/main-rename.sh
+# shellcheck source=lib/main-boot-guard.sh
+if . "$INSTALL_DIR/scripts/lib/main-rename.sh" && . "$INSTALL_DIR/scripts/lib/main-boot-guard.sh"; then
+  _boot_up_known=1
+fi
 # #2389: the guard watches the pane for CHANNELS_BOOT_GUARD_S seconds (default
 # 90, was a fixed 12). REPORTED (2026-10-31, Linux/Discord): on a lagging boot
 # the trust dialog was drawn after the 12 s window, nobody answered it, and the
@@ -2344,12 +2354,17 @@ while [ "$i" -lt "$_boot_guard_s" ]; do
   i=$((i + 1))
   sleep 1
   pane=$($TMUX capture-pane -t "=$SESSION:" -p 2>/dev/null || true)
+  if [ "$_boot_up_known" = "1" ] \
+    && main_boot_session_up "$pane" "$($TMUX display-message -p -t "=$SESSION:" '#{pane_dead}' 2>/dev/null || true)"; then
+    break
+  fi
   case "$pane" in
     *"EPERM"*|*"Operation not permitted"*|*"operation not permitted"*)
       if [ "$_eperm_restarted" = "0" ]; then
         _eperm_restarted=1
         $TMUX kill-session -t "=$SESSION:" 2>/dev/null
         _CHANNELS_STARTDIR="$(mktemp -d /tmp/marveen-channels-XXXXXX)"
+        echo "channels.sh: $(date '+%Y-%m-%dT%H:%M:%S%z') WARNING: the launch failed with EPERM, starting the main session from $_CHANNELS_STARTDIR -- the project hooks and gates do NOT run there (card a719cfbd)" >&2
         # Carry the project CLAUDE.md into the fallback cwd so the session keeps
         # Marveen's instructions/personality instead of running as a generic,
         # context-less assistant (the biggest degradation of the /tmp fallback).
@@ -2401,7 +2416,7 @@ while [ "$i" -lt "$_boot_guard_s" ]; do
       ;;
   esac
 done
-unset _eperm_restarted _boot_guard_s
+unset _eperm_restarted _boot_guard_s _boot_up_known
 
 # Set agent name once the session is ready. (/remote-control dropped: the operator no
 # longer uses Remote Control.)

@@ -60,6 +60,7 @@ import { startStuckInputWatcher } from './web/stuck-input-watcher.js'
 import { startMessageSeenSweep } from './web/message-seen-sweep.js'
 import { startMidTurnCommandWatcher } from './web/midturn-commands.js'
 import { startInboxNudgeWatcher } from './web/inbox-nudge-watcher.js'
+import { startMainCwdWatcher } from './web/main-cwd-watcher.js'
 import { startStuckToolCallWatcher } from './web/stuck-tool-call-watcher.js'
 import { startReauthHealer } from './web/reauth-healer.js'
 import { startAutoRestartRunner } from './web/auto-restart-runner.js'
@@ -728,6 +729,9 @@ export function startWebServer(port = 3420): http.Server {
   const inboxNudgeInterval = servicesOff ? undefined : startInboxNudgeWatcher()
   if (!servicesOff) logger.info('Inbox nudge watcher started (20s poll, 55s offset)')
 
+  const mainCwdInterval = servicesOff ? undefined : startMainCwdWatcher()
+  if (!servicesOff) logger.info('Main-session folder watcher started (60s poll)')
+
   const reauthHealerInterval = servicesOff ? undefined : startReauthHealer()
   if (!servicesOff && reauthHealerInterval) logger.info('Reauth healer started (3min poll, 90s offset)')
 
@@ -1098,6 +1102,7 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
     if (midTurnCommandInterval) clearInterval(midTurnCommandInterval)
     clearInterval(stuckToolCallInterval)
     if (inboxNudgeInterval) clearInterval(inboxNudgeInterval)
+    if (mainCwdInterval) clearInterval(mainCwdInterval)
     if (reauthHealerInterval) clearInterval(reauthHealerInterval)
     clearInterval(autoRestartInterval)
     clearInterval(modelFallbackInterval)
