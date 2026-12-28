@@ -3372,15 +3372,19 @@ def _names_from_head(h, names, depth: int) -> None:
         for t in h[1:]:
             if not t.startswith(("-", "<", ">")):
                 _add_runtime(names, t)
-    elif w == "printf":
+    elif w in ("printf", "print"):
         k = 1
         while k < len(h):
-            if h[k] == "-v" and k + 1 < len(h):
+            # card 09e84166: zsh `print -v NAME TEXT` sets NAME like printf -v; its v may stand behind other options (`-r -v`, `-rv`)
+            v = re.match(r"-[abcDilmnNoOpPrRsSzv]*?v" if w == "print" else r"-v", h[k])
+            if v and len(h[k]) > v.end():
+                _add_runtime(names, h[k][v.end():])
+                k += 1
+            elif v and k + 1 < len(h):
                 _add_runtime(names, h[k + 1])
                 k += 2
-            elif h[k].startswith("-v") and len(h[k]) > 2:
-                _add_runtime(names, h[k][2:])
-                k += 1
+            elif w == "print" and re.match(r"-[A-Za-z]+\Z", h[k]):
+                k += 2 if h[k][-1] in "CfuxX" else 1
             else:
                 break
     elif w == "getopts":
@@ -5161,7 +5165,63 @@ def _runner_call_strings(prog, rest):
     return list(dict.fromkeys(out))
 
 
-def _segment_is_send(toks, depth: int, names=None, prev=None, structural: bool = False, _nostdin: bool = False) -> bool:
+# card 09e84166: a word of nothing but expansions (`$e`, `"${e}"`, `$a$b`, `$(x)`, an empty quoted word) may be no word
+# at all, and the shell then runs what stands behind it (`$e curl ...`). Such words at a head are dropped and the rest is one
+# more reading: it can only add a deny. A name the line assigns a non-blank literal stays (_runtime_word_sends judges it).
+# Every `$e nohup $e nohup ...` turn is one call, so past _MAX_EMPTY_DROPS turns the segment is a send (fail-closed).
+# Mirrors mayBeNoWord in email-send-gate.mjs. One pass, brackets are counted: linear.
+_MAX_EMPTY_DROPS = 4   # a turn may be read twice (the redirections-moved reading): 2^4 calls at most
+_PARAM_NAME = re.compile(r"\$(?:[0-9@*]|[A-Za-z_][A-Za-z0-9_]*)")
+
+
+def _may_be_no_word(w: str) -> bool:
+    i, size = 0, len(w)
+    while i < size:
+        if w[i] == "`":
+            end = w.find("`", i + 1)
+            if end < 0:
+                return False
+            i = end + 1
+            continue
+        if w[i] != "$":
+            return False
+        c = w[i + 1:i + 2]
+        if c == "{" or (c == "(" and w[i + 2:i + 3] != "("):   # `$((...))` is a number, never empty
+            close, level = "}" if c == "{" else ")", 0
+            i += 1
+            while i < size:
+                if w[i] == c:
+                    level += 1
+                elif w[i] == close:
+                    level -= 1
+                    if level == 0:
+                        break
+                i += 1
+            if level:
+                return False
+            i += 1
+        else:
+            mt = _PARAM_NAME.match(w, i)
+            if not mt:
+                return False
+            i = mt.end()
+    return True
+
+
+def _empty_run(h, names) -> int:
+    """How many words at the start of the head h may be no word at all."""
+    n = 0
+    while n < len(h) and _may_be_no_word(h[n]):
+        mt = re.match(r"^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?\Z", h[n])
+        if (names and mt and mt.group(1) in names[0] and (_UNSET_MARK + mt.group(1)) not in names[1]
+                and not any(_BLANK_LITERAL.match(v) for v in names[0][mt.group(1)])):
+            break
+        n += 1
+    return n
+
+
+def _segment_is_send(toks, depth: int, names=None, prev=None, structural: bool = False, _nostdin: bool = False,
+                     _drops: int = 0) -> bool:
     cont = isinstance(toks, _Seg)   # CCDA9C57 (N4b, S): a continuation is no command start: R1/R2 skip it
     if any("\0" in t for t in toks):   # the NUL marker kept by _nul_segments: eval / source / . read the text themselves
         return True
@@ -5220,6 +5280,17 @@ def _segment_is_send(toks, depth: int, names=None, prev=None, structural: bool =
             return True
         if h and not cont and (_runtime_word_sends(h, depth, names, prev, structural) or _opaque_var_head(h, names, prev, structural)):
             return True
+        n = _empty_run(h, names) if h else 0   # card 09e84166
+        # a sender or `mail` right behind them stays with _sender_any_position_sends, which reads it behind a hidden head
+        # (`$W sendmail kapu` is prose)
+        if n and n < len(h) and not _SENDER_PROG.match(_basename(h[n])) and not _MAIL_PROG.match(_basename(h[n])):
+            if _drops >= _MAX_EMPTY_DROPS:
+                return True
+            rest = toks.__class__(h[n:])
+            if hasattr(toks, "grp"):
+                rest.grp = toks.grp
+            if _segment_is_send(rest, depth, names, prev, structural, _nostdin, _drops + 1):
+                return True
     if stdin and not cont and not comment:
         # 42d8f042 (N1): the consumer of a pipe behind a wrapper the head walk does not step over (`| arch -arm64 bash`),
         # a shell variable (`| $BASH`) or `sudo -s` / `su`: its stdin is judged like a shell's or an interpreter's.
@@ -5256,7 +5327,7 @@ def _segment_is_send(toks, depth: int, names=None, prev=None, structural: bool =
     moved = toks.__class__([*front, *toks[k:], *redirs])
     if hasattr(toks, "grp"):
         moved.grp = toks.grp
-    return _segment_is_send(moved, depth, names, prev, structural, _nostdin)
+    return _segment_is_send(moved, depth, names, prev, structural, _nostdin, _drops)
 
 
 # Literal values are seen in the ORDER of the line (the shell expands `$s a@b.hu; s=sendmail` before
