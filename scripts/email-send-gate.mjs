@@ -4558,7 +4558,7 @@ function runnerCallStrings(prog, rest) {
 // more reading: it can only add a deny. A name the line assigns a non-blank literal stays (runtimeWordSends judges it).
 // Every `$e nohup $e nohup ...` turn is one call, so past MAX_EMPTY_DROPS turns the segment is a send (fail-closed).
 // Mirrors _may_be_no_word in hooks/outgoing-copy-gate.py. One pass, brackets are counted: linear.
-const MAX_EMPTY_DROPS = 8 // a turn may be read twice (the redirections-moved reading): 2^8 calls at most
+const MAX_EMPTY_DROPS = 4 // a turn may be read twice (the redirections-moved reading): 2^4 calls at most
 function mayBeNoWord(w) {
   let i = 0
   while (i < w.length) {
