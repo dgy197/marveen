@@ -5765,7 +5765,8 @@ function readingsOf(src, spans, loose = false) {
 // For every position, where a quote, a substitution or a value that is open there ends (-1: nowhere). Filled from the end of
 // the text, one step per position, so a text made of openings costs no more than any other.
 // loose (card ff558ffb) is one more reading, made only for a text that may need it (prefixedCdReadings), next to the one
-// above: a comment inside (...) or $(...) holds no quote and no ).
+// above: a comment inside (...) or $(...) holds no quote and no ); inside ${...} a ( is a letter, "${Z:-(}" (card 042123be);
+// inside $((...)) and $[...] a quote is a letter, so "$((##'"))" ends at its )).
 function openEnds(s, zsh = false, loose = false) {
   const n = s.length
   let eol = n // loose: the next newline at or behind i
@@ -5773,6 +5774,7 @@ function openEnds(s, zsh = false, loose = false) {
   const [single, ansi, tick, double, paren, brace, bracket, value, step, separator] = Array.from({ length: 10 }, table)
   const [softBrace, softBracket, softParen] = zsh ? [table(), table(), table()] : [brace, bracket] // an apostrophe is a letter in these
   value[n] = value[n + 1] = separator[n] = separator[n + 1] = n
+  const [mathParen, mathBracket] = loose ? [table(), table()] : []
   for (let i = n - 1; i >= 0; i--) {
     const c = s[i]
     const two = c + (s[i + 1] ?? '')
@@ -5781,8 +5783,8 @@ function openEnds(s, zsh = false, loose = false) {
     ansi[i] = c === "'" ? i : ansi[plain]
     tick[i] = c === '`' ? i : tick[plain]
     // the last character of what opens at i: in "..." only a substitution opens
-    const sum = zsh && two === '$(' && s[i + 2] === '(' ? softParen[i + 3] : -1 // $((...)) is arithmetic when its )) stand together
-    const subst = sum >= 0 && s[sum + 1] === ')' ? sum + 1 : two === '$(' ? paren[i + 2] : two === '${' ? softBrace[i + 2] : two === '$[' ? softBracket[i + 2] : c === '`' ? tick[i + 1] : -1
+    const sum = (zsh || loose) && two === '$(' && s[i + 2] === '(' ? (loose ? mathParen : softParen)[i + 3] : -1 // $((...)) is arithmetic when its )) stand together
+    const subst = sum >= 0 && s[sum + 1] === ')' ? sum + 1 : two === '$(' ? paren[i + 2] : two === '${' ? softBrace[i + 2] : two === '$[' ? (loose ? mathBracket : softBracket)[i + 2] : c === '`' ? tick[i + 1] : -1
     const bare = two === '${' ? brace[i + 2] : subst
     const piece = bare >= 0 ? bare
       : c === "'" ? single[i + 1] : c === '"' ? double[i + 1] : two === "$'" ? ansi[i + 2]
@@ -5791,7 +5793,12 @@ function openEnds(s, zsh = false, loose = false) {
     double[i] = c === '"' ? i : double[subst >= 0 ? subst + 1 : plain]
     if (c === '\n') eol = i
     paren[i] = c === ')' ? i : paren[loose && c === '#' && (!i || /[\s;&|()]/.test(s[i - 1])) ? eol : next]
-    brace[i] = c === '}' ? i : brace[next]
+    brace[i] = c === '}' ? i : brace[loose && bare < 0 && (c === '(' || two === '<(' || two === '>(') ? plain : next]
+    if (loose) {
+      const within = subst >= 0 ? subst + 1 : plain
+      mathParen[i] = c === ')' ? i : mathParen[c === '(' && mathParen[i + 1] >= 0 ? mathParen[i + 1] + 1 : within]
+      mathBracket[i] = c === ']' ? i : mathBracket[c === '[' && mathBracket[i + 1] >= 0 ? mathBracket[i + 1] + 1 : within]
+    }
     bracket[i] = c === ']' ? i : bracket[c === '[' && bracket[i + 1] >= 0 ? bracket[i + 1] + 1 : next]
     if (zsh) {
       const soft = subst >= 0 ? subst + 1 : c === '"' && double[i + 1] >= 0 ? double[i + 1] + 1 : plain
@@ -5987,14 +5994,17 @@ export function prefixedCdReadings(command) {
   const ways = [[false, false], [true, false], [false, true]]
   const soft = /\$(?:[{[]|\(\()/.test(command) && command.includes("'")
   // the loose reading of openEnds costs nothing on a text without its triggers
-  const comment = command.includes('$(') && /(?:^|[\s;&|()])#/.test(command)
+  const quoted = (command.includes('$(') && /(?:^|[\s;&|()])#/.test(command)) || /\$\{[^}($]*[($]/.test(command)
+  const math = command.includes("'") && /\$(?:\\\r?\n)*(?:\[|\((?:\\\r?\n)*\()/.test(command)
   const plain = ways.slice()
   if (soft) ways.push(...plain.map((way) => [...way, true]))
-  if (comment) for (const zsh of soft ? [false, true] : [false]) ways.push(...plain.map((way) => [...way, zsh, true]))
+  for (const zsh of [...(quoted ? [false] : []), ...(math || (quoted && soft) ? [true] : [])]) ways.push(...plain.map((way) => [...way, zsh, true]))
   for (const start of new Set([command, otherCdReading(command)])) {
     out.add(start)
+    // both shells join the line of a $ with the (( or [ behind a backslash at its end
+    const joined = start.replace(/\$(?:\\\r?\n)*(?:\((?:\\\r?\n)*(?=\()|(?=\[))/g, (open) => open.replace(/\\\r?\n/g, ''))
     for (const [outer, narrow, zsh, loose] of ways) {
-      let text = start
+      let text = loose ? joined : start
       for (let round = 0; ; round++) {
         const next = withoutCdPrefix(text, outer, narrow, seen, zsh, loose)
         if (next === text) break

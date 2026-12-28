@@ -94,3 +94,22 @@ describe('card ff558ffb: a quote in a comment inside $(...) opens nothing', () =
     both(`Y=$(: # "\n) cd ${work} && cat notes.md`, false)
   })
 })
+
+describe('card 042123be: a ( inside ${...} and a quote inside arithmetic are letters', () => {
+  it('the cd behind such a value is followed', () => {
+    const forms: [string, string][] = [
+      ...['(', '<(', '((', '{(', 'a(b', '#('].map((v): [string, string] => [`"\${Z:-${v}}"`, ' ; echo ")" z']),
+      ['${Z:-(}', ' ; echo ")" z'],
+      [`"$((##'"))"`, ''],
+      [`"\${Z:-$((##'"))}"`, ''],
+      [`$[##'"]`, ` ; : "'" '"' z`],
+      [`$\\\n((##'))x`, ` ; : "'" '"' z`],
+      [`$\\\n[##']`, ` ; echo ']' z`],
+    ]
+    for (const [value, tail] of forms) {
+      both(`Y=${value} cd ${store} && ${WRITE}${tail}`, true)
+      both(`Y=${value} cd ${work} && ${WRITE}${tail}`, false)
+    }
+    both(`echo "\${Z:-(none)}" && ls`, false)
+  })
+})
