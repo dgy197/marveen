@@ -6136,7 +6136,7 @@ const PY_BUILTINS = new Set(('ArithmeticError AssertionError AttributeError Base
   'NotImplementedError OverflowError PendingDeprecationWarning PermissionError ProcessLookupError PythonFinalizationError ReferenceError ' +
   'ResourceWarning RuntimeError RuntimeWarning StopAsyncIteration StopIteration SyntaxError SyntaxWarning SystemError SystemExit TabError ' +
   'TimeoutError TypeError UnboundLocalError UnicodeDecodeError UnicodeEncodeError UnicodeError UnicodeTranslateError UnicodeWarning ' +
-  'UserWarning Warning ZeroDivisionError abs aiter all anext any ascii bin breakpoint bytearray bytes callable chr classmethod compile ' +
+  'UserWarning Warning ZeroDivisionError _IncompleteInputError abs aiter all anext any ascii bin breakpoint bytearray bytes callable chr classmethod compile ' +
   'complex copyright credits delattr dir divmod eval exec exit filter format frozendict frozenset getattr globals hasattr hash help hex id input ' +
   'issubclass iter license locals map max memoryview min object oct ord pow property quit range repr reversed round sentinel set setattr slice ' +
   'staticmethod sum super tuple vars zip').split(' '))
@@ -6197,7 +6197,19 @@ function pythonWordsKnown(body) {
     const end = { def: ')', for: 'in' }[toks[i]]
     if (end) for (let k = i + 1; k < toks.length && toks[k] !== end; k++) if (isName(toks[k])) own.add(toks[k])
   }
-  if ([...own].some((n) => PY_WORDS.has(n) || PY_BUILTINS.has(n))) return false
+  // card 582be950: a parameter after a call in the head (`def f(a: g(), json)`) is a name too. It is only held against the lists,
+  // it is not one of `own`: that would let more through.
+  const inHeads = []
+  for (let i = 0; i < toks.length; i++) {
+    if (toks[i] !== 'def') continue
+    let open = 0
+    for (let k = i + 1; k < toks.length; k++) {
+      if (/^[([{]$/.test(toks[k])) open++
+      else if (/^[)\]}]$/.test(toks[k]) && --open <= 0) break
+      else if (isName(toks[k])) inHeads.push(toks[k])
+    }
+  }
+  if ([...own, ...inHeads].some((n) => PY_WORDS.has(n) || PY_BUILTINS.has(n))) return false
   if (!pythonTargetsKnown(toks, starts)) return false
   return toks.every((t, i) => {
     if (t === '.') return PY_ATTRS.has(toks[i + 1])
