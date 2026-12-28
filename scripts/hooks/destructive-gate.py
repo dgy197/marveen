@@ -1587,8 +1587,52 @@ def _alias_scripts(commands):
     return list(out)
 
 
+_POSITIONAL_RE = re.compile(r'"\$(?:\{([0-9@*])\}|([0-9@*]))"|\$(?:\{([0-9@*])\}|([0-9@*]))')
+_MAX_FILLED = 200000                       # characters of filled-in scripts in one command; past that they are not written out
+
+
+def _positional_scripts(commands):
+    """`bash -c '$0 -rf ~' rm` and `set -- rm -rf ~; "$@"`: the script with the positional parameters filled in."""
+    out, outer, spent = {}, [], 0
+
+    def fill(script, values, size):
+        nonlocal spent
+        count = len(_POSITIONAL_RE.findall(script))
+        if not count or not values or spent + len(script) + count * size > _MAX_FILLED:
+            return
+
+        def one(m):
+            quoted = m.group(1) or m.group(2)
+            n = quoted or m.group(3) or m.group(4)
+            found = values[1:] if n in '@*' else values[int(n):int(n) + 1]
+            if found == [None]:
+                return m.group()
+            return _command_line(found) if quoted else ' '.join(found)
+        filled = _POSITIONAL_RE.sub(one, script)
+        spent += len(filled)
+        out[filled] = None
+
+    outer_size = 0
+    for words in commands:
+        k = _command_word(words)
+        if words[k:k + 1] == ['set']:
+            rest = words[k + 1:]
+            if '--' in rest or rest[:1] and rest[0][:1] not in ('-', '+'):
+                outer = [None] + rest[rest.index('--') + 1 if '--' in rest else 0:]
+                outer_size = sum(len(w) + 1 for w in outer[1:])
+            continue
+        if words[k:] and words[k].startswith('$'):
+            fill(' '.join(words[k:]), outer, outer_size)
+        for script in _command_scripts(words):
+            if _POSITIONAL_RE.search(script):
+                args = words[words.index(script) + 1:] if script in words else []
+                fill(script, args, sum(len(w) + 1 for w in args))
+                fill(script, outer, outer_size)
+    return list(out)
+
+
 def _open_scripts(commands):
-    return _alias_scripts(commands)
+    return _alias_scripts(commands) + _positional_scripts(commands)
 
 
 def _under(path, root):
