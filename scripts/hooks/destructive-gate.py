@@ -1563,7 +1563,8 @@ def _interpreter_words(commands):
                 out[m.group(1)] = None
                 if w[-1] in 'ceEpr':
                     out[''.join(words[i + 1:i + 2])] = None
-    return [p for p in out if p.strip()]
+    # whole comment lines do not run, the same rule as in interpreter_payloads
+    return [p for p in (_blank_ranges(p, _comment_ranges(p)) for p in out) if p.strip()]
 
 
 def _alias_scripts(commands):
