@@ -6,7 +6,7 @@ import {
   getDb, markPendingMessageFailed, countPairMessagesSinceHumanTurn, PAIR_BUDGET_HELD_PREFIX,
   closeOtelSpan,
   getPendingBacklogByAgent,
-  getSenderAuthReport, getCloserAuthReport, toServedMessage,
+  getSenderAuthReport, getCloserAuthReport, toServedMessage, describeDelivery, type MessageDelivery,
   countNewerMessagesForRows,
   getHeartbeatKanbanLive,
   COMPLETION_REPORT_PREFIX,
@@ -347,7 +347,7 @@ export function resultSummary(id: number, result: string | undefined | null): st
 // Added as a SEPARATE `freshness` object rather than folded into `content`: the
 // row is evidence (the system-directive rule compares `content` byte for byte
 // against the quoted directive), so the body must stay untouched.
-export type AgentMessageWithFreshness = AgentMessage & { freshness: MessageFreshness }
+export type AgentMessageWithFreshness = AgentMessage & { freshness: MessageFreshness; delivery: MessageDelivery }
 
 /**
  * aa93af76 (review R2): the GET /api/messages listing must not hand out the text of a row the server did not sign.
@@ -371,6 +371,7 @@ export function attachFreshness(messages: AgentMessage[]): AgentMessageWithFresh
   return messages.map((m) => ({
     ...toServedMessage(m),
     freshness: buildFreshnessInfo(nowMs - m.created_at * 1000, newer.get(m.id) ?? 0),
+    delivery: describeDelivery(m),
   }))
 }
 

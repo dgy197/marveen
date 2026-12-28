@@ -1390,6 +1390,11 @@ export function initDatabase(dbPathOverride?: string): void {
     END
   `)
 
+  // Card a719cfbd: a close of a still-pending row fills delivered_at, so that stamp alone cannot say whether the row
+  // ever reached the recipient's session. 1 = it did not (CLOSE_FILLS_DELIVERY, in every close statement). NULL on
+  // every other row, and on rows closed before this column.
+  try { db.exec('ALTER TABLE agent_messages ADD COLUMN delivery_backfilled INTEGER') } catch { /* exists */ }
+
   // One-time L1 backfill: federation system ids are now stored lowercase, but
   // rows written by a pre-L1 build (an install that federated with a
   // display-cased id like "Teodor/agent") keep their old case. Left alone,
@@ -5987,6 +5992,8 @@ export interface AgentMessage {
   // REPLAYNOENVELOPE1114: when requeueDeliveredOpenForAgent put this delivered row back to pending (see the
   // migration). Optional in the type for the same reason as urgent; null on every row it did not touch.
   redelivered_at?: number | null
+  // Card a719cfbd: 1 = delivered_at was filled by the close, the row never reached a session (see the migration).
+  delivery_backfilled?: number | null
   // HMACINBOUND1125: the server's signature (src/inbound-sig.ts), null on an unsigned row.
   inbound_sig?: string | null
 }
@@ -5997,10 +6004,52 @@ export interface AgentMessage {
  * row: a per-row verdict would tell a forger whether a stolen key still verifies, and the bodies must stay byte-identical
  * to the pre-card ones. Every route that returns a row (list, GET /:id, threads, voice mailbox) goes through this.
  */
-export function toServedMessage<T extends { sender_auth?: unknown; closer_auth?: unknown }>(row: T): Omit<T, 'sender_auth' | 'closer_auth'> {
+export function toServedMessage<T extends { sender_auth?: unknown; closer_auth?: unknown; delivery_backfilled?: unknown }>(row: T): Omit<T, 'sender_auth' | 'closer_auth' | 'delivery_backfilled'> {
   // Card f137f980: closer_auth is stored-not-served for the same reason as sender_auth (a per-row verdict is an oracle).
-  const { sender_auth: _senderAuth, closer_auth: _closerAuth, ...served } = row
+  // Card a719cfbd: delivery_backfilled is served in its readable form (describeDelivery), not as a raw column.
+  const { sender_auth: _senderAuth, closer_auth: _closerAuth, delivery_backfilled: _backfilled, ...served } = row
   return served
+}
+
+/** Card a719cfbd: how far a message got. Each step has its own time; a missing one is null, never guessed. */
+export interface MessageDelivery {
+  state: 'stored' | 'in_pane' | 'accepted'
+  storedAt: number
+  /** Typed into the recipient's pane, pulled by its drain hook, or handed to the federated peer. */
+  inPaneAt: number | null
+  /** The recipient's own session showed it (message-seen-sweep.ts) or its drain acknowledged it. */
+  acceptedAt: number | null
+  /** Closed straight from the queue: nothing was ever put into a session. */
+  closedWithoutPane: boolean
+}
+
+export function describeDelivery(m: AgentMessage): MessageDelivery {
+  const closedWithoutPane = m.delivery_backfilled === 1
+  const inPaneAt = closedWithoutPane ? null : m.delivered_at
+  const acceptedAt = m.seen_at ?? null
+  return {
+    state: acceptedAt !== null ? 'accepted' : inPaneAt !== null ? 'in_pane' : 'stored',
+    storedAt: m.created_at, inPaneAt, acceptedAt, closedWithoutPane,
+  }
+}
+
+/**
+ * Card a719cfbd: the delivered_at part of every close statement (one `?`: now). A row closed while still pending gets
+ * the stamp and the mark in the SAME UPDATE; SQLite reads the old delivered_at in both expressions.
+ */
+const CLOSE_FILLS_DELIVERY =
+  'delivery_backfilled = CASE WHEN delivered_at IS NULL THEN 1 ELSE delivery_backfilled END, delivered_at = COALESCE(delivered_at, ?)'
+
+export interface InboxBacklog { count: number; oldestId: number | null; oldestAt: number | null }
+
+/** Card a719cfbd: `agent`'s rows still waiting in the queue since `beforeSec` or longer (a requeue starts the wait again). */
+export function countUnreadInbox(agent: string, beforeSec: number): InboxBacklog {
+  const rows = db.prepare(
+    `SELECT id, COALESCE(requeued_at, created_at) AS at FROM agent_messages
+      WHERE to_agent = ? AND status = 'pending' AND COALESCE(requeued_at, created_at) <= ?
+      ORDER BY at ASC, id ASC`,
+  ).all(agent, beforeSec) as Array<{ id: number; at: number }>
+  return { count: rows.length, oldestId: rows[0]?.id ?? null, oldestAt: rows[0]?.at ?? null }
 }
 
 export function createAgentMessage(
@@ -6791,7 +6840,7 @@ export function markMessageDone(id: number, result?: string): boolean {
   // COALESCE: some done-transitions skip the delivered step entirely (e.g. a
   // still-pending row marked done directly via PUT), so backfill delivered_at
   // only when it was never set -- don't clobber a real earlier delivery time.
-  return closeCountingPending(id, () => db.prepare("UPDATE agent_messages SET status = 'done', result = ?, completed_at = ?, delivered_at = COALESCE(delivered_at, ?) WHERE id = ?").run(result ?? null, now, now, id).changes > 0)
+  return closeCountingPending(id, () => db.prepare(`UPDATE agent_messages SET status = 'done', result = ?, completed_at = ?, ${CLOSE_FILLS_DELIVERY} WHERE id = ?`).run(result ?? null, now, now, id).changes > 0)
 }
 
 export function markMessageFailed(id: number, error?: string): boolean {
@@ -7012,7 +7061,7 @@ export function requeueDeliveredOpenForAgent(agent: string, opts: RequeueDeliver
 export function closeOpenMessage(id: number, status: 'done' | 'failed', result?: string, closerAuth?: string | null): boolean {
   const now = Math.floor(Date.now() / 1000)
   const sql = status === 'done'
-    ? "UPDATE agent_messages SET status = 'done', result = ?, completed_at = ?, delivered_at = COALESCE(delivered_at, ?), closer_auth = ? WHERE id = ? AND status NOT IN ('done', 'failed')"
+    ? `UPDATE agent_messages SET status = 'done', result = ?, completed_at = ?, ${CLOSE_FILLS_DELIVERY}, closer_auth = ? WHERE id = ? AND status NOT IN ('done', 'failed')`
     : "UPDATE agent_messages SET status = 'failed', result = ?, completed_at = ?, closer_auth = ? WHERE id = ? AND status NOT IN ('done', 'failed')"
   const closer = closerAuth ?? null
   const args = status === 'done' ? [result ?? null, now, now, closer, id] : [result ?? null, now, closer, id]
@@ -7032,7 +7081,7 @@ export function closeOpenMessage(id: number, status: 'done' | 'failed', result?:
 export function closeMessageAsRecipient(id: number, recipient: string, status: 'done' | 'failed', result?: string, closerAuth?: string | null): boolean {
   const now = Math.floor(Date.now() / 1000)
   const sql = status === 'done'
-    ? "UPDATE agent_messages SET status = 'done', result = ?, completed_at = ?, delivered_at = COALESCE(delivered_at, ?), closer_auth = ? WHERE id = ? AND to_agent = ? AND status NOT IN ('done', 'failed')"
+    ? `UPDATE agent_messages SET status = 'done', result = ?, completed_at = ?, ${CLOSE_FILLS_DELIVERY}, closer_auth = ? WHERE id = ? AND to_agent = ? AND status NOT IN ('done', 'failed')`
     : "UPDATE agent_messages SET status = 'failed', result = ?, completed_at = ?, closer_auth = ? WHERE id = ? AND to_agent = ? AND status NOT IN ('done', 'failed')"
   const closer = closerAuth ?? null
   const args = status === 'done' ? [result ?? null, now, now, closer, id, recipient] : [result ?? null, now, closer, id, recipient]
@@ -7061,7 +7110,7 @@ export function closeOutboundByFederatedReceipt(id: number, peerId: string, stat
   const guard = "id = ? AND lower(substr(to_agent, 1, ?)) = ? AND instr(from_agent, '/') = 0 AND status NOT IN ('done', 'failed')"
   const resultExpr = "CASE WHEN result IS NULL OR result = '' THEN ? ELSE result || ' ' || ? END"
   const sql = status === 'done'
-    ? `UPDATE agent_messages SET status = 'done', result = ${resultExpr}, completed_at = ?, delivered_at = COALESCE(delivered_at, ?) WHERE ${guard}`
+    ? `UPDATE agent_messages SET status = 'done', result = ${resultExpr}, completed_at = ?, ${CLOSE_FILLS_DELIVERY} WHERE ${guard}`
     : `UPDATE agent_messages SET status = 'failed', result = ${resultExpr}, completed_at = ? WHERE ${guard}`
   const args = status === 'done'
     ? [pointer, pointer, now, now, id, prefix.length, prefix]
