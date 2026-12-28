@@ -5980,6 +5980,9 @@ const SSH_DEST = /^(ssh(?:[ \t]+(?:-T|-F[ \t]+none|-[ip][ \t]+[\w~/.-]+|-o[ \t]+
 const SSH_BODY = /^[ \t]+'(?:(?!PATH=|IFS=|ENV=|BASH|LD_|SHELLOPTS=|PS4=|PY=(?!\/usr\/bin\/python3(?:\.\d+)? ))[A-Z_]+=[\w./-]+ )*bash --noprofile --norc -s' <<'(\w+)'\n/
 // The simple commands of a shell text as word lists (an expansion reads as \0, a quoted heredoc body hangs on its command),
 // or null for anything not followed. One pass; $( ) and ( ) are read as commands of their own.
+// card d7e5da6a: the operators of TEST_EVALUATES read their operand as arithmetic or as a name with a subscript, and a $( ) in a
+// subscript runs even out of single quotes: `[[ 1 -eq 'a[$(cmd)]' ]]`, `test -v 'a[$(cmd)]'`.
+const TEST_EVALUATES = /^-(?:eq|ne|lt|le|gt|ge|v|R)$/
 // card f874cc69: a function name stands for its body only where the definition has run for certain: earlier in the same list of
 // commands or in one around it (the text, a ( ), a $( ), a case arm), with no if, loop, group or function around it in that list,
 // no && || | before it and no & | after it. Anywhere else the name is the program of that name. A shell looks these names up
@@ -5994,9 +5997,10 @@ function shellCommands(text, outer) { // outer: the functions known around a cas
   let defs = outer ?? new Set() // of the list being read
   let i = 0, nest = 0
   const KEY = new Set(['if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', '!', '{', '}', 'esac'])
-  // a word from i: its value (quotes taken off), and whether an expansion stands in it; $( ) is read as commands of its own
+  // a word from i: its value (quotes taken off), whether an expansion stands in it, and `bare`: outside quotes there is an expansion,
+  // a brace, a file pattern or a leading ~, so the shell may hand on more words or other ones (`{-v,x}`, `?v`, ~ with HOME=-v); $( ) is read as commands of its own
   function word() {
-    let v = '', dyn = false, quoted = false
+    let v = '', dyn = false, quoted = false, bare = false
     for (;;) {
       const c = text[i]
       if (c === undefined || /[\s;&|()<>]/.test(c)) break
@@ -6017,11 +6021,12 @@ function shellCommands(text, outer) { // outer: the functions known around a cas
         if (text.startsWith("$'\\n'", i)) { v += '\n'; i += 5; quoted = true; continue }
         if (text[i + 1] === "'" || text[i + 1] === '"') return null
         if (!dollar()) return null
-        dyn = true; v += '\0'; continue
+        dyn = bare = true; v += '\0'; continue
       }
+      if (/[{}*?[]/.test(c) || (c === '~' && !v && !quoted)) bare = true
       v += c; i++
     }
-    return { v, dyn, quoted }
+    return { v, dyn, quoted, bare }
   }
   const joinedLine = () => text.startsWith('\\\n', i) && /[ \t\n]/.test(text[i - 1] ?? ' ')
   function dollar() { // at a $: a plain name, ${name} / ${name:-}, or $( commands )
@@ -6057,7 +6062,8 @@ function shellCommands(text, outer) { // outer: the functions known around a cas
       }
       if (c === '#' ) return false
       if (c === ')') { close(); i++; defs = around; return end === ')' && !open.length }
-      if (c === '(') { if (!start) return false; i++; if (!list(')')) return false; continue }
+      if (c === '(') { if (!start || text[i + 1] === '(') return false; i++; // (( )) is arithmetic
+        if (!list(')')) return false; continue }
       if (text.startsWith('[[ ', i) && start) { // a test: its $( ) are commands, its operators are not
         i += 3
         for (;;) {
@@ -6084,6 +6090,7 @@ function shellCommands(text, outer) { // outer: the functions known around a cas
         }
       }
       if (start && !w.quoted && !w.dyn && KEY.has(w.v)) continue
+      if (start && w.v === '[[') return false // a test with a tab or a newline after its [[: not read above
       if (start && w.v === 'case' && !w.quoted) { if (!caseBlock()) return false; close(); continue }
       if (start && !w.quoted && !w.dyn && text.startsWith('()', i)) {
         const body = /^\(\)[ \t\n]*\{(?=[ \t\n])/.exec(text.slice(i, i + 200))
@@ -6091,7 +6098,7 @@ function shellCommands(text, outer) { // outer: the functions known around a cas
         if (!open.length && !cur.joined) defs.add(w.v)
         open.push('def'); i += body[0].length; continue
       }
-      if (start && /^\w+=/.test(text.slice(at)) && !/^(?:PATH|IFS|BASH_ENV|ENV|LD_\w+|DYLD_\w+)=/.test(text.slice(at))) { cur.env = true; continue }
+      if (start && /^\w+=/.test(text.slice(at)) && !/^(?:PATH|IFS|BASH_ENV|ENV|LD_\w+|DYLD_\w+)=/.test(text.slice(at))) { if (text[i] === '(') return false; cur.env = true; continue } // NAME=( ): a subscript in it is arithmetic
       w.src = text.slice(at, i)
       if (!cur.length) cur.known = defs.has(w.v)
       cur.push(w); start = false
@@ -6101,8 +6108,8 @@ function shellCommands(text, outer) { // outer: the functions known around a cas
     const at = i
     while (text[i] !== undefined && !/[\s;&<>]/.test(text[i])) {
       if (/[()|]/.test(text[i])) { i++; continue }
-      const p = i
-      if (word() === null || i === p) return false
+      const p = i, w = word()
+      if (w === null || i === p || TEST_EVALUATES.test(w.v)) return false
     }
     return i > at
   }
@@ -6129,6 +6136,7 @@ const noProgramIn = (s) => !/[\\`]|\bprogram\b/i.test(s) // psql: no \! \o \g, n
 function awkOnlyReads(args) {
   const text = args.filter((w) => !/^-F.$/.test(w.v))
   if (text.some((w) => w.dyn && w !== text.at(-1)) || text.some((w, n) => n < 1 && (w.dyn || w.v.startsWith('-')))) return false
+  if (text[0]?.bare) return false // {-f,x} is an option
   const p = text[0]?.v ?? ''
   if (/\\"|\bsystem\b|\bgetline\b|@/.test(p) || [...p.matchAll(/"([^"]*)"/g)].some((m) => m[1].includes('/'))) return false
   return !/>|(?<!\|)\|(?!\|)/.test(p.replace(/\/\^(?:\\.|[^/\\\n])*\//g, ' '))
@@ -6271,7 +6279,7 @@ function dockerOnlyReads(args, depth) {
   if (args[0]?.dyn) return false
   if (['inspect', 'logs', 'info', 'ps'].includes(v[0])) return true
   if (v[0] === 'image') return v[1] === 'inspect'
-  if (v[0] !== 'exec') return false
+  if (v[0] !== 'exec' || args.some((w) => w.bare)) return false // more words before the program would be another program
   let k = 1
   if (v[k] === '-i') k++
   if (v[k] !== '--user' || !/^\w+$/.test(v[k + 1] ?? '')) return false
@@ -6284,28 +6292,37 @@ function dockerOnlyReads(args, depth) {
   return PG_ARGS.test(v.slice(k).join(' '))
 }
 const any = () => true
+// `test`: WORD, -f WORD or WORD = WORD, with a ! before it. The operator is written out, and no word splits into more of them.
+function testOnlyCompares(args) {
+  const a = args[0]?.v === '!' ? args.slice(1) : args
+  if (a.length < 1 || a.length > 3 || a.some((w) => w.bare)) return false
+  if (a.length === 1) return true
+  const op = a.length === 2 ? a[0] : a[1]
+  return !op.dyn && (a.length === 2 ? /^-[bcdefghkLnOGprsSuwxz]$/ : /^(?:==?|!=)$/).test(op.v)
+}
 const first = (...names) => (args) => !args[0]?.dyn && names.includes(args[0]?.v)
+// `local NAME` / `local NAME=VALUE` as written: `-i` reads the value as arithmetic, `-n` and a quoted name can hold a subscript.
+const localOnlyNames = (args) => args.every((w) => /^\w+(?:=|$)/.test(w.src))
 const READ_FORMS = new Map(Object.entries({
-  '[[': any, test: any, for: any, local: any, exit: any, return: any, cat: any, df: any, findmnt: any, getconf: any, id: any,
+  '[[': (a) => a.length === 0, test: testOnlyCompares, for: any, local: localOnlyNames, exit: any, return: any, cat: any, df: any, findmnt: any, getconf: any, id: any,
   sha256sum: any, stat: any, tr: any, uname: any, wc: any, awk: awkOnlyReads,
   set: (a) => a.every((w) => /^(?:-eu|-o|pipefail)$/.test(w.v)),
-  printf: (a) => a.every((w) => !/\\(?!n)|`|\bprogram\b/i.test(w.v)) && !a[0]?.v.startsWith('-'),
-  date: (a) => a[0]?.v === '-u' && a.slice(1).every((w) => w.v.startsWith('+')),
+  // the format is written out, with conversions of a closed list: %n and `-v` give a value to a name, and the name can hold a subscript
+  printf: (a) => a.every((w) => !/\\(?!n)|`|\bprogram\b/i.test(w.v)) && !a[0]?.dyn && !a[0]?.bare && !a[0]?.v.startsWith('-') && !/%/.test(a[0]?.v.replace(/%(?:%|[-+ #0-9.*]*(?:hh?|ll?|[jztL])?[sdiuxXocbqfFeEgGaA])/g, '') ?? ''),
+  date: (a) => a[0]?.v === '-u' && a.slice(1).every((w) => !w.bare && w.v.startsWith('+')),
   command: (a) => a.length === 2 && a[0].v === '-v',
-  ss: (a) => a[0]?.v === '-H' && a[1]?.v === '-ltn' && a.slice(2).every((w) => !w.v.startsWith('-')),
+  ss: (a) => a[0]?.v === '-H' && a[1]?.v === '-ltn' && a.slice(2).every((w) => !w.bare && !w.v.startsWith('-')),
   swapon: (a) => a.length > 0 && a.every((w) => /^--(?:noheadings|show(?:=\w+)?)$/.test(w.v)),
   busctl: first('get-property'), loginctl: first('show-user'), openssl: first('version'), systemctl: first('show', '--version'),
   'systemd-analyze': first('cat-config'), timedatectl: first('show'),
 }))
 // card 635d3312: "$PY" is the one variable that may name the interpreter, and only where the text gives it no value but
-// /usr/bin/python3. A value can also come in by a name put together at run time (`local "$a$b=/bin/sh"`, a `local -n`, a
-// `printf $v`), so with "$PY" those keep the deny. A PY the text does not set is the remote account's own.
+// /usr/bin/python3. A name put together at run time (`local "$a$b=/bin/sh"`, a `local -n`, a `printf $v`) is no read form at
+// all. A PY the text does not set is the remote account's own.
 function pyVariableKnown(text, cmds) {
   const rest = text.replace(/\$\{PY:-\}|\$PY\b/g, ' ').replace(/(?<![^\s;(])PY=\/usr\/bin\/python3(?:\.\d+)?(?![^\s;)])/g, ' ')
   if (/\bPY\b/.test(rest)) return false
-  return cmds.every(([head, ...args]) => ![head, ...args].some((w) => /\bPY\b/.test(w.v))
-    && (head.v !== 'local' || args.every((w) => /^\w+(?:=|$)/.test(w.v)))
-    && (head.v !== 'printf' || !args[0]?.dyn))
+  return cmds.every((words) => !words.some((w) => /\bPY\b/.test(w.v)))
 }
 function onlyReads(text, depth = 0) {
   if (text.length > 20000) return false
