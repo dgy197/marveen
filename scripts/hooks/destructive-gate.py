@@ -1870,6 +1870,34 @@ def _tick_spans(text):
     return out
 
 
+def _brace_hashes(text):
+    """The `#` inside a closed `${...}` that stand where a comment would start: `${x# #}`."""
+    out, opened = [], []
+    for m in re.finditer(r'\\.|\$\{|[}#]', text, re.S):
+        t = m.group()
+        if t == '${':
+            opened.append([])
+        elif t == '}' and opened:
+            found = opened.pop()
+            out += found
+        elif t == '#' and opened and text[m.start() - 1] in ' \t\n;|&()`':
+            opened[-1].append(m.start())
+    return out
+
+
+def _quoted_tags(cmd):
+    """`cat <<"it's"`: the delimiter has a quote in it. Its closing line is no shell text: blanked with the body and the `<<`."""
+    bodies, _plain, opens = _shell_lex(cmd)[:3]
+    ranges = []
+    for (a, b, _runs), (_line, at, end, _eol, _ticks) in zip(bodies, opens):
+        dash = cmd.startswith('<<-', at)
+        word = _heredoc_word(cmd, at + 2 + dash + len(re.match(r'[ \t]*', cmd[at + 2 + dash:end]).group()))[0]
+        if '"' in word or "'" in word:
+            close = cmd.find('\n', b)
+            ranges += [(at, end), (a, len(cmd) if close < 0 else close)]
+    return _blank_ranges(cmd, ranges)
+
+
 def _open_scripts(commands):
     return (_alias_scripts(commands) + _positional_scripts(commands) + _brace_scripts(commands) + _ssh_scripts(commands)
             + _git_alias_scripts(commands) + _variable_scripts(commands))
@@ -3404,6 +3432,10 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False, _hashes
         around = _blank_ranges(cmd, [(a, b) for a, b, _runs in _shell_lex(cmd)[0]])
         if around != cmd:
             check_bash(around, _depth, cwd, True, _hashes=False)
+        # QUOTEDTAG (575910f8): a delimiter with a quote in it, `<<"it's"`. Checked without that heredoc too.
+        tagged = _quoted_tags(cmd)
+        if tagged != cmd:
+            check_bash(tagged, _depth, cwd, True, _hashes=False)
         # SHELLBODY1226: and the body that a shell runs is a script of its own, with its own comments and heredocs.
         script = _shell_script(cmd)
         if script is not None and script != cmd:
@@ -3426,6 +3458,13 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False, _hashes
     ticks = _shell_lex(cmd, True)[3] if _hashes and _ticks and '`' in cmd else hashes
     if ticks != hashes:
         check_bash(_blank_ranges(cmd, ticks), _depth, cwd, shell, _written_out, _ticks=False)
+    # BRACEHASH (f7ea1e4a): a `#` inside `${...}` starts no comment. Checked with a letter in its place too.
+    marks = _brace_hashes(cmd) if _hashes and '${' in cmd and '#' in cmd else []
+    if marks:
+        lettered = list(cmd)
+        for i in marks:
+            lettered[i] = 'x'
+        check_bash(''.join(lettered), _depth, cwd, shell, _written_out)
     # TICKQUOTE (36defd92): a lone quote between backticks. Checked with those contents blanked too, and each content as a script.
     spans = _tick_spans(cmd) if _hashes and '`' in cmd else []
     if spans:
