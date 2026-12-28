@@ -258,3 +258,7 @@ Upstream relaxations the fork does not take (the gate stays stricter; the matchi
   fork keeps the wider reading (the heredoc is code). The `ssh` option is taken (ssh's remote command is shell code).
 - 1d8fc91f (QUOTEDBAREGLOB): a quoted bare `*` read from the install root is not the literal name (no quotedGlobFree
   on the sub-agent `plugins` and `local-hooks` entries).
+
+### Wrapper in front of a command (card 02b86d67)
+
+`nohup git -C <install> reset --hard` and `cd <store> && nohup rm -rf .` are now judged like their unwrapped twins: the command behind nohup, nice, timeout, command, time, exec, sudo, env and the other wrappers of `WRAP_RUN_SPECS` is read for the git rule and for the directory changers, and after an unknown option every later `git` or changer word is read too. These readings only add denies. Stated limit: zsh's `-` modifier behind a segment the gate cannot split (there a leading `-` is read as a list bullet, as in a commit message), a wrapper outside the table, the text of `env -S`, and a wrapper with `env -C` / `sudo -D` (read by the wrapper-directory reading instead).
