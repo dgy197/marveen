@@ -1566,6 +1566,31 @@ def _interpreter_words(commands):
     return [p for p in out if p.strip()]
 
 
+def _alias_scripts(commands):
+    """`alias x='rm -rf ~'`: the text is a script, and so is the text with the arguments where `x` stands as a command later."""
+    aliases, out = {}, {}
+    for words in commands:
+        k = _command_word(words)
+        if words[k:k + 1] and words[k] in ('builtin', 'command'):
+            k += 1
+        if k >= len(words):
+            continue
+        if words[k] == 'alias':
+            for w in words[k + 1:]:
+                name, eq, value = w.partition('=')
+                if eq and not name.startswith('-'):
+                    aliases[name], out[value] = value, None
+        elif words[k] in aliases:
+            out[aliases[words[k]] + ' ' + _command_line(words[k + 1:])] = None
+            if len(out) > _MAX_TAILS:
+                block('Tul sok alias-hasznalat egy parancsban: a kapu nem tudja vegigkovetni, ezert nem engedi at.')
+    return list(out)
+
+
+def _open_scripts(commands):
+    return _alias_scripts(commands)
+
+
 def _under(path, root):
     """True, ha a (mar abszolut) path a root ALATT van. A root maga NEM szamit bele."""
     root = os.path.normpath(root)
@@ -3045,7 +3070,7 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False, _hashes
             check_bash(script_of_git, _depth, cwd if cds in ([], [0]) else None, _written_out=True)
         # TAILCHECK1226: and what stands behind a command that the gate does not know.
         dollar_names = _dollar_names(around if script is None else script)
-        for sub in [s for words in commands for s in _tail_scripts(words, dollar_names)]:
+        for sub in [s for words in commands for s in _tail_scripts(words, dollar_names)] + _open_scripts(commands):
             where = cwd if cds in ([], [0]) else None
             if not sub.strip() or sub == cmd or (sub, where) in _tails_seen:
                 continue
