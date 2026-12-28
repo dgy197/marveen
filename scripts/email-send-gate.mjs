@@ -5983,6 +5983,11 @@ const SSH_BODY = /^[ \t]+'(?:(?!PATH=|IFS=|ENV=|BASH|LD_|SHELLOPTS=|PS4=|PY=(?!\
 // card d7e5da6a: the operators of TEST_EVALUATES read their operand as arithmetic or as a name with a subscript, and a $( ) in a
 // subscript runs even out of single quotes: `[[ 1 -eq 'a[$(cmd)]' ]]`, `test -v 'a[$(cmd)]'`.
 const TEST_EVALUATES = /^-(?:eq|ne|lt|le|gt|ge|v|R)$/
+// card 21d0baa4: names the shell reads a value of as arithmetic, or keeps a number in: `RANDOM='a[$(cmd)]'` runs cmd, and so does
+// `for RANDOM in`. Card 50b0ee1b: a ~ stands for the value of HOME, PWD or OLDPWD, so no text gives these one.
+const SPECIAL_NAME = /^(?:S?RANDOM|OPTIND|HISTCMD|BASHPID|LINENO|SECONDS|EPOCH(?:SECONDS|REALTIME)|E?UID|PPID|HOME|(?:OLD)?PWD)(?==|$)/
+// a value with a subscript that runs something, for a name that may be a number all the same
+const SUBSCRIPT_RUNS = /\[[^]*(?:\$[({\w]|`)/
 // card f874cc69: a function name stands for its body only where the definition has run for certain: earlier in the same list of
 // commands or in one around it (the text, a ( ), a $( ), a case arm), with no if, loop, group or function around it in that list,
 // no && || | before it and no & | after it. Anywhere else the name is the program of that name. A shell looks these names up
@@ -5998,7 +6003,7 @@ function shellCommands(text, outer) { // outer: the functions known around a cas
   let i = 0, nest = 0
   const KEY = new Set(['if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', '!', '{', '}', 'esac'])
   // a word from i: its value (quotes taken off), whether an expansion stands in it, and `bare`: outside quotes there is an expansion,
-  // a brace, a file pattern or a leading ~, so the shell may hand on more words or other ones (`{-v,x}`, `?v`, ~ with HOME=-v); $( ) is read as commands of its own
+  // a brace, a file pattern or a ~, so the shell may hand on more words or other ones (`{-v,x}`, `?v`, ~ and x=a:~ with HOME=-v); $( ) is read as commands of its own
   function word() {
     let v = '', dyn = false, quoted = false, bare = false
     for (;;) {
@@ -6023,7 +6028,7 @@ function shellCommands(text, outer) { // outer: the functions known around a cas
         if (!dollar()) return null
         dyn = bare = true; v += '\0'; continue
       }
-      if (/[{}*?[]/.test(c) || (c === '~' && !v && !quoted)) bare = true
+      if (/[{}*?[~]/.test(c)) bare = true
       v += c; i++
     }
     return { v, dyn, quoted, bare }
@@ -6098,7 +6103,10 @@ function shellCommands(text, outer) { // outer: the functions known around a cas
         if (!open.length && !cur.joined) defs.add(w.v)
         open.push('def'); i += body[0].length; continue
       }
-      if (start && /^\w+=/.test(text.slice(at)) && !/^(?:PATH|IFS|BASH_ENV|ENV|LD_\w+|DYLD_\w+)=/.test(text.slice(at))) { if (text[i] === '(') return false; cur.env = true; continue } // NAME=( ): a subscript in it is arithmetic
+      if (start && /^\w+=/.test(text.slice(at)) && !/^(?:PATH|IFS|BASH_ENV|ENV|LD_\w+|DYLD_\w+)=/.test(text.slice(at))) {
+        if (text[i] === '(' || SPECIAL_NAME.test(w.v) || SUBSCRIPT_RUNS.test(w.v)) return false // NAME=( ): a subscript in it is arithmetic
+        cur.env = true; continue
+      }
       w.src = text.slice(at, i)
       if (!cur.length) cur.known = defs.has(w.v)
       cur.push(w); start = false
@@ -6302,9 +6310,10 @@ function testOnlyCompares(args) {
 }
 const first = (...names) => (args) => !args[0]?.dyn && names.includes(args[0]?.v)
 // `local NAME` / `local NAME=VALUE` as written: `-i` reads the value as arithmetic, `-n` and a quoted name can hold a subscript.
-const localOnlyNames = (args) => args.every((w) => /^\w+(?:=|$)/.test(w.src))
+const localOnlyNames = (args) => args.every((w) => /^\w+(?:=|$)/.test(w.src) && !SPECIAL_NAME.test(w.v))
+const forPlainName = (args) => !args[0]?.dyn && !SPECIAL_NAME.test(args[0]?.v ?? '')
 const READ_FORMS = new Map(Object.entries({
-  '[[': (a) => a.length === 0, test: testOnlyCompares, for: any, local: localOnlyNames, exit: any, return: any, cat: any, df: any, findmnt: any, getconf: any, id: any,
+  '[[': (a) => a.length === 0, test: testOnlyCompares, for: forPlainName, local: localOnlyNames, exit: any, return: any, cat: any, df: any, findmnt: any, getconf: any, id: any,
   sha256sum: any, stat: any, tr: any, uname: any, wc: any, awk: awkOnlyReads,
   set: (a) => a.every((w) => /^(?:-eu|-o|pipefail)$/.test(w.v)),
   // the format is written out, with conversions of a closed list: %n and `-v` give a value to a name, and the name can hold a subscript

@@ -24,7 +24,11 @@ const ALLOWED: [string, string][] = [
   ['printf with a written format', `printf '%s %d%%\\n' "$a" "$b"`],
   ['printf with a percent sign before a word', `printf '5%%name\\n'`],
   ['test, a brace, a star and ~ in quotes', `test "$x" = '{a,b}*?[c]~'`],
-  ['test, ~ inside a word', `test -f a~`],
+  ['test, ~ inside a word, in quotes', `test -f 'a~'`],
+  ['~ where the words are only read', `cat ~/x x=~/y; for f in ~/a ~/b; do stat "$f"; done`],
+  ['a value with a pattern', `re='^[0-9]+$'\nx='[a]' y="[$re]"\n[[ $x =~ $re ]]`],
+  ['names that only look like the special ones', `RANDOMS=1; MYHOME=/x; for UIDS in a; do cat $UIDS; done`],
+  ['the special names as values', `printf '%s\\n' "$HOME" "$RANDOM" "$UID"`],
   ['printf with braces and stars as text', `printf '%s {a,b} * %5.2f %-10s %x\\n' {a,b} * $x`],
   ['cat and stat with a pattern', `cat /etc/*.conf; stat -c %s {a,b}`],
   ['date and ss as they are used', `date -u +%FT%TZ; date -u "+$x"; ss -H -ltn "$x"`],
@@ -100,10 +104,56 @@ const DENIED_WORDS: [string, string][] = [
   ['docker exec, the container in braces', `docker exec --user u {c,apt} sh -ec 'id'`],
   ['docker exec, a container that splits', `x='c apt y'\ndocker exec --user u $x sh -ec 'id'`],
 ]
+// a ~ after = or : is the value of HOME, PWD or OLDPWD too (card 50b0ee1b)
+const SYS = `'1;BEGIN{system("id")}'`
+const DENIED_TILDE: [string, string][] = [
+  ['awk, ~ after =', `awk x=~ y`],
+  ['awk, ~ after :', `awk x=a:~ y`],
+  ['awk, ~ after a quoted part', `awk x="a":~ y`],
+  ['awk, ~-', `awk x=~- y`],
+  ['awk, ~+', `awk x=~+ y`],
+  ['awk with a HOME', `HOME=${SYS}\nawk x=~ /dev/null`],
+  ['awk with an OLDPWD', `OLDPWD=${SYS}\nawk x=~- /dev/null`],
+  ['awk with a PWD', `PWD=${SYS}\nawk x=~+ /dev/null`],
+  ['awk in a loop over HOME', `for HOME in x; do awk x=~ y; done`],
+  ['docker exec sh -ec', `docker exec --user u c sh -ec x=~/\\ cat\\ /dev/null`],
+  ['printf', `printf x=~ PATH`],
+  ['test', `test x=~ = y`],
+  ['ss', `ss -H -ltn x=~`],
+  ['HOME given a value', `HOME=/x\nid`],
+  ['OLDPWD given a value', `OLDPWD=/x\nid`],
+  ['PWD given a value', `PWD=/x\nid`],
+  ['HOME in for', `for HOME in x; do id; done`],
+  ['HOME in local', `f() {\nlocal HOME=/x\n}\nf`],
+]
+// names whose value the shell reads as arithmetic (card 21d0baa4)
+const DENIED_NAMES: [string, string][] = [
+  ...['RANDOM', 'SRANDOM', 'OPTIND', 'HISTCMD', 'BASHPID', 'LINENO', 'SECONDS', 'EPOCHSECONDS', 'EPOCHREALTIME', 'UID', 'EUID', 'PPID'].flatMap((n): [string, string][] => [
+    [`${n}=`, `${n}=1`],
+    [`for ${n}`, `for ${n} in 1; do id; done`],
+    [`local ${n}`, `f() {\nlocal ${n}=1\n}\nf`],
+  ]),
+  ['RANDOM with a subscript', `RANDOM=${SUB}`],
+  ['RANDOM after another value', `x=1 RANDOM=${SUB}`],
+  ['RANDOM, double quotes', `RANDOM="a[\\$(id)]"`],
+  ['RANDOM, backslashes', `RANDOM=a\\[\\$\\(id\\)\\]`],
+  ['RANDOM from a variable', `x=y\nRANDOM=$x`],
+  ['RANDOM after &&', `id && RANDOM=${SUB}`],
+  ['RANDOM before a program', `RANDOM=${SUB} cat x`],
+  ['OPTIND in a subshell', `( OPTIND=${SUB} )`],
+  ['HISTCMD in a function', `f() {\nHISTCMD=${SUB}\n}\nf`],
+  ['SRANDOM in $( )', `cat "$(SRANDOM=${SUB})"`],
+  ['for RANDOM with a subscript', `for RANDOM in ${SUB}; do id; done`],
+  ['any name with a subscript that runs', `x=${SUB}`],
+  ['any name with a subscript of a variable', `x='a[$y]'`],
+  ['any name with a backtick in a subscript', "x='a[`id`]'"],
+]
 
 describe('no arithmetic in a read-only ssh text (card d7e5da6a)', () => {
   it.each(ALLOWED)('allowed: %s', (_name, script) => { expect(deny(remote(script))).toBe(false) })
   it.each(DENIED)('denied: %s', (_name, script) => { expect(deny(remote(script))).toBe(true) })
   it.each(DENIED_ELSEWHERE)('denied: %s', (_name, script) => { expect(deny(remote(script))).toBe(true) })
   it.each(DENIED_WORDS)('denied: %s', (_name, script) => { expect(deny(remote(script))).toBe(true) })
+  it.each(DENIED_TILDE)('denied, ~: %s', (_name, script) => { expect(deny(remote(script))).toBe(true) })
+  it.each(DENIED_NAMES)('denied, a special name: %s', (_name, script) => { expect(deny(remote(script))).toBe(true) })
 })
