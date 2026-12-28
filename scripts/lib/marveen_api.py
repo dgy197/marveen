@@ -1433,6 +1433,10 @@ def main(argv):
             if not sig_ok:
                 print('FAIL: sig_ok is not true: the dashboard did not sign this row, so it is not a verified directive.', file=sys.stderr)
                 return 1
+            # Every in-process note is signed too (panel-watch, auto-restart): only a 'system' row is a directive.
+            if json.loads(text).get('from_agent') != 'system':
+                print("FAIL: from_agent is not 'system': a signed message, but not a system directive.", file=sys.stderr)
+                return 1
         return 0
     print(f'FAIL: HTTP {status}: {text[:500]}', file=sys.stderr)
     return 1

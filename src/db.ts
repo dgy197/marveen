@@ -6019,12 +6019,12 @@ export interface MessageDelivery {
   inPaneAt: number | null
   /** The recipient's own session showed it (message-seen-sweep.ts) or its drain acknowledged it. */
   acceptedAt: number | null
-  /** Closed straight from the queue: nothing was ever put into a session. */
+  /** Closed straight from the queue: nothing was ever put into a session (the mark, or the older result prefix). */
   closedWithoutPane: boolean
 }
 
 export function describeDelivery(m: AgentMessage): MessageDelivery {
-  const closedWithoutPane = m.delivery_backfilled === 1
+  const closedWithoutPane = m.delivery_backfilled === 1 || (m.result ?? '').startsWith(CLOSED_WITHOUT_DELIVERY_PREFIX)
   const inPaneAt = closedWithoutPane ? null : m.delivered_at
   const acceptedAt = m.seen_at ?? null
   return {

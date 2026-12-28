@@ -33,6 +33,17 @@ describe('the three delivery states of a message (card a719cfbd)', () => {
     expect(served(id).delivery).toMatchObject({ state: 'stored', inPaneAt: null, closedWithoutPane: true })
   })
 
+  it('a row the older paths closed without delivery says so too', () => {
+    const trigger = send() // a raw status write: the delivered_at trigger stamps it and leaves the prefix
+    getDb().prepare("UPDATE agent_messages SET status = 'delivered' WHERE id = ?").run(trigger)
+    const old = send() // closed before the marker column existed
+    getDb().prepare("UPDATE agent_messages SET status = 'done', delivered_at = 5, result = 'closed-without-delivery: bulk' WHERE id = ?").run(old)
+    for (const id of [trigger, old]) {
+      expect(getAgentMessage(id)!.delivered_at).not.toBeNull()
+      expect(served(id).delivery).toMatchObject({ state: 'stored', inPaneAt: null, closedWithoutPane: true })
+    }
+  })
+
   it('a delivered row stays delivered after its close', () => {
     const id = send()
     markMessageDelivered(id)

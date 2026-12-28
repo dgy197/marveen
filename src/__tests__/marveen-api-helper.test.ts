@@ -392,6 +392,16 @@ describe('marveen-api.sh: what each verb sends', () => {
     }
   })
 
+  it('directive-verify refuses a signed row that is not from system (card a719cfbd)', async () => {
+    for (const from of ['"panel-watch"', '"brainy"', 'null']) {
+      reply = { status: 200, body: `{"id":7,"from_agent":${from},"sig_ok":true}` }
+      const r = await run(['directive-verify', '7'])
+      expect(r.code, from).toBe(1)
+      expect(r.stderr, from).toContain("from_agent is not 'system'")
+      expect(JSON.parse(r.stdout), from).toMatchObject({ id: 7 }) // the row is still shown
+    }
+  })
+
   it('directive-verify prints the fields the acceptance check reads, the content whole; --json the whole row', async () => {
     const row = { id: 7, from_agent: 'system', to_agent: 'dani', status: 'delivered', sig_ok: true, content: '[CONTEXT-GUARD] ' + 'é'.repeat(3000),
       result: null, created_at: 1, delivered_at: 1, trace_id: null, freshness: { ageMinutes: 0, note: '' } }
@@ -823,8 +833,8 @@ describe('marveen-api.sh: failures are loud, and nothing is sent on a bad call',
       }, (err) => resolve(err ? (typeof err.code === 'number' ? err.code : -1) : 0))
     })
     // control: the fixture does reach the server with the shared token when nothing names another file
-    // (HMACINBOUND1125: directive-verify exits 0 only on a signed row, so the fixture answers sig_ok)
-    reply = { status: 200, body: '{"ok":true,"sig_ok":true}' }
+    // (HMACINBOUND1125: directive-verify exits 0 only on a signed row, so the fixture answers sig_ok; card a719cfbd: and only from system)
+    reply = { status: 200, body: '{"ok":true,"from_agent":"system","sig_ok":true}' }
     expect(await runIn(['directive-verify', '1'], {})).toBe(0)
     expect(seen).toHaveLength(1)
     expect(seen[0].headers.authorization).toBe(`Bearer ${SHARED}`)
