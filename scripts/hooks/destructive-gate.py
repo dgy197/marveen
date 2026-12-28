@@ -1631,8 +1631,70 @@ def _positional_scripts(commands):
     return list(out)
 
 
+_RANGE_RE = re.compile(r'(-?\d{1,18}|[A-Za-z])\.\.(-?\d{1,18}|[A-Za-z])(?:\.\.(-?\d{1,18}))?')
+_MAX_BRACE_WORDS = 64
+_MAX_BRACE_WORD = 256                      # a longer command word is not expanded
+
+
+def _brace_group(word):
+    """The first brace group of `word` that expands: (start, end, alternatives), or None."""
+    opened, best = [], None
+    for i, c in enumerate(word):
+        if c == '{':
+            opened.append((i, [], word[i - 1:i] == '$'))         # `${x}` is a variable, not a group
+        elif c == ',' and opened:
+            opened[-1][1].append(i)
+        elif c == '}' and opened:
+            a, commas, variable = opened.pop()
+            if variable or best and best[0] < a:
+                continue
+            if commas:
+                best = (a, i, [word[s + 1:e] for s, e in zip([a] + commas, commas + [i])])
+                continue
+            m = _RANGE_RE.fullmatch(word, a + 1, i)
+            if not m or m.group(1).isalpha() != m.group(2).isalpha():
+                continue
+            number = str if m.group(1).isalpha() else int
+            lo, hi = [ord(x) if number is str else number(x) for x in m.groups()[:2]]
+            step = abs(int(m.group(3) or 1)) or 1
+            step = step if hi >= lo else -step
+            if (hi - lo) // step >= _MAX_BRACE_WORDS:
+                _brace_refused()
+            best = (a, i, [chr(x) if number is str else str(x) for x in range(lo, hi + (1 if step > 0 else -1), step)])
+    return best
+
+
+def _brace_refused():
+    block('A kapcsos zarojeles parancsnev tobb mint %d szot ad: a kapu nem koveti vegig, ezert nem engedi at.' % _MAX_BRACE_WORDS)
+
+
+def _brace_scripts(commands):
+    """`{r..r}m -rf x`, `{{r,},}m -rf x`: the command with the braces of its command word expanded."""
+    out = {}
+    for words in commands:
+        k = _command_word(words)
+        if words[k:] and _program(words[k]) in _WRAPPERS:
+            k = next((j for j in range(k + 1, len(words)) if '{' in words[j]), len(words))
+        if k >= len(words) or '{' not in words[k] or len(words[k]) > _MAX_BRACE_WORD:
+            continue
+        done, todo = [], [words[k]]
+        while todo:                                              # left to right, as the shell lists them
+            word = todo.pop()
+            group = _brace_group(word)
+            if group is None:
+                done.append(word)
+                continue
+            a, e, alternatives = group
+            todo += [word[:a] + x + word[e + 1:] for x in reversed(alternatives)]
+            if len(todo) + len(done) > _MAX_BRACE_WORDS:
+                _brace_refused()
+        if done != [words[k]]:
+            out[_command_line([w for w in done if w] + words[k + 1:])] = None
+    return list(out)
+
+
 def _open_scripts(commands):
-    return _alias_scripts(commands) + _positional_scripts(commands)
+    return _alias_scripts(commands) + _positional_scripts(commands) + _brace_scripts(commands)
 
 
 def _under(path, root):
