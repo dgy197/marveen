@@ -5951,21 +5951,47 @@ export function withoutCdPrefix(command, outer = false, narrow = false, seen = {
 // (each round costs one pass over the text; a real command needs one or two), or when there is a prefixed cd and a heredoc
 // whose end is not certain (outerWalk).
 const PREFIX_ROUNDS = 16
+// Card dff0e503: other names of a cd: `eval cd`, zsh `chdir`, and a call of a function whose body holds a cd. One more
+// text to read; the command as written keeps its readings. A body with a brace of its own, `${...}` aside, is not read.
+const EVAL_QUOTED_CD_RX = /(?<![\w./-]|eval[ \t]+)(?:eval[ \t]+)+(["'])[ \t]*((?:(?:builtin|command)[ \t]+)*(?:cd|chdir)(?![\w.-])[^"'\n;&|`()<>]*)\1/g
+const EVAL_CD_RX = /(?<![\w./-]|eval[ \t]+)(?:eval[ \t]+)+(?=(?:(?:builtin|command)[ \t]+)*\\?(?:cd|chdir|pushd|popd)(?![\w./-]))/g
+const CHDIR_WORD_RX = /(?<![\w./$-])chdir(?![\w./=-])/g
+const FUNCTION_RX = /(?<![\w:.$-])(?:function[ \t]+([\w:.-]+)(?:[ \t]*\([ \t]*\))?|([A-Za-z_][\w:.-]*)[ \t]*\([ \t]*\))\s*\{(?=\s)((?:\$\{[^{}]*\}|[^{}])*)\}/g
+const BODY_CD_RX = /(?<![\w./$-])(?:cd|pushd|popd)(?![\w./=-])(?:[ \t]+[^;&|\n()<>]*)?/g
+const CALL_RX = /(^|[;&|({\n]|(?<![\w-])(?:then|do|else|elif|if|while|until|time|!)(?=[ \t]))([ \t]*)(?!(?:then|do|else|elif|if|while|until|time)(?![\w:.-]))([A-Za-z_][\w:.-]*)(?=$|[\s;&|)<>}])/g
+const BODY_CD_LIMIT = 200 // the text one call may put in: the reading stays linear in the command
+export function otherCdReading(command) {
+  const s = String(command ?? '').replace(EVAL_QUOTED_CD_RX, '$2').replace(EVAL_CD_RX, '').replace(CHDIR_WORD_RX, 'cd')
+  const moves = new Map()
+  const rest = s.replace(FUNCTION_RX, (all, named, plain, body) => {
+    const name = named ?? plain
+    const cds = /^(?:cd|pushd|popd)$/.test(name) ? null : body.match(BODY_CD_RX)
+    if (!cds) return all
+    const text = cds.map((c) => c.trim()).join('; ')
+    moves.set(name, text.length > BODY_CD_LIMIT ? 'cd "$UNKNOWN"' : text)
+    return ':'
+  })
+  if (!moves.size) return s
+  return rest.replace(CALL_RX, (all, lead, gap, name) => (moves.has(name) ? lead + gap + moves.get(name) : all))
+}
 export function prefixedCdReadings(command) {
   const out = new Set()
   const seen = { lost: false }
   const ways = [[false, false], [true, false], [false, true]]
   if (/\$(?:[{[]|\(\()/.test(command) && command.includes("'")) ways.push(...ways.map((way) => [...way, true]))
-  for (const [outer, narrow, zsh] of ways) {
-    let text = command
-    for (let round = 0; ; round++) {
-      const next = withoutCdPrefix(text, outer, narrow, seen, zsh)
-      if (next === text) break
-      if (round === PREFIX_ROUNDS) return 'undecidable'
-      if (!round) out.add(next)
-      text = next
+  for (const start of new Set([command, otherCdReading(command)])) {
+    out.add(start)
+    for (const [outer, narrow, zsh] of ways) {
+      let text = start
+      for (let round = 0; ; round++) {
+        const next = withoutCdPrefix(text, outer, narrow, seen, zsh)
+        if (next === text) break
+        if (round === PREFIX_ROUNDS) return 'undecidable'
+        if (!round) out.add(next)
+        text = next
+      }
+      out.add(text)
     }
-    out.add(text)
   }
   out.delete(command)
   return seen.lost && out.size ? 'undecidable' : out
