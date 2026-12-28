@@ -1518,6 +1518,611 @@ def _tail_scripts(words, dollar_names):
     return out
 
 
+# OPENFORMS (48484f3f): forms that the readings above take for data or cannot follow. Each reader only adds: what it returns is
+# checked too, and what it cannot follow it leaves alone.
+def _command_word(words):
+    """The index of the command word: behind the keywords and the assignments."""
+    k = 0
+    while k < len(words) and (words[k] in _KEYWORDS or re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', words[k])):
+        k += 2 if words[k] == 'function' else 1
+    return k
+
+
+def _run_word(words, names, version=False):
+    """The index of the first word that runs one of `names`, the command word or behind a command that does not take data; None if none."""
+    k = _command_word(words)
+    for j in range(k, len(words)):
+        name = _program(words[j])
+        if (name.rstrip('.0123456789') if version else name) in names:
+            return j if j == k or _program(words[k]) not in _DATA_HEADS else None
+    return None
+
+
+def _interpreter_words(commands):
+    """The code that `python3.12 -c`, `python3 '-c'` or `perl -ne` takes, read from the words of the command."""
+    out = {}
+    for words in commands:
+        j = _run_word(words, ('python', 'node', 'perl', 'ruby', 'php'), version=True)
+        if j is None:
+            continue
+        flag = False
+        for i in range(j + 1, len(words)):
+            w = words[i]
+            if w == '--' or not (w.startswith('-') or flag):      # the script file: what follows are its arguments
+                break
+            flag = w.startswith('-')
+            if not flag:
+                continue
+            if w.startswith('--'):
+                name, eq, value = w.partition('=')
+                if name in ('--eval', '--print', '--command'):
+                    out[value if eq else ''.join(words[i + 1:i + 2])] = None
+                continue
+            m = re.match(r'-[A-Za-z0-9]*?[ceEpr](.*)', w, re.S)
+            if m:
+                out[m.group(1)] = None
+                if w[-1] in 'ceEpr':
+                    out[''.join(words[i + 1:i + 2])] = None
+    # whole comment lines do not run, the same rule as in interpreter_payloads
+    return [p for p in (_blank_ranges(p, _comment_ranges(p)) for p in out) if p.strip()]
+
+
+def _alias_scripts(commands):
+    """`alias x='rm -rf ~'`: the text is a script, and so is the text with the arguments where `x` stands as a command later."""
+    aliases, out = {}, {}
+    for words in commands:
+        k = _command_word(words)
+        if words[k:k + 1] and words[k] in ('builtin', 'command'):
+            k += 1
+        if k >= len(words):
+            continue
+        if words[k] == 'alias':
+            for w in words[k + 1:]:
+                name, eq, value = w.partition('=')
+                if eq and not name.startswith('-'):
+                    aliases[name], out[value] = value, None
+        elif words[k] in aliases:
+            out[aliases[words[k]] + ' ' + _command_line(words[k + 1:])] = None
+            if len(out) > _MAX_TAILS:
+                block('Tul sok alias-hasznalat egy parancsban: a kapu nem tudja vegigkovetni, ezert nem engedi at.')
+    return list(out)
+
+
+_POSITIONAL_RE = re.compile(r'"\$(?:\{([0-9@*])\}|([0-9@*]))"|\$(?:\{([0-9@*])\}|([0-9@*]))')
+_MAX_FILLED = 200000                       # characters of filled-in scripts in one command; past that they are not written out
+
+
+def _positional_scripts(commands):
+    """`bash -c '$0 -rf ~' rm` and `set -- rm -rf ~; "$@"`: the script with the positional parameters filled in."""
+    out, outer, spent = {}, [], 0
+
+    def fill(script, values, size):
+        nonlocal spent
+        count = len(_POSITIONAL_RE.findall(script))
+        if not count or not values or spent + len(script) + count * size > _MAX_FILLED:
+            return
+
+        def one(m):
+            quoted = m.group(1) or m.group(2)
+            n = quoted or m.group(3) or m.group(4)
+            found = values[1:] if n in '@*' else values[int(n):int(n) + 1]
+            if found == [None]:
+                return m.group()
+            return _command_line(found) if quoted else ' '.join(found)
+        filled = _POSITIONAL_RE.sub(one, script)
+        spent += len(filled)
+        out[filled] = None
+
+    outer_size = 0
+    for words in commands:
+        k = _command_word(words)
+        if words[k:k + 1] == ['set']:
+            rest = words[k + 1:]
+            if '--' in rest or rest[:1] and rest[0][:1] not in ('-', '+'):
+                outer = [None] + rest[rest.index('--') + 1 if '--' in rest else 0:]
+                outer_size = sum(len(w) + 1 for w in outer[1:])
+            continue
+        if words[k:] and words[k].startswith('$'):
+            fill(' '.join(words[k:]), outer, outer_size)
+        for script in _command_scripts(words):
+            if _POSITIONAL_RE.search(script):
+                args = words[words.index(script) + 1:] if script in words else []
+                fill(script, args, sum(len(w) + 1 for w in args))
+                fill(script, outer, outer_size)
+    return list(out)
+
+
+_RANGE_RE = re.compile(r'(-?\d{1,18}|[A-Za-z])\.\.(-?\d{1,18}|[A-Za-z])(?:\.\.(-?\d{1,18}))?')
+_MAX_BRACE_WORDS = 64
+_ASSIGNED_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*=')
+_MAX_BRACE_WORD = 256                      # a longer command word is not expanded
+
+
+def _brace_group(word, strict=True):
+    """The first brace group of `word` that expands: (start, end, alternatives), or None. A range over the limit is refused when
+    `strict`, else it is no group."""
+    opened, best = [], None
+    for i, c in enumerate(word):
+        if c == '{':
+            opened.append((i, [], word[i - 1:i] == '$'))         # `${x}` is a variable, not a group
+        elif c == ',' and opened:
+            opened[-1][1].append(i)
+        elif c == '}' and opened:
+            a, commas, variable = opened.pop()
+            if variable or best and best[0] < a:
+                continue
+            if commas:
+                best = (a, i, [word[s + 1:e] for s, e in zip([a] + commas, commas + [i])])
+                continue
+            m = _RANGE_RE.fullmatch(word, a + 1, i)
+            if not m or m.group(1).isalpha() != m.group(2).isalpha():
+                continue
+            number = str if m.group(1).isalpha() else int
+            lo, hi = [ord(x) if number is str else number(x) for x in m.groups()[:2]]
+            step = abs(int(m.group(3) or 1)) or 1
+            step = step if hi >= lo else -step
+            if (hi - lo) // step >= _MAX_BRACE_WORDS:
+                if not strict:
+                    continue
+                _brace_refused()
+            best = (a, i, [chr(x) if number is str else str(x) for x in range(lo, hi + (1 if step > 0 else -1), step)])
+    return best
+
+
+def _brace_refused():
+    block('A kapcsos zarojeles parancsnev tobb mint %d szot ad: a kapu nem koveti vegig, ezert nem engedi at.' % _MAX_BRACE_WORDS)
+
+
+def _brace_scripts(commands):
+    """`{r..r}m -rf x`, `{{r,},}m -rf x`: the command with the braces of its command word expanded."""
+    out = {}
+    for words in commands:
+        k, strict = _command_word(words), True
+        if words[k:] and _program(words[k]) in _WRAPPERS:
+            at = k + 1
+            k = next((j for j in range(at, len(words)) if '{' in words[j] and not _ASSIGNED_RE.match(words[j])), len(words))
+            # `time mkdir -p d/{1..80}`: an argument of the command behind the wrapper may be a long list
+            strict = all(re.match(r'-|[\d.]+[smhd]?$', w) or _ASSIGNED_RE.match(w) or _program(w) in _WRAPPERS for w in words[at:k])
+        if k >= len(words) or '{' not in words[k] or len(words[k]) > _MAX_BRACE_WORD:
+            continue
+        done, todo = [], [words[k]]
+        while todo:                                              # left to right, as the shell lists them
+            word = todo.pop()
+            group = _brace_group(word, strict)
+            if group is None:
+                done.append(word)
+                continue
+            a, e, alternatives = group
+            todo += [word[:a] + x + word[e + 1:] for x in reversed(alternatives)]
+            if len(todo) + len(done) > _MAX_BRACE_WORDS:
+                if strict:
+                    _brace_refused()
+                done = [words[k]]
+                break
+        if done != [words[k]]:
+            out[_command_line([w for w in done if w] + words[k + 1:])] = None
+    return list(out)
+
+
+_SSH_OPTION_RE = re.compile(r'-[46AaCfGgKkMNnqsTtVvXxYy]*o(.*)', re.S)
+_SSH_LOCAL_RE = re.compile(r'\s*(?:(?:proxycommand|localcommand|knownhostscommand)(?:\s*=\s*|\s+)|match\b.*?\bexec(?:\s*=\s*|\s+))(.*)', re.I | re.S)
+
+
+def _ssh_scripts(commands):
+    """`ssh -o ProxyCommand='rm -rf x' h`: the options whose text runs on this machine."""
+    out = {}
+    for words in commands:
+        j = _run_word(words, ('ssh', 'scp', 'sftp'))
+        for i in range(len(words) if j is None else j + 1, len(words)):
+            flag = _SSH_OPTION_RE.fullmatch(words[i])
+            option = flag and _SSH_LOCAL_RE.match(flag.group(1) or ''.join(words[i + 1:i + 2]))
+            if option:
+                text = option.group(1).strip()
+                end = text.find(text[0], 1) if text[:1] in ('"', "'") else -1
+                out[text[1:end] if end > 0 else text] = None
+    return list(out)
+
+
+def _git_alias_scripts(commands):
+    """`git -c alias.x='push -f'`, `git config alias.x '!rm -rf y'`, `gh alias set x 'repo delete'`: what the alias runs."""
+    out, known = {}, {}
+
+    def add(program, text, args=(), shell=False):
+        line = text.lstrip('!') if shell or text.startswith('!') else program + ' ' + text
+        out[' '.join([line] + ([_command_line(args)] if args else []))] = None
+
+    for words in commands:
+        j = _run_word(words, ('git', 'gh'))
+        if j is None:
+            continue
+        if _program(words[j]) == 'gh':
+            if words[j + 1:j + 3] == ['alias', 'set']:
+                pos = [w for w in words[j + 3:] if not w.startswith('-')]
+                if len(pos) > 1:
+                    add('gh', pos[1], shell='--shell' in words or '-s' in words)
+            continue
+        i, here = j + 1, {}
+        while i < len(words) and words[i].startswith('-'):
+            m = words[i] == '-c' and re.match(r'alias\.([^=]+)=(.*)', ''.join(words[i + 1:i + 2]), re.I | re.S)
+            if m:
+                here[m.group(1).lower()] = m.group(2)
+                add('git', m.group(2))
+            i += 2 if words[i] in _GIT_VALUE_FLAGS else 1
+        if i >= len(words):
+            continue
+        if words[i] == 'config':
+            for n in range(i + 1, len(words) - 1):
+                if re.match(r'alias\.[^=\s]+$', words[n], re.I):
+                    known[words[n][6:].lower()] = words[n + 1]
+                    add('git', words[n + 1])
+                    break
+        else:
+            text = here.get(words[i].lower(), known.get(words[i].lower()))
+            if text is not None:
+                add('git', text, words[i + 1:])
+                if len(out) > _MAX_TAILS:
+                    block('Tul sok git alias-hasznalat egy parancsban: a kapu nem tudja vegigkovetni, ezert nem engedi at.')
+    return list(out)
+
+
+def _variable_scripts(commands):
+    """`P=push; git $P -f origin main`: a git or gh command whose subcommand is a variable that the same line sets to a literal."""
+    values, out, spent = {}, {}, 0
+
+    def variable(w):
+        m = re.fullmatch(r'\$(\{)?([A-Za-z_]\w*)(?(1)\})', w)
+        return m and values.get(m.group(2))
+
+    for words in commands:
+        k = next((i for i, w in enumerate(words) if w not in _KEYWORDS), len(words))
+        declared = words[k:k + 1] and words[k] in ('export', 'local', 'declare', 'typeset', 'readonly')
+        rest = [w for w in words[k + 1:] if w[:1] != '-'] if declared else words[k:]
+        if rest and all(re.match(r'[A-Za-z_]\w*=', w) for w in rest):
+            for name, _eq, value in (w.partition('=') for w in rest):
+                values[name] = None if re.search(r'[$`]', value) else value
+            continue
+        j = _run_word(words, ('git', 'gh')) if values else None
+        if j is None:
+            continue
+        i = j + 1
+        while i < len(words) and words[i].startswith('-'):
+            i += 2 if words[i] in _GIT_VALUE_FLAGS or words[i] in ('-R', '--repo') else 1
+        if not any(variable(w) for w in words[i:i + (2 if _program(words[j]) == 'gh' else 1)]):
+            continue
+        filled = []
+        for w in words[j:]:
+            value = variable(w)
+            filled += [w] if value is None else value.split()
+            spent += len(value or w)
+            if spent > _MAX_FILLED:
+                return list(out)
+        out[_command_line(filled)] = None
+    return list(out)
+
+
+def _level_scripts(text):
+    """`echo "$(echo ")"; rm -rf x)"`: inside `$(` in double quotes a new level of quoting starts."""
+    text = _blank_ranges(text, [r for r in _shell_lex(text)[1] if text[r[0]] == '#'])
+    out, quoted, i, n = [], False, 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == '\\':
+            i += 2
+        elif c == "'" and not quoted:
+            e = text.find("'", i + 1)
+            i = n if e < 0 else e + 1
+        elif quoted and text.startswith('$(', i) and not text.startswith('$((', i):
+            end = _subst_end(text, i + 1)
+            body = text[i + 2:end - 1 if text[end - 1:end] == ')' else end]
+            if '"' in body or "'" in body:               # without a quote the other readings have the same text
+                out.append(body)
+            i = max(end, i + 2)
+        else:
+            quoted = quoted != (c == '"')
+            i += 1
+    return out
+
+
+def _expansion_quotes(text):
+    """`"${X:-'}")'}"; rm -rf x`: the text with what two apostrophes hold inside `${...}` in double quotes blanked."""
+    ranges, quoted, braces, i, n = [], False, 0, 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == '\\':
+            i += 2
+            continue
+        if c == "'" and (braces or not quoted):
+            e = text.find("'", i + 1)
+            if e >= 0:
+                if braces:
+                    ranges.append((i, e + 1))
+                i = e
+        elif c == '"':
+            quoted = not quoted
+        elif quoted and text.startswith('${', i):
+            braces += 1
+            i += 1
+        elif c == '}' and braces:
+            braces -= 1
+        i += 1
+    return _blank_ranges(text, ranges)
+
+
+_TICK_BODY_RE = re.compile(r'(?:[^\\`]+|\\.)*', re.S)
+
+
+def _tick_spans(text):
+    """(start, end) of what stands between two backticks and has a quote in it. The shell looks for the closing backtick first, so a lone
+    quote in there opens nothing outside."""
+    text = _blank_ranges(text, [(a, b) for a, b, runs in _shell_lex(text)[0] if not runs] + _foreign_ranges(text, True))
+    out, quoted, i, n = [], False, 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == '\\':
+            i += 2
+            continue
+        if c == "'" and not quoted:
+            e = text.find("'", i + 1)
+            i = n if e < 0 else e
+        elif c == '"':
+            quoted = not quoted
+        elif c == '#' and not quoted and (i == 0 or text[i - 1] in ' \t\n;|&()'):
+            e = text.find('\n', i)
+            i = n if e < 0 else e
+        elif c == '`':
+            e = _TICK_BODY_RE.match(text, i + 1).end()
+            if text[e:e + 1] != '`':
+                break
+            if '"' in text[i:e] or "'" in text[i:e]:
+                out.append((i + 1, e))
+            i = e
+        i += 1
+    return out
+
+
+def _brace_hashes(text):
+    """The `#` inside a closed `${...}` that stand where a comment would start: `${x# #}`."""
+    out, opened = [], []
+    for m in re.finditer(r'\\.|\$\{|[}#]', text, re.S):
+        t = m.group()
+        if t == '${':
+            opened.append([])
+        elif t == '}' and opened:
+            found = opened.pop()
+            out += found
+        elif t == '#' and opened and text[m.start() - 1] in ' \t;|&()`':   # a line of its own: see QUOTEDHASH
+            opened[-1].append(m.start())
+    return out
+
+
+def _quoted_tags(cmd):
+    """`cat <<"it's"`: the delimiter has a quote in it. Its closing line is no shell text: blanked with the body and the `<<`."""
+    bodies, _plain, opens = _shell_lex(cmd)[:3]
+    ranges = []
+    for (a, b, _runs), (_line, at, end, _eol, _ticks) in zip(bodies, opens):
+        dash = cmd.startswith('<<-', at)
+        word = _heredoc_word(cmd, at + 2 + dash + len(re.match(r'[ \t]*', cmd[at + 2 + dash:end]).group()))[0]
+        if '"' in word or "'" in word:
+            close = cmd.find('\n', b)
+            ranges += [(at, end), (a, len(cmd) if close < 0 else close)]
+    return _blank_ranges(cmd, ranges)
+
+
+def _open_scripts(commands):
+    return (_alias_scripts(commands) + _positional_scripts(commands) + _brace_scripts(commands) + _ssh_scripts(commands)
+            + _git_alias_scripts(commands) + _variable_scripts(commands))
+
+
+# FEDPROG (575910f8, a5e0592b): a shell or an interpreter whose program is not written in the line takes it from there: a heredoc,
+# echo, printf, a here-string. With such a consumer in the line that data is read as its program too.
+_FED_SHELLS = _SHELLS + ('fish', 'su', 'runuser', 'ssh')
+_STDIN_NAMES = ('-', '/dev/stdin', '/dev/fd/0')
+_CODE_FLAGS = {'python': 'c', 'node': 'ep', 'perl': 'eE', 'ruby': 'e', 'php': 'r'}
+_CODE_VALUE_FLAGS = {'python': ('-W', '-X'), 'node': ('-r', '--require'), 'perl': ('-I',), 'ruby': ('-I', '-r'), 'php': ('-c', '-d')}
+_PRINT_FORMAT_RE = re.compile(r'(?:%[-+ #0-9.]*[a-zA-Z%]|\\[ntr]|\s)*')
+_SSH_VALUE_LETTERS = 'BbcDEeFIiJLlmOopPQRSWw'
+# `cat <<EOF && bash`: the body is the input of the first command, and nothing feeds that bare shell.
+_UNFED_RE = re.compile(r'(<<-?[ \t]*[\'"]?\w+[\'"]?[ \t]*)(?:&&|\|\|)[ \t]*(?:ba|z|da|k)?sh[ \t]*(?=\n|\Z)')
+
+
+def _substituted(word):
+    """Is this word of _shell_words a command substitution? An unquoted `$(` leaves a bare `$`."""
+    return word == '$' or word.lstrip().startswith(('$(', '`'))
+
+
+def _ssh_command(args):
+    """The words behind the host of `ssh`; None when this ssh runs no command there (-N, -W, -O, -G, -V, -Q, no host)."""
+    host, i = False, 0
+    while i < len(args):
+        w = args[i]
+        if w.startswith('-') and len(w) > 1:
+            if w != '--':
+                for n, c in enumerate(w[1:], 1):
+                    if c in 'NWOGVQ':
+                        return None
+                    if c in _SSH_VALUE_LETTERS:
+                        i += n == len(w) - 1
+                        break
+            i += 1
+        elif host:
+            break
+        else:
+            host, i = True, i + 1
+    return args[i:] if host else None
+
+
+_CONTAINER_VALUE_FLAGS = {
+    '-e', '--env', '--env-file', '-u', '--user', '-w', '--workdir', '-v', '--volume', '-p', '--publish', '--name', '--network', '--net',
+    '--entrypoint', '-h', '--hostname', '-m', '--memory', '--mount', '-l', '--label', '--platform', '--restart', '--cpus', '--detach-keys',
+    '--add-host', '--pull', '--gpus', '--device', '--cap-add', '--cap-drop', '--security-opt', '--shm-size', '--tmpfs', '--volumes-from'}
+
+
+def _remote_scripts(commands):
+    """What `ssh h ...`, `docker exec c ...` and `docker run img ...` run over there: a command line of its own, in an unknown folder."""
+    out = {}
+    for words in commands:
+        j = _run_word(words, ('ssh', 'docker', 'podman', 'docker-compose', 'podman-compose', 'nerdctl'))
+        if j is None:
+            continue
+        args = words[j + 1:]
+        if _program(words[j]) == 'ssh':
+            out[' '.join(_ssh_command(args) or [])] = None           # the far shell reads the words again
+            continue
+        i = next((n + 1 for n, w in enumerate(args) if w in ('exec', 'run')), len(args))
+        while i < len(args) and args[i].startswith('-'):
+            i += 2 if args[i] in _CONTAINER_VALUE_FLAGS else 1
+        out[_command_line(args[i + 1:])] = None                       # behind the container: the words as they are
+    return [s for s in out if s.strip()]
+
+
+def _shell_takes_input(args):
+    """Is the program of a shell with these arguments not written in them?"""
+    code, rest = False, iter(args)
+    for w in rest:
+        if w in _STDIN_NAMES:
+            return True
+        if w == '--':
+            continue
+        if w[:1] in ('-', '+') and len(w) > 1:
+            if w in ('--version', '--help'):
+                return False
+            if w.startswith('--'):
+                if w in ('--rcfile', '--init-file'):
+                    next(rest, None)
+                elif w.startswith('--command'):
+                    value = w.partition('=')[2] or next(rest, '$')
+                    return _substituted(value)
+                continue
+            if 's' in w:
+                return True
+            code = code or 'c' in w
+            for _o in re.findall('[oO]', w):
+                next(rest, None)
+            continue
+        return code and (_substituted(w) or w == '{}')          # else a script file, or a literal -c text
+    return True                                                 # no operand: stdin, `<(...)`, or what xargs appends
+
+
+def _code_takes_input(lang, args):
+    """The same for python, node, perl, ruby and php."""
+    codes, values, rest = _CODE_FLAGS[lang], _CODE_VALUE_FLAGS[lang], iter(args)
+    for w in rest:
+        if w in _STDIN_NAMES:
+            return True
+        if w == '--':
+            continue
+        if not w.startswith('-'):
+            return False
+        if w in ('--version', '--help', '-V', '-h') or w == '-v' and len(args) == 1 or lang == 'python' and w.startswith('-m'):
+            return False
+        if w.startswith('--'):
+            name, eq, value = w.partition('=')
+            if name in ('--eval', '--print'):
+                return _substituted(value if eq else next(rest, '$'))
+        else:
+            m = re.match(r'-[A-Za-z0-9]*?[%s](.*)' % codes, w, re.S)
+            if m:
+                return _substituted(m.group(1) or next(rest, '$'))
+        if w in values:
+            next(rest, None)
+    return True
+
+
+def _fed_kinds(commands):
+    """{'sh', 'code'}: does a shell, or an interpreter, among the commands take its program from outside its words?"""
+    kinds, todo, spent = set(), list(commands), 0
+    while todo:
+        words = todo.pop()
+        k = _command_word(words)
+        if words[k:k + 1] in (['builtin'], ['command']) and words[k + 1:k + 2] not in (['-v'], ['-V']):
+            words, k = words[k + 1:], 0                         # `command grep bash` is a grep
+        if k >= len(words) or words[k] == 'command':
+            continue
+        if words[k] in ('eval', 'source', '.'):
+            args = words[k + 1:]
+            if not args or (_substituted(args[0]) if words[k] == 'eval' else args[0] in _STDIN_NAMES):
+                kinds.add('sh')
+            continue
+        j = _run_word(words, _FED_SHELLS)
+        if j is None and _is_shell(words[k]):                  # $SHELL, $BASH
+            j = k
+        if j is not None:
+            name, args = _program(words[j]), words[j + 1:]
+            if name == 'ssh':
+                remote = _ssh_command(args)
+                if remote == []:
+                    kinds.add('sh')
+                elif remote:                                    # `ssh h bash -s`: the far words are a command line again
+                    line = ' '.join(remote)
+                    spent += len(line)
+                    if spent <= _MAX_FILLED:
+                        todo += _shell_words(line)
+            elif name in ('su', 'runuser'):
+                given = [m.group(1) or m.group(2) or ''.join(args[n + 1:n + 2]) for n, m in
+                         ((n, re.match(r'^(?:--(?:session-)?command(?:=(.*))?|-[A-Za-bd-z]*c(.*))$', w, re.S)) for n, w in enumerate(args)) if m]
+                if not given or any(_substituted(g) for g in given):
+                    kinds.add('sh')
+            elif _shell_takes_input(args):
+                kinds.add('sh')
+            continue
+        j = _run_word(words, tuple(_CODE_FLAGS), version=True)
+        if j is not None:
+            lang = _program(words[j]).rstrip('.0123456789')
+            if lang in _CODE_FLAGS and _code_takes_input(lang, words[j + 1:]):
+                kinds.add('code')
+    return kinds
+
+
+def _fed_texts(cmd, text):
+    """The literal data of the line: the heredoc bodies of `cmd`; in `text` (its bodies blank) the arguments of echo and printf and the
+    here-strings, those inside `$(...)` and backticks in double quotes too."""
+    out = {}
+    bodies, _plain, opens = _shell_lex(cmd)[:3]
+    foreign = set(_foreign_ranges(cmd, True))                # the program of a python or node is no data
+    for (a, b, _runs), (_line, at, end, _eol, _ticks) in zip(bodies, opens):
+        if (a, b) in foreign:
+            continue
+        out[cmd[a:b]] = None
+        if not re.search(r'[\'"\\]', cmd[at:end]):
+            out[re.sub(r'\\([\\$`\n])', lambda m: m.group(1).strip('\n'), cmd[a:b])] = None
+    todo, budget = [text], 4 * len(text) + 1000
+    while todo:
+        for words in _shell_words(todo.pop().replace('<<<', ' \x02 ')):      # the mark stands for the redirection of a here-string
+            for n, w in enumerate(words):
+                if w == '\x02':
+                    out[''.join(words[n + 1:n + 2])] = None
+                if '$(' not in w and '`' not in w:
+                    continue
+                inner, pos = re.findall(r'`([^`]*)`', w), w.find('$(')
+                while pos >= 0:
+                    e = _subst_end(w, pos + 1)
+                    inner.append(w[pos + 2:e - 1 if w[e - 1:e] == ')' else e])
+                    pos = w.find('$(', e)
+                for s in inner:
+                    budget -= len(s)
+                    if budget >= 0 and s != w:
+                        todo.append(s)
+            j = _run_word(words, ('echo', 'printf'))
+            if j is None:
+                continue
+            args = words[j + 1:]
+            if '\x02' in args:
+                args = args[:args.index('\x02')]
+            skip = 0
+            if _program(words[j]) == 'echo':
+                while skip < len(args) and re.fullmatch('-[neE]+', args[skip]):
+                    skip += 1
+                args = args[skip:]
+            else:
+                args = args[2:] if args[:1] == ['-v'] else args[args[:1] == ['--']:]
+                args = [w for w in args if not _PRINT_FORMAT_RE.fullmatch(w)]
+            for w in args + [' '.join(args)]:
+                out[w] = None
+                if '\\n' in w:
+                    out[w.replace('\\n', '\n')] = None
+    return [t for t in out if t.strip()]
+
+
 def _under(path, root):
     """True, ha a (mar abszolut) path a root ALATT van. A root maga NEM szamit bele."""
     root = os.path.normpath(root)
@@ -2578,7 +3183,7 @@ def _check_gh(toks, argstart, cmd=''):
                 if w[:1] in '$`' or re.match(r'(?:repos/[^/]+(?:/[^/?]+)?|repositories/[^/?]+)/*(?:\?|$)|.*/git/refs(?:/|$)', w, re.I):
                     block('gh api DELETE %s: repo vagy tavoli ag/cimke torlese, vagy olyan ut, amelyet a kapu nem lat. '
                           'Nem az ugynok dontese.' % w[:60])
-        if any(re.search(r'(?:^|/)graphql/*$', w, re.I) for w in words[1:]) and re.search(r'\bdelete(?:Repository|Ref)\b', cmd or ' '.join(raw)):
+        if any(re.search(r'(?:^|/)graphql/*$', w, re.I) for w in words[1:]) and re.search(r'\b(?:delete(?:Repository|Ref)|updateRefs)\b', cmd or ' '.join(raw)):    # updateRefs deletes too
             block('gh api graphql deleteRef/deleteRepository: repo vagy tavoli ag torlese. Nem az ugynok dontese.')
         if method.upper() == 'GET':
             return
@@ -2805,7 +3410,7 @@ _FIND_DELETE_SUBST_RE = re.compile(r'(?<![\w/.\-"\x27])find\b[^;&|\n]*(?:\$\(|`)
                                    r'(?<![\w/.\-"\x27])find\b[^;&|\n]*-delete\b[^;&|\n]*(?:\$\(|`)')
 
 
-def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False, _hashes=True, _ticks=True):
+def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False, _hashes=True, _ticks=True, _quotes=True):
     # COMMENTQUOTE1226: `ls # don't` opens no quote, `$'\\''` closes none: the next line runs. Checked without those marks too,
     # not instead.
     if not _depth:
@@ -2842,10 +3447,19 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False, _hashes
         around = _blank_ranges(cmd, [(a, b) for a, b, _runs in _shell_lex(cmd)[0]])
         if around != cmd:
             check_bash(around, _depth, cwd, True, _hashes=False)
+        # QUOTEDTAG (575910f8): a delimiter with a quote in it, `<<"it's"`. Checked without that heredoc too.
+        tagged = _quoted_tags(cmd)
+        if tagged != cmd:
+            check_bash(tagged, _depth, cwd, True, _hashes=False)
         # SHELLBODY1226: and the body that a shell runs is a script of its own, with its own comments and heredocs.
         script = _shell_script(cmd)
         if script is not None and script != cmd:
             check_bash(script, _depth, cwd, True)
+        # OPENFORMS (48484f3f): an apostrophe inside `${...}` in double quotes may quote a `"` or a `}`. Checked too, not instead.
+        # Only at the two outer levels: with `_level_scripts` it would double the readings at every level.
+        unquoted = _expansion_quotes(cmd) if _quotes and _hashes and _depth < 2 else cmd
+        if unquoted != cmd:
+            check_bash(unquoted, _depth, cwd, _quotes=False)
     # QUOTEDHASH1226: `echo 'a\n# b'`: that line is no comment, and blanking it takes the end of the quote away, so what follows
     # would be prose. Checked with only the text in the quote blanked too, not instead. The variants above do not start it again
     # (`_hashes`): it has the same variants itself.
@@ -2860,6 +3474,26 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False, _hashes
     ticks = _shell_lex(cmd, True)[3] if _hashes and _ticks and '`' in cmd else hashes
     if ticks != hashes:
         check_bash(_blank_ranges(cmd, ticks), _depth, cwd, shell, _written_out, _ticks=False)
+    # BRACEHASH (f7ea1e4a): a `#` inside `${...}` starts no comment. Checked with a letter in its place too.
+    marks = _brace_hashes(cmd) if _hashes and '${' in cmd and '#' in cmd else []
+    if marks:
+        lettered = list(cmd)
+        for i in marks:
+            lettered[i] = 'x'
+        check_bash(''.join(lettered), _depth, cwd, shell, _written_out)
+    # TICKQUOTE (36defd92): a lone quote between backticks. Checked with those contents blanked too, and each content as a script.
+    spans = _tick_spans(cmd) if _hashes and '`' in cmd else []
+    if spans:
+        check_bash(_blank_ranges(cmd, spans), _depth, cwd, shell, _written_out, _ticks=False)
+        where = None if re.search(r'\bcd\b', cmd) else cwd
+        for a, b in spans:
+            sub = _in_backticks(cmd[a:b])
+            if (sub, where) in _tails_seen:
+                continue
+            if _depth >= _MAX_NEST:
+                block('Tul melyen agyazott parancs (%d szint): a kapu nem tudja vegigkovetni, ezert nem engedi at.' % _depth)
+            check_bash(sub, _depth + 1, where)
+            _tails_seen.add((sub, where))
     text = scannable(cmd, shell)
     if _FIND_DELETE_SUBST_RE.search(text):
         block('find -delete egy parancs-helyettesitessel ($(...) vagy backtick) a soraban: a kiindulo utat a kapu '
@@ -2997,7 +3631,8 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False, _hashes
             check_bash(script_of_git, _depth, cwd if cds in ([], [0]) else None, _written_out=True)
         # TAILCHECK1226: and what stands behind a command that the gate does not know.
         dollar_names = _dollar_names(around if script is None else script)
-        for sub in [s for words in commands for s in _tail_scripts(words, dollar_names)]:
+        for sub in [s for words in commands for s in _tail_scripts(words, dollar_names)] + _open_scripts(commands) + _level_scripts(
+                around if script is None else script):
             where = cwd if cds in ([], [0]) else None
             if not sub.strip() or sub == cmd or (sub, where) in _tails_seen:
                 continue
@@ -3005,6 +3640,30 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False, _hashes
                 block('Tul melyen agyazott parancs (%d szint): a kapu nem tudja vegigkovetni, ezert nem engedi at.' % _depth)
             check_bash(sub, _depth + 1, where)
             _tails_seen.add((sub, where))
+        for payload in _interpreter_words(commands):
+            where = cwd if cds in ([], [0]) else None
+            if ('payload', payload, where, _depth) not in _tails_seen:
+                check_payload(payload, _depth, where)
+                _tails_seen.add(('payload', payload, where, _depth))
+        # REMOTECMD (575910f8): the folder over there is not known, so a relative path cannot be judged. Checked too, not instead.
+        for sub in _remote_scripts(commands):
+            if sub == cmd or (sub, None) in _tails_seen or not re.search(r'\s', sub.strip()):    # `ssh h rm` has no target
+                continue
+            if _depth >= _MAX_NEST:
+                block('Tul melyen agyazott parancs (%d szint): a kapu nem tudja vegigkovetni, ezert nem engedi at.' % _depth)
+            check_bash(sub, _depth + 1, None)
+            _tails_seen.add((sub, None))
+        # FEDPROG (575910f8, a5e0592b): a consumer in the line makes its data a program. Checked too, not instead.
+        kinds = _fed_kinds(_shell_words(_UNFED_RE.sub(r'\1', around)))
+        for data in _fed_texts(cmd, around) if kinds else ():
+            if 'sh' in kinds and data != cmd and (data, None) not in _tails_seen:
+                if _depth >= _MAX_NEST:
+                    block('Tul melyen agyazott parancs (%d szint): a kapu nem tudja vegigkovetni, ezert nem engedi at.' % _depth)
+                check_bash(data, _depth + 1, None)
+                _tails_seen.add((data, None))
+            if 'code' in kinds and ('payload', data, None, _depth) not in _tails_seen:
+                check_payload(_blank_ranges(data, _comment_ranges(data)), _depth, None)
+                _tails_seen.add(('payload', data, None, _depth))
 
     for sub in _quoted_substitutions(text, foreign):
         if _depth >= _MAX_NEST:
