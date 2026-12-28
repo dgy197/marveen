@@ -235,6 +235,12 @@ Upstream relaxations the fork does not take (the gate stays stricter; the matchi
   `env -C DIR $X ...` in one command. A literal name piped into `env -C DIR xargs rm` is denied when DIR is relative, unknown
   or leads to a protected place, whatever the name is; way out: name the file in the command. Not seen: `env` itself in a
   variable or a substitution, and code from a file (`env -C DIR sh -c "$(cat f)"`), which is not seen after a cd either.
+- Other spellings of a directory change (cards dff0e503, f15df4c5, c8f4eb14), all additive readings: `eval cd`, zsh `chdir`,
+  and a call of a function whose body holds a cd count as that cd; a cd whose word is a backtick substitution is read like
+  `$(...)`, an unknown directory. The wrapper reading is also made as `env` reads itself: `\c` ends the `-S` text, its control
+  characters are blanks, every prefix of `--chdir` counts, a literal absolute DIR with `..` is resolved physically, and a pipe
+  into `xargs` sees an env written with `-S` or an abbreviation as `env -C DIR`. Not read: a function body with braces of its
+  own (`${...}` aside) or in `( )`, and `..` behind a symlink in a relative DIR or in a plain `cd`.
 - PREFIXCD1225 (card be5917b9): a cd, pushd or popd behind something else moves the shell as well. Assignments, `env` with its
   options, `command`, `builtin`, `time`, `!`, `noglob`, `nocorrect`, `-` and redirections in front of it are taken off, and the
   result is judged as an additive text: the command as written is judged unchanged, so this can only deny. Three readings (cards
