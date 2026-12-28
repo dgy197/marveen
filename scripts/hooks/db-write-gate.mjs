@@ -5960,8 +5960,11 @@ const FUNCTION_RX = /(?<![\w:.$-])(?:function[ \t]+([\w:.-]+)(?:[ \t]*\([ \t]*\)
 const BODY_CD_RX = /(?<![\w./$-])(?:cd|pushd|popd)(?![\w./=-])(?:[ \t]+[^;&|\n()<>]*)?/g
 const CALL_RX = /(^|[;&|({\n]|(?<![\w-])(?:then|do|else|elif|if|while|until|time|!)(?=[ \t]))([ \t]*)(?!(?:then|do|else|elif|if|while|until|time)(?![\w:.-]))([A-Za-z_][\w:.-]*)(?=$|[\s;&|)<>}])/g
 const BODY_CD_LIMIT = 200 // the text one call may put in: the reading stays linear in the command
+// Card f15df4c5: a cd whose words hold `...` is an unknown directory, read as the $(...) spelling of it
+const CD_WITH_TICKS_RX = /(?<![\w./$-])(?:cd|pushd)[ \t](?:[^;&|\n`'()<>]|`[^`\\]*`)+/g
 export function otherCdReading(command) {
   const s = String(command ?? '').replace(EVAL_QUOTED_CD_RX, '$2').replace(EVAL_CD_RX, '').replace(CHDIR_WORD_RX, 'cd')
+    .replace(CD_WITH_TICKS_RX, (cd) => cd.replace(/`([^`\\]*)`/g, '$$($1)'))
   const moves = new Map()
   const rest = s.replace(FUNCTION_RX, (all, named, plain, body) => {
     const name = named ?? plain
