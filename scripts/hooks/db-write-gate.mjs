@@ -6036,7 +6036,23 @@ function enclosing(s, step) {
   }
   return limit
 }
-export function wrapperDirReading(command, bounded = true, round = 0) {
+// A chdir is physical: a `..` behind a symlink leaves the link's target, not the folder that holds the link
+function physicalDir(arg) {
+  const path = bareWord(arg)
+  if (!path.startsWith('/') || !/\/\.\.(?:\/|$)/.test(path) || /[$`*?[{~']/.test(path)) return arg
+  const parts = path.split('/').filter((p) => p && p !== '.')
+  if (parts.length > 64) return '"$UNKNOWN"'
+  let at = '/'
+  for (const p of parts) {
+    at = p === '..' ? dirname(at) : join(at, p)
+    try { at = realpathSync(at) } catch { /* not there: the logical name stays */ }
+  }
+  return `'${at}'`
+}
+// mode 0: as written above. mode 1 (card c8f4eb14) reads env as it reads itself: \c ends the -S text and its control characters
+// are blanks, every prefix of --chdir counts, and a chdir is physical. mode 2: that reading of env's words, with no cd written,
+// for the rules that read an env themselves (a pipe into `env -C DIR xargs`).
+export function wrapperDirReading(command, bounded = true, round = 0, mode = 0) {
   const s = String(command ?? '')
   if (!CHDIR_WRAPPER_HINT_RX.test(s)) return command
   const { value, step } = openEnds(s)
@@ -6113,7 +6129,7 @@ export function wrapperDirReading(command, bounded = true, round = 0) {
       if (v.startsWith('--')) {
         const eq = v.indexOf('=')
         const flag = eq < 0 ? v : v.slice(0, eq)
-        const full = flag.length > 4 && '--chdir'.startsWith(flag) || flag === '--c' ? '--chdir' : spec.long.find((l) => flag.length > 2 && l.startsWith(flag))
+        const full = (mode && spec.dir === 'C' && flag.length > 2) || flag.length > 4 ? ('--chdir'.startsWith(flag) ? '--chdir' : spec.long.find((l) => l.startsWith(flag))) : flag === '--c' ? '--chdir' : spec.long.find((l) => flag.length > 2 && l.startsWith(flag))
         if (full) opt = { key: full === '--chdir' ? spec.dir : full === '--split-string' ? 'S' : '', glued: eq < 0 ? null : v.slice(eq + 1) }
       } else {
         const k = [...v].findIndex((c, n) => n > 0 && spec.takes.includes(c))
@@ -6123,17 +6139,25 @@ export function wrapperDirReading(command, bounded = true, round = 0) {
       const at = w.at
       let arg = opt.glued
       if (arg === null) { w = nextWord(w.end); if (!w) break; arg = w.raw } else arg = `"${arg}"`
-      if (opt.key === spec.dir) dir = arg.includes('`') ? '"$UNKNOWN"' : arg
-      else if (opt.key === 'S' && spec.dir === 'C') {
+      if (opt.key === spec.dir) {
+        dir = arg.includes('`') ? '"$UNKNOWN"' : mode ? physicalDir(arg) : arg
+        if (mode === 2 && v.startsWith('--')) { out += s.slice(from, at) + `-${spec.dir} ${arg}`; from = moved = w.end }
+      } else if (opt.key === 'S' && spec.dir === 'C') {
         // env splits this text itself and reads options in it: it stands in the command as its own words
         if (round >= SPLIT_ROUNDS) return 'undecidable'
         const inner = /^(['"])([^'"]*|(?:(?!\1)[^])*)\1$/.exec(arg)
-        const text = s.slice(0, at) + (inner ? inner[2] : bareWord(arg)).replace(/\\[_tnrfv]/g, ' ') + s.slice(w.end)
-        const read = wrapperDirReading(text, bounded, round + 1)
-        return read === text && moved < 0 ? command : read
+        let split = inner ? inner[2] : bareWord(arg)
+        if (mode) {
+          const stop = /(?<!\\)(?:\\\\)*\\c/.exec(split)
+          if (stop) split = split.slice(0, stop.index + stop[0].length - 2)
+          split = split.replace(/[\t\n\v\f\r]/g, ' ')
+        }
+        const text = s.slice(0, at) + split.replace(/\\[_tnrfv]/g, ' ') + s.slice(w.end)
+        const read = wrapperDirReading(text, bounded, round + 1, mode)
+        return mode !== 2 && read === text && moved < 0 ? command : read
       }
     }
-    if (dir === null || !w) { i = Math.max(i + 1, end); continue }
+    if (mode === 2 || dir === null || !w) { i = Math.max(i + 1, end); continue }
     upTo(i)
     if (either) out += `; (cd ${either.dir} && ${either.words.join(' ')}) ; `
     if (moved !== i || either) {
@@ -6230,7 +6254,8 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false, move
       const r = decide('Bash', { ...toolInput, command: text }, opts, depth, reading, true)
       if (r.deny) return r
     }
-    const inDirs = new Set(wrapped ? [] : [wrapperDirReading(command), wrapperDirReading(command, false)]) // WRAPPERCHDIR1226
+    const inDirs = new Set(wrapped ? [] : [wrapperDirReading(command), wrapperDirReading(command, false), // WRAPPERCHDIR1226
+      wrapperDirReading(command, true, 0, 1), wrapperDirReading(command, false, 0, 1), wrapperDirReading(command, true, 0, 2)])
     inDirs.delete(command)
     for (const inDir of inDirs) {
       if (inDir === 'undecidable') return { deny: true, reason: 'quote-undecidable' }
