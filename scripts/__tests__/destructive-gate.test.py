@@ -1145,6 +1145,12 @@ for _name, _denied, _cmd in [
     ('m9ok', False, 'echo "$(echo ")"; ls)"'),
     ('m9ok2', False, 'echo \'"$(echo ")"; rm -rf ~)"\''),
     ('m9ok3', False, 'echo "${X:-don\'t}"; ls'),
+    ('r1a', False, 'time mkdir -p d/{1..80}'),
+    ('r1b', False, 'nohup touch f{1..70}'),
+    ('r1c', False, 'env X={1..100} true'),
+    ('r1d', True, 'env X={1} {r..r}m -rf ~'),
+    ('r1e', True, 'nice -n 5 {1..80} x'),
+    ('r1f', True, 'sudo -u root {r..r}m -rf ~'),
 ]:
     check("48484f3f %s: %s" % (_name, _cmd[:70]), blocks(_cmd) is _denied)
 

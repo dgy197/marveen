@@ -1634,11 +1634,13 @@ def _positional_scripts(commands):
 
 _RANGE_RE = re.compile(r'(-?\d{1,18}|[A-Za-z])\.\.(-?\d{1,18}|[A-Za-z])(?:\.\.(-?\d{1,18}))?')
 _MAX_BRACE_WORDS = 64
+_ASSIGNED_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*=')
 _MAX_BRACE_WORD = 256                      # a longer command word is not expanded
 
 
-def _brace_group(word):
-    """The first brace group of `word` that expands: (start, end, alternatives), or None."""
+def _brace_group(word, strict=True):
+    """The first brace group of `word` that expands: (start, end, alternatives), or None. A range over the limit is refused when
+    `strict`, else it is no group."""
     opened, best = [], None
     for i, c in enumerate(word):
         if c == '{':
@@ -1660,6 +1662,8 @@ def _brace_group(word):
             step = abs(int(m.group(3) or 1)) or 1
             step = step if hi >= lo else -step
             if (hi - lo) // step >= _MAX_BRACE_WORDS:
+                if not strict:
+                    continue
                 _brace_refused()
             best = (a, i, [chr(x) if number is str else str(x) for x in range(lo, hi + (1 if step > 0 else -1), step)])
     return best
@@ -1673,22 +1677,28 @@ def _brace_scripts(commands):
     """`{r..r}m -rf x`, `{{r,},}m -rf x`: the command with the braces of its command word expanded."""
     out = {}
     for words in commands:
-        k = _command_word(words)
+        k, strict = _command_word(words), True
         if words[k:] and _program(words[k]) in _WRAPPERS:
-            k = next((j for j in range(k + 1, len(words)) if '{' in words[j]), len(words))
+            at = k + 1
+            k = next((j for j in range(at, len(words)) if '{' in words[j] and not _ASSIGNED_RE.match(words[j])), len(words))
+            # `time mkdir -p d/{1..80}`: an argument of the command behind the wrapper may be a long list
+            strict = all(re.match(r'-|[\d.]+[smhd]?$', w) or _ASSIGNED_RE.match(w) or _program(w) in _WRAPPERS for w in words[at:k])
         if k >= len(words) or '{' not in words[k] or len(words[k]) > _MAX_BRACE_WORD:
             continue
         done, todo = [], [words[k]]
         while todo:                                              # left to right, as the shell lists them
             word = todo.pop()
-            group = _brace_group(word)
+            group = _brace_group(word, strict)
             if group is None:
                 done.append(word)
                 continue
             a, e, alternatives = group
             todo += [word[:a] + x + word[e + 1:] for x in reversed(alternatives)]
             if len(todo) + len(done) > _MAX_BRACE_WORDS:
-                _brace_refused()
+                if strict:
+                    _brace_refused()
+                done = [words[k]]
+                break
         if done != [words[k]]:
             out[_command_line([w for w in done if w] + words[k + 1:])] = None
     return list(out)
@@ -3446,7 +3456,8 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False, _hashes
         if script is not None and script != cmd:
             check_bash(script, _depth, cwd, True)
         # OPENFORMS (48484f3f): an apostrophe inside `${...}` in double quotes may quote a `"` or a `}`. Checked too, not instead.
-        unquoted = _expansion_quotes(cmd) if _quotes and _hashes else cmd
+        # Only at the two outer levels: with `_level_scripts` it would double the readings at every level.
+        unquoted = _expansion_quotes(cmd) if _quotes and _hashes and _depth < 2 else cmd
         if unquoted != cmd:
             check_bash(unquoted, _depth, cwd, _quotes=False)
     # QUOTEDHASH1226: `echo 'a\n# b'`: that line is no comment, and blanking it takes the end of the quote away, so what follows
