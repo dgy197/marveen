@@ -744,7 +744,17 @@ export function workerConfigEntries(root) {
 }
 
 const targetCache = new Map()
+// Within one gateDecision the list is built once per caller: the files it comes from (some 50 reads and stats) were read
+// again for every word of every reading of the command (card c8f4eb14: 12 of 13 s of a recorded call). null outside one.
+let targetsMemo = null
 export function installTargets(root = INSTALL_ROOT, subAgent = false, projectDir = null, configDir = null) {
+  if (!targetsMemo) return readInstallTargets(root, subAgent, projectDir, configDir)
+  const mk = JSON.stringify([String(root), !!subAgent, projectDir == null ? null : String(projectDir), configDir == null ? null : String(configDir)])
+  let hit = targetsMemo.get(mk)
+  if (!hit) targetsMemo.set(mk, (hit = readInstallTargets(root, subAgent, projectDir, configDir)))
+  return hit
+}
+function readInstallTargets(root, subAgent, projectDir, configDir) {
   const k = resolve(root)
   const dyn = subAgent ? dynamicSources(k) : null
   // MAINEXTRAHOOKS1123 (a): the main agent's list carries the extras pair unless the owner's switch is on
@@ -6327,11 +6337,15 @@ function decide(toolName, toolInput, opts = {}, depth = 0, reading = false, move
 
 // Pure decision; an exception inside it is a DENY.
 export function gateDecision(toolName, toolInput, opts = {}) {
+  const outer = targetsMemo
+  targetsMemo = new Map()
   try {
     perlWatchdogOk = watchdogCommand(toolInput?.command)
     return withPathMemo(() => bothReadings(toolName, toolInput, (input) => decide(toolName, input, opts))) // one path memo per decision (card 7a5f3ca7)
   } catch (err) {
     return { deny: true, error: String(err?.stack ?? err) }
+  } finally {
+    targetsMemo = outer
   }
 }
 
