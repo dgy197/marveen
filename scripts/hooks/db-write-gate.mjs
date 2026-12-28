@@ -6059,11 +6059,13 @@ const starsNamingNoFile = (text) => defaultArms(text.replace(NEWLINE_WORD, 'x'))
 // Card b96f849b: three exact lines of python that the shell reading takes for file patterns, read as what they are. Only in
 // a python program that a quoted heredoc hands to `python3 -I -S -B -`, as the last command of a script that a quoted
 // heredoc hands to bash over ssh; any other text, and any other word of that program, keeps its reading. The structure is
-// the scope; no form needs it to be harmless: each names no file of ours where a shell reads it too.
+// the scope and no proof that python reads the lines (a `read` before it can take the python line, and bash reads the rest).
+// No form needs that proof to be harmless: each names no file of ours where a shell reads it too.
 //   def f(a, *, b=None):          the keyword-only marker; as a glob, a name that ends in a comma.
 //   require(x == ['a', 'b-c'])    a list of plain names; as a glob, one character. The brackets go, the names stay to be judged.
 //   require([...] == [...] * n)   a list repeated: this one line only, a syntax error in a shell.
-const PY_SSH_LINE = /^ssh(?: -(?:T|[ipF] [\w./~-]+|o [A-Za-z]+=\w+))+ [\w-]+@[\w.-]+ '\/usr\/bin\/bash --noprofile --norc -s' <<'(\w+)'$/
+// card a51712b7: the ssh options are a closed list. LocalCommand, ProxyCommand or a config file would run a program here.
+const PY_SSH_LINE = /^ssh(?: -(?:T|F none|[ip] [\w./~-]+|o (?:BatchMode|ClearAllForwardings|ConnectionAttempts|ConnectTimeout|ForwardAgent|IdentitiesOnly|ServerAliveCountMax|ServerAliveInterval|StrictHostKeyChecking|UpdateHostKeys)=\w+))+ [\w-]+@[\w.-]+ '\/usr\/bin\/bash --noprofile --norc -s' <<'(\w+)'$/
 const PY_STDIN_LINE = /^\/usr\/bin\/env -i(?: [A-Z_]+=[\w./:]+)+ \/usr\/bin\/timeout(?: --kill-after=\d+s)? \d+s \/[\w./-]+\/python3 -I -S -B - (?:2>\/dev\/null )?<<'(\w+)'$/
 // a script line whose quotes close on it and that opens no heredoc, comment, escape or group
 const PY_PLAIN_LINE = /^(?:[^'"\\`#<()]|'[^']*'|"(?:[^"\\`(]|\$\([^'"\\`()]*\))*"|\$\([^'"\\`#<()]*\))*$/
