@@ -1518,6 +1518,54 @@ def _tail_scripts(words, dollar_names):
     return out
 
 
+# OPENFORMS (48484f3f): forms that the readings above take for data or cannot follow. Each reader only adds: what it returns is
+# checked too, and what it cannot follow it leaves alone.
+def _command_word(words):
+    """The index of the command word: behind the keywords and the assignments."""
+    k = 0
+    while k < len(words) and (words[k] in _KEYWORDS or re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', words[k])):
+        k += 2 if words[k] == 'function' else 1
+    return k
+
+
+def _run_word(words, names, version=False):
+    """The index of the first word that runs one of `names`, the command word or behind a command that does not take data; None if none."""
+    k = _command_word(words)
+    for j in range(k, len(words)):
+        name = _program(words[j])
+        if (name.rstrip('.0123456789') if version else name) in names:
+            return j if j == k or _program(words[k]) not in _DATA_HEADS else None
+    return None
+
+
+def _interpreter_words(commands):
+    """The code that `python3.12 -c`, `python3 '-c'` or `perl -ne` takes, read from the words of the command."""
+    out = {}
+    for words in commands:
+        j = _run_word(words, ('python', 'node', 'perl', 'ruby', 'php'), version=True)
+        if j is None:
+            continue
+        flag = False
+        for i in range(j + 1, len(words)):
+            w = words[i]
+            if w == '--' or not (w.startswith('-') or flag):      # the script file: what follows are its arguments
+                break
+            flag = w.startswith('-')
+            if not flag:
+                continue
+            if w.startswith('--'):
+                name, eq, value = w.partition('=')
+                if name in ('--eval', '--print', '--command'):
+                    out[value if eq else ''.join(words[i + 1:i + 2])] = None
+                continue
+            m = re.match(r'-[A-Za-z0-9]*?[ceEpr](.*)', w, re.S)
+            if m:
+                out[m.group(1)] = None
+                if w[-1] in 'ceEpr':
+                    out[''.join(words[i + 1:i + 2])] = None
+    return [p for p in out if p.strip()]
+
+
 def _under(path, root):
     """True, ha a (mar abszolut) path a root ALATT van. A root maga NEM szamit bele."""
     root = os.path.normpath(root)
@@ -3005,6 +3053,11 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False, _hashes
                 block('Tul melyen agyazott parancs (%d szint): a kapu nem tudja vegigkovetni, ezert nem engedi at.' % _depth)
             check_bash(sub, _depth + 1, where)
             _tails_seen.add((sub, where))
+        for payload in _interpreter_words(commands):
+            where = cwd if cds in ([], [0]) else None
+            if ('payload', payload, where, _depth) not in _tails_seen:
+                check_payload(payload, _depth, where)
+                _tails_seen.add(('payload', payload, where, _depth))
 
     for sub in _quoted_substitutions(text, foreign):
         if _depth >= _MAX_NEST:
