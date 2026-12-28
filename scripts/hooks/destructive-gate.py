@@ -1843,6 +1843,187 @@ def _open_scripts(commands):
             + _git_alias_scripts(commands) + _variable_scripts(commands))
 
 
+# FEDPROG (575910f8, a5e0592b): a shell or an interpreter whose program is not written in the line takes it from there: a heredoc,
+# echo, printf, a here-string. With such a consumer in the line that data is read as its program too.
+_FED_SHELLS = _SHELLS + ('fish', 'su', 'runuser', 'ssh')
+_STDIN_NAMES = ('-', '/dev/stdin', '/dev/fd/0')
+_CODE_FLAGS = {'python': 'c', 'node': 'ep', 'perl': 'eE', 'ruby': 'e', 'php': 'r'}
+_CODE_VALUE_FLAGS = {'python': ('-W', '-X'), 'node': ('-r', '--require'), 'perl': ('-I',), 'ruby': ('-I', '-r'), 'php': ('-c', '-d')}
+_PRINT_FORMAT_RE = re.compile(r'(?:%[-+ #0-9.]*[a-zA-Z%]|\\[ntr]|\s)*')
+_SSH_VALUE_LETTERS = 'BbcDEeFIiJLlmOopPQRSWw'
+
+
+def _substituted(word):
+    """Is this word of _shell_words a command substitution? An unquoted `$(` leaves a bare `$`."""
+    return word == '$' or word.lstrip().startswith(('$(', '`'))
+
+
+def _ssh_command(args):
+    """The words behind the host of `ssh`; None when this ssh runs no command there (-N, -W, -O, -G, -V, -Q, no host)."""
+    host, i = False, 0
+    while i < len(args):
+        w = args[i]
+        if w.startswith('-') and len(w) > 1:
+            if w != '--':
+                for n, c in enumerate(w[1:], 1):
+                    if c in 'NWOGVQ':
+                        return None
+                    if c in _SSH_VALUE_LETTERS:
+                        i += n == len(w) - 1
+                        break
+            i += 1
+        elif host:
+            break
+        else:
+            host, i = True, i + 1
+    return args[i:] if host else None
+
+
+def _shell_takes_input(args):
+    """Is the program of a shell with these arguments not written in them?"""
+    code, rest = False, iter(args)
+    for w in rest:
+        if w in _STDIN_NAMES:
+            return True
+        if w == '--':
+            continue
+        if w[:1] in ('-', '+') and len(w) > 1:
+            if w in ('--version', '--help'):
+                return False
+            if w.startswith('--'):
+                if w in ('--rcfile', '--init-file'):
+                    next(rest, None)
+                elif w.startswith('--command'):
+                    value = w.partition('=')[2] or next(rest, '$')
+                    return _substituted(value)
+                continue
+            if 's' in w:
+                return True
+            code = code or 'c' in w
+            for _o in re.findall('[oO]', w):
+                next(rest, None)
+            continue
+        return code and (_substituted(w) or w == '{}')          # else a script file, or a literal -c text
+    return True                                                 # no operand: stdin, `<(...)`, or what xargs appends
+
+
+def _code_takes_input(lang, args):
+    """The same for python, node, perl, ruby and php."""
+    codes, values, rest = _CODE_FLAGS[lang], _CODE_VALUE_FLAGS[lang], iter(args)
+    for w in rest:
+        if w in _STDIN_NAMES:
+            return True
+        if w == '--':
+            continue
+        if not w.startswith('-'):
+            return False
+        if w in ('--version', '--help', '-V', '-h') or w == '-v' and len(args) == 1 or lang == 'python' and w.startswith('-m'):
+            return False
+        if w.startswith('--'):
+            name, eq, value = w.partition('=')
+            if name in ('--eval', '--print'):
+                return _substituted(value if eq else next(rest, '$'))
+        else:
+            m = re.match(r'-[A-Za-z0-9]*?[%s](.*)' % codes, w, re.S)
+            if m:
+                return _substituted(m.group(1) or next(rest, '$'))
+        if w in values:
+            next(rest, None)
+    return True
+
+
+def _fed_kinds(commands):
+    """{'sh', 'code'}: does a shell, or an interpreter, among the commands take its program from outside its words?"""
+    kinds, todo, spent = set(), list(commands), 0
+    while todo:
+        words = todo.pop()
+        k = _command_word(words)
+        if words[k:k + 1] in (['builtin'], ['command']) and words[k + 1:k + 2] not in (['-v'], ['-V']):
+            k += 1
+        if k >= len(words) or words[k] == 'command':
+            continue
+        if words[k] in ('eval', 'source', '.'):
+            args = words[k + 1:]
+            if not args or (_substituted(args[0]) if words[k] == 'eval' else args[0] in _STDIN_NAMES):
+                kinds.add('sh')
+            continue
+        j = _run_word(words, _FED_SHELLS)
+        if j is None and _is_shell(words[k]):                  # $SHELL, $BASH
+            j = k
+        if j is not None:
+            name, args = _program(words[j]), words[j + 1:]
+            if name == 'ssh':
+                remote = _ssh_command(args)
+                if remote == []:
+                    kinds.add('sh')
+                elif remote:                                    # `ssh h bash -s`: the far words are a command line again
+                    line = ' '.join(remote)
+                    spent += len(line)
+                    if spent <= _MAX_FILLED:
+                        todo += _shell_words(line)
+            elif name in ('su', 'runuser'):
+                given = [m.group(1) or m.group(2) or ''.join(args[n + 1:n + 2]) for n, m in
+                         ((n, re.match(r'^(?:--(?:session-)?command(?:=(.*))?|-[A-Za-bd-z]*c(.*))$', w, re.S)) for n, w in enumerate(args)) if m]
+                if not given or any(_substituted(g) for g in given):
+                    kinds.add('sh')
+            elif _shell_takes_input(args):
+                kinds.add('sh')
+            continue
+        j = _run_word(words, tuple(_CODE_FLAGS), version=True)
+        if j is not None:
+            lang = _program(words[j]).rstrip('.0123456789')
+            if lang in _CODE_FLAGS and _code_takes_input(lang, words[j + 1:]):
+                kinds.add('code')
+    return kinds
+
+
+def _fed_texts(cmd, text):
+    """The literal data of the line: the heredoc bodies of `cmd`; in `text` (its bodies blank) the arguments of echo and printf and the
+    here-strings, those inside `$(...)` and backticks in double quotes too."""
+    out = {}
+    bodies, _plain, opens = _shell_lex(cmd)[:3]
+    for (a, b, _runs), (_line, at, end, _eol, _ticks) in zip(bodies, opens):
+        out[cmd[a:b]] = None
+        if not re.search(r'[\'"\\]', cmd[at:end]):
+            out[re.sub(r'\\([\\$`\n])', lambda m: m.group(1).strip('\n'), cmd[a:b])] = None
+    todo, budget = [text], 4 * len(text) + 1000
+    while todo:
+        for words in _shell_words(todo.pop().replace('<<<', ' \x02 ')):      # the mark stands for the redirection of a here-string
+            for n, w in enumerate(words):
+                if w == '\x02':
+                    out[''.join(words[n + 1:n + 2])] = None
+                if '$(' not in w and '`' not in w:
+                    continue
+                inner, pos = re.findall(r'`([^`]*)`', w), w.find('$(')
+                while pos >= 0:
+                    e = _subst_end(w, pos + 1)
+                    inner.append(w[pos + 2:e - 1 if w[e - 1:e] == ')' else e])
+                    pos = w.find('$(', e)
+                for s in inner:
+                    budget -= len(s)
+                    if budget >= 0 and s != w:
+                        todo.append(s)
+            j = _run_word(words, ('echo', 'printf'))
+            if j is None:
+                continue
+            args = words[j + 1:]
+            if '\x02' in args:
+                args = args[:args.index('\x02')]
+            skip = 0
+            if _program(words[j]) == 'echo':
+                while skip < len(args) and re.fullmatch('-[neE]+', args[skip]):
+                    skip += 1
+                args = args[skip:]
+            else:
+                args = args[2:] if args[:1] == ['-v'] else args[args[:1] == ['--']:]
+                args = [w for w in args if not _PRINT_FORMAT_RE.fullmatch(w)]
+            for w in args + [' '.join(args)]:
+                out[w] = None
+                if '\\n' in w:
+                    out[w.replace('\\n', '\n')] = None
+    return [t for t in out if t.strip()]
+
+
 def _under(path, root):
     """True, ha a (mar abszolut) path a root ALATT van. A root maga NEM szamit bele."""
     root = os.path.normpath(root)
@@ -3340,6 +3521,17 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False, _hashes
             if ('payload', payload, where, _depth) not in _tails_seen:
                 check_payload(payload, _depth, where)
                 _tails_seen.add(('payload', payload, where, _depth))
+        # FEDPROG (575910f8, a5e0592b): a consumer in the line makes its data a program. Checked too, not instead.
+        kinds = _fed_kinds(commands)
+        for data in _fed_texts(cmd, around if script is None else script) if kinds else ():
+            if 'sh' in kinds and data != cmd and (data, None) not in _tails_seen:
+                if _depth >= _MAX_NEST:
+                    block('Tul melyen agyazott parancs (%d szint): a kapu nem tudja vegigkovetni, ezert nem engedi at.' % _depth)
+                check_bash(data, _depth + 1, None)
+                _tails_seen.add((data, None))
+            if 'code' in kinds and ('payload', data, None, _depth) not in _tails_seen:
+                check_payload(_blank_ranges(data, _comment_ranges(data)), _depth, None)
+                _tails_seen.add(('payload', data, None, _depth))
 
     for sub in _quoted_substitutions(text, foreign):
         if _depth >= _MAX_NEST:
