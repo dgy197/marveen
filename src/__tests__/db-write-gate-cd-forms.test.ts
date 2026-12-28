@@ -97,9 +97,12 @@ describe('card ff558ffb: a quote in a comment inside $(...) opens nothing', () =
 
 describe('card 042123be: a ( inside ${...} and a quote inside arithmetic are letters', () => {
   it('the cd behind such a value is followed', () => {
+    // the ( forms move a group: the ) that would close the value's ( stands behind the write
+    for (const v of ['(', '<(', '((', '{(', 'a(b', '#(']) {
+      both(`{ Y="\${Z:-${v}}" cd ${store} && ${WRITE} ; echo ")" z; }`, true)
+      both(`{ Y="\${Z:-${v}}" cd ${work} && ${WRITE} ; echo ")" z; }`, false)
+    }
     const forms: [string, string][] = [
-      ...['(', '<(', '((', '{(', 'a(b', '#('].map((v): [string, string] => [`"\${Z:-${v}}"`, ' ; echo ")" z']),
-      ['${Z:-(}', ' ; echo ")" z'],
       [`"$((##'"))"`, ''],
       [`"\${Z:-$((##'"))}"`, ''],
       [`$[##'"]`, ` ; : "'" '"' z`],
