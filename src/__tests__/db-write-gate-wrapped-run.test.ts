@@ -58,6 +58,7 @@ describe('card 02b86d67: a wrapper in front of a command hides it no more', () =
       `cd ${work} && nohup rm -rf .`, `cd ${work} && timeout 5 git clean -fdx`, 'command -v git', 'command -v git reset', 'command -V rm',
       `cd ${store} && nohup ls .`, `cd ${store} && timeout 5 find . -name x`, `cd ${store} && nohup cp a.json ${work}/`, `env -C ${work} git commit -am wip`,
       `env -C ${work} tar xf /tmp/a.tar`, `nohup env -C ${work} git commit -am wip`, `sudo -D ${work} git reset --hard`, 'nohup --bogus x ls',
+      `git -C ${work} commit -m "$(cat <<'EOF'\nfix: a\n\n- git reset --hard is refused\n- nohup git clean -fdx is refused\nEOF\n)"`,
       `echo "nohup git -C ${root} reset --hard"`, `grep -rn "nohup git -C ${root} reset" ${work}`]) both(c, false)
   })
 })

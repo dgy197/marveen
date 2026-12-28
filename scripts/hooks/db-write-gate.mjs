@@ -2269,7 +2269,8 @@ for (const n of ['nice', 'nohup', 'stdbuf', 'timeout', 'env', 'time']) WRAP_RUN_
 const WRAP_LEAD = new Set(['do', 'then', 'else', '{', '!', 'if', 'elif', 'while', 'until'])
 
 // The commands a wrapper at the head of `words` may start, as word lists ([] when the head is no wrapper).
-function wrappedRuns(words) {
+// bullets: a leading `-` is a list bullet, not zsh's modifier.
+function wrappedRuns(words, bullets = false) {
   const all = Array.from(words ?? [])
   let cur = all
   let layers = 0
@@ -2283,7 +2284,7 @@ function wrappedRuns(words) {
     if (cur[0].rough && cur[0].value.length > 1 && cur[0].value.startsWith('-')) { undecidable = true; layers++; cur = cur.slice(1); continue }
     const name = programName(cur[0].value.replace(/^\\+/, ''))
     const spec = WRAP_RUN_SPECS[name]
-    if (!spec) break
+    if (!spec || (bullets && !layers && name === '-')) break
     if (layers >= 32) { undecidable = true; break }
     layers++
     const args = cur.slice(1)
@@ -2314,7 +2315,9 @@ function wrappedRuns(words) {
 }
 
 // Every git reading of a segment: the plain one and those behind a wrapper. For the places that only look for a deny.
-const gitReadings = (words) => [gitWords(words), ...wrappedRuns(words).map(gitWords)].filter(Boolean)
+// They also read the body of `commit -m "$(cat <<'EOF' ...)"` line by line, where `- git reset ...` is a bullet, so only the
+// main segment loop reads a leading `-` as zsh's modifier.
+const gitReadings = (words) => [gitWords(words), ...wrappedRuns(words, true).map(gitWords)].filter(Boolean)
 
 // The directory after a segment (cwdAfterSegment), and one thing it cannot see: a cd joined to the next command by ";" or a
 // newline, not "&&", that may FAIL. bash then runs the next command in the old directory, so "cd <dir>; git ..." would
