@@ -36,6 +36,10 @@ const ELSEWHERE: [string, (form: string) => string][] = [
   ['inner heredoc not quoted', (f) => program(f).replace("<<'PYX'", '<<PYX')],
   ['outer heredoc not quoted', (f) => program(f).replace("<<'OUT'", '<<OUT')],
   ['the body goes to a shell', (f) => program(f).replace(/\/home\/u\/venv\/bin\/python3 -I -S -B -/, '/bin/bash -s')],
+  // card a51712b7
+  ...['-o PermitLocalCommand=yes -o LocalCommand=bash', '-o LocalCommand=bash', '-o PermitLocalCommand=yes', '-o ProxyCommand=bash',
+    '-o KnownHostsCommand=bash', '-o ProxyJump=h', '-o SendEnv=A', '-o Include=x', '-o batchmode=yes', '-o BatchModeX=yes', '-F /tmp/x', '-F nonex', '-F ./none']
+    .map((o): [string, (form: string) => string] => [`ssh with ${o}`, (f) => program(f).replace('-o BatchMode=yes', `-o BatchMode=yes ${o}`)]),
   ['no ssh', (f) => program(f).split('\n').slice(1, -1).join('\n')],
   ['a command after the program', (f) => program(f).replace(/\nOUT$/, '\ntrue\nOUT')],
   ['a command after ssh', (f) => `${program(f)}\ntrue`],
@@ -61,6 +65,10 @@ const DENIED: [string, string][] = [
 
 describe('python words that name no file (card b96f849b)', () => {
   it.each(FORMS)('allowed: %s', (_name, form) => { expect(deny(program(form))).toBe(false) })
+  it('allowed: every ssh option of the list', () => {
+    const options = '-o ServerAliveInterval=5 -o ServerAliveCountMax=3 -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o ConnectTimeout=10 -o ConnectionAttempts=1 -o ClearAllForwardings=yes -o ForwardAgent=no'
+    expect(deny(program(ALL).replace('-o BatchMode=yes', options))).toBe(false)
+  })
   it('allowed: all three together', () => { expect(deny(program(ALL))).toBe(false) })
   for (const [where, text] of ELSEWHERE) {
     it.each(FORMS)(`unchanged and denied, ${where}: %s`, (_name, form) => {
