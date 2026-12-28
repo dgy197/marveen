@@ -5980,6 +5980,9 @@ const SSH_DEST = /^(ssh(?:[ \t]+(?:-T|-F[ \t]+none|-[ip][ \t]+[\w~/.-]+|-o[ \t]+
 const SSH_BODY = /^[ \t]+'(?:(?!PATH=|IFS=|ENV=|BASH|LD_|SHELLOPTS=|PS4=|PY=(?!\/usr\/bin\/python3(?:\.\d+)? ))[A-Z_]+=[\w./-]+ )*bash --noprofile --norc -s' <<'(\w+)'\n/
 // The simple commands of a shell text as word lists (an expansion reads as \0, a quoted heredoc body hangs on its command),
 // or null for anything not followed. One pass; $( ) and ( ) are read as commands of their own.
+// card f5c9b886: the text is read as written. A backslash at the end of a line joins two lines for the shell, but not in single quotes
+// and not in a quoted heredoc: `cat <<'H'`, `x\`, `H` ends there, and the next line is a command. The reader takes a joined line
+// between two words only (a blank before the backslash); one inside a word or in double quotes is not followed.
 function shellCommands(text) {
   const cmds = [], defs = new Set()
   let i = 0, nest = 0
@@ -5990,13 +5993,13 @@ function shellCommands(text) {
     for (;;) {
       const c = text[i]
       if (c === undefined || /[\s;&|()<>]/.test(c)) break
-      if (c === '`') return null
+      if (c === '`' || text.startsWith('\\\n', i)) return null
       if (c === '\\') { v += text[i + 1] ?? ''; i += 2; quoted = true; continue }
       if (c === "'") { const e = text.indexOf("'", i + 1); if (e < 0) return null; v += text.slice(i + 1, e); i = e + 1; quoted = true; continue }
       if (c === '"') {
         i++; quoted = true
         while (text[i] !== '"') {
-          if (text[i] === undefined || text[i] === '`') return null
+          if (text[i] === undefined || text[i] === '`' || text.startsWith('\\\n', i)) return null
           if (text[i] === '\\') { v += text[i + 1] ?? ''; i += 2; continue }
           if (text[i] === '$') { if (!dollar()) return null; dyn = true; v += '\0'; continue }
           v += text[i++]
@@ -6013,6 +6016,7 @@ function shellCommands(text) {
     }
     return { v, dyn, quoted }
   }
+  const joinedLine = () => text.startsWith('\\\n', i) && /[ \t\n]/.test(text[i - 1] ?? ' ')
   function dollar() { // at a $: a plain name, ${name} / ${name:-}, or $( commands )
     const m = /^\$(?:\w+|\{\w+(?::-)?\})/.exec(text.slice(i, i + 80))
     if (m) { i += m[0].length; return true }
@@ -6029,6 +6033,7 @@ function shellCommands(text) {
       const c = text[i]
       if (c === undefined) { close(); return end === undefined }
       if (c === ' ' || c === '\t') { i++; continue }
+      if (joinedLine()) { i += 2; continue }
       if (c === '\n') {
         close(); i++
         for (const tag of here) { // a quoted heredoc: its body is kept as one word of the command it feeds
@@ -6045,7 +6050,7 @@ function shellCommands(text) {
       if (text.startsWith('[[ ', i) && start) { // a test: its $( ) are commands, its operators are not
         i += 3
         for (;;) {
-          while (/[ \t]/.test(text[i] ?? '')) i++
+          while (/[ \t]/.test(text[i] ?? '') || joinedLine()) i += text[i] === '\\' ? 2 : 1
           if (text.startsWith(']]', i)) { i += 2; break }
           if (text.startsWith('&&', i) || text.startsWith('||', i)) { i += 2; continue }
           if (text[i] === '<' || text[i] === '>' || text[i] === '(' || text[i] === ')' || text[i] === '\n' || text[i] === ';' || text[i] === '&') return false
@@ -6282,8 +6287,9 @@ function onlyReads(text, depth = 0) {
     return read.defs.has(head.v) // a function of this text: its body was read with the rest
   })
 }
-// The command with the ssh destination set aside, or as it is.
-function withoutReadOnlySshDest(flat) {
+// The command with the ssh destination set aside, or as it is. `flat` is `cmd` with its lines joined. The local shell joins no line
+// of the quoted heredoc, so the body is read as written too (card f5c9b886), and both readings have to be read-only.
+function withoutReadOnlySshDest(flat, cmd) {
   const m = SSH_DEST.exec(flat)
   if (!m) return flat
   const rest = flat.slice(m[0].length)
@@ -6291,6 +6297,10 @@ function withoutReadOnlySshDest(flat) {
   if (!b || !rest.endsWith(`\n${b[1]}`)) return flat
   const body = rest.slice(b[0].length, rest.length - b[1].length - 1)
   if (body.split('\n').includes(b[1]) || !onlyReads(body)) return flat
+  const head = /^(?:[^\\\n]|(?<=[ \t])\\\n)*\n/.exec(cmd)?.[0]
+  if (head?.replaceAll('\\\n', '') !== m[0] + b[0] || !cmd.endsWith(`\n${b[1]}`)) return flat
+  const written = cmd.slice(head.length, cmd.length - b[1].length - 1)
+  if (written !== body && (written.split('\n').includes(b[1]) || !onlyReads(written))) return flat
   const out = `${m[1]}host${rest}`
   return ansiCViews(out).some(sendMarkText) ? flat : out
 }
@@ -6298,7 +6308,7 @@ function ansiCSendMark(cmd) {
   const whole = cmd.replaceAll('\\\n', '')
   // `${d}'...` with d=$ is a $' the shell builds at runtime (G08x): a braced reference closed right before a quote counts too
   if (!whole.includes("$'") && !refMayTouchQuote(whole)) return false
-  const flat = withoutReadOnlySshDest(whole)
+  const flat = withoutReadOnlySshDest(whole, cmd)
   const bare = flat.replace(/["'\\]/g, '')
   if (ANSI_C_ADDRESS_FLAG.test(bare) || hasEmailShape(bare)) return true
   // card 276b9996: the decoded views. Intended difference from the python twin, which takes a bare `@domain.tld`: a
