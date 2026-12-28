@@ -6040,6 +6040,11 @@ export function describeDelivery(m: AgentMessage): MessageDelivery {
 const CLOSE_FILLS_DELIVERY =
   'delivery_backfilled = CASE WHEN delivered_at IS NULL THEN 1 ELSE delivery_backfilled END, delivered_at = COALESCE(delivered_at, ?)'
 
+/** Card a719cfbd: did `agent` put any message on the bus at or after `sinceSec`? */
+export function hasMessageFromSince(agent: string, sinceSec: number): boolean {
+  return db.prepare('SELECT 1 FROM agent_messages WHERE from_agent = ? AND created_at >= ? LIMIT 1').get(agent, sinceSec) !== undefined
+}
+
 export interface InboxBacklog { count: number; oldestId: number | null; oldestAt: number | null }
 
 /** Card a719cfbd: `agent`'s rows still waiting in the queue since `beforeSec` or longer (a requeue starts the wait again). */
