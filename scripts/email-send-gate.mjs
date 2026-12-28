@@ -6045,7 +6045,8 @@ function shellCommands(text) {
       }
       if (c === '#' ) return false
       if (c === ')') { close(); i++; if (end === ')') return true; return false }
-      if (c === '(') { if (!start) return false; i++; if (!list(')')) return false; continue }
+      if (c === '(') { if (!start || text[i + 1] === '(') return false; i++; // (( )) is arithmetic
+        if (!list(')')) return false; continue }
       if (text.startsWith('[[ ', i) && start) { // a test: its $( ) are commands, its operators are not
         i += 3
         for (;;) {
@@ -6067,7 +6068,7 @@ function shellCommands(text) {
       if (start && w.v === '[[') return false // a test with a tab or a newline after its [[: not read above
       if (start && w.v === 'case' && !w.quoted) { if (!caseBlock()) return false; close(); continue }
       if (start && !w.quoted && !w.dyn && text.startsWith('()', i)) { if (!/^\w+$/.test(w.v)) return false; defs.add(w.v); i += 2; continue }
-      if (start && /^\w+=/.test(text.slice(at)) && !/^(?:PATH|IFS|BASH_ENV|ENV|LD_\w+|DYLD_\w+)=/.test(text.slice(at))) { cur.env = true; continue }
+      if (start && /^\w+=/.test(text.slice(at)) && !/^(?:PATH|IFS|BASH_ENV|ENV|LD_\w+|DYLD_\w+)=/.test(text.slice(at))) { if (text[i] === '(') return false; cur.env = true; continue } // NAME=( ): a subscript in it is arithmetic
       w.src = text.slice(at, i)
       cur.push(w); start = false
     }
@@ -6256,11 +6257,14 @@ function testOnlyCompares(args) {
   return !op.dyn && (a.length === 2 ? /^-[bcdefghkLnOGprsSuwxz]$/ : /^(?:==?|!=)$/).test(op.v)
 }
 const first = (...names) => (args) => !args[0]?.dyn && names.includes(args[0]?.v)
+// `local NAME` / `local NAME=VALUE` as written: `-i` reads the value as arithmetic, `-n` and a quoted name can hold a subscript.
+const localOnlyNames = (args) => args.every((w) => /^\w+(?:=|$)/.test(w.src))
 const READ_FORMS = new Map(Object.entries({
-  '[[': (a) => a.length === 0, test: testOnlyCompares, for: any, local: any, exit: any, return: any, cat: any, df: any, findmnt: any, getconf: any, id: any,
+  '[[': (a) => a.length === 0, test: testOnlyCompares, for: any, local: localOnlyNames, exit: any, return: any, cat: any, df: any, findmnt: any, getconf: any, id: any,
   sha256sum: any, stat: any, tr: any, uname: any, wc: any, awk: awkOnlyReads,
   set: (a) => a.every((w) => /^(?:-eu|-o|pipefail)$/.test(w.v)),
-  printf: (a) => a.every((w) => !/\\(?!n)|`|\bprogram\b/i.test(w.v)) && !a[0]?.v.startsWith('-'),
+  // the format is written out and has no %n: that one and `-v` give a value to a name, and the name can hold a subscript
+  printf: (a) => a.every((w) => !/\\(?!n)|`|\bprogram\b/i.test(w.v)) && !a[0]?.dyn && !/^-|%[-+ #0-9.*]*[hlLjzt]*n/.test(a[0]?.v.replaceAll('%%', '') ?? ''),
   date: (a) => a[0]?.v === '-u' && a.slice(1).every((w) => w.v.startsWith('+')),
   command: (a) => a.length === 2 && a[0].v === '-v',
   ss: (a) => a[0]?.v === '-H' && a[1]?.v === '-ltn' && a.slice(2).every((w) => !w.v.startsWith('-')),
@@ -6269,14 +6273,12 @@ const READ_FORMS = new Map(Object.entries({
   'systemd-analyze': first('cat-config'), timedatectl: first('show'),
 }))
 // card 635d3312: "$PY" is the one variable that may name the interpreter, and only where the text gives it no value but
-// /usr/bin/python3. A value can also come in by a name put together at run time (`local "$a$b=/bin/sh"`, a `local -n`, a
-// `printf $v`), so with "$PY" those keep the deny. A PY the text does not set is the remote account's own.
+// /usr/bin/python3. A name put together at run time (`local "$a$b=/bin/sh"`, a `local -n`, a `printf $v`) is no read form at
+// all. A PY the text does not set is the remote account's own.
 function pyVariableKnown(text, cmds) {
   const rest = text.replace(/\$\{PY:-\}|\$PY\b/g, ' ').replace(/(?<![^\s;(])PY=\/usr\/bin\/python3(?:\.\d+)?(?![^\s;)])/g, ' ')
   if (/\bPY\b/.test(rest)) return false
-  return cmds.every(([head, ...args]) => ![head, ...args].some((w) => /\bPY\b/.test(w.v))
-    && (head.v !== 'local' || args.every((w) => /^\w+(?:=|$)/.test(w.v)))
-    && (head.v !== 'printf' || !args[0]?.dyn))
+  return cmds.every((words) => !words.some((w) => /\bPY\b/.test(w.v)))
 }
 function onlyReads(text, depth = 0) {
   if (text.length > 20000) return false

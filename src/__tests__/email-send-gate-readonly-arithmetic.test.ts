@@ -20,6 +20,10 @@ const ALLOWED: [string, string][] = [
   ['test, a file', `test -x /home/f/venv/bin/python3`],
   ['test, not the same', `test ! "$x" = y; test "$x" != y`],
   ['test, one word', `test "$x"`],
+  ['local with plain names', `f() {\nlocal a b=$x c="$(id -un)"\n}\nf`],
+  ['printf with a written format', `printf '%s %d%%\\n' "$a" "$b"`],
+  ['printf with a percent sign before a word', `printf '5%%name\\n'`],
+  ['a subshell in a subshell', `( (id) )`],
 ]
 const DENIED: [string, string][] = [
   ...['eq', 'ne', 'lt', 'le', 'gt', 'ge'].flatMap((op): [string, string][] => [
@@ -49,8 +53,24 @@ const DENIED: [string, string][] = [
   ['test, a quoted start and a tail that splits', `x=' -o -v a[$(id)]'\ntest "b"$x`],
   ['test, joined tests', `test "$x" = y -o -v ${SUB}`],
 ]
+// the other places where a value is arithmetic, or a name can hold a subscript
+const DENIED_ELSEWHERE: [string, string][] = [
+  ['local -i', `f() {\nlocal -i x=${SUB}\n}\nf`],
+  ['local -i, a value later', `f() {\nlocal -i x\nx=${SUB}\n}\nf`],
+  ['local with a subscript', `f() {\nlocal 'a[$(id)]=1'\n}\nf`],
+  ['local, a quoted name and a value that splits', `y='1 a[$(id)]=1'\nf() {\nlocal 'x'=$y\n}\nf`],
+  ['local, all from a variable', `y='-i x=a[$(id)]'\nf() {\nlocal $y\n}\nf`],
+  ['local -n', `f() {\nlocal -n r=${SUB}\ncat $r\n}\nf`],
+  ['printf, -v from a variable', `v=-v\nprintf "$v" ${SUB} 1`],
+  ['printf %n', `printf '%n' ${SUB}`],
+  ['printf %n with a width and a length', `printf 'x%%%-5ln' ${SUB}`],
+  ['an array with a subscript', `x=(cat ['a[$(id)]']=1)`],
+  ['(( ))', `((cat a['$(id)']))`],
+  ['(( )) after &&', `id && ((cat a['$(id)']))`],
+]
 
 describe('no arithmetic in a read-only ssh text (card d7e5da6a)', () => {
   it.each(ALLOWED)('allowed: %s', (_name, script) => { expect(deny(remote(script))).toBe(false) })
   it.each(DENIED)('denied: %s', (_name, script) => { expect(deny(remote(script))).toBe(true) })
+  it.each(DENIED_ELSEWHERE)('denied: %s', (_name, script) => { expect(deny(remote(script))).toBe(true) })
 })
