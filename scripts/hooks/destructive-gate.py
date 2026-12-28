@@ -1879,6 +1879,30 @@ def _ssh_command(args):
     return args[i:] if host else None
 
 
+_CONTAINER_VALUE_FLAGS = {
+    '-e', '--env', '--env-file', '-u', '--user', '-w', '--workdir', '-v', '--volume', '-p', '--publish', '--name', '--network', '--net',
+    '--entrypoint', '-h', '--hostname', '-m', '--memory', '--mount', '-l', '--label', '--platform', '--restart', '--cpus', '--detach-keys',
+    '--add-host', '--pull', '--gpus', '--device', '--cap-add', '--cap-drop', '--security-opt', '--shm-size', '--tmpfs', '--volumes-from'}
+
+
+def _remote_scripts(commands):
+    """What `ssh h ...`, `docker exec c ...` and `docker run img ...` run over there: a command line of its own, in an unknown folder."""
+    out = {}
+    for words in commands:
+        j = _run_word(words, ('ssh', 'docker', 'podman', 'docker-compose', 'podman-compose', 'nerdctl'))
+        if j is None:
+            continue
+        args = words[j + 1:]
+        if _program(words[j]) == 'ssh':
+            out[' '.join(_ssh_command(args) or [])] = None           # the far shell reads the words again
+            continue
+        i = next((n + 1 for n, w in enumerate(args) if w in ('exec', 'run')), len(args))
+        while i < len(args) and args[i].startswith('-'):
+            i += 2 if args[i] in _CONTAINER_VALUE_FLAGS else 1
+        out[_command_line(args[i + 1:])] = None                       # behind the container: the words as they are
+    return [s for s in out if s.strip()]
+
+
 def _shell_takes_input(args):
     """Is the program of a shell with these arguments not written in them?"""
     code, rest = False, iter(args)
@@ -3521,6 +3545,14 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False, _hashes
             if ('payload', payload, where, _depth) not in _tails_seen:
                 check_payload(payload, _depth, where)
                 _tails_seen.add(('payload', payload, where, _depth))
+        # REMOTECMD (575910f8): the folder over there is not known, so a relative path cannot be judged. Checked too, not instead.
+        for sub in _remote_scripts(commands):
+            if sub == cmd or (sub, None) in _tails_seen:
+                continue
+            if _depth >= _MAX_NEST:
+                block('Tul melyen agyazott parancs (%d szint): a kapu nem tudja vegigkovetni, ezert nem engedi at.' % _depth)
+            check_bash(sub, _depth + 1, None)
+            _tails_seen.add((sub, None))
         # FEDPROG (575910f8, a5e0592b): a consumer in the line makes its data a program. Checked too, not instead.
         kinds = _fed_kinds(commands)
         for data in _fed_texts(cmd, around if script is None else script) if kinds else ():
