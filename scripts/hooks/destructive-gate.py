@@ -1838,6 +1838,38 @@ def _expansion_quotes(text):
     return _blank_ranges(text, ranges)
 
 
+_TICK_BODY_RE = re.compile(r'(?:[^\\`]+|\\.)*', re.S)
+
+
+def _tick_spans(text):
+    """(start, end) of what stands between two backticks and has a quote in it. The shell looks for the closing backtick first, so a lone
+    quote in there opens nothing outside."""
+    text = _blank_ranges(text, [(a, b) for a, b, runs in _shell_lex(text)[0] if not runs] + _foreign_ranges(text, True))
+    out, quoted, i, n = [], False, 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == '\\':
+            i += 2
+            continue
+        if c == "'" and not quoted:
+            e = text.find("'", i + 1)
+            i = n if e < 0 else e
+        elif c == '"':
+            quoted = not quoted
+        elif c == '#' and not quoted and (i == 0 or text[i - 1] in ' \t\n;|&()'):
+            e = text.find('\n', i)
+            i = n if e < 0 else e
+        elif c == '`':
+            e = _TICK_BODY_RE.match(text, i + 1).end()
+            if text[e:e + 1] != '`':
+                break
+            if '"' in text[i:e] or "'" in text[i:e]:
+                out.append((i + 1, e))
+            i = e
+        i += 1
+    return out
+
+
 def _open_scripts(commands):
     return (_alias_scripts(commands) + _positional_scripts(commands) + _brace_scripts(commands) + _ssh_scripts(commands)
             + _git_alias_scripts(commands) + _variable_scripts(commands))
@@ -3394,6 +3426,19 @@ def check_bash(cmd, _depth=0, cwd=None, shell=False, _written_out=False, _hashes
     ticks = _shell_lex(cmd, True)[3] if _hashes and _ticks and '`' in cmd else hashes
     if ticks != hashes:
         check_bash(_blank_ranges(cmd, ticks), _depth, cwd, shell, _written_out, _ticks=False)
+    # TICKQUOTE (36defd92): a lone quote between backticks. Checked with those contents blanked too, and each content as a script.
+    spans = _tick_spans(cmd) if _hashes and '`' in cmd else []
+    if spans:
+        check_bash(_blank_ranges(cmd, spans), _depth, cwd, shell, _written_out, _ticks=False)
+        where = None if re.search(r'\bcd\b', cmd) else cwd
+        for a, b in spans:
+            sub = _in_backticks(cmd[a:b])
+            if (sub, where) in _tails_seen:
+                continue
+            if _depth >= _MAX_NEST:
+                block('Tul melyen agyazott parancs (%d szint): a kapu nem tudja vegigkovetni, ezert nem engedi at.' % _depth)
+            check_bash(sub, _depth + 1, where)
+            _tails_seen.add((sub, where))
     text = scannable(cmd, shell)
     if _FIND_DELETE_SUBST_RE.search(text):
         block('find -delete egy parancs-helyettesitessel ($(...) vagy backtick) a soraban: a kiindulo utat a kapu '
