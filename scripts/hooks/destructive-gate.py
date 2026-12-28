@@ -1693,8 +1693,105 @@ def _brace_scripts(commands):
     return list(out)
 
 
+_SSH_OPTION_RE = re.compile(r'-[46AaCfGgKkMNnqsTtVvXxYy]*o(.*)', re.S)
+_SSH_LOCAL_RE = re.compile(r'\s*(?:(?:proxycommand|localcommand|knownhostscommand)(?:\s*=\s*|\s+)|match\b.*?\bexec(?:\s*=\s*|\s+))(.*)', re.I | re.S)
+
+
+def _ssh_scripts(commands):
+    """`ssh -o ProxyCommand='rm -rf x' h`: the options whose text runs on this machine."""
+    out = {}
+    for words in commands:
+        j = _run_word(words, ('ssh', 'scp', 'sftp'))
+        for i in range(len(words) if j is None else j + 1, len(words)):
+            flag = _SSH_OPTION_RE.fullmatch(words[i])
+            option = flag and _SSH_LOCAL_RE.match(flag.group(1) or ''.join(words[i + 1:i + 2]))
+            if option:
+                text = option.group(1).strip()
+                end = text.find(text[0], 1) if text[:1] in ('"', "'") else -1
+                out[text[1:end] if end > 0 else text] = None
+    return list(out)
+
+
+def _git_alias_scripts(commands):
+    """`git -c alias.x='push -f'`, `git config alias.x '!rm -rf y'`, `gh alias set x 'repo delete'`: what the alias runs."""
+    out, known = {}, {}
+
+    def add(program, text, args=(), shell=False):
+        line = text.lstrip('!') if shell or text.startswith('!') else program + ' ' + text
+        out[' '.join([line] + ([_command_line(args)] if args else []))] = None
+
+    for words in commands:
+        j = _run_word(words, ('git', 'gh'))
+        if j is None:
+            continue
+        if _program(words[j]) == 'gh':
+            if words[j + 1:j + 3] == ['alias', 'set']:
+                pos = [w for w in words[j + 3:] if not w.startswith('-')]
+                if len(pos) > 1:
+                    add('gh', pos[1], shell='--shell' in words or '-s' in words)
+            continue
+        i, here = j + 1, {}
+        while i < len(words) and words[i].startswith('-'):
+            m = words[i] == '-c' and re.match(r'alias\.([^=]+)=(.*)', ''.join(words[i + 1:i + 2]), re.I | re.S)
+            if m:
+                here[m.group(1).lower()] = m.group(2)
+                add('git', m.group(2))
+            i += 2 if words[i] in _GIT_VALUE_FLAGS else 1
+        if i >= len(words):
+            continue
+        if words[i] == 'config':
+            for n in range(i + 1, len(words) - 1):
+                if re.match(r'alias\.[^=\s]+$', words[n], re.I):
+                    known[words[n][6:].lower()] = words[n + 1]
+                    add('git', words[n + 1])
+                    break
+        else:
+            text = here.get(words[i].lower(), known.get(words[i].lower()))
+            if text is not None:
+                add('git', text, words[i + 1:])
+                if len(out) > _MAX_TAILS:
+                    block('Tul sok git alias-hasznalat egy parancsban: a kapu nem tudja vegigkovetni, ezert nem engedi at.')
+    return list(out)
+
+
+def _variable_scripts(commands):
+    """`P=push; git $P -f origin main`: a git or gh command whose subcommand is a variable that the same line sets to a literal."""
+    values, out, spent = {}, {}, 0
+
+    def variable(w):
+        m = re.fullmatch(r'\$(\{)?([A-Za-z_]\w*)(?(1)\})', w)
+        return m and values.get(m.group(2))
+
+    for words in commands:
+        k = next((i for i, w in enumerate(words) if w not in _KEYWORDS), len(words))
+        declared = words[k:k + 1] and words[k] in ('export', 'local', 'declare', 'typeset', 'readonly')
+        rest = [w for w in words[k + 1:] if w[:1] != '-'] if declared else words[k:]
+        if rest and all(re.match(r'[A-Za-z_]\w*=', w) for w in rest):
+            for name, _eq, value in (w.partition('=') for w in rest):
+                values[name] = None if re.search(r'[$`]', value) else value
+            continue
+        j = _run_word(words, ('git', 'gh')) if values else None
+        if j is None:
+            continue
+        i = j + 1
+        while i < len(words) and words[i].startswith('-'):
+            i += 2 if words[i] in _GIT_VALUE_FLAGS or words[i] in ('-R', '--repo') else 1
+        if not any(variable(w) for w in words[i:i + (2 if _program(words[j]) == 'gh' else 1)]):
+            continue
+        filled = []
+        for w in words[j:]:
+            value = variable(w)
+            filled += [w] if value is None else value.split()
+            spent += len(value or w)
+            if spent > _MAX_FILLED:
+                return list(out)
+        out[_command_line(filled)] = None
+    return list(out)
+
+
 def _open_scripts(commands):
-    return _alias_scripts(commands) + _positional_scripts(commands) + _brace_scripts(commands)
+    return (_alias_scripts(commands) + _positional_scripts(commands) + _brace_scripts(commands) + _ssh_scripts(commands)
+            + _git_alias_scripts(commands) + _variable_scripts(commands))
 
 
 def _under(path, root):
