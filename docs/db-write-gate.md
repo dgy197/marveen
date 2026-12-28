@@ -243,7 +243,7 @@ Upstream relaxations the fork does not take (the gate stays stricter; the matchi
   own (`${...}` aside) or in `( )`, and `..` behind a symlink in a relative DIR or in a plain `cd`. A value in front of a
   cd is also read with no quote counting in a comment inside `$(...)` (card ff558ffb), and with a `(` inside `${...}` and a
   quote inside `$((...))` or `$[...]` taken as letters, the line of a `$` joined to its `((` or `[` (card 042123be). Not read
-  this way: the value of an `env -C` / `sudo -D` option.
+  this way: the value of an `env -C` / `sudo -D` option, and `$\`+newline+`[` behind a `(` inside one `"${...}"`.
 - PREFIXCD1225 (card be5917b9): a cd, pushd or popd behind something else moves the shell as well. Assignments, `env` with its
   options, `command`, `builtin`, `time`, `!`, `noglob`, `nocorrect`, `-` and redirections in front of it are taken off, and the
   result is judged as an additive text: the command as written is judged unchanged, so this can only deny. Three readings (cards
