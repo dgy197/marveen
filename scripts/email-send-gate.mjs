@@ -5980,13 +5980,17 @@ const SSH_DEST = /^(ssh(?:[ \t]+(?:-T|-F[ \t]+none|-[ip][ \t]+[\w~/.-]+|-o[ \t]+
 const SSH_BODY = /^[ \t]+'(?:(?!PATH=|IFS=|ENV=|BASH|LD_|SHELLOPTS=|PS4=|PY=(?!\/usr\/bin\/python3(?:\.\d+)? ))[A-Z_]+=[\w./-]+ )*bash --noprofile --norc -s' <<'(\w+)'\n/
 // The simple commands of a shell text as word lists (an expansion reads as \0, a quoted heredoc body hangs on its command),
 // or null for anything not followed. One pass; $( ) and ( ) are read as commands of their own.
+// card d7e5da6a: the operators of TEST_EVALUATES read their operand as arithmetic or as a name with a subscript, and a $( ) in a
+// subscript runs even out of single quotes: `[[ 1 -eq 'a[$(cmd)]' ]]`, `test -v 'a[$(cmd)]'`.
+const TEST_EVALUATES = /^-(?:eq|ne|lt|le|gt|ge|v|R)$/
 function shellCommands(text) {
   const cmds = [], defs = new Set()
   let i = 0, nest = 0
   const KEY = new Set(['if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', '!', '{', '}', 'esac'])
-  // a word from i: its value (quotes taken off), and whether an expansion stands in it; $( ) is read as commands of its own
+  // a word from i: its value (quotes taken off), whether an expansion stands in it, and whether one stands outside quotes, where
+  // the shell splits it into more words; $( ) is read as commands of its own
   function word() {
-    let v = '', dyn = false, quoted = false
+    let v = '', dyn = false, quoted = false, bare = false
     for (;;) {
       const c = text[i]
       if (c === undefined || /[\s;&|()<>]/.test(c)) break
@@ -6007,11 +6011,11 @@ function shellCommands(text) {
         if (text.startsWith("$'\\n'", i)) { v += '\n'; i += 5; quoted = true; continue }
         if (text[i + 1] === "'" || text[i + 1] === '"') return null
         if (!dollar()) return null
-        dyn = true; v += '\0'; continue
+        dyn = bare = true; v += '\0'; continue
       }
       v += c; i++
     }
-    return { v, dyn, quoted }
+    return { v, dyn, quoted, bare }
   }
   function dollar() { // at a $: a plain name, ${name} / ${name:-}, or $( commands )
     const m = /^\$(?:\w+|\{\w+(?::-)?\})/.exec(text.slice(i, i + 80))
@@ -6060,6 +6064,7 @@ function shellCommands(text) {
       const at = i, w = word()
       if (w === null || i === at) return false
       if (start && !w.quoted && !w.dyn && KEY.has(w.v)) continue
+      if (start && w.v === '[[') return false // a test with a tab or a newline after its [[: not read above
       if (start && w.v === 'case' && !w.quoted) { if (!caseBlock()) return false; close(); continue }
       if (start && !w.quoted && !w.dyn && text.startsWith('()', i)) { if (!/^\w+$/.test(w.v)) return false; defs.add(w.v); i += 2; continue }
       if (start && /^\w+=/.test(text.slice(at)) && !/^(?:PATH|IFS|BASH_ENV|ENV|LD_\w+|DYLD_\w+)=/.test(text.slice(at))) { cur.env = true; continue }
@@ -6071,8 +6076,8 @@ function shellCommands(text) {
     const at = i
     while (text[i] !== undefined && !/[\s;&<>]/.test(text[i])) {
       if (/[()|]/.test(text[i])) { i++; continue }
-      const p = i
-      if (word() === null || i === p) return false
+      const p = i, w = word()
+      if (w === null || i === p || TEST_EVALUATES.test(w.v)) return false
     }
     return i > at
   }
@@ -6242,9 +6247,17 @@ function dockerOnlyReads(args, depth) {
   return PG_ARGS.test(v.slice(k).join(' '))
 }
 const any = () => true
+// `test`: WORD, -f WORD or WORD = WORD, with a ! before it. The operator is written out, and no word splits into more of them.
+function testOnlyCompares(args) {
+  const a = args[0]?.v === '!' ? args.slice(1) : args
+  if (a.length < 1 || a.length > 3 || a.some((w) => w.bare)) return false
+  if (a.length === 1) return true
+  const op = a.length === 2 ? a[0] : a[1]
+  return !op.dyn && (a.length === 2 ? /^-[bcdefghkLnOGprsSuwxz]$/ : /^(?:==?|!=)$/).test(op.v)
+}
 const first = (...names) => (args) => !args[0]?.dyn && names.includes(args[0]?.v)
 const READ_FORMS = new Map(Object.entries({
-  '[[': any, test: any, for: any, local: any, exit: any, return: any, cat: any, df: any, findmnt: any, getconf: any, id: any,
+  '[[': (a) => a.length === 0, test: testOnlyCompares, for: any, local: any, exit: any, return: any, cat: any, df: any, findmnt: any, getconf: any, id: any,
   sha256sum: any, stat: any, tr: any, uname: any, wc: any, awk: awkOnlyReads,
   set: (a) => a.every((w) => /^(?:-eu|-o|pipefail)$/.test(w.v)),
   printf: (a) => a.every((w) => !/\\(?!n)|`|\bprogram\b/i.test(w.v)) && !a[0]?.v.startsWith('-'),

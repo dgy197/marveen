@@ -1,0 +1,56 @@
+// Card d7e5da6a: a read-only ssh text may not hold a form that reads a value as arithmetic: a $( ) in a subscript runs there even
+// out of single quotes. Only text is judged, nothing runs.
+import { describe, it, expect } from 'vitest'
+// @ts-expect-error -- plain .mjs hook script, no types
+import { gateDecision } from '../../scripts/email-send-gate.mjs'
+
+const deny = (command: string) => gateDecision('Bash', { command }, () => false, '/tmp').deny
+const remote = (script: string) =>
+  `ssh -i ~/.ssh/k -p 2222 -F none -T -o BatchMode=yes u@192.0.2.7 'A=1 bash --noprofile --norc -s' <<'E'\n${script}\n[[ $t != *$'\\n'* ]]\nE` // the last line: denied without the read-only reading
+const SUB = `'a[$(id)]'`
+
+const ALLOWED: [string, string][] = [
+  ['[[ ]] with strings, files and a pattern', `[[ -f $A && ! -L $A && $h =~ ^[0-9a-f]{64}$ || $x == "$y/b" ]]`],
+  ['[[ ]] with a group in the pattern', `[[ $x == a@(b|c) ]]`],
+  ['[[ ]] with a redirection after it', `[[ -n $x ]] 2>/dev/null || exit 1`],
+  ['an operator as a part of a word', `[[ $x == a-eq && $y == -eqx ]]`],
+  ['test, string', `test "$u" = fireeng`],
+  ['test, a command in quotes', `test "$(id -un)" = fireeng`],
+  ['test, not a file', `test ! -e "$D/x" && test ! -L "$f"`],
+  ['test, a file', `test -x /home/f/venv/bin/python3`],
+  ['test, not the same', `test ! "$x" = y; test "$x" != y`],
+  ['test, one word', `test "$x"`],
+]
+const DENIED: [string, string][] = [
+  ...['eq', 'ne', 'lt', 'le', 'gt', 'ge'].flatMap((op): [string, string][] => [
+    [`[[ -${op}`, `[[ 1 -${op} ${SUB} ]]`],
+    [`test -${op}`, `test 1 -${op} ${SUB}`],
+  ]),
+  ['[[ -eq, left side', `[[ ${SUB} -eq 1 ]]`],
+  ['[[ -eq, from a variable', `x=${SUB}\n[[ 1 -eq $x ]]`],
+  ['[[ -eq, a name put together', `a=P; b=Y\n[[ 0 -eq "$a$b=5" ]]`],
+  ['[[ -eq after &&', `[[ -n $x && 1 -eq ${SUB} ]]`],
+  ['[[ -eq after || with no blank', `[[ -z $x||1 -eq ${SUB} ]]`],
+  ['[[ -eq in a group', `[[ !(1 -eq ${SUB}) ]]`],
+  ['[[ -v', `[[ -v ${SUB} ]]`],
+  ['[[ ! -v', `[[ ! -v ${SUB} ]]`],
+  ['[[ -v in a group', `[[ !(-v ${SUB}) ]]`],
+  ['[[ -R', `[[ -R ${SUB} ]]`],
+  ['[[ and a tab', `[[\t1 -eq ${SUB} ]]`],
+  ['[[ and a newline', `[[\ncat -eq ${SUB} ]]`],
+  ['[[ that goes on after a ]]', `[[ ]]x -eq ${SUB} ]]`],
+  ['test -v', `test -v ${SUB}`],
+  ['test ! -v', `test ! -v ${SUB}`],
+  ['test -R', `test -R ${SUB}`],
+  ['test, operator from a variable', `o=-v\ntest "$o" ${SUB}`],
+  ['test, middle operator from a variable', `o=-eq\ntest 1 "$o" ${SUB}`],
+  ['test, a word that splits', `x='-v a[$(id)]'\ntest $x`],
+  ['test, a word that splits before =', `x='-v a[$(id)] -o b'\ntest $x = y`],
+  ['test, a quoted start and a tail that splits', `x=' -o -v a[$(id)]'\ntest "b"$x`],
+  ['test, joined tests', `test "$x" = y -o -v ${SUB}`],
+]
+
+describe('no arithmetic in a read-only ssh text (card d7e5da6a)', () => {
+  it.each(ALLOWED)('allowed: %s', (_name, script) => { expect(deny(remote(script))).toBe(false) })
+  it.each(DENIED)('denied: %s', (_name, script) => { expect(deny(remote(script))).toBe(true) })
+})
