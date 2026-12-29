@@ -109,6 +109,17 @@
 // variable assigned twice, a default (`${E:-env}`), a part of a word (`${E}v`, `e$X`), an array, declare, typeset, read,
 // a substitution, an alias, a glob in the command word (`/usr/bin/en?`), `$'env'` and zsh's `=env`. A local requirements or constraints file (`pip install -r f`,
 // `-c f`) passes, also one the same command wrote (Samu 48010, card GHCOMMENTMALWAREFU1220); a URL one is denied.
+// Known open forms of rule (d) in this install, accepted by its owner (tg 13055, 2026-12-29; card a3ca0dd7 review
+// D12-D20, follow-up card 837c9a98). All of these PASS. X = a package that is not on the list.
+// - Measured, the real tool asked the registry for X: a package name glued to a boolean option with `=`
+//   (`npm install --audit=X`, `npm init --yes=X`, `pnpm add --save-dev=X`); `bun --cwd x X` and `bun -F x X` (bun
+//   takes the `x` for its own subcommand); `pnpm -C . exec npx -y X` (`pnpm exec npx -y X` is denied).
+// - Measured on this gate only, not with the real tool: `yarnpkg add X` (the name is not read as yarn), a uv option
+//   with a value before the subcommand (`uv --project . add X`, `uv --directory . tool run X`).
+// - Not confirmed that they fetch or run anything: `pnpm recursive|multi|m add X`, and whether `npm pack` of a git
+//   source runs that source's prepare script.
+// - No bypass, an over-denial: a command word named like an Object.prototype member (`constructor`) makes the gate
+//   throw, and the wired hook then DENIES.
 // Unparseable input passes when it names nothing this gate judges (gh, git, curl, wget, npm, pip...), else it is
 // DENIED; a budget overrun denies.
 
