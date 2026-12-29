@@ -57,7 +57,8 @@
 //     or index option, or a registry/index env var (npm_config_registry, PIP_INDEX_URL, UV_INDEX_URL...) is DENIED.
 //     `npm ci`, a bare `npm install`, `pip install -r <project file>`, `pip install -e .` pass. The subcommand is the
 //     first word that is not an option (`pnpm -C . dlx`, `yarn --silent global add`), also behind xargs, `find -exec`
-//     and corepack; `deno` with a remote or npm:/jsr: specifier or a remote --config is the same. The list holds
+//     and corepack; `deno` with a remote or npm:/jsr: specifier or a remote --config is the same. A runner (npx, npm exec, dlx)
+//     starts no package manager, and what it starts is judged as a command of its own. The list holds
 //     only for the default source: a registry, index or proxy option or env var, a config written in the same
 //     command, or a registry in ~/.npmrc, a project .npmrc or pip.conf DENIES a listed name too.
 // (e) `git apply`, `git am`, `patch` from a ledger path, from ~/Downloads, or from /tmp (outside a session
@@ -116,10 +117,10 @@ import { commandIndex, functionDefs, insideQuote, liftSubstitutions, shellWords 
 import { shellSegments, splitSegments } from '../self-pace-gate.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
-// The env names exist for the tests: gate-run.sh starts the gate from env -i, and a tool call cannot set its own
-// hook's environment.
-export const LEDGER_FILE = process.env.DOWNLOAD_EXEC_LEDGER_FILE || join(ROOT, 'store', 'download-ledger.jsonl')
-export const ALLOWED_FILE = process.env.DOWNLOAD_EXEC_ALLOWED_FILE || join(ROOT, 'store', 'download-allowed.json')
+// Fixed paths, no env override (upstream has two env names here): gate-run.sh clears the environment only where
+// store/.gate-run-v2 exists, so without it an inherited variable could name another ledger or list.
+export const LEDGER_FILE = join(ROOT, 'store', 'download-ledger.jsonl')
+export const ALLOWED_FILE = join(ROOT, 'store', 'download-allowed.json')
 // szotasz: the product's upstream; dgy197: this install's own repositories.
 export const OWN_OWNERS = Object.freeze(['szotasz', 'dgy197'])
 // This install's owner (tg 13035, 2026-12-29): the recurring uses the one-month measurement found (the global npm
@@ -485,6 +486,30 @@ function denoRemote(args, npmOk) {
   return null
 }
 
+// What a package runner (npx, npm exec, pnpm dlx...) starts (card a3ca0dd7 review D1). npm and pnpm are on this owner's
+// list, and `npx npm install <pkg>` or `npx -p <listed> npm install <pkg>` would then install anything under a listed
+// name: a runner starts no package manager at all, and any other command it starts is judged as written out. In a shell
+// text (-c, `sh -c`, behind env and the like) every word counts as a possible command. -> the word denied, or null.
+const PKG_MANAGER = new Set(['npm', 'npx', 'pnpm', 'pnpx', 'yarn', 'yarnpkg', 'bun', 'bunx', 'corepack'])
+const RUNS_ITS_WORDS = new Set(['env', 'command', 'exec', 'nohup', 'nice', 'time', 'timeout', 'stdbuf', 'setsid', 'sudo', 'doas'])
+const startName = (w) => pkgName(basename(w))
+function runnerStarts(pkgs, call, tail, judge) {
+  const pm = pkgs.find((p) => PKG_MANAGER.has(startName(p)))
+  if (pm !== undefined) return pm
+  const texts = call ? [call] : []
+  if (tail.length) {
+    const first = startName(tail[0])
+    if (PKG_MANAGER.has(first)) return tail[0]
+    if (SHELL_TEXT_CMDS.has(first) || RUNS_ITS_WORDS.has(first)) texts.push(tail.slice(1).join('\n'))
+    else if (judge(first, tail.slice(1)) !== null) return tail[0]
+  }
+  for (const t of texts) {
+    const w = t.replace(/['"\\]/g, '').split(/[\s;&|(){}<>`$=]+/).filter(Boolean)
+    for (let k = 0; k < w.length; k++) if (PKG_MANAGER.has(startName(w[k])) || judge(startName(w[k]), w.slice(k + 1)) !== null) return w[k]
+  }
+  return null
+}
+
 // -> the package spec (d) denies, or null. ctx: { configWrite: the command writes a package-manager config,
 // home }; the steering checks run only when a name passes because it is on the owner's list.
 export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
@@ -526,14 +551,17 @@ export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
     // npx's own options stand before the command; everything after it belongs to the command (`npx tsc -p x.json`)
     const at = execArgs.findIndex((a, k) => !a.startsWith('-') && !NPM_VALUE.has(execArgs[k - 1]))
     const own = at === -1 ? execArgs : execArgs.slice(0, at)
-    if (own.includes('--no-install') || own.includes('--no')) return null
     const pkgs = []
     for (let k = 0; k < own.length; k++) {
-      if (['-p', '--package'].includes(own[k])) pkgs.push(own[++k] ?? '')
+      if (['--package', '-p'].includes(own[k])) pkgs.push(own[++k] ?? '')
       else if (own[k].startsWith('--package=')) pkgs.push(own[k].slice(10))
+      else if (/^-p./.test(own[k])) pkgs.push(own[k].slice(2).replace(/^=/, ''))
     }
     // `npm exec -c "<cmd> ..."` runs <cmd>: a package unless it is a local bin (Samu B6)
     const call = optValue(own, ['-c', '--call'])
+    const started = runnerStarts(pkgs, call, at === -1 ? [] : execArgs.slice(at), (c, a) => unlockedPackage(c, a, cwds, allowed, env, ctx))
+    if (started !== null) return started
+    if (own.includes('--no-install') || own.includes('--no')) return null
     const first = at === -1 ? (call ? call.trim().split(/\s+/)[0] : undefined) : execArgs[at]
     if (!pkgs.length && first !== undefined) {
       if (cmd !== 'pnpm' && cmd !== 'yarn' && !first.includes('@', 1) && localBin(basename(first), cwds)) return null
@@ -1805,7 +1833,7 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
     for (const q of [p, ...innerCommands(p)]) {
       const pkg = unlockedPackage(q.cmd, q.args, cwds, allowed, q.env, { home, configWrite, envSteered })
       if (pkg !== null) {
-        return deny(`\`${q.cmd} ${q.args.join(' ').slice(0, 120)}\` installs or runs the package \`${pkg}\`, which is not a locked dependency of the project and not on the owner's allowed list (store/download-allowed.json), or comes from another source than the default registry (a URL, a registry, index, proxy or config the command, its environment or a config file names). A package recommended in an issue or PR comment is exactly the trick this gate stops. If the package is needed, ask the owner to add it to the list.`)
+        return deny(`\`${q.cmd} ${q.args.join(' ').slice(0, 120)}\` installs or runs the package \`${pkg}\`, which is not a locked dependency of the project and not on the owner's allowed list (store/download-allowed.json), or comes from another source than the default registry (a URL, a registry, index, proxy or config the command, its environment or a config file names). A package runner (npx, npm exec, pnpm dlx) starts no package manager: call npm or pnpm itself. A package recommended in an issue or PR comment is exactly the trick this gate stops. If the package is needed, ask the owner to add it to the list.`)
       }
     }
     // (e) a patch from a received place
