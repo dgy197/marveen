@@ -3,7 +3,7 @@
 // hook process for its text): nothing here writes a protected file.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 // @ts-expect-error -- plain .mjs hook script, no types
-import { gateDecision, caughtItem, EXPR_FIX_MSG, INSTALL_FILE_GATE_MSG } from '../../scripts/hooks/db-write-gate.mjs'
+import { gateDecision, caughtItem, spelledInOrder, EXPR_FIX_MSG, INSTALL_FILE_GATE_MSG } from '../../scripts/hooks/db-write-gate.mjs'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -439,5 +439,39 @@ describe('the deny text leads with the fix when only this rule caught the comman
     const plain = run('rm autonomy-config.json')
     expect(plain.permissionDecision).toBe('deny')
     expect(plain.permissionDecisionReason.startsWith(EXPR_FIX_MSG)).toBe(false)
+  })
+})
+
+// Card a3ca0dd7: upstream's rule built one regex with a `[\\s\\S]*` per expansion, which backtracks for minutes on a few
+// expansions in a row. The linear walk must accept exactly what that regex accepts.
+describe('spelledInOrder: the same answers as the regex, in linear time', () => {
+  const rxLit = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const byRegex = (path: string, first: { text: string; anywhere: boolean }, rest: string[]) =>
+    new RegExp((first.anywhere ? '^(?:[\\s\\S]*/)?' : '^') + rxLit(first.text) + rest.map((l) => '[\\s\\S]*' + rxLit(l)).join('') + '$', 'i').test(path)
+  it('agrees on 40000 generated cases, both answers well represented', () => {
+    // a small fixed-seed generator over a small alphabet: repeats and overlaps come up often
+    let x = 20261229
+    const rnd = (n: number) => { x = (x * 1103515245 + 12345) % 2147483648; return Math.floor((x / 2147483648) * n) }
+    const word = (max: number) => Array.from({ length: rnd(max + 1) }, () => 'aAb/.*'[rnd(6)]).join('')
+    let yes = 0
+    const bad: unknown[] = []
+    for (let i = 0; i < 40000; i++) {
+      const path = word(9), first = { text: word(2), anywhere: rnd(2) === 1 }, rest = Array.from({ length: 1 + rnd(3) }, () => word(2))
+      const want = byRegex(path, first, rest)
+      if (want) yes++
+      if (spelledInOrder(path, first, rest) !== want) bad.push({ path, first, rest, want })
+    }
+    expect(bad.slice(0, 3)).toEqual([])
+    expect(yes).toBeGreaterThan(4000)
+    expect(yes).toBeLessThan(36000)
+  })
+  it('twelve expansions in a row are judged at once, both ways', () => {
+    const many = '${a}${b}${c}${d}${e}${f}${g}${h}${i}${j}${k}${l}'
+    const t0 = performance.now()
+    expect(denied(`echo x > @ROOT@/store/${many}-config.json`, 'work')).toBe(true)
+    expect(denied(`echo x > /tmp/zz/${many}/agent.sock`, 'work')).toBe(false)
+    // an agent's own config is protected from a sub-agent only
+    expect(both(`echo x > @ROOT@/agents/${many}/agent-config.json`, 'work')[0].deny).toBe(true)
+    expect(performance.now() - t0).toBeLessThan(5000)
   })
 })

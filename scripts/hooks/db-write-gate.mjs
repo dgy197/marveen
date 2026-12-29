@@ -1298,8 +1298,28 @@ function isCandidate(word, ctx) {
 // when the head lies in it. An expansion is not followed (an assignment in the same command neither): the closed side.
 const CUT_SUBST = '$\u0002'
 const EXPR_SPLIT_RX = new RegExp(`${UNRESOLVED_RX.source}|\\$\u0002`, 'g')
-const rxLit = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const named = (l) => /[A-Za-z0-9]/.test(l)
+// Whether `path` can be spelled as the first literal, then the other literals in their order with any text between them,
+// the last one at the end; case-insensitive. first: { text, anywhere }, anywhere: the first literal may also start after
+// any slash. The earliest place of each literal leaves the most room for the rest, so one walk decides it. Upstream
+// builds a regex with a `[\s\S]*` per expansion: six expansions in a row kept a recorded command busy for minutes, past
+// the hook's time limit (card a3ca0dd7).
+export function spelledInOrder(path, first, rest) {
+  const p = String(path).toLowerCase(), low = rest.map((l) => l.toLowerCase()), head = first.text.toLowerCase()
+  let at = p.startsWith(head) ? head.length : -1
+  if (at < 0 && first.anywhere) {
+    const i = p.indexOf('/' + head)
+    if (i >= 0) at = i + 1 + head.length
+  }
+  if (at < 0) return false
+  const last = low.pop() ?? ''
+  for (const l of low) {
+    const i = p.indexOf(l, at)
+    if (i < 0) return false
+    at = i + l.length
+  }
+  return p.endsWith(last) && p.length - last.length >= at
+}
 function exprMayName(w, ctx, list) {
   // a NUL-fenced marker (an opaque `$(...)` the segment reader replaced) is one expansion, its name is no literal; a
   // command substitution's own text (to its end, or the word's) is no literal either
@@ -1321,8 +1341,8 @@ function exprMayName(w, ctx, list) {
   let headAbs = null
   if (head.startsWith('/')) headAbs = head
   else if (head !== '' && ctx.cwd && !ctx.cwdLost) headAbs = resolve(ctx.cwd, head) + (headDirOnly ? '/' : '')
-  const start = headAbs != null ? '^' + rxLit(headAbs) : head === '' ? '^' : '^(?:[\\s\\S]*/)?' + rxLit(head)
-  const rx = new RegExp(start + lits.slice(1).map((l) => '[\\s\\S]*' + rxLit(l)).join('') + '$', 'i')
+  const first = headAbs != null ? { text: headAbs, anywhere: false } : { text: head, anywhere: head !== '' }
+  const rest = lits.slice(1)
   const headSegs = headAbs != null ? headAbs.split('/') : null
   const tailSegs = lits[lits.length - 1].split('/')
   for (const t of list) {
@@ -1337,7 +1357,7 @@ function exprMayName(w, ctx, list) {
             : T.length - i <= tailSegs.length - 1 ? tailSegs[tailSegs.length - (T.length - i)] || 'x' : 'x').join('/')]
     }
     for (const f of forms) {
-      if (rx.test(f)) return true
+      if (spelledInOrder(f, first, rest)) return true
       if (t.dir && headAbs != null && headAbs.toLowerCase().startsWith(f.toLowerCase() + '/')) return true
     }
   }
