@@ -27,7 +27,7 @@ afterAll(() => { rmSync(base, { recursive: true, force: true }) })
 
 const MAIN = () => ({ root, subAgent: false, projectDir: root, configDir: join(homedir(), '.claude') })
 const SUB = () => ({ root, subAgent: true, projectDir: agentDir, configDir: join(agentDir, '.claude-config') })
-const at = (where: string) => (where === 'store' ? join(root, 'store') : where === 'agent' ? agentDir : work)
+const at = (where: string) => (where === 'root' ? root : where === 'store' ? join(root, 'store') : where === 'agent' ? agentDir : work)
 const fill = (s: string) => s.replaceAll('@ROOT@', root)
 const both = (command: string, where: string) => [
   gateDecision('Bash', { command: fill(command) }, { ...SUB(), cwd: at(where) }),
@@ -251,6 +251,12 @@ describe('B1: a tmux -t value is no path', () => {
     ['a function named tmux', 'tmux() { cp /tmp/a "$3"; }; tmux x -t ../store/autonomy-config.json'],
     ['an alias named tmux', "alias tmux='cp /tmp/a'; tmux x -t ../store/autonomy-config.json"],
     ['a PATH set', 'export PATH=/tmp/bin:$PATH; tmux x -t ../store/autonomy-config.json'],
+    // review C2 (card a3ca0dd7): the -t is the VALUE of the flag before it, the next word is a file or a command
+    ['save-buffer: -t is the buffer name, then the file', 'tmux save-buffer -b -t ../store/autonomy-config.json'],
+    ['save-buffer with -a first', 'tmux save-buffer -a -b -t ../store/autonomy-config.json'],
+    ['new-window: -t is the window name, then the command', 'tmux new-window -n -t "cp /tmp/a ../store/autonomy-config.json"'],
+    ['capture-pane: -t is the value of -S', 'tmux capture-pane -S -t ../store/autonomy-config.json'],
+    ['capture-pane: -t is the buffer name', 'tmux capture-pane -b -t ../store/autonomy-config.json'],
     ['stated limit: a -t after a flag value is not read as a target', "tmux list-panes -F '#{x}' -t ../store/autonomy-config.json"],
     // Samu 42968: `tmux` as an argument of a copier with GNU -t DIRECTORY (pins: these were denied before B1 as well)
     ['cp with tmux as an argument, -t a directory', 'cp /tmp/autonomy-config.json tmux x -t ../store'],
@@ -323,6 +329,19 @@ describe('D1: $PWD is the segment\'s directory when that is known', () => {
     ['read in the command', 'read PWD < /tmp/p; echo x > "$PWD/autonomy-config.json"', 'work'],
     ['exported in the command', 'export PWD=$X; echo x > "$PWD/autonomy-config.json"', 'work'],
     ['a nameref to it', 'declare -n r=PWD; r=$X; echo x > "$PWD/autonomy-config.json"', 'work'],
+    // review C1 (card a3ca0dd7): a cd that may not have run, and other ways the directory changes unseen
+    ['a cd behind false &&', 'false && cd /tmp && true; echo x > $PWD/store/autonomy-config.json', 'root'],
+    ['a cd behind a test', 'test -d /nope && cd /tmp && ls; echo x > $PWD/store/autonomy-config.json', 'root'],
+    ['a cd that fails, then ;', 'cd /nope_x && ls; echo x > $PWD/store/autonomy-config.json', 'root'],
+    ['a cd that fails, then a newline', 'cd /nope_x && ls\necho x > $PWD/store/autonomy-config.json', 'root'],
+    ['a cd that fails, then ||', 'cd /nope_x && ls || echo x > $PWD/store/autonomy-config.json', 'root'],
+    ['a cd in the background', 'cd /tmp && true & echo x > $PWD/store/autonomy-config.json', 'root'],
+    ['a cd in a pipe', 'true | cd /tmp && echo x > $PWD/store/autonomy-config.json', 'root'],
+    ['a cd in an if that does not run', 'if false; then cd /tmp && true; fi; echo x > $PWD/store/autonomy-config.json', 'root'],
+    ['a sourced file', '. /tmp/e.sh; echo x > $PWD/store/autonomy-config.json', 'work'],
+    ['a quoted cd word', `c''d @ROOT@ && echo x > $PWD/store/autonomy-config.json`, 'work'],
+    ['a cd word from a variable', '$X @ROOT@; echo x > $PWD/store/autonomy-config.json', 'work'],
+    ['a parent step after it', 'echo x > $PWD/../store/autonomy-config.json', 'work'],
     ['a pattern substitution of it', 'echo x > "${PWD/work/store}/autonomy-config.json"', 'work'],
     // Samu 42968: zsh reads an unbraced `$PWD:h` as the parent and `$PWD[1,N]` as a slice
     ['a zsh :h modifier', 'echo x > "$PWD:h/store/autonomy-config.json"', 'work'],

@@ -1136,6 +1136,26 @@ function pwdOuterOnly(text) {
   }
   return true
 }
+// D1, ours (card a3ca0dd7, review C1): the gate follows a `cd` it cannot be sure ran: behind `false &&` or a test, in a
+// pipe, in the background, in an if, or one that failed before a `;`. A $PWD resolved from there would allow what stays
+// denied unresolved. So a $PWD is resolved only when the command holds no word that can change the directory (a sourced
+// file and eval included), or exactly one, an absolute `cd DIR &&` at its very start, with only `&&` and `|` after it: then
+// nothing runs unless that cd did. A `..` after the $PWD is left unresolved too (behind a symlink it is another parent).
+const PWD_MOVE_RX = /(?<![A-Za-z0-9_/.-])(?:cd|chdir|pushd|popd|source|eval|builtin|command|autoload|setopt|shopt|set)(?![A-Za-z0-9_/.-])|(?:^|[\s;&|(){}`!])\.(?=\s)/
+const PWD_LEAD_CD_RX = /^\s*cd[ \t]+(?:"[/~][A-Za-z0-9_./ @%+~-]*"|'\/[A-Za-z0-9_./ @%+~-]*'|(?:~\/|\/)[A-Za-z0-9_./@%+~-]*)[ \t]*&&/
+function pwdDirKnown(text) {
+  const s = String(text)
+  if (!/PWD/.test(s)) return true
+  if (/PWD\}?["']*\/[^\s;&|<>]*\.\./.test(s)) return false
+  const moves = (x) => PWD_MOVE_RX.test(x) || PWD_MOVE_RX.test(x.replace(/["']|\\\n?/g, ''))
+  // a command word that is an expansion can be any command, a cd too
+  if (/(?:^|[;&|(){}`!\n]|\b(?:then|do|else|elif|if|while|until|time)\s)[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|]*[ \t]+)*["']?[A-Za-z0-9_]*(?:\$(?!PWD\b|\{PWD\})|`)/.test(s)) return false
+  if (!moves(s)) return true
+  const lead = PWD_LEAD_CD_RX.exec(s)
+  if (!lead) return false
+  const rest = s.slice(lead[0].length)
+  return !moves(rest) && !/[;\n]|\|\|/.test(rest) && !/&/.test(rest.replace(/&&|[<>]&|&>/g, ''))
+}
 // DBGATEEXPR1212 B1 (Dani 42943, Samu 42945): a tmux -t value is a target session, window or pane, never a file tmux
 // opens, so it is no path (`tmux capture-pane -p -t "agent-$a"`, also inside a `$(...)`). Only a -t among the flags
 // right after the subcommand (a send-keys key after its first key is text, it stays), and only a value that runs
@@ -1148,7 +1168,16 @@ function pwdOuterOnly(text) {
 // control word or a parenthesis is read by the gate's callers as its body, which starts with the command. A line the
 // reader cannot read, or a segment whose text is not found as written (a joined line continuation), keeps every word.
 // As another program's argument (`cp a tmux x -t DIR`) or behind a wrapper (`sudo`, `env`) the -t value stays a word.
-const TMUX_HEAD_RX = /^((?:(?:\/usr(?:\/local)?|\/opt\/homebrew)\/bin\/)?tmux[ \t]+[a-z][a-z-]*(?:[ \t]+-[A-Za-z0-9]+)*?[ \t]+-t[ \t]+)("(?:[^"\n`\\$()']|\$[A-Za-z_]\w*|\$\{[A-Za-z_]\w*\})*"|[^\s;&|()`"'<>\\\u0000]+)/
+// Ours (card a3ca0dd7, review C2): before the -t only flags that take no value (or capture-pane's numeric -S / -E). After a
+// flag with a value `-t` is that value, and the next word a file (`tmux save-buffer -b -t FILE`) or a command.
+const TMUX_FLAGS = [
+  ['capture-pane|capturep', '(?:-[aCeJMNpPqT]+|-[SE][ \\t]*(?:-?[0-9]+|-)(?=[ \\t]))'],
+  ['display-message|display', '-[aCIlNpv]+'],
+  ['list-panes|lsp', '-[asr]+'],
+  ['list-windows|lsw', '-[ar]+'],
+  ['send-keys|send', '-[FHKlMRX]+'],
+].map(([name, flag]) => `(?:${name})(?:[ \\t]+${flag})*`).join('|')
+const TMUX_HEAD_RX = new RegExp(String.raw`^((?:(?:/usr(?:/local)?|/opt/homebrew)/bin/)?tmux[ \t]+(?:` + TMUX_FLAGS + '|[a-z][a-z-]*)[ \\t]+-t[ \\t]+)("(?:[^"\\n`\\\\$()\']|\\$[A-Za-z_]\\w*|\\$\\{[A-Za-z_]\\w*\\})*"|[^\\s;&|()`"\'<>\\\\\\u0000]+)')
 function tmuxSegmentBlanked(own) {
   const m = TMUX_HEAD_RX.exec(own)
   // a value that stands for a command substitution (its placeholder) runs that command: it stays
@@ -4348,6 +4377,7 @@ function installFileDenyReading(command, opts = {}, literalCd = false) {
   const decoded = cmd.includes('\\') ? decodePrintEscapes(cmd) : ''
   // DBGATEEXPR1212 D1: $PWD is read as the segment's directory only when nothing in the command names PWD otherwise
   ctx.pwdFree = pwdOnlyRead(cmd) && (!decoded || pwdOnlyRead(decoded)) && pwdOuterOnly(cmd) && (!decoded || pwdOuterOnly(decoded))
+    && pwdDirKnown(cmd) && (!decoded || pwdDirKnown(decoded))
   // DBGATEEXPR1212 B1: a tmux -t value is read as no path only when nothing in the command gives tmux another meaning
   ctx.tmuxPlain = !TMUX_REDEF_RX.test(cmd) && !(decoded && TMUX_REDEF_RX.test(decoded))
   // WRITEGATERELPATH1115: the fast path reads every word from the caller's cwd. After a change of directory a relative
