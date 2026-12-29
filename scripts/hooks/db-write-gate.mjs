@@ -95,6 +95,7 @@ import {
   underKey,
   withPathMemo,
 } from '../self-pace-gate.mjs'
+import { shellContext, CTX_CLASS } from '../shell-line-join.mjs'
 import { claudeInvocations } from './child-claude-channel-guard.mjs'
 import { mcpFileTargets } from './mcp-file-targets.mjs'
 // card ff8723f2 A3: the getopt reader and the carrier reader (xargs, env -S, python -c, find -exec, tmux, ssh, ...) of the
@@ -1107,10 +1108,11 @@ const pwdOnlyRead = (text) => !PWD_NAMED_RX.test(String(text).replace(/\$\{PWD\}
 function pwdOuterOnly(text) {
   if (!/PWD/.test(String(text))) return true
   // Samu 42983: the scan below does not know comments (a quote character in one turns its pairing around) or the
-  // `\'` escape of an ANSI-C `$'...'`. The gate's own reader (maskInertLiterals) finds the comments: with one, with an
-  // ANSI-C quote, or with text that reader cannot read, no $PWD is resolved (the closed side).
-  const comments = []
-  if (/\$'/.test(String(text)) || maskInertLiterals(String(text), null, true, comments) === null || comments.length > 0) return false
+  // `\'` escape of an ANSI-C `$'...'`. The shared lexer (shellContext) finds the comments: with one, with an
+  // ANSI-C quote, or with text maskInertLiterals cannot read, no $PWD is resolved (the closed side). Ours, not
+  // upstream's: maskInertLiterals takes a diagnostic object where upstream's takes a comments array (card a3ca0dd7).
+  if (/\$'/.test(String(text)) || maskInertLiterals(String(text), null, true) === null) return false
+  if (shellContext(String(text)).cls.includes(CTX_CLASS.COMMENT)) return false
   // a heredoc body is read without the quote scan: a PWD in any body (or an unclosed heredoc) resolves none
   const s = withoutHeredocs(text)
   if (s === null || (s.match(/PWD/g) ?? []).length !== (String(text).match(/PWD/g) ?? []).length) return false

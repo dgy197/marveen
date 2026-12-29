@@ -341,6 +341,9 @@ describe('D1: $PWD is the segment\'s directory when that is known', () => {
     // Samu 42983: a quote character in a comment must not turn the quote reading around
     ['after a comment holding an apostrophe, under env -C', `echo hi # it's\nenv -C @ROOT@ sh -c 'cp /tmp/a "$PWD/store/autonomy-config.json"'`, 'work'],
     ['after a comment holding an apostrophe, a tmux window', `echo hi # it's\ntmux new-window -c @ROOT@ 'cp /tmp/a "$PWD/store/autonomy-config.json"'`, 'work'],
+    ['after a first-line comment holding an apostrophe, a tmux split', `# it's\ntmux split-window -c @ROOT@ 'cp /tmp/a "$PWD/store/autonomy-config.json"'`, 'work'],
+    ['after a comment holding a double quote, a tmux window', `echo hi # 5" wide\ntmux new-window -c @ROOT@ 'cp /tmp/a "$PWD/store/autonomy-config.json"'`, 'work'],
+    ['after two comments, one apostrophe in each, a tmux window', `echo a # it's\necho b # it's\ntmux new-window -c @ROOT@ 'cp /tmp/a "$PWD/store/autonomy-config.json"'`, 'work'],
     ['an ANSI-C quote holding an escaped quote, under env -C', `env -C @ROOT@ sh -c $'echo \\'\\'; cp /tmp/a $PWD/store/autonomy-config.json'`, 'work'],
   ])('DENY %s', (_why, command, where) => {
     expect(denied(command, where)).toBe(true)
