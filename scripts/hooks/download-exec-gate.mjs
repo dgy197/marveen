@@ -94,7 +94,9 @@
 // whose walk reads more than GLOB_WALK entries and reaches a recorded path through a symlink outside the recorded content
 // that the walk had not met yet (walkedOut matches the paths, Samu 106851), a recorded path written out inside
 // a longer word in another case when the path has no ASCII letter to test the disk's folding with (Samu F7: the walk
-// itself compares in disk form), `pnpm exec`, `node --import <URL>`, or other
+// itself compares in disk form), `pnpm exec`, `node --import <URL>`, a package manager's own
+// file run by node (`node .../npx-cli.js <pkg>`), a program name the project has while a later `cd` leaves the project
+// (`cd proj && cd /tmp && npx tsx`: any directory of the command counts), or other
 // package managers (cargo install, go install, brew), a text a local program runs (`npx concurrently "npm i <pkg>"`), a command word taken from a variable in other ways than the one
 // closed shape (card GHCOMMENTMALWAREFU1220): a whole-word `$T` or `${T}` whose value one plain or export assignment
 // in the same command gives is judged as that command too (`T=npx; $T -y <pkg>`, Samu F1; `E=env; $E -S '...'`, Samu
@@ -399,12 +401,60 @@ export function runs(cmd, args) {
 // `npm it` (install-test) and `npm link <pkg>` install too (Samu B6)
 const NPM_INSTALL = { npm: new Set(['install', 'i', 'in', 'ins', 'inst', 'insta', 'instal', 'isnt', 'isnta', 'isntal', 'isntall', 'add',
   'it', 'install-test', 'link', 'ln']),
-  pnpm: new Set(['add', 'install', 'i']), yarn: new Set(['add']), bun: new Set(['add', 'a', 'install', 'i']) }
-const NPM_VALUE = new Set(['--prefix', '-C', '--dir', '--cwd', '--loglevel', '--registry', '--cache', '--userconfig',
-  '--globalconfig', '-w', '--workspace', '--filter', '-F', '--omit', '--include', '--tag', '--scope', '--otp',
-  '-p', '--package', '-c', '--call'])
-const NPM_FLAGS = new Set(['-s', '--silent', '-q', '--quiet', '-g', '--global', '-y', '--yes', '-r', '--recursive', '-D', '-E', '-P', '-O',
-  '-d', '--verbose', '-v', '--version', '-h', '--help', '--no-audit', '--no-fund', '--no-save', '--no-install', '--bun'])
+  pnpm: new Set(['add', 'install', 'i', 'it', 'install-test']), yarn: new Set(['add']), bun: new Set(['add', 'a', 'install', 'i']) }
+// The options read before the subcommand and among an install's words (owner decision tg 13052, 2026-12-29, card
+// a3ca0dd7): a closed set for each tool, as that tool reads them. npm's -p is --parseable and takes no value, pnpm's -w
+// neither: an option read as another tool reads it hid the subcommand or the package (review D4, D10).
+const PM_PRE = {
+  npm: { value: new Set(['--prefix', '-C', '--loglevel', '-w', '--workspace']),
+    flag: new Set(['-s', '--silent', '-q', '--quiet', '-v', '--version', '-h', '--help', '-g', '--global', '-y', '--yes', '-ws', '--workspaces']) },
+  pnpm: { value: new Set(['-C', '--dir', '--filter', '-F', '--filter-prod']),
+    flag: new Set(['-s', '--silent', '-v', '--version', '-h', '--help', '-r', '--recursive', '-w', '--workspace-root']) },
+  yarn: { value: new Set(['--cwd']), flag: new Set(['-s', '--silent', '-v', '--version', '-h', '--help']) },
+  bun: { value: new Set(['--cwd', '--filter', '-F']), flag: new Set(['--bun', '-b', '--silent', '-v', '--version', '-h', '--help', '--revision']) },
+}
+const PM_INSTALL_VALUE = {
+  npm: new Set([...PM_PRE.npm.value, '--cache', '--userconfig', '--globalconfig', '--omit', '--include', '--tag', '--otp', '--scope', '--registry', '--install-strategy']),
+  pnpm: new Set([...PM_PRE.pnpm.value, '--reporter', '--registry', '--store-dir']),
+  yarn: new Set([...PM_PRE.yarn.value, '--registry', '--cache-folder', '--modules-folder']),
+  bun: new Set([...PM_PRE.bun.value, '--registry', '--cache-dir', '--backend']),
+}
+// npm finishes a shortened subcommand (`npm creat x` is `npm create x`), so only these pass as no install, exec or init
+const NPM_OTHER = new Set(('access adduser add-user approve-scripts audit bugs issues cache ci clean-install ic install-clean isntall-clean '
+  + 'install-ci-test cit clean-install-test sit completion config c dedupe ddp deny-scripts deprecate diff dist-tag dist-tags docs home doctor explain why '
+  + 'find-dupes fund get help hlep help-search ll la login logout ls list org ogr outdated owner author pack ping pkg prefix profile prune publish query '
+  + 'rebuild rb repo restart root run run-script rum urn sbom search find s se set shrinkwrap star stars start stop team test tst t token undeprecate '
+  + 'uninstall unlink remove rm r un unpublish unstar update u up upgrade udpate version verison view info show v whoami').split(' '))
+const PM_CREATE = { npm: new Set(['init', 'create', 'innit']), pnpm: new Set(['create']), yarn: new Set(['create']), bun: new Set(['create', 'c']) }
+const NPM_EXEC = new Set(['exec', 'x'])
+const BOOL_WORD = /^(?:true|false|null)$/
+// The words before the subcommand. -> { at: its index, or -1; odd: the option that is not known there, or null }. A
+// value that looks like an option, or true / false after a flag, is read differently by the tools: not known either.
+function subcommandAt(cmd, args) {
+  const { value, flag } = PM_PRE[cmd]
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k]
+    if (!a.startsWith('-')) return { at: k, odd: null }
+    if (/^--[a-z][a-z-]*=/.test(a)) continue
+    const next = args[k + 1]
+    if (value.has(a) && next !== undefined && !next.startsWith('-') && !BOOL_WORD.test(next)) { k++; continue }
+    if (flag.has(a) && !BOOL_WORD.test(next ?? '')) continue
+    return { at: -1, odd: args.slice(k + 1).some((w) => !w.startsWith('-')) ? a : null }
+  }
+  return { at: -1, odd: null }
+}
+// Every word of an install that may name a package: all but the options and the values of the options known to take one.
+function installWords(cmd, words) {
+  const out = []
+  for (let k = 0; k < words.length; k++) {
+    const a = words[k]
+    if (a === '--') { out.push(...words.slice(k + 1)); break }
+    if (!a.startsWith('-') || a === '-') { out.push(a); continue }
+    const next = words[k + 1]
+    if (PM_INSTALL_VALUE[cmd].has(a) && next !== undefined && !next.startsWith('-') && !BOOL_WORD.test(next)) k++
+  }
+  return out
+}
 const PIP_VALUE = new Set(['-r', '--requirement', '-c', '--constraint', '-e', '--editable', '-i', '--index-url',
   '--extra-index-url', '-f', '--find-links', '-t', '--target', '--prefix', '--root', '--python', '-p',
   '--python-platform', '--python-version', '--default-index', '--exclude-newer', '--only-binary', '--no-binary', '--link-mode', '--index-strategy', '--resolution', '--cache-dir'])
@@ -495,7 +545,7 @@ function denoRemote(args, npmOk) {
 // install only. Reading out which package npm would fetch did not converge: npm takes unknown, glued, shortened,
 // repeated and late options its own way, and each difference was a hole (review D1, D3-D7). dlx and pnpx always fetch.
 const PKG_MANAGER = new Set(['npm', 'npx', 'pnpm', 'pnpx', 'yarn', 'yarnpkg', 'bun', 'bunx', 'corepack'])
-const RUNNER_OPTS = new Set(['-y', '--yes', '-q', '-s', '--silent', '--no-install', '--'])
+const RUNNER_OPTS = new Set(['-y', '--yes', '-q', '-s', '--silent', '--'])
 const RUNNER_INFO = new Set(['-v', '--version', '-h', '--help'])
 const RUNNER_CONFIG_LINE = /^\s*(?:package|call)(?:\[\])?\s*=/mi
 const startName = (w) => pkgName(basename(w))
@@ -506,24 +556,27 @@ function localPackage(name, cwds) {
 }
 // before: the words between the tool and its exec subcommand; words: after it (npx: all). lateOpts: npm exec reads its
 // options after the name too, up to `--`. -> the word denied, or null.
-function runnerDenies(before, words, lateOpts, cwds, steered) {
-  const early = before.find((a) => !RUNNER_OPTS.has(a))
+// noInstall: npx and bunx stop at a missing package with --no-install; npm exec does not know it and downloads (D9).
+function runnerDenies(before, words, lateOpts, cwds, steered, noInstall) {
+  const known = (a) => RUNNER_OPTS.has(a) || (noInstall && a === '--no-install')
+  const early = before.find((a) => !known(a))
   if (early !== undefined) return early
   if (words.length === 1 && RUNNER_INFO.has(words[0])) return null
   const at = words.findIndex((a) => !a.startsWith('-'))
   const own = at === -1 ? words : words.slice(0, at)
-  const odd = own.find((a) => !RUNNER_OPTS.has(a))
+  const odd = own.find((a) => !known(a))
   if (odd !== undefined) return odd
   if (at === -1) return '(no command)'
   const name = words[at]
   const late = []
   if (lateOpts && !own.includes('--')) for (const a of words.slice(at + 1)) { if (a === '--') break; if (a.startsWith('-')) late.push(a) }
-  const lateOdd = late.find((a) => !RUNNER_OPTS.has(a))
+  const lateOdd = late.find((a) => !known(a))
   if (lateOdd !== undefined) return lateOdd
   if (steered || PKG_MANAGER.has(startName(name))) return name
-  // --no-install alone: npm refuses what is not there. A -y next to it wins over it.
+  // --no-install alone: npx refuses what is not there. A -y next to it wins over it, and a git or URL spec is
+  // fetched and prepared before npx asks.
   const flags = [...before, ...own, ...late]
-  if (flags.includes('--no-install') && !flags.includes('-y') && !flags.includes('--yes')) return null
+  if (flags.includes('--no-install') && !flags.includes('-y') && !flags.includes('--yes') && plainNpmSpec(name)) return null
   return localPackage(name, cwds) ? null : name
 }
 
@@ -537,48 +590,46 @@ export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
     || ctx.configWrite || ctx.envSteered || configFileSteers(pipConfigFiles(cwds, home), PIP_CONFIG_LINE) !== null
   const npmOk = (s) => isLocalSpec(s) || (allowed.npm.has(pkgName(s)) && plainNpmSpec(s) && !npmSteered())
   const pipOk = (s) => isLocalSpec(s) || (allowed.pip.has(pkgName(s)) && plainPipSpec(s) && !pipSteered())
-  const isNpmish = ['npx', 'bunx', 'pnpx', 'npm', 'pnpm', 'yarn', 'bun'].includes(cmd)
   // `python3 -mpip` is `python3 -m pip` (Samu B6)
   if (/^python[0-9.]*$/.test(cmd)) args = args.flatMap((a) => (/^-m[a-z]/.test(a) ? ['-m', a.slice(2)] : [a]))
   if (/^python[0-9.]*$/.test(cmd) && args[args.indexOf('-m') + 1] === 'pipx' && args.includes('-m')) return unlockedPackage('pipx', args.slice(args.indexOf('-m') + 2), cwds, allowed, env, ctx)
   // Samu N4 (#3694, 2nd round): deno fetches and runs a URL, an `npm:` or a `jsr:` specifier in one call
   if (cmd === 'deno') return denoRemote(args, (s) => npmOk(s) && !PKG_MANAGER.has(startName(s)))
-  // npx / bunx / pnpx / bun x / npm exec|x / pnpm dlx / yarn dlx. Samu N4: the subcommand is the first positional,
-  // after any option of the tool itself (`pnpm -C . dlx x`, `yarn --silent global add x`, `bun --bun x x`)
-  let run = null
-  const subAt = args.findIndex((a, k) => !a.startsWith('-') && !NPM_VALUE.has(args[k - 1]))
-  const npmSub = args[subAt]
-  if (cmd === 'npx' || cmd === 'bunx') run = [[], args, false]
-  else if (cmd === 'pnpx' || ((cmd === 'pnpm' || cmd === 'yarn') && npmSub === 'dlx')) return args.slice(cmd === 'pnpx' ? 0 : subAt + 1).find((a) => !a.startsWith('-')) ?? '(no command)'
-  else if (cmd === 'npm' && ['exec', 'exe', 'x'].includes(npmSub)) run = [args.slice(0, subAt), args.slice(subAt + 1), true]
-  else if (cmd === 'bun' && npmSub === 'x') run = [args.slice(0, subAt), args.slice(subAt + 1), false]
-  if (run) return runnerDenies(...run, cwds, ctx.runnerSteered || ctx.configWrite || env.some((w) => NPM_STEER_ENV.test(w)) || configFileSteers(npmConfigFiles(cwds, home), RUNNER_CONFIG_LINE) !== null)
-  // an option before the subcommand the gate does not know may take the next word as its value: then any later word
-  // may be the subcommand (`npm --node-arg x exec <pkg>`)
-  if (PKG_MANAGER.has(cmd) && subAt > 0 && args.slice(0, subAt).some((a) => a.startsWith('-') && !a.includes('=') && !NPM_VALUE.has(a) && !NPM_FLAGS.has(a))) {
-    for (let k = subAt + 1; k < args.length; k++) {
-      if (!['exec', 'exe', 'x', 'dlx'].includes(args[k]) && !NPM_INSTALL[cmd]?.has(args[k])) continue
-      const pkg = unlockedPackage(cmd, args.slice(k), cwds, allowed, env, ctx)
-      if (pkg !== null) return pkg
+  // npx / bunx / pnpx / bun x / npm exec|x / pnpm dlx / yarn dlx, installs and creates. Samu N4: the subcommand is the
+  // first positional, after any option of the tool itself (`pnpm -C . dlx x`, `yarn --silent global add x`)
+  const runner = (before, words, late) => runnerDenies(before, words, late, cwds, ctx.runnerSteered || ctx.configWrite
+    || env.some((w) => NPM_STEER_ENV.test(w)) || configFileSteers(npmConfigFiles(cwds, home), RUNNER_CONFIG_LINE) !== null, cmd === 'npx' || cmd === 'bunx')
+  if (cmd === 'npx' || cmd === 'bunx') return runner([], args, false)
+  if (cmd === 'pnpx') return args.find((a) => !a.startsWith('-')) ?? '(no command)'
+  if (PM_PRE[cmd]) {
+    // `bun -e '<code>'` evaluates its next word; one that may be a subcommand is not read as code
+    if (cmd === 'bun' && /^(?:-e|--eval|-p|--print)$/.test(args[0] ?? '') && /[^a-z-]/i.test(args[1] ?? '')) return null
+    let { at, odd } = subcommandAt(cmd, args)
+    if (odd !== null) return odd
+    if (at === -1) return null
+    // `yarn global <sub>`, `yarn workspace <name> <sub>`, `yarn workspaces foreach <sub>`
+    if (cmd === 'yarn' && ['global', 'workspace', 'workspaces'].includes(args[at])) {
+      const from = at + (args[at] === 'workspace' ? 2 : 1)
+      const inner = args[at] === 'workspaces' ? args.findIndex((a, k) => k >= from && ['add', 'dlx', 'create'].includes(a)) : from
+      return inner === -1 ? null : unlockedPackage(cmd, args.slice(inner), cwds, allowed, env, ctx)
     }
-  }
-  // a registry or index other than the default one, in the command or its environment: the spec is from elsewhere
-  const yarnGlobal = cmd === 'yarn' && npmSub === 'global'
-  const installing = (NPM_INSTALL[cmd] && NPM_INSTALL[cmd].has(positionals(yarnGlobal ? args.slice(subAt + 1) : args, NPM_VALUE)[0]))
-  if (isNpmish && installing && (args.some(NPM_REGISTRY) || env.some((w) => REGISTRY_ENV.test(w)))) return args.find(NPM_REGISTRY) ?? env.find((w) => REGISTRY_ENV.test(w))
-  if (cmd === 'npm' || cmd === 'pnpm' || cmd === 'yarn' || cmd === 'bun') {
-    const pos = positionals(args, NPM_VALUE)
-    if (['init', 'create', 'innit'].includes(pos[0]) && pos[1] !== undefined) {
-      const p = createPkg(pos[1])
-      return npmOk(p) ? null : p
+    const word = args[at]
+    const rest = args.slice(at + 1)
+    if ((cmd === 'pnpm' || cmd === 'yarn') && word === 'dlx') return rest.find((a) => !a.startsWith('-')) ?? '(no command)'
+    if ((cmd === 'npm' && NPM_EXEC.has(word)) || (cmd === 'bun' && word === 'x')) return runner(args.slice(0, at), rest, cmd === 'npm')
+    if (PM_CREATE[cmd].has(word)) {
+      const first = installWords(cmd, rest)[0]
+      if (first === undefined) return null
+      const early = rest.slice(0, rest.indexOf(first)).find((a) => a.startsWith('-') && a !== '--' && !a.includes('=') && !PM_PRE[cmd].flag.has(a) && !PM_INSTALL_VALUE[cmd].has(a))
+      if (early !== undefined) return early
+      return npmOk(createPkg(first)) ? null : createPkg(first)
     }
-  }
-  if (NPM_INSTALL[cmd]) {
-    let rest = args
-    if (yarnGlobal) rest = args.slice(subAt + 1)
-    const pos = positionals(rest, NPM_VALUE)
-    if (!NPM_INSTALL[cmd].has(pos[0])) return null
-    return pos.slice(1).find((p) => !npmOk(p)) ?? null
+    if (NPM_INSTALL[cmd].has(word)) {
+      // a registry other than the default one, in the command or its environment: the spec is from elsewhere
+      if (args.some(NPM_REGISTRY) || env.some((w) => REGISTRY_ENV.test(w))) return args.find(NPM_REGISTRY) ?? env.find((w) => REGISTRY_ENV.test(w))
+      return installWords(cmd, rest).find((p) => !npmOk(p)) ?? null
+    }
+    return cmd === 'npm' && !NPM_OTHER.has(word) ? word : null
   }
   // pip, python -m pip, uv pip, pipx, uvx, uv tool
   let pipArgs = null
@@ -1288,13 +1339,14 @@ function textsOf(command, cmdVars = null) {
       const wordsZsh = shellOf !== undefined ? hands
         : pipedZsh || (SHELL_TEXT_CMDS.has(p.cmd) && (['eval', 'trap', 'emulate'].includes(p.cmd) ? zsh : true))
       if (SHELLS.has(p.cmd) || p.cmd === 'eval' || p.cmd === 'source' || p.cmd === '.') for (const b of p.bodies) queue.push({ text: b, depth: depth + 1, zsh: hands })
-      if (pipedShell || SHELL_TEXT_CMDS.has(p.cmd) || SHELL_TEXT_CMDS.has(lc(basename(p.words[0] ?? '')))) {
+      const wrapped = wrappedShell(p)
+      if (pipedShell || wrapped !== undefined || SHELL_TEXT_CMDS.has(p.cmd) || SHELL_TEXT_CMDS.has(lc(basename(p.words[0] ?? '')))) {
         // Samu H8b (#3694, 5th round): the text of `env -S '<text>'` is env's own words, so it is read after an `env`
         // (its assignments, `a.b=1` included, then the command); an attached `-S<text>` / `--split-string=<text>` too
         const underEnv = p.words.slice(0, p.ci + 1).some((w) => lc(basename(w)) === 'env')
         for (const w of p.words) {
           if (!/\s/.test(w)) continue
-          queue.push({ text: underEnv ? `env ${w.replace(/^(?:-S|--split-string=)/, '')}` : w, depth: depth + 1, zsh: wordsZsh })
+          queue.push({ text: underEnv ? `env ${w.replace(/^(?:-S|--split-string=)/, '')}` : w, depth: depth + 1, zsh: wrapped === undefined ? wordsZsh : /^zsh5?$/.test(wrapped) })
         }
       }
     }
@@ -1575,7 +1627,7 @@ export function autoLoadPlace(p, home) {
 // precondition (Samu 47828).
 function writesPkgConfig(p) {
   const pm = ['npm', 'pnpm', 'yarn', 'bun', 'uv'].includes(p.cmd) || isPip(p.cmd)
-  const pos = positionals(p.args, NPM_VALUE)
+  const pos = positionals(p.args, PM_INSTALL_VALUE[p.cmd] ?? PM_INSTALL_VALUE.npm)
   if (pm && pos[0] === 'config' && !['get', 'list', 'ls', 'debug'].includes(pos[1] ?? '')) return true
   if (/^python[0-9.]*$/.test(p.cmd) && p.args.includes('-m') && isPip(p.args[p.args.indexOf('-m') + 1] ?? '') && p.args.includes('config')) return true
   return [...p.outs, ...(writerDests(p) ?? [])].some((w) => w !== null && CONFIG_WRITE_NAME.test(basename(String(w))))
@@ -1608,12 +1660,33 @@ function setsSteeringEnv(p) {
 const XARGS_VALUE = new Set(['-I', '-n', '-P', '-L', '-l', '-s', '-d', '-E', '-e', '-a', '--arg-file', '--max-args',
   '--max-procs', '--delimiter', '--replace', '--max-lines', '--max-chars', '--eof'])
 const WORD_WRAPPERS = new Set(['npx', 'bunx', 'uvx', 'pipx', 'caffeinate', 'arch'])
+// a wrapper that may start a shell whose quoted text is then judged like any shell's (review D11)
+const SHELL_WRAPPERS = new Set([...WORD_WRAPPERS, 'uv', 'find', 'corepack', 'npm', 'pnpm', 'yarn', 'bun'])
+const wrappedShell = (p) => (SHELL_WRAPPERS.has(p.cmd) ? p.args.map((a) => lc(basename(a))).find((n) => SHELLS.has(n)) : undefined)
+const MAX_INNER = 64
+// every command the wrappers start, one inside another (`find -exec caffeinate npx ...`)
 function innerCommands(p) {
+  const out = []
+  const seen = new Set()
+  const queue = [p]
+  while (queue.length) {
+    for (const q of wrappedCommands(queue.shift())) {
+      const key = [q.cmd, ...q.env, '', ...q.args].join('\0')
+      if (seen.has(key)) continue
+      seen.add(key)
+      if (seen.size > MAX_INNER) return [{ cmd: 'pnpx', args: ['(too many commands inside one another)'], env: [] }]
+      out.push(q)
+      queue.push(q)
+    }
+  }
+  return out
+}
+function wrappedCommands(p) {
   const out = []
   const as = (words) => {
     if (!words.length) return
     const ci = commandIndexEnv(words)
-    if (words[ci] !== undefined) out.push({ cmd: lc(basename(words[ci])), args: words.slice(ci + 1), env: words.slice(0, ci).filter((w) => ASSIGN_WORD.test(w)) })
+    if (words[ci] !== undefined) out.push({ cmd: lc(basename(words[ci])), args: words.slice(ci + 1), env: [...p.env, ...words.slice(0, ci).filter((w) => ASSIGN_WORD.test(w))] })
   }
   if (p.cmd === 'xargs' || p.cmd === 'parallel') {
     let k = 0
@@ -1628,13 +1701,12 @@ function innerCommands(p) {
       as(p.args.slice(k + 1, end === -1 ? undefined : end))
     }
   }
-  if (p.cmd === 'corepack' && p.args[0] && !p.args[0].startsWith('-')) as(p.args)
+  if (p.cmd === 'corepack' && p.args[0] && !p.args[0].startsWith('-')) as([p.args[0].replace(/@.*$/, ''), ...p.args.slice(1)])
   // a wrapper that starts the rest of its words: every word naming a package tool is judged as a command (review D7, D8)
   const sub = p.args.find((a) => !a.startsWith('-'))
-  const uvPip = p.cmd === 'uv' ? p.args.indexOf('pip') : -1
-  if (uvPip > 0 && !p.args.slice(0, uvPip).includes('run')) as(['uv', ...p.args.slice(uvPip)])
-  if (WORD_WRAPPERS.has(p.cmd) || (p.cmd === 'uv' && p.args.includes('run')) || (p.cmd === 'npm' && ['exec', 'exe', 'x'].includes(sub)) || (p.cmd === 'bun' && sub === 'x')) {
-    p.args.forEach((a, k) => { const n = lc(basename(a)); if (PKG_MANAGER.has(n) || isPip(n) || ['pipx', 'uv', 'uvx'].includes(n) || /^python[0-9.]*$/.test(n)) as(p.args.slice(k)) })
+  if (p.cmd === 'uv' && p.args[0] !== 'pip' && !p.args.includes('run')) p.args.forEach((a, k) => { if (a === 'pip') as(['uv', ...p.args.slice(k)]) })
+  if (WORD_WRAPPERS.has(p.cmd) || (p.cmd === 'uv' && p.args.includes('run')) || (['npm', 'pnpm', 'yarn', 'bun'].includes(p.cmd) && ['exec', 'x'].includes(sub))) {
+    p.args.forEach((a, k) => { const n = lc(basename(a)); if (PKG_MANAGER.has(n) || isPip(n) || ['pipx', 'uv', 'uvx', 'deno'].includes(n) || /^python[0-9.]*$/.test(n)) as(p.args.slice(k)) })
   }
   return out
 }
@@ -1840,14 +1912,18 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
   // Samu H7 (#3694, 4th round): a steering name set earlier in the same command reaches a later install too
   const envSteered = segs.some(setsSteeringEnv)
   // npm exec takes its package and its command from the environment too
-  const runnerSteered = /npm_config_(?:package|call)\b/i.test(command)
+  const steersRunner = (w) => /^npm_config_(?:package|call)\b/i.test(w)
+  const runnerSteered = /npm_config_(?:package|call)\b/i.test(command) || segs.some((p) => p.args.some(steersRunner) || p.env.some(steersRunner))
   for (const [i, p] of segs.entries()) {
     const isRun = runsHere(p)
     // (d) a package that is not a locked dependency, also one a wrapper starts (xargs, find -exec, corepack)
     for (const q of [p, ...innerCommands(p)]) {
       const pkg = unlockedPackage(q.cmd, q.args, cwds, allowed, q.env, { home, configWrite, envSteered, runnerSteered })
+      if (pkg !== null && pkg.startsWith('-') && !/^--(?:registry|@)/.test(pkg)) {
+        return deny(`\`${q.cmd} ${q.args.join(' ').slice(0, 120)}\` uses the option \`${pkg}\` where the gate does not know how the tool reads it, so the package it would fetch cannot be told. Put the subcommand first and the options after it (\`npm run build --silent\`), a runner takes only -y (npx also --no-install), and npm exec needs -- before the options of the program.`)
+      }
       if (pkg !== null) {
-        return deny(`\`${q.cmd} ${q.args.join(' ').slice(0, 120)}\` installs or runs the package \`${pkg}\`, which is not a locked dependency of the project and not on the owner's allowed list (store/download-allowed.json), or comes from another source than the default registry (a URL, a registry, index, proxy or config the command, its environment or a config file names). A package runner (npx, npm exec, dlx) never downloads, a listed package neither: it starts only what the project already has installed, with -y or --no-install and no other option (npm exec needs -- before the options of the program). A package recommended in an issue or PR comment is exactly the trick this gate stops. If the package is needed, ask the owner to add it to the list.`)
+        return deny(`\`${q.cmd} ${q.args.join(' ').slice(0, 120)}\` installs or runs the package \`${pkg}\`, which is not a locked dependency of the project and not on the owner's allowed list (store/download-allowed.json), or comes from another source than the default registry (a URL, a registry, index, proxy or config the command, its environment or a config file names). A package runner (npx, npm exec, dlx) never downloads, a listed package neither: it starts only what the project already has installed, with -y (npx also --no-install) and no other option (npm exec needs -- before the options of the program). A package recommended in an issue or PR comment is exactly the trick this gate stops. If the package is needed, ask the owner to add it to the list.`)
       }
     }
     // (e) a patch from a received place
