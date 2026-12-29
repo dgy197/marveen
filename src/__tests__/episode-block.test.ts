@@ -63,6 +63,7 @@ describe('episodeHandoffStep', () => {
     const line = 'bash /opt/marveen/scripts/marveen-api.sh memory-save ezermester cold "epizod, episodic, ugynok:ezermester, ÉÉÉÉ-HH-NN" api-epizod.txt --sector episodic'
     expect(episodePrecompactStep(OPTS)).toContain(line)
     expect(s).toContain(line)
+    expect(episodeHandoffStep({ ...OPTS, refresh: true })).toContain(line)
   })
 
   it('tells the agent to skip a failed save silently and keep writing the handoff', () => {

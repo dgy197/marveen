@@ -7,11 +7,8 @@
 // decision, failure, open, next), which is what the multi-session questions of
 // the memory benchmark need.
 //
-// sector: the memories table has sector IN ('semantic','episodic'), but POST
-// /api/memories always inserts 'semantic' (saveAgentMemory) and ignores an
-// unknown "sector" field. Until the endpoint takes it, the episode is found by
-// its keywords ("epizod, episodic, ugynok:<id>"). The payload still carries
-// "sector":"episodic" so it is correct the day the endpoint honours it.
+// sector: both steps save with `marveen-api.sh memory-save ... --sector episodic`.
+// The keywords ("epizod, episodic, ugynok:<id>") find the episode as well.
 //
 // The text is plain prose with no percent sign and none of the alarm words the
 // handoff tone test forbids for the idle tier. It never throws: a failed
