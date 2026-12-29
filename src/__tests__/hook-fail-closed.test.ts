@@ -260,12 +260,13 @@ describe('the real security gates on a disposable copy', () => {
     const settings = JSON.parse(readFileSync(join(PROJECT_ROOT, '.claude', 'settings.json'), 'utf-8'))
     const entries = (settings.hooks.PreToolUse as { matcher: string; hooks: { command: string }[] }[])
       .flatMap((e) => e.hooks.map((h) => ({ matcher: e.matcher, command: h.command })))
-    const security = entries.filter((e) => /outgoing-copy-gate\.py|email-approval-gate\.py|egress-gate\.mjs/.test(e.command))
+    const security = entries.filter((e) => /outgoing-copy-gate\.py|email-approval-gate\.py|egress-gate\.mjs|download-exec-gate\.mjs/.test(e.command))
     // 17 since EMAILMESSAGESMUX1108: both email gates gained a `.*email__messages.*`
     // entry for the `email` server's send multiplexer. 18 since GATESLACK1015:
     // the copy gate on the Slack send tools. 19 since WOOWEBHOOKGATE1130: the
     // woo-webhook-egress-gate.mjs on create/update_webhook (the regex's egress-gate\.mjs).
-    expect(security.length).toBe(19)
+    // 20 since GHCOMMENTMALWARE1220: download-exec-gate.mjs on Bash.
+    expect(security.length).toBe(20)
     for (const e of security) {
       expect(e.command, e.matcher).toContain(GATE_FAIL_CLOSED_TAG)
       const rel = e.command.match(/scripts\/(hooks\/[a-z-]+\.(?:py|mjs))/)![1]

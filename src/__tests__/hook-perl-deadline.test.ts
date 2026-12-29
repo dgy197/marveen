@@ -100,8 +100,8 @@ describe.skipIf(!HAVE_PERL)('the checked-in main settings carry exactly what the
     const settings = JSON.parse(readFileSync(join(PROJECT_ROOT, '.claude', 'settings.json'), 'utf-8'))
     const entries = (settings.hooks.PreToolUse as { hooks: { command: string; timeout: number }[] }[]).flatMap((e) => e.hooks)
     const wrapped = entries.filter((h) => h.command.includes(GATE_FAIL_CLOSED_TAG))
-    // card ff8723f2: 23 fail-closed gates in the fork's settings (upstream 22 counts shell-rescan-guard but has no test-run-gate).
-    expect(wrapped.length).toBe(23)
+    // 24 fail-closed gates in the fork's settings: upstream's 23 and test-run-gate (card ff8723f2); download-exec-gate since a3ca0dd7.
+    expect(wrapped.length).toBe(24)
     expect(entries.filter((h) => h.command.includes('gate-run.sh'))).toEqual(wrapped)
     for (const h of wrapped) {
       // The builder adds the launcher itself, so the invocation is what follows the launcher's deadline.
