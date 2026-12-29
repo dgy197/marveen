@@ -69,9 +69,10 @@
 // FILES (both under the install's store/, on the db-write-gate protected list):
 // - download-ledger.jsonl: one JSON line per recorded path, written by this gate only.
 // - download-allowed.json: the owner's list, {"owners": ["MyOrg"], "npm": ["pkg"], "pip": ["pkg"]}. Missing = none.
-//   The product's own GitHub owner (Szotasz) is always own. Built in by the owner's Gromzo decision
-//   (agent-marveen-ea01e6b349e8fb59, 2026-12-20, "Mindhárom mehet"): npm netlify-cli and @openai/codex, pip mcp, with
-//   the same rules as a listed name (default registry only, a plain spec, no steering).
+//   Built in, because the merge that ships this file is then the owner's approval of the exact list (this install's
+//   owner, tg 13035, 2026-12-29, card a3ca0dd7): OWN_OWNERS, OWNER_NPM and OWNER_PIP below, under the same rules as a
+//   listed name (default registry only, a plain spec, no steering). Upstream's own three (netlify-cli, @openai/codex,
+//   mcp) are another owner's decision: only @openai/codex is on ours.
 //
 // LIMITS (stated, not hidden): a text-based brake, not isolation. It does not see code a script file or an
 // interpreter one-liner builds at run time from a path it computes (a ledger path written out in the one-liner is
@@ -119,11 +120,13 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 // hook's environment.
 export const LEDGER_FILE = process.env.DOWNLOAD_EXEC_LEDGER_FILE || join(ROOT, 'store', 'download-ledger.jsonl')
 export const ALLOWED_FILE = process.env.DOWNLOAD_EXEC_ALLOWED_FILE || join(ROOT, 'store', 'download-allowed.json')
-export const OWN_OWNERS = Object.freeze(['szotasz'])
-// The owner's Gromzo decision (agent-marveen-ea01e6b349e8fb59, 2026-12-20): three recurring uses the 14-day measurement
-// found, always on the list (no agent writes download-allowed.json, and the owner approves in Gromzo only).
-export const OWNER_NPM = Object.freeze(['netlify-cli', '@openai/codex'])
-export const OWNER_PIP = Object.freeze(['mcp'])
+// szotasz: the product's upstream; dgy197: this install's own repositories.
+export const OWN_OWNERS = Object.freeze(['szotasz', 'dgy197'])
+// This install's owner (tg 13035, 2026-12-29): the recurring uses the one-month measurement found (the global npm
+// packages of the update round, the litellm proxy, openpyxl for the spreadsheets).
+export const OWNER_NPM = Object.freeze(['npm', 'pnpm', '@openai/codex', '@playwright/test', '@plaud-ai/cli',
+  'docx', 'ralph-tui', 'undici', 'vercel'])
+export const OWNER_PIP = Object.freeze(['openpyxl', 'litellm'])
 const TAG = 'download-exec-gate (GHCOMMENTMALWARE1220)'
 const MAX_TEXTS = 200
 const MAX_DEPTH = 8
