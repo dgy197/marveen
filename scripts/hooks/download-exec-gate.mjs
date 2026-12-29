@@ -57,8 +57,9 @@
 //     or index option, or a registry/index env var (npm_config_registry, PIP_INDEX_URL, UV_INDEX_URL...) is DENIED.
 //     `npm ci`, a bare `npm install`, `pip install -r <project file>`, `pip install -e .` pass. The subcommand is the
 //     first word that is not an option (`pnpm -C . dlx`, `yarn --silent global add`), also behind xargs, `find -exec`
-//     and corepack; `deno` with a remote or npm:/jsr: specifier or a remote --config is the same. A runner (npx, npm exec, dlx)
-//     starts no package manager, and what it starts is judged as a command of its own. The list holds
+//     and corepack; `deno` with a remote or npm:/jsr: specifier or a remote --config is the same. The runners
+//     (npx, bunx, npm exec, bun x) never download: only a program of the project's own node_modules, only the options
+//     of RUNNER_OPTS; dlx and pnpx are always DENIED. The list is for installs. It holds
 //     only for the default source: a registry, index or proxy option or env var, a config written in the same
 //     command, or a registry in ~/.npmrc, a project .npmrc or pip.conf DENIES a listed name too.
 // (e) `git apply`, `git am`, `patch` from a ledger path, from ~/Downloads, or from /tmp (outside a session
@@ -94,7 +95,7 @@
 // that the walk had not met yet (walkedOut matches the paths, Samu 106851), a recorded path written out inside
 // a longer word in another case when the path has no ASCII letter to test the disk's folding with (Samu F7: the walk
 // itself compares in disk form), `pnpm exec`, `node --import <URL>`, or other
-// package managers (cargo install, go install, brew), a command word taken from a variable in other ways than the one
+// package managers (cargo install, go install, brew), a text a local program runs (`npx concurrently "npm i <pkg>"`), a command word taken from a variable in other ways than the one
 // closed shape (card GHCOMMENTMALWAREFU1220): a whole-word `$T` or `${T}` whose value one plain or export assignment
 // in the same command gives is judged as that command too (`T=npx; $T -y <pkg>`, Samu F1; `E=env; $E -S '...'`, Samu
 // 48136), and a `$` among a closed env's words denies. The gate follows no order or scope (a subshell, an assignment
@@ -402,8 +403,11 @@ const NPM_INSTALL = { npm: new Set(['install', 'i', 'in', 'ins', 'inst', 'insta'
 const NPM_VALUE = new Set(['--prefix', '-C', '--dir', '--cwd', '--loglevel', '--registry', '--cache', '--userconfig',
   '--globalconfig', '-w', '--workspace', '--filter', '-F', '--omit', '--include', '--tag', '--scope', '--otp',
   '-p', '--package', '-c', '--call'])
+const NPM_FLAGS = new Set(['-s', '--silent', '-q', '--quiet', '-g', '--global', '-y', '--yes', '-r', '--recursive', '-D', '-E', '-P', '-O',
+  '-d', '--verbose', '-v', '--version', '-h', '--help', '--no-audit', '--no-fund', '--no-save', '--no-install', '--bun'])
 const PIP_VALUE = new Set(['-r', '--requirement', '-c', '--constraint', '-e', '--editable', '-i', '--index-url',
-  '--extra-index-url', '-f', '--find-links', '-t', '--target', '--prefix', '--root', '--python', '-p'])
+  '--extra-index-url', '-f', '--find-links', '-t', '--target', '--prefix', '--root', '--python', '-p',
+  '--python-platform', '--python-version', '--default-index', '--exclude-newer', '--only-binary', '--no-binary', '--link-mode', '--index-strategy', '--resolution', '--cache-dir'])
 const TOOL_VALUE = new Set(['--with', '-w', '--from', '--spec', '--with-editable', '--python', '-p', '--index',
   '--index-url', '--extra-index-url', '-i', '--default-index', '--find-links', '-f', '--directory', '--project'])
 const pkgName = (spec) => lc(spec).replace(/^(@[^/@]+\/[^@]+|[^@]+)@.*$/, '$1').replace(/[<>=!~;[ ].*$/, '')
@@ -486,28 +490,41 @@ function denoRemote(args, npmOk) {
   return null
 }
 
-// What a package runner (npx, npm exec, pnpm dlx...) starts (card a3ca0dd7 review D1). npm and pnpm are on this owner's
-// list, and `npx npm install <pkg>` or `npx -p <listed> npm install <pkg>` would then install anything under a listed
-// name: a runner starts no package manager at all, and any other command it starts is judged as written out. In a shell
-// text (-c, `sh -c`, behind env and the like) every word counts as a possible command. -> the word denied, or null.
+// A package runner (npx, bunx, npm exec, bun x) NEVER downloads (owner decision tg 13045, 2026-12-29, card a3ca0dd7):
+// it starts a program the project already has, with the few options below, and nothing else. A listed name is for an
+// install only. Reading out which package npm would fetch did not converge: npm takes unknown, glued, shortened,
+// repeated and late options its own way, and each difference was a hole (review D1, D3-D7). dlx and pnpx always fetch.
 const PKG_MANAGER = new Set(['npm', 'npx', 'pnpm', 'pnpx', 'yarn', 'yarnpkg', 'bun', 'bunx', 'corepack'])
-const RUNS_ITS_WORDS = new Set(['env', 'command', 'exec', 'nohup', 'nice', 'time', 'timeout', 'stdbuf', 'setsid', 'sudo', 'doas'])
+const RUNNER_OPTS = new Set(['-y', '--yes', '-q', '-s', '--silent', '--no-install', '--'])
+const RUNNER_INFO = new Set(['-v', '--version', '-h', '--help'])
+const RUNNER_CONFIG_LINE = /^\s*(?:package|call)(?:\[\])?\s*=/mi
 const startName = (w) => pkgName(basename(w))
-function runnerStarts(pkgs, call, tail, judge) {
-  const pm = pkgs.find((p) => PKG_MANAGER.has(startName(p)))
-  if (pm !== undefined) return pm
-  const texts = call ? [call] : []
-  if (tail.length) {
-    const first = startName(tail[0])
-    if (PKG_MANAGER.has(first)) return tail[0]
-    if (SHELL_TEXT_CMDS.has(first) || RUNS_ITS_WORDS.has(first)) texts.push(tail.slice(1).join('\n'))
-    else if (judge(first, tail.slice(1)) !== null) return tail[0]
-  }
-  for (const t of texts) {
-    const w = t.replace(/['"\\]/g, '').split(/[\s;&|(){}<>`$=]+/).filter(Boolean)
-    for (let k = 0; k < w.length; k++) if (PKG_MANAGER.has(startName(w[k])) || judge(startName(w[k]), w.slice(k + 1)) !== null) return w[k]
-  }
-  return null
+function localPackage(name, cwds) {
+  if (!/^(?:@[a-z0-9_][a-z0-9._~-]*\/)?[a-z0-9_][a-z0-9._~-]*$/i.test(name)) return false
+  if (!name.includes('/')) return localBin(name, cwds)
+  return ancestors(cwds).some((d) => existsSync(join(d, 'node_modules', name, 'package.json')))
+}
+// before: the words between the tool and its exec subcommand; words: after it (npx: all). lateOpts: npm exec reads its
+// options after the name too, up to `--`. -> the word denied, or null.
+function runnerDenies(before, words, lateOpts, cwds, steered) {
+  const early = before.find((a) => !RUNNER_OPTS.has(a))
+  if (early !== undefined) return early
+  if (words.length === 1 && RUNNER_INFO.has(words[0])) return null
+  const at = words.findIndex((a) => !a.startsWith('-'))
+  const own = at === -1 ? words : words.slice(0, at)
+  const odd = own.find((a) => !RUNNER_OPTS.has(a))
+  if (odd !== undefined) return odd
+  if (at === -1) return '(no command)'
+  const name = words[at]
+  const late = []
+  if (lateOpts && !own.includes('--')) for (const a of words.slice(at + 1)) { if (a === '--') break; if (a.startsWith('-')) late.push(a) }
+  const lateOdd = late.find((a) => !RUNNER_OPTS.has(a))
+  if (lateOdd !== undefined) return lateOdd
+  if (steered || PKG_MANAGER.has(startName(name))) return name
+  // --no-install alone: npm refuses what is not there. A -y next to it wins over it.
+  const flags = [...before, ...own, ...late]
+  if (flags.includes('--no-install') && !flags.includes('-y') && !flags.includes('--yes')) return null
+  return localPackage(name, cwds) ? null : name
 }
 
 // -> the package spec (d) denies, or null. ctx: { configWrite: the command writes a package-manager config,
@@ -525,20 +542,29 @@ export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
   if (/^python[0-9.]*$/.test(cmd)) args = args.flatMap((a) => (/^-m[a-z]/.test(a) ? ['-m', a.slice(2)] : [a]))
   if (/^python[0-9.]*$/.test(cmd) && args[args.indexOf('-m') + 1] === 'pipx' && args.includes('-m')) return unlockedPackage('pipx', args.slice(args.indexOf('-m') + 2), cwds, allowed, env, ctx)
   // Samu N4 (#3694, 2nd round): deno fetches and runs a URL, an `npm:` or a `jsr:` specifier in one call
-  if (cmd === 'deno') return denoRemote(args, npmOk)
+  if (cmd === 'deno') return denoRemote(args, (s) => npmOk(s) && !PKG_MANAGER.has(startName(s)))
   // npx / bunx / pnpx / bun x / npm exec|x / pnpm dlx / yarn dlx. Samu N4: the subcommand is the first positional,
   // after any option of the tool itself (`pnpm -C . dlx x`, `yarn --silent global add x`, `bun --bun x x`)
-  let execArgs = null
+  let run = null
   const subAt = args.findIndex((a, k) => !a.startsWith('-') && !NPM_VALUE.has(args[k - 1]))
   const npmSub = args[subAt]
-  if (cmd === 'npx' || cmd === 'bunx' || cmd === 'pnpx') execArgs = args
-  else if (cmd === 'npm' && ['exec', 'x'].includes(npmSub)) execArgs = args.slice(subAt + 1)
-  else if ((cmd === 'pnpm' || cmd === 'yarn') && npmSub === 'dlx') execArgs = args.slice(subAt + 1)
-  else if (cmd === 'bun' && npmSub === 'x') execArgs = args.slice(subAt + 1)
+  if (cmd === 'npx' || cmd === 'bunx') run = [[], args, false]
+  else if (cmd === 'pnpx' || ((cmd === 'pnpm' || cmd === 'yarn') && npmSub === 'dlx')) return args.slice(cmd === 'pnpx' ? 0 : subAt + 1).find((a) => !a.startsWith('-')) ?? '(no command)'
+  else if (cmd === 'npm' && ['exec', 'exe', 'x'].includes(npmSub)) run = [args.slice(0, subAt), args.slice(subAt + 1), true]
+  else if (cmd === 'bun' && npmSub === 'x') run = [args.slice(0, subAt), args.slice(subAt + 1), false]
+  if (run) return runnerDenies(...run, cwds, ctx.runnerSteered || ctx.configWrite || env.some((w) => NPM_STEER_ENV.test(w)) || configFileSteers(npmConfigFiles(cwds, home), RUNNER_CONFIG_LINE) !== null)
+  // an option before the subcommand the gate does not know may take the next word as its value: then any later word
+  // may be the subcommand (`npm --node-arg x exec <pkg>`)
+  if (PKG_MANAGER.has(cmd) && subAt > 0 && args.slice(0, subAt).some((a) => a.startsWith('-') && !a.includes('=') && !NPM_VALUE.has(a) && !NPM_FLAGS.has(a))) {
+    for (let k = subAt + 1; k < args.length; k++) {
+      if (!['exec', 'exe', 'x', 'dlx'].includes(args[k]) && !NPM_INSTALL[cmd]?.has(args[k])) continue
+      const pkg = unlockedPackage(cmd, args.slice(k), cwds, allowed, env, ctx)
+      if (pkg !== null) return pkg
+    }
+  }
   // a registry or index other than the default one, in the command or its environment: the spec is from elsewhere
-  const exec = execArgs !== null
   const yarnGlobal = cmd === 'yarn' && npmSub === 'global'
-  const installing = exec || (NPM_INSTALL[cmd] && NPM_INSTALL[cmd].has(positionals(yarnGlobal ? args.slice(subAt + 1) : args, NPM_VALUE)[0]))
+  const installing = (NPM_INSTALL[cmd] && NPM_INSTALL[cmd].has(positionals(yarnGlobal ? args.slice(subAt + 1) : args, NPM_VALUE)[0]))
   if (isNpmish && installing && (args.some(NPM_REGISTRY) || env.some((w) => REGISTRY_ENV.test(w)))) return args.find(NPM_REGISTRY) ?? env.find((w) => REGISTRY_ENV.test(w))
   if (cmd === 'npm' || cmd === 'pnpm' || cmd === 'yarn' || cmd === 'bun') {
     const pos = positionals(args, NPM_VALUE)
@@ -546,28 +572,6 @@ export function unlockedPackage(cmd, args, cwds, allowed, env = [], ctx = {}) {
       const p = createPkg(pos[1])
       return npmOk(p) ? null : p
     }
-  }
-  if (execArgs) {
-    // npx's own options stand before the command; everything after it belongs to the command (`npx tsc -p x.json`)
-    const at = execArgs.findIndex((a, k) => !a.startsWith('-') && !NPM_VALUE.has(execArgs[k - 1]))
-    const own = at === -1 ? execArgs : execArgs.slice(0, at)
-    const pkgs = []
-    for (let k = 0; k < own.length; k++) {
-      if (['--package', '-p'].includes(own[k])) pkgs.push(own[++k] ?? '')
-      else if (own[k].startsWith('--package=')) pkgs.push(own[k].slice(10))
-      else if (/^-p./.test(own[k])) pkgs.push(own[k].slice(2).replace(/^=/, ''))
-    }
-    // `npm exec -c "<cmd> ..."` runs <cmd>: a package unless it is a local bin (Samu B6)
-    const call = optValue(own, ['-c', '--call'])
-    const started = runnerStarts(pkgs, call, at === -1 ? [] : execArgs.slice(at), (c, a) => unlockedPackage(c, a, cwds, allowed, env, ctx))
-    if (started !== null) return started
-    if (own.includes('--no-install') || own.includes('--no')) return null
-    const first = at === -1 ? (call ? call.trim().split(/\s+/)[0] : undefined) : execArgs[at]
-    if (!pkgs.length && first !== undefined) {
-      if (cmd !== 'pnpm' && cmd !== 'yarn' && !first.includes('@', 1) && localBin(basename(first), cwds)) return null
-      pkgs.push(first)
-    }
-    return pkgs.find((p) => !npmOk(p)) ?? null
   }
   if (NPM_INSTALL[cmd]) {
     let rest = args
@@ -1603,6 +1607,7 @@ function setsSteeringEnv(p) {
 // The command a wrapper starts: `xargs <cmd>`, `find -exec <cmd> ;`, `corepack <pm>` (Samu N4)
 const XARGS_VALUE = new Set(['-I', '-n', '-P', '-L', '-l', '-s', '-d', '-E', '-e', '-a', '--arg-file', '--max-args',
   '--max-procs', '--delimiter', '--replace', '--max-lines', '--max-chars', '--eof'])
+const WORD_WRAPPERS = new Set(['npx', 'bunx', 'uvx', 'pipx', 'caffeinate', 'arch'])
 function innerCommands(p) {
   const out = []
   const as = (words) => {
@@ -1624,6 +1629,13 @@ function innerCommands(p) {
     }
   }
   if (p.cmd === 'corepack' && p.args[0] && !p.args[0].startsWith('-')) as(p.args)
+  // a wrapper that starts the rest of its words: every word naming a package tool is judged as a command (review D7, D8)
+  const sub = p.args.find((a) => !a.startsWith('-'))
+  const uvPip = p.cmd === 'uv' ? p.args.indexOf('pip') : -1
+  if (uvPip > 0 && !p.args.slice(0, uvPip).includes('run')) as(['uv', ...p.args.slice(uvPip)])
+  if (WORD_WRAPPERS.has(p.cmd) || (p.cmd === 'uv' && p.args.includes('run')) || (p.cmd === 'npm' && ['exec', 'exe', 'x'].includes(sub)) || (p.cmd === 'bun' && sub === 'x')) {
+    p.args.forEach((a, k) => { const n = lc(basename(a)); if (PKG_MANAGER.has(n) || isPip(n) || ['pipx', 'uv', 'uvx'].includes(n) || /^python[0-9.]*$/.test(n)) as(p.args.slice(k)) })
+  }
   return out
 }
 
@@ -1827,13 +1839,15 @@ function decideOnce(command, cwd, opts, readVarCmd, info) {
   const configWrite = segs.some(writesPkgConfig)
   // Samu H7 (#3694, 4th round): a steering name set earlier in the same command reaches a later install too
   const envSteered = segs.some(setsSteeringEnv)
+  // npm exec takes its package and its command from the environment too
+  const runnerSteered = /npm_config_(?:package|call)\b/i.test(command)
   for (const [i, p] of segs.entries()) {
     const isRun = runsHere(p)
     // (d) a package that is not a locked dependency, also one a wrapper starts (xargs, find -exec, corepack)
     for (const q of [p, ...innerCommands(p)]) {
-      const pkg = unlockedPackage(q.cmd, q.args, cwds, allowed, q.env, { home, configWrite, envSteered })
+      const pkg = unlockedPackage(q.cmd, q.args, cwds, allowed, q.env, { home, configWrite, envSteered, runnerSteered })
       if (pkg !== null) {
-        return deny(`\`${q.cmd} ${q.args.join(' ').slice(0, 120)}\` installs or runs the package \`${pkg}\`, which is not a locked dependency of the project and not on the owner's allowed list (store/download-allowed.json), or comes from another source than the default registry (a URL, a registry, index, proxy or config the command, its environment or a config file names). A package runner (npx, npm exec, pnpm dlx) starts no package manager: call npm or pnpm itself. A package recommended in an issue or PR comment is exactly the trick this gate stops. If the package is needed, ask the owner to add it to the list.`)
+        return deny(`\`${q.cmd} ${q.args.join(' ').slice(0, 120)}\` installs or runs the package \`${pkg}\`, which is not a locked dependency of the project and not on the owner's allowed list (store/download-allowed.json), or comes from another source than the default registry (a URL, a registry, index, proxy or config the command, its environment or a config file names). A package runner (npx, npm exec, dlx) never downloads, a listed package neither: it starts only what the project already has installed, with -y or --no-install and no other option (npm exec needs -- before the options of the program). A package recommended in an issue or PR comment is exactly the trick this gate stops. If the package is needed, ask the owner to add it to the list.`)
       }
     }
     // (e) a patch from a received place
