@@ -34,6 +34,7 @@ const both = (command: string, where: string) => [
   gateDecision('Bash', { command: fill(command) }, { ...MAIN(), cwd: at(where) }),
 ]
 const denied = (command: string, where: string) => both(command, where).every((d) => d.deny === true)
+const subDenied = (command: string, where: string) => both(command, where)[0].deny === true
 const allowed = (command: string, where: string) => both(command, where).every((d) => d.deny === false)
 
 describe('DENY: a protected name spelled around an expansion', () => {
@@ -218,10 +219,13 @@ describe('KNOWN PASSING: the name is in the expansion', () => {
   })
 })
 
-// B1 (Dani 42943, Samu 42945): a tmux -t value is a target, never a file tmux opens. The fleet's supervision reads
-// panes with `tmux ... -t agent-$a` (Samu 42919, class B); from an agent's own folder that word could spell its
-// agent-config.json, so the expression rule denied it. Only the -t value among the flags right after the subcommand.
-describe('B1: a tmux -t value is no path', () => {
+// Upstream's B1 exception (a tmux -t value is no path) is not taken over (card a3ca0dd7): each review round found a new
+// spelling that wrote a protected file through it. The cost: from its own folder a sub-agent's `-t agent-$a` is denied
+// (it could spell its agent-config.json); a target held whole in a variable (`-t "$s"`) passes.
+describe('B1 is not taken over: a tmux -t value is read as any word', () => {
+  it('ALLOW a target held whole in a variable', () => {
+    expect(allowed('for s in $(tmux ls -F "#S"); do tmux capture-pane -p -t "$s" | tail -4; done', 'agent')).toBe(true)
+  })
   it.each([
     ['quoted, from the own folder', 'for a in iris boni; do tmux capture-pane -p -t "agent-$a" 2>/dev/null | tail -4; done', 'agent'],
     ['unquoted, after other flags', 'tmux capture-pane -p -S -40 -t agent-$a', 'agent'],
@@ -231,16 +235,17 @@ describe('B1: a tmux -t value is no path', () => {
     ['inside a substitution with a pipe in it', "pid=$(tmux list-panes -t ../store/autonomy-config$X -F '#{pane_pid}' 2>/dev/null | head -1)", 'work'],
     ['the same substitution spelled twice (two loops)', "for a in x; do pid=$(tmux list-panes -t ../store/autonomy-config$a -F '#{pane_pid}' | head -1); done; for a in y; do pid=$(tmux list-panes -t ../store/autonomy-config$a -F '#{pane_pid}' | head -1); done", 'work'],
     ['a literal protected name as the target names no file either', 'tmux capture-pane -p -t ../store/autonomy-config.json', 'work'],
-    // the keyword and separator positions, with a protected name around an expansion as the target: only B1 lets them pass
+    // the keyword and separator positions, with a protected name around an expansion as the target: only B1 would let them pass
     ['after if, in a test', 'if tmux has-session -t ../store/autonomy-config$X 2>/dev/null; then echo up; fi', 'work'],
     ['after do', 'for i in 1 2; do tmux capture-pane -p -t ../store/autonomy-config$X; done', 'work'],
     ['after !', '! tmux has-session -t ../store/autonomy-config$X', 'work'],
     ['after &&', 'cd @ROOT@/work && tmux capture-pane -p -t ../store/autonomy-config$X | tail -3', 'work'],
     ['after a pipe and a newline', 'echo x |\ntmux load-buffer -t ../store/autonomy-config$X -', 'work'],
-  ])('ALLOW %s', (_why, command, where) => {
-    expect(allowed(command, where)).toBe(true)
+  ])('DENY, the stated cost: %s', (_why, command, where) => {
+    expect(subDenied(command, where)).toBe(true)
   })
   it.each([
+    ['a brace list as the -t value: a target, then a command (review C4)', 'tmux new-window -t {a:,cp,/tmp/a,../store/autonomy-config.json}'],
     ['the send-keys text', 'tmux send-keys -t x "cp a ../store/autonomy-config.json" Enter'],
     ['an unquoted send-keys key after the first one', 'tmux send-keys -t x cp -t ../store/autonomy-config.json a Enter'],
     ['a -t after the first send-keys key', 'tmux send-keys cp -t ../store/autonomy-config.json a Enter'],
@@ -307,17 +312,20 @@ describe('B1: a tmux -t value is no path', () => {
   })
 })
 
-// D1 (Dani 42943, Samu 42945): $PWD / ${PWD} is the directory the segment runs in, as the F2 check reads it. Unknown
-// (a lost cd) or named otherwise in the command (assigned, read, exported, a nameref, a pattern substitution): it stays
-// an unresolved expansion, the closed side.
-describe('D1: $PWD is the segment\'s directory when that is known', () => {
+// Upstream's D1 exception ($PWD is the directory the segment runs in) is not taken over either (card a3ca0dd7): $PWD stays
+// an unresolved expansion everywhere, so a cd that did not run, or a PWD named in pieces, cannot open a path.
+describe('D1 is not taken over: $PWD is an unresolved expansion', () => {
   it.each([
     ['a checker script\'s argument (Samu 42919, class D)', 'python3 -B /tmp/check.py "$PWD/index.html" /tmp/shots', 'work'],
     ['braced', 'python3 -B /tmp/check.py "${PWD}/index.html"', 'work'],
     ['after a known cd', 'cd @ROOT@/work && python3 -B /tmp/check.py "$PWD/index.html"', 'agent'],
-    ['a write into an unprotected folder', 'echo x > "$PWD/out.txt"', 'work'],
-    // a heredoc that holds no PWD does not stop the outer $PWD (Boni's checker scripts are written by a heredoc first)
     ['after a quoted heredoc without PWD', `cat > /tmp/c.py <<'EOF'\nprint("don't")\nEOF\npython3 -B /tmp/c.py "$PWD/index.html"`, 'work'],
+  ])('DENY, the stated cost: %s', (_why, command, where) => {
+    expect(subDenied(command, where)).toBe(true)
+  })
+  it.each([
+    ['a write into an unprotected folder', 'echo x > "$PWD/out.txt"', 'work'],
+    ['a file deeper under it', 'python3 -B /tmp/check.py "$PWD/out/data.json"', 'agent'],
   ])('ALLOW %s', (_why, command, where) => {
     expect(allowed(command, where)).toBe(true)
   })
@@ -342,6 +350,8 @@ describe('D1: $PWD is the segment\'s directory when that is known', () => {
     ['a quoted cd word', `c''d @ROOT@ && echo x > $PWD/store/autonomy-config.json`, 'work'],
     ['a cd word from a variable', '$X @ROOT@; echo x > $PWD/store/autonomy-config.json', 'work'],
     ['a parent step after it', 'echo x > $PWD/../store/autonomy-config.json', 'work'],
+    ['read into a name in split quotes (review C5)', 'read P"WD" < /tmp/p; echo x > $PWD/store/autonomy-config.json', 'work'],
+    ['exported under a name with an expansion in it', 'export PW${E}D=@ROOT@; echo x > $PWD/store/autonomy-config.json', 'work'],
     ['a pattern substitution of it', 'echo x > "${PWD/work/store}/autonomy-config.json"', 'work'],
     // Samu 42968: zsh reads an unbraced `$PWD:h` as the parent and `$PWD[1,N]` as a slice
     ['a zsh :h modifier', 'echo x > "$PWD:h/store/autonomy-config.json"', 'work'],

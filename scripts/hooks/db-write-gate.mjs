@@ -75,7 +75,6 @@ import {
   globMatchesName,
   isReadOnlyFsCommand,
   laterRuns,
-  maskInertLiterals,
   shellCodeStrings,
   shellScriptWord,
   nameForms,
@@ -95,7 +94,6 @@ import {
   underKey,
   withPathMemo,
 } from '../self-pace-gate.mjs'
-import { shellContext, CTX_CLASS } from '../shell-line-join.mjs'
 import { claudeInvocations } from './child-claude-channel-guard.mjs'
 import { mcpFileTargets } from './mcp-file-targets.mjs'
 // card ff8723f2 A3: the getopt reader and the carrier reader (xargs, env -S, python -c, find -exec, tmux, ssh, ...) of the
@@ -1089,160 +1087,11 @@ function expandCallerVars(text, ctx = {}) {
   let src = String(text)
   if (ctx.configDir) src = src.replace(/\$\{CLAUDE_CONFIG_DIR\}|\$CLAUDE_CONFIG_DIR(?!\w)/g, String(ctx.configDir))
   if (ctx.projectDir) src = src.replace(/\$\{CLAUDE_PROJECT_DIR\}|\$CLAUDE_PROJECT_DIR(?!\w)/g, String(ctx.projectDir))
-  // DBGATEEXPR1212 D1 (Dani 42943, Samu 42945): $PWD / ${PWD} is the directory the segment runs in, as F2 reads it, but
-  // only when that directory is known (no lost cd, no second possible directory) and the command never names PWD
-  // otherwise (ctx.pwdFree: no assignment, read, export, for or nameref of it). Else it stays unresolved: the closed side.
-  // An unbraced $PWD only where nothing can continue the expansion (Samu 42968): zsh reads `$PWD:h` as the parent and
-  // `$PWD[1,N]` as a slice, so after it only a slash, a quote, a space, a separator or the end.
-  if (ctx.pwdFree === true && ctx.cwd && !ctx.cwdLost && !ctx.altCwd) {
-    src = src.replace(/\$\{PWD\}|\$PWD(?=$|[/"'\s;&|<>)`])/g, () => String(ctx.cwd))
-  }
   return src
 }
-// D1: a PWD that is not a plain `$PWD` / `${PWD}` reference (`PWD=`, `read PWD`, `${PWD/x/y}`, `declare -n r=PWD`)
-const PWD_NAMED_RX = /(?<![A-Za-z0-9_])PWD(?![A-Za-z0-9_])/
-const pwdOnlyRead = (text) => !PWD_NAMED_RX.test(String(text).replace(/\$\{PWD\}|\$PWD(?![A-Za-z0-9_])/g, ''))
-// D1 (Dani 42969/42972): every $PWD in the command is expanded by the OUTER shell. A $PWD in single quotes (also
-// `$'...'`), an escaped `\$PWD`, or one in a heredoc body is expanded by another shell, perhaps in another directory
-// (`env -C DIR sh -c '... $PWD ...'`, `tmux new-window -c DIR '...'`): then no $PWD of the command is resolved.
-function pwdOuterOnly(text) {
-  if (!/PWD/.test(String(text))) return true
-  // Samu 42983: the scan below does not know comments (a quote character in one turns its pairing around) or the
-  // `\'` escape of an ANSI-C `$'...'`. The shared lexer (shellContext) finds the comments: with one, with an
-  // ANSI-C quote, or with text maskInertLiterals cannot read, no $PWD is resolved (the closed side). Ours, not
-  // upstream's: maskInertLiterals takes a diagnostic object where upstream's takes a comments array (card a3ca0dd7).
-  if (/\$'/.test(String(text)) || maskInertLiterals(String(text), null, true) === null) return false
-  if (shellContext(String(text)).cls.includes(CTX_CLASS.COMMENT)) return false
-  // a heredoc body is read without the quote scan: a PWD in any body (or an unclosed heredoc) resolves none
-  const s = withoutHeredocs(text)
-  if (s === null || (s.match(/PWD/g) ?? []).length !== (String(text).match(/PWD/g) ?? []).length) return false
-  const isPwd = (i) => s.startsWith('${PWD}', i) || (s.startsWith('$PWD', i) && !/[A-Za-z0-9_]/.test(s[i + 4] ?? ''))
-  const st = ['c']
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i], top = st[st.length - 1]
-    if (top === 's') { if (ch === "'") st.pop(); else if (isPwd(i)) return false; continue }
-    if (ch === '\\') { if (isPwd(i + 1)) return false; i++; continue }
-    if (top === 'd') {
-      if (ch === '"') st.pop()
-      else if (ch === '$' && s[i + 1] === '(') { st.push('c'); i++ }
-      else if (ch === '`') st.push('b')
-      continue
-    }
-    if (ch === "'") st.push('s')
-    else if (ch === '"') st.push('d')
-    else if (ch === '`') { if (top === 'b') st.pop(); else st.push('b') }
-    else if (ch === '(') st.push('c')
-    else if (ch === ')' && top === 'c' && st.length > 1) st.pop()
-  }
-  return true
-}
-// D1, ours (card a3ca0dd7, review C1): the gate follows a `cd` it cannot be sure ran: behind `false &&` or a test, in a
-// pipe, in the background, in an if, or one that failed before a `;`. A $PWD resolved from there would allow what stays
-// denied unresolved. So a $PWD is resolved only when the command holds no word that can change the directory (a sourced
-// file and eval included), or exactly one, an absolute `cd DIR &&` at its very start, with only `&&` and `|` after it: then
-// nothing runs unless that cd did. A `..` after the $PWD is left unresolved too (behind a symlink it is another parent).
-const PWD_MOVE_RX = /(?<![A-Za-z0-9_/.-])(?:cd|chdir|pushd|popd|source|eval|builtin|command|autoload|setopt|shopt|set)(?![A-Za-z0-9_/.-])|(?:^|[\s;&|(){}`!])\.(?=\s)/
-const PWD_LEAD_CD_RX = /^\s*cd[ \t]+(?:"[/~][A-Za-z0-9_./ @%+~-]*"|'\/[A-Za-z0-9_./ @%+~-]*'|(?:~\/|\/)[A-Za-z0-9_./@%+~-]*)[ \t]*&&/
-function pwdDirKnown(text) {
-  const s = String(text)
-  if (!/PWD/.test(s)) return true
-  if (/PWD\}?["']*\/[^\s;&|<>]*\.\./.test(s)) return false
-  const moves = (x) => PWD_MOVE_RX.test(x) || PWD_MOVE_RX.test(x.replace(/["']|\\\n?/g, ''))
-  // a command word that is an expansion can be any command, a cd too
-  if (/(?:^|[;&|(){}`!\n]|\b(?:then|do|else|elif|if|while|until|time)\s)[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|]*[ \t]+)*["']?[A-Za-z0-9_]*(?:\$(?!PWD\b|\{PWD\})|`)/.test(s)) return false
-  if (!moves(s)) return true
-  const lead = PWD_LEAD_CD_RX.exec(s)
-  if (!lead) return false
-  const rest = s.slice(lead[0].length)
-  return !moves(rest) && !/[;\n]|\|\|/.test(rest) && !/&/.test(rest.replace(/&&|[<>]&|&>/g, ''))
-}
-// DBGATEEXPR1212 B1 (Dani 42943, Samu 42945): a tmux -t value is a target session, window or pane, never a file tmux
-// opens, so it is no path (`tmux capture-pane -p -t "agent-$a"`, also inside a `$(...)`). Only a -t among the flags
-// right after the subcommand (a send-keys key after its first key is text, it stays), and only a value that runs
-// nothing: a bare word or a double-quoted one of plain text and plain variables (no `$(`, backtick, quote or
-// parenthesis). Every other tmux word stays (the send-keys text, the pipe-pane command, a buffer file, a redirect).
-// Only when the command gives `tmux` no other meaning (ctx.tmuxPlain), and only where the gate's own segment reader
-// puts tmux first in a segment (Dani 42969, Samu 42977): shellSegments splits the command line (quotes, ANSI-C,
-// comments, a line continuation), liveSubstitutions gives each command substitution's text, read the same way as a
-// command line of its own, and the head below is anchored at the segment's start. A segment that starts with a
-// control word or a parenthesis is read by the gate's callers as its body, which starts with the command. A line the
-// reader cannot read, or a segment whose text is not found as written (a joined line continuation), keeps every word.
-// As another program's argument (`cp a tmux x -t DIR`) or behind a wrapper (`sudo`, `env`) the -t value stays a word.
-// Ours (card a3ca0dd7, review C2): before the -t only flags that take no value (or capture-pane's numeric -S / -E). After a
-// flag with a value `-t` is that value, and the next word a file (`tmux save-buffer -b -t FILE`) or a command.
-const TMUX_FLAGS = [
-  ['capture-pane|capturep', '(?:-[aCeJMNpPqT]+|-[SE][ \\t]*(?:-?[0-9]+|-)(?=[ \\t]))'],
-  ['display-message|display', '-[aCIlNpv]+'],
-  ['list-panes|lsp', '-[asr]+'],
-  ['list-windows|lsw', '-[ar]+'],
-  ['send-keys|send', '-[FHKlMRX]+'],
-].map(([name, flag]) => `(?:${name})(?:[ \\t]+${flag})*`).join('|')
-const TMUX_HEAD_RX = new RegExp(String.raw`^((?:(?:/usr(?:/local)?|/opt/homebrew)/bin/)?tmux[ \t]+(?:` + TMUX_FLAGS + '|[a-z][a-z-]*)[ \\t]+-t[ \\t]+)("(?:[^"\\n`\\\\$()\']|\\$[A-Za-z_]\\w*|\\$\\{[A-Za-z_]\\w*\\})*"|[^\\s;&|()`"\'<>\\\\\\u0000]+)')
-function tmuxSegmentBlanked(own) {
-  const m = TMUX_HEAD_RX.exec(own)
-  // a value that stands for a command substitution (its placeholder) runs that command: it stays
-  if (!m || /GATESUBST\d+X/.test(m[2])) return own
-  return m[1] + 'TMUXTARGET' + own.slice(m[0].length)
-}
-// A piece the segment reader cut inside a command substitution (`pid=$(tmux ... -t x` before a `|` inside it) is read
-// with that substitution closed: the closing `)` or backtick is put back for the reading and taken off again.
-function tmuxTargetsBlanked(text, depth = 0) {
-  const s = String(text)
-  if (!s.includes('tmux') || depth > 8) return s
-  const once = tmuxTargetsBlankedOnce(s, depth)
-  if (once !== s || !/\$\(|`/.test(s)) return once
-  for (const close of [')', '))', '`']) {
-    const r = tmuxTargetsBlankedOnce(s + close, depth)
-    if (r !== s + close && r.endsWith(close)) return r.slice(0, -close.length)
-  }
-  return once
-}
-function tmuxTargetsBlankedOnce(text, depth) {
-  let s = String(text)
-  // Each live command substitution (liveSubstitutions: not one in single quotes or a quoted heredoc) is read as a
-  // command line of its own, then stands in as one placeholder word while the segment reader reads the line around it:
-  // a substitution inside double quotes or an arithmetic `$((...))` would make the whole line unreadable to it. A
-  // substitution is handled only when every place its spelling occurs is a live one (a loop may spell the same one
-  // twice); a spelling that also stands in single quotes or inside another substitution is left as written (the
-  // closed side). A placeholder-like word the command itself holds is never blanked as a -t value, and putting the
-  // spellings back only adds substitution text, so it cannot hide a word.
-  const masks = []
-  const live = liveSubstitutions(s)
-  const seen = new Set()
-  const occurrences = (str, part) => str.split(part).length - 1
-  for (const inner of live) {
-    if (seen.has(inner)) continue
-    seen.add(inner)
-    const forms = [['$(', ')'], ['`', '`']].map(([o, c]) => [o, c, o + inner + c])
-    const liveCount = live.filter((x) => x === inner).length
-    if (forms.reduce((n, f) => n + occurrences(s, f[2]), 0) !== liveCount) continue
-    const blanked = inner.includes('tmux') ? tmuxTargetsBlanked(inner, depth + 1) : inner
-    for (const [o, c, spelled] of forms) {
-      if (!s.includes(spelled)) continue
-      const token = `GATESUBST${masks.length}X`
-      masks.push([token, o + blanked + c])
-      s = s.split(spelled).join(token)
-    }
-  }
-  const unmask = (x) => masks.reduceRight((acc, [token, spelled]) => acc.split(token).join(spelled), x)
-  let segs
-  try { segs = shellSegments(s) } catch { segs = null }
-  if (!Array.isArray(segs)) return unmask(s)
-  let out = ''
-  let from = 0
-  for (const seg of segs) {
-    const own = String(seg?.own ?? '')
-    const at = own ? s.indexOf(own, from) : -1
-    // a segment not found as written (a line continuation) ends the masking: a later segment's text could otherwise be
-    // found inside its arguments, and the mask would land there
-    if (at < 0) break
-    out += s.slice(from, at) + tmuxSegmentBlanked(own)
-    from = at + own.length
-  }
-  return unmask(out + s.slice(from))
-}
-// B1: the command gives `tmux` no other meaning (a function, alias or hash entry named tmux, or a PATH set)
-const TMUX_REDEF_RX =/(?:^|[\s;&|(])(?:function\s+tmux(?=[\s({])|tmux\s*\(\s*\))|\balias\s+(?:-\w+\s+)*['"]?tmux['"]?=|\bhash\s+(?:-\w+\s+\S+\s+)*['"]?tmux(?![\w-])|(?:^|[\s;&|(])PATH\+?=/
+// Ours (card a3ca0dd7): upstream's two exceptions to DBGATEEXPR1212 are left out, D1 ($PWD read as the segment's
+// directory) and B1 (a tmux -t value is no path). Each let through writes this gate denied before them (a cd that did
+// not run, a split PWD name, a brace list as the -t value), and two review rounds kept finding new spellings.
 function pathWords(text, ctx = {}) {
   const out = new Set()
   // PLUGINCODEWRITE1104 (E4): the caller's own CLAUDE_CONFIG_DIR / CLAUDE_PROJECT_DIR are known (the hook's opts), so
@@ -1539,7 +1388,7 @@ function classifyKeyNow(key, list, rootKey) {
 
 function hitsIn(text, ctx) {
   const hits = []
-  for (const w of pathWords(ctx.tmuxPlain === true ? tmuxTargetsBlanked(text) : text, ctx)) {
+  for (const w of pathWords(text, ctx)) {
     if (!isCandidate(w, ctx)) continue
     const why = {}
     const c = classifyWord(w, ctx, why)
@@ -4375,11 +4224,6 @@ function installFileDenyReading(command, opts = {}, literalCd = false) {
   // INSTRWRITEEXEC1105: a printf/echo escape glued to a name (`scripts/hooks\\n`, `\\x2f`) hides it from the raw text, so
   // a command with a backslash is also read with its escapes decoded
   const decoded = cmd.includes('\\') ? decodePrintEscapes(cmd) : ''
-  // DBGATEEXPR1212 D1: $PWD is read as the segment's directory only when nothing in the command names PWD otherwise
-  ctx.pwdFree = pwdOnlyRead(cmd) && (!decoded || pwdOnlyRead(decoded)) && pwdOuterOnly(cmd) && (!decoded || pwdOuterOnly(decoded))
-    && pwdDirKnown(cmd) && (!decoded || pwdDirKnown(decoded))
-  // DBGATEEXPR1212 B1: a tmux -t value is read as no path only when nothing in the command gives tmux another meaning
-  ctx.tmuxPlain = !TMUX_REDEF_RX.test(cmd) && !(decoded && TMUX_REDEF_RX.test(decoded))
   // WRITEGATERELPATH1115: the fast path reads every word from the caller's cwd. After a change of directory a relative
   // word lands elsewhere, so a command that changes directory always goes on to the segments, which follow the cwd.
   if (!DIR_CHANGE_RX.test(cmd) && !hitsIn(cmd, ctx).length && !(decoded && hitsIn(decoded, ctx).length) && !IMPLICIT_WRITER_RX.test(cmd) && !GIT_WORD_RX.test(cmd) && !CLAUDE_DIR_WORD_RX.test(cmd) && !COPIER_WORD_RX.test(cmd) && !STDIN_PIPE_RX.test(cmd)) return false
@@ -4581,10 +4425,7 @@ function installFileDenyReading(command, opts = {}, literalCd = false) {
   const cmdForSegs = cmd.replace(/<\(([^()]*)\)/g, (full, inner) =>
     hitsIn(inner, ctx).length > 0 && outerIsReader() && innerReadOnly(inner) ? ' X ' : full)
   const segs = shellSegments(cmdForSegs, { surface: 'security', projectRoot: ctx.root,
-    // DBGATEEXPR1212 B1: the keep decision reads the substitution without the tmux -t exception. The shared reader also
-    // offers a single-quoted `'$(...)'` here; dropped, it would take a script's literal argument with it. A kept live
-    // substitution is still read with the exception where the segment's own hitsIn finds it (liveSubstitutions).
-    keepSubst: (inner) => hitsIn(inner, { ...ctx, tmuxPlain: false }).length > 0 && !(outerIsReader() && innerReadOnly(inner)) })
+    keepSubst: (inner) => hitsIn(inner, ctx).length > 0 && !(outerIsReader() && innerReadOnly(inner)) })
   // A git write or an implicit cwd writer inside a live command substitution: the segments below see only a marker
   // in its place.
   for (const inner of liveSubstitutions(cmd)) {
