@@ -7,6 +7,7 @@
 import { createAgentMessage, hasMessageFromSince } from '../db.js'
 import { MAIN_AGENT_ID } from '../config.js'
 import { logger } from '../logger.js'
+import { PANEL_WATCH_SENDER } from './reserved-senders.js'
 import { readTranscriptTailFromProjectDir } from './active-model.js'
 import { agentDir, listAgentNames } from './agent-config.js'
 import { whileNotFrozen } from './fleet-freeze.js'
@@ -17,11 +18,6 @@ export const PANEL_QUESTION_INTERVAL_MS = 60_000
 export const PANEL_QUESTION_SETTLE_MS = 2 * 60_000
 /** Older ones are not reported: after a dashboard restart the "already told" list is empty. */
 export const PANEL_QUESTION_MAX_AGE_MS = 30 * 60_000
-/**
- * The sender of the note. NOT 'system': a signed 'system' row is what authenticates a directive, so no agent-written
- * text may stand in one (system-directive.ts). An id that is no agent gets the same untrusted framing on delivery.
- */
-export const PANEL_WATCH_SENDER = 'panel-watch'
 const TAIL_BYTES = 256 * 1024
 const LAST_LINES = 6
 const QUOTE_MAX = 300

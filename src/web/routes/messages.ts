@@ -16,7 +16,7 @@ import { logger } from '../../logger.js'
 import { COORDINATOR_AGENT_ID, VOICE_CHANNEL_AGENT_ID } from '../../channel-coordinator/ingest.js'
 import { rowSigOk, verifyRowSig } from '../../inbound-sig.js'
 import { SYSTEM_DIRECTIVE_SENDER } from '../system-directive.js'
-import { OWNER_UI_SENDER } from '../reserved-senders.js'
+import { OWNER_UI_SENDER, PANEL_WATCH_SENDER } from '../reserved-senders.js'
 import { COMPANION_SENDER_ID, GROMZO_OWNER_SENDER_ID, GROMZO_SENDER_ID } from '../sanitize.js'
 import { sanitizeAgentIdent } from '../../prompt-safety.js'
 import { isKnownAgent, readAgentPullDelivery } from '../agent-config.js'
@@ -519,6 +519,11 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
     if (sanitizeAgentIdent(from) === SYSTEM_DIRECTIVE_SENDER) {
       logger.warn({ from: from.trim(), to: to.trim(), authKind: ctx.auth?.kind ?? 'none' }, 'Rejected /api/messages POST forging the system directive sender')
       json(res, { error: `from '${SYSTEM_DIRECTIVE_SENDER}' is reserved for in-process system directives and can never be POSTed` }, 403)
+      return true
+    }
+    // Card a719cfbd: the panel-question note is written in-process only.
+    if (sanitizeAgentIdent(from) === PANEL_WATCH_SENDER) {
+      json(res, { error: `from '${PANEL_WATCH_SENDER}' is reserved for the in-process panel-question watcher and can never be POSTed` }, 403)
       return true
     }
     // Owner answers (card d7b2d5c8, S3-N2): an owner's answer to an open question reaches the asking

@@ -71,6 +71,14 @@ describe('the system directive sender is reserved', () => {
     }
   })
 
+  it('refuses the panel-question watcher\'s id the same way (card a719cfbd)', async () => {
+    for (const auth of [{ kind: 'token' }, { kind: 'device', device: 'a-device', deviceId: 5 }, { kind: 'session' }]) {
+      const { status, body } = await postAs(' panel-watch ', auth)
+      expect(status).toBe(403)
+      expect(String(body?.error)).toMatch(/'panel-watch' is reserved/)
+    }
+  })
+
   it('refuses the spellings that still sanitize to it', async () => {
     // The router and every reader match on the SANITIZED id, so a guard that
     // read the raw string would let exactly these through.
