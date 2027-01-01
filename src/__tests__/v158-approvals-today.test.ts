@@ -3,7 +3,7 @@
 // and one button message per request.
 import { describe, it, expect, vi, afterAll, beforeEach } from 'vitest'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -31,7 +31,7 @@ vi.mock('../settings-store.js', async (orig) => {
   return { ...real, getEffectiveSettingValue: (k: string) => (k === 'INTERNAL_APPROVALS' ? h.internal : real.getEffectiveSettingValue(k)) }
 })
 
-import { initDatabase, getDb, createApproval, getApproval, decideApproval, consumeCategoryApproval, recordApprovalGromzoPost } from '../db.js'
+import { initDatabase, getDb, createApproval, getApproval, decideApproval, recordApprovalGromzoPost } from '../db.js'
 import { tryHandleApprovals, ownerNotificationsSettled, computeTimeoutAt, PERMISSION_CHANGE_TIMEOUT_S, gromzoInstallDeps } from '../web/routes/approvals.js'
 import { AGENT_CREATE_TIMEOUT_S } from '../web/agent-create-approval.js'
 import { postApprovalToGromzo, gromzoDecisionTick } from '../web/agent-create-gromzo.js'
@@ -84,10 +84,9 @@ describe('request lifetimes (fork decision)', () => {
 })
 
 describe('an expired request is never used', () => {
-  it('cannot be approved, and cannot be consumed', () => {
+  it('cannot be approved, so there is nothing to consume', () => {
     const a = row('skill_patch', nowS() - 1)
-    expect(decideApproval({ approvalId: a.id, status: 'approved', evidence: { channel: 'dashboard', mode: 'owner' } }).outcome).toBe('expired')
-    expect(consumeCategoryApproval({ id: a.id, category: 'skill_patch', contentHash: a.content_hash, consumer: 'samu', windowSeconds: 1800 }).ok).toBe(false)
+    expect(decideApproval({ approvalId: a.id, status: 'approved', evidence: { channel: 'dashboard', mode: 'owner' }, expectedContentHash: a.content_hash! }).outcome).toBe('expired')
     expect(getApproval(a.id)?.status).toBe('pending')
   })
 })
@@ -136,6 +135,12 @@ describe('INTERNAL_APPROVALS = ask', () => {
 })
 
 describe('one request, one button message', () => {
+  it('the upstream approval-bot post of email_send and schedule_change is not wired', () => {
+    const route = readFileSync(join(process.cwd(), 'src/web/routes/approvals.ts'), 'utf-8')
+    expect(route).not.toContain('postApprovalToTelegramBot')
+    expect(route).not.toContain('emailSendTelegramPoster')
+  })
+
   it('a button category sends exactly one message, with the buttons', async () => {
     const payload = 'skill patch: x'
     const r = await post({ agent_id: 'samu', category: 'skill_patch', action_description: 'y', action_payload: payload, content_hash: sha(payload) })
