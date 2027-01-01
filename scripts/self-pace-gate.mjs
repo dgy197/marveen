@@ -2774,7 +2774,8 @@ function substEnd(src, from) {
 // `|` then is a pipe, not a pattern list. So a text this changed counts as a pattern read, and bothCaseReadings judges
 // the command a second time with the text left as it is (card 2ff2428c, BE-1 B1).
 function caseBranchesDeep(text) {
-  if (!caseReading) return text
+  // no such word, nothing to read: a long text of open `$(` took 16 s here (each one is looked up to the end)
+  if (!caseReading || !text.includes('case')) return text
   let out = caseBranches(text)
   for (let i = text.indexOf('$('); i !== -1; i = text.indexOf('$(', i + 2)) {
     const e = substEnd(text, i + 2)

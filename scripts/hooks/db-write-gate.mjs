@@ -4081,7 +4081,7 @@ function stdinConsumer(lead, n0, stdinNotPipe = false, rough = false) {
   if (rough) return null
   if (/^g?sed$/.test(n)) return sedRunsNames(w)
   const lang = INTERP_NAMES.find(([rx]) => rx.test(n))?.[1]
-  if (lang) return interpRunsNames(w, lang, true, stdinNotPipe)
+  if (lang) return interpRunsNames(w, lang, true, stdinNotPipe, rough)
   return null
 }
 // An awk whose program runs or writes with the lines it reads (`ls | awk '{system("rm -rf " $0)}'`) acts on the names like
@@ -4329,7 +4329,7 @@ const HEREDOC_RX = /(?<!<)<<-?\s*(?:'[^']*'|"[^"]*"|[A-Za-z_]\w*)/
 const STDIN_FED_RX = new RegExp(HEREDOC_RX.source + /|(?:^|[\s;&|(])0?<(?![<(&>])(?!\s*['"]?\/(?:dev\/(?:stdin|fd\/0)|proc\/self\/fd\/0)\b)/.source)
 // acts: the code reads its input and does more than print; in a read loop (needRead false) the names reach the code as
 // arguments, so any act counts
-function interpRunsNames(w, lang, needRead = true, heredoc = false) {
+function interpRunsNames(w, lang, needRead = true, heredoc = false, rough = false) {
   const o = INTERP_OPTS[lang]
   const codes = []
   let unreadable = false
@@ -4380,12 +4380,13 @@ function interpRunsNames(w, lang, needRead = true, heredoc = false) {
   if (check) return null
   // No code word: a script file or a module is read by the rules that read scripts, as a shell's script is. A program read
   // from stdin (no operand, or `-`) is the names themselves when a pipe feeds it, as with `ls | sh`; a heredoc program
-  // (`python3 - <<'EOF'`, its marker still a word in the rough reading) is read by the script rules. A code word the gate
+  // (`python3 - <<'EOF'`, its marker still a word in the rough reading only: in the quote-aware one a word `<<EOF` was
+  // quoted, an argument, card 2ff2428c K3) is read by the script rules. A code word the gate
   // cannot read stays a consumer (fail closed).
   if (!codes.length) {
     if (unreadable) return { kind: 'interp', fileArg: false, template: true }
     const stdinProgram = !usesModule &&(operandsFrom < 0 || operandsFrom >= w.length || w[operandsFrom - 1]?.value === '-')
-    if (stdinProgram && needRead && !heredoc && !w.some((x) => String(x.value).startsWith('<<'))) return { kind: 'interp', fileArg: false, template: true }
+    if (stdinProgram && needRead && !heredoc && !(rough && w.some((x) => String(x.value).startsWith('<<')))) return { kind: 'interp', fileArg: false, template: true }
     return null
   }
   const files = operandsFrom >= 0 && operandsFrom < w.length && lang !== 'python' && lang !== 'node'
