@@ -524,7 +524,9 @@ describe('every shipped gate leaves the verdict mark', () => {
     ['scripts/hooks/repl-code-gate.py', 'Bash'], ['scripts/hooks/shell-rescan-guard.py', 'Bash'],
     ['scripts/hooks/destructive-gate.py', 'Bash'], ['scripts/hooks/credential-gate.py', 'Bash'],
     ['scripts/hooks/second-reviewer-gate.py', 'Bash'], ['scripts/hooks/sender-role-gate.py', 'Bash'],
-    ['scripts/hooks/fleet-freeze-gate.sh', 'Bash'],
+    ['scripts/hooks/fleet-freeze-gate.sh', 'Bash'], ['scripts/hooks/google-cli-gate.py', 'Bash'],
+    // a read-only tool: the gate's exit 0 with an empty stdout, the very case the launcher denies without the mark
+    ['scripts/hooks/calendar-invite-gate.py', 'mcp__google-calendar__list-events'],
   ]
   for (const [rel, tool] of GATES) {
     it(rel, () => {
@@ -559,6 +561,95 @@ describe('every shipped gate leaves the verdict mark', () => {
       }
     }, 30_000)
   }
+
+  // GCALGATEVERDICT1220: the list above is kept by hand, and calendar-invite-gate.py (#3260) shipped wired in mark mode
+  // without being on it, so it left no mark and nothing failed. Every gate a registration surface wires in mark mode
+  // must be on the list.
+  it('the list holds every gate a registration surface wires in mark mode', () => {
+    const wired = markWiredGates()
+    for (const known of ['email-approval-gate.py', 'calendar-invite-gate.py', 'db-write-gate.mjs', 'sender-role-gate.py', 'fleet-freeze-gate.sh']) {
+      expect(wired, `no ${known} found: the patterns in markWiredGates no longer match the wiring`).toContain(known)
+    }
+    const listed = new Set(GATES.map(([rel]) => rel.split('/').pop()!))
+    expect(wired.filter((n) => !listed.has(n))).toEqual([])
+  })
+})
+
+// The gates the registration surfaces wire in mark mode: the `gate=<name> mark` of the settings files and the installer,
+// and the script a builder call in src/ names (a literal, or a constant of the same file). A builder call on a variable
+// is not followed: the only ones are the install-local extras (verdictMark: false) and the worker's injector, whose one
+// caller passes a literal that the outgoing-copy-gate's own wiring already lists.
+function markWiredGates(): string[] {
+  const names = new Set<string>()
+  for (const rel of ['templates/settings.json.template', '.claude/settings.json', 'scripts/main-extra-plugins-settings.sh']) {
+    for (const m of readFileSync(join(REPO, rel), 'utf-8').matchAll(/gate=([A-Za-z0-9_.-]+) mark /g)) names.add(m[1])
+  }
+  const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? (e.name === '__tests__' ? [] : walk(join(dir, e.name)))
+      : e.name.endsWith('.ts') && !e.name.endsWith('.test.ts') ? [join(dir, e.name)] : [])
+  for (const f of walk(join(REPO, 'src'))) {
+    const src = readFileSync(f, 'utf-8')
+    const consts = new Map([...src.matchAll(/const ([A-Z][A-Z0-9_]*) = '([^']+)'/g)].map((m) => [m[1], m[2]]))
+    for (const m of src.matchAll(/\b(?:hookCommand|pythonHookCommand)\(\s*(?:join\(PROJECT_ROOT,(?:\s*'[^']*',)*\s*(?:'([^']+)'|([A-Z][A-Z0-9_]*))\)|'[^']*\/([^'/]+)')/g)) {
+      names.add(m[1] ?? m[3] ?? consts.get(m[2]) ?? `unresolved constant ${m[2]} in ${f.slice(REPO.length + 1)}`)
+    }
+    for (const m of src.matchAll(/failClosedGateRun\(\s*`[^`]*`,\s*'([^']+)'/g)) names.add(m[1])
+  }
+  return [...names].sort()
+}
+
+// The calendar gate knows the main session by MARVEEN_MAIN_SESSION_ID (main_session_refusal), which only the main
+// launchers export. Without it on the launcher's list the gate, switched on, would not know the main agent either
+// and would ask the owner about every plain event of its own.
+describe('the calendar gate through the launcher, switched on, knows the main session', () => {
+  let root: string
+  beforeAll(() => {
+    root = mkdtempSync(join(tmpdir(), 'gate-main-marker-'))
+    mkdirSync(join(root, 'scripts', 'hooks'), { recursive: true })
+    mkdirSync(join(root, 'store'))
+    mkdirSync(join(root, 'agents', 'samu'), { recursive: true })
+    for (const f of ['gate-run.sh', 'calendar-invite-gate.py', 'gate_verdict.py']) {
+      copyFileSync(join(REPO, 'scripts', 'hooks', f), join(root, 'scripts', 'hooks', f))
+    }
+    writeFileSync(join(root, 'store', '.gate-run-v2'), '')
+  })
+  afterAll(() => { rmSync(root, { recursive: true, force: true }) })
+
+  // An event with no attendee on the primary calendar: exempt for the main session only. Any other caller needs an
+  // approval, and this scratch install has no database to look one up in, so the gate denies at that lookup.
+  const NEEDS_APPROVAL = 'A jovahagyasok nem elerheto'
+  const plainEvent = (cwd: string, marker: string | null) => {
+    const gatePath = join(root, 'scripts', 'hooks', 'calendar-invite-gate.py')
+    const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_PROJECT_DIR: cwd, TMPDIR: tmpd }
+    delete env.MARVEEN_MAIN_SESSION_ID
+    if (marker !== null) env.MARVEEN_MAIN_SESSION_ID = marker
+    const input = JSON.stringify({
+      hook_event_name: 'PreToolUse', tool_name: 'mcp__google-calendar__create-event', cwd,
+      tool_input: { summary: 'x', start: '2026-01-01T10:00:00', end: '2026-01-01T11:00:00' },
+    })
+    const cmd = failClosedGateRun(`python3 -I -S "${gatePath}"`, 'calendar-invite-gate.py', 10, root)
+    const r = spawnSync('/bin/sh', ['-c', cmd], { input, encoding: 'utf-8', env })
+    return { rc: r.status, stderr: r.stderr }
+  }
+
+  it('the main session\'s plain event passes', () => {
+    const r = plainEvent(root, 'marveen')
+    expect(r.rc, r.stderr.slice(0, 300)).toBe(0)
+  }, 30_000)
+
+  it('a sub-agent\'s plain event still needs the approval', () => {
+    const r = plainEvent(join(root, 'agents', 'samu'), null)
+    expect(r.rc).toBe(2)
+    expect(r.stderr).toContain(NEEDS_APPROVAL)
+  }, 30_000)
+
+  it('an empty marker, or one that names another agent, is not the main session', () => {
+    for (const marker of ['', 'samu']) {
+      const r = plainEvent(root, marker)
+      expect(r.rc, `marker "${marker}"`).toBe(2)
+      expect(r.stderr, `marker "${marker}"`).toContain(NEEDS_APPROVAL)
+    }
+  }, 30_000)
 })
 
 describe('the verdict mark is bound to this run and to the main branch', () => {

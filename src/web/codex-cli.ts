@@ -19,8 +19,8 @@
 // binary's realpath stays inside its realpath (Dani 43064, D1).
 
 import { spawn, execFile } from 'node:child_process'
-import { accessSync, constants, copyFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
-import { delimiter, join, sep } from 'node:path'
+import { accessSync, constants, copyFileSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import { basename, delimiter, dirname, join, sep } from 'node:path'
 import { PROJECT_ROOT } from '../config.js'
 import { logger } from '../logger.js'
 
@@ -133,7 +133,8 @@ export interface CodexCliStatus {
   path: string | null
   /** Its x.y.z; null when it is unknown (no answer to --version, a pre-release, another output). */
   version: string | null
-  pinned: string
+  /** The pinned x.y.z; null when scripts/codex-cli/package.json is missing or pins no exact version (pin_missing). */
+  pinned: string | null
   /** found, its version known, and at least the pinned one (numerically) */
   current: boolean
   /** The dashboard installs or updates (no MARVEEN_CODEX_BIN set by the owner). */
@@ -187,11 +188,34 @@ export const defaultCodexCliDeps = (): CodexCliDeps => ({
   }),
 })
 
+/** CODEXWEBSEARCH1224: the Codex the web search of a sandboxed agent was measured on; scripts/codex-agent.sh holds the
+ *  same limit at the start. Not the pin: the pin moves with every update, this moves only with a new measurement. */
+export const CODEX_WEB_SEARCH_MIN = '0.177.4'
+
+/** Whether `bin` may start with the web search switch on, and the version it gave. An unknown version (no binary, no
+ *  answer, a pre-release) may not. */
+export async function codexWebSearchSupport(bin: string, deps: Pick<CodexCliDeps, 'version'> = defaultCodexCliDeps()): Promise<{ ok: boolean; version: string | null }> {
+  let version: string | null = null
+  try { version = parseCodexVersion(await deps.version(bin)) } catch { version = null }
+  return { ok: version !== null && compareVersions(version, CODEX_WEB_SEARCH_MIN) >= 0, version }
+}
+
+/** Whether a closed agent's web search may be turned on, and started with, on this system: macOS only for now.
+ *  Asked where the switch is saved and where the agent starts, never where the stored switch is read, so a switch that
+ *  is already on can always be turned off. */
+export function codexWebSearchOnThisSystem(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'darwin'
+}
+
+export const CODEX_WEB_SEARCH_MACOS_ONLY = 'The web search of a closed Codex agent works only on macOS for now.'
+
 let inflight: Promise<CodexCliStatus> | null = null
 let lastError: CodexInstallError | null = null
 
 export async function codexCliStatus(deps: CodexCliDeps = defaultCodexCliDeps()): Promise<CodexCliStatus> {
-  const pinned = pinnedCodexVersion(deps.paths)
+  // A missing or unreadable pin is a status (the page says pin_missing), not a failed request.
+  let pinned: string | null = null
+  try { pinned = pinnedCodexVersion(deps.paths) } catch { pinned = null }
   const at = resolveCodexBin(deps.env, deps.paths)
   let version: string | null = null
   if (at) {
@@ -203,7 +227,7 @@ export async function codexCliStatus(deps: CodexCliDeps = defaultCodexCliDeps())
     path: at?.bin ?? null,
     version,
     pinned,
-    current: version !== null && compareVersions(version, pinned) >= 0,
+    current: version !== null && pinned !== null && compareVersions(version, pinned) >= 0,
     canInstall: !deps.env.MARVEEN_CODEX_BIN,
     installing: inflight !== null,
     lastError,
@@ -236,6 +260,7 @@ async function runInstall(deps: CodexCliDeps): Promise<CodexInstallError | null>
   }
   // A fresh folder in the same parent (.codex-cli.tmp-*): npm ci fills it, and only a working codex of exactly the
   // pinned version replaces the installed one.
+  sweepLeftovers(installDir)
   let staging: string | null = null
   try {
     staging = mkdtempSync(`${installDir}.tmp-`)
@@ -263,6 +288,25 @@ async function runInstall(deps: CodexCliDeps): Promise<CodexInstallError | null>
     return (err as NodeJS.ErrnoException).code === 'ENOSPC' ? 'no_space' : 'install_failed'
   } finally {
     if (staging) rmSync(staging, { recursive: true, force: true })
+  }
+}
+
+/** The folders an interrupted install left beside `.codex-cli` (a dashboard stopped during npm ci or the swap): every
+ *  `.codex-cli.tmp-*`, and the `.codex-cli.old-*` ones while `.codex-cli` itself is a real folder (without it, an
+ *  `.old-*` may be the only copy of the earlier install, so it stays). Only one install runs at a time, so none of them
+ *  is in use. Best effort: a folder that cannot be removed does not stop the install. */
+function sweepLeftovers(installDir: string): void {
+  const parent = dirname(installDir)
+  const name = basename(installDir)
+  let installed = false
+  try { installed = lstatSync(installDir).isDirectory() } catch { installed = false }
+  let entries: string[] = []
+  try { entries = readdirSync(parent) } catch { return }
+  for (const entry of entries) {
+    if (!entry.startsWith(`${name}.tmp-`) && !(installed && entry.startsWith(`${name}.old-`))) continue
+    try { rmSync(join(parent, entry), { recursive: true, force: true }) } catch (err) {
+      logger.warn({ err }, 'codex cli install: a leftover folder could not be removed')
+    }
   }
 }
 

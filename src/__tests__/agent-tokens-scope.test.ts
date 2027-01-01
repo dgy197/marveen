@@ -12,7 +12,7 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import http from 'node:http'
 import { createHash } from 'node:crypto'
 import type { AddressInfo } from 'node:net'
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, chownSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Readable } from 'node:stream'
@@ -391,6 +391,27 @@ describe('token provisioning (ensureAgentToken)', () => {
     expect(migrateAgentClaudeMdTokenRefs('zeta', base, main)).toBe(false)
     expect(lstatSync(join(base, 'zeta', 'CLAUDE.md')).isSymbolicLink()).toBe(true)
     expect(readFileSync(target, 'utf-8')).toBe(`$(cat ${main})`)
+  })
+
+  it.each([
+    ['4755', 'migrate'], ['2755', 'migrate'], ['4755', 'revert'], ['2755', 'revert'],
+  ])('a CLAUDE.md with the rights %s is rewritten with its plain rights (%s)', (rights, way) => {
+    const main = '/opt/y/store/.dashboard-token'
+    const own = agentTokenPath(AGENT, base)
+    const md = join(base, AGENT, 'CLAUDE.md')
+    const migrate = way === 'migrate'
+    const rewrite = migrate ? migrateAgentClaudeMdTokenRefs : revertAgentClaudeMdTokenRefs
+    const from = migrate ? main : own, to = migrate ? own : main
+    // Not mode(): that one leaves out what this is about.
+    const rightsNow = () => (lstatSync(md).mode & 0o7777).toString(8)
+    writeFileSync(md, `$(cat ${from})\n`)
+    // A group this process is in, for the folder too: on macOS a new file has its folder's group.
+    for (const path of [join(base, AGENT), md]) chownSync(path, process.getuid!(), process.getgid!())
+    chmodSync(md, parseInt(rights, 8))
+    expect(rightsNow()).toBe(rights)
+    expect(rewrite(AGENT, base, main)).toBe(true)
+    expect(readFileSync(md, 'utf-8')).toBe(`$(cat ${to})\n`)
+    expect(rightsNow()).toBe('755')
   })
 
   it('an agent token file holding a COPY of the main token is rotated, and ignored by the loader until then', () => {
@@ -925,6 +946,43 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
     expect((await call('PUT', `/api/messages/${nextMessageId() + 99}`, MAIN_TOKEN, { status: 'done' })).status).toBe(404)
   })
 
+  it('shared token PUT /api/messages/:id: a named caller that is not the recipient still closes it, and is logged', async () => {
+    const { logger } = await import('../logger.js')
+    const warn = vi.spyOn(logger, 'warn')
+    const mismatches = () => warn.mock.calls.map((c) => c[0] as unknown as Record<string, unknown>).filter((f) => f?.event === 'message-close-mismatch')
+    const close = async (token: string, headers: Record<string, string>, to = OTHER) => {
+      const m = createAgentMessage(MAIN_AGENT_ID, to, 'feladat')
+      const r = await fetch(`${origin}/api/messages/${m.id}`, {
+        method: 'PUT', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({ status: 'done', result: 'kesz', notify: false }),
+      })
+      expect(r.status).toBe(200)
+      expect(getAgentMessage(m.id)?.status).toBe('done')
+      return m.id
+    }
+    try {
+      await close(MAIN_TOKEN, {})
+      await close(MAIN_TOKEN, { 'X-Agent-Id': OTHER })
+      await close(agentTok, { 'X-Agent-Id': OTHER }, AGENT)
+      expect(mismatches()).toEqual([])
+      const id = await close(MAIN_TOKEN, { 'X-Agent-Id': AGENT })
+      expect(mismatches()).toEqual([{ event: 'message-close-mismatch', id, claimed: AGENT, to_agent: OTHER }])
+    } finally { warn.mockRestore() }
+  })
+
+  it('kanban notify-unblocked: an agent token sends the unblock notice of a closed card, as itself only', async () => {
+    const blocker = String((await call('POST', '/api/kanban', MAIN_TOKEN, { title: 'blokkolo' })).json.id)
+    const waiting = String((await call('POST', '/api/kanban', MAIN_TOKEN, { title: 'varakozo' })).json.id)
+    expect((await call('POST', `/api/kanban/${waiting}/blockers`, MAIN_TOKEN, { blockerId: blocker })).status).toBe(200)
+    // closed in the DB, the way the card script does it: no route has sent the notice yet
+    getDb().prepare("UPDATE kanban_cards SET status = 'done' WHERE id = ?").run(blocker)
+    const path = `/api/kanban/${blocker}/notify-unblocked`
+    expectBinding403(await call('POST', path, agentTok, { actor: MAIN_AGENT_ID }), 'notify as main')
+    const r = await call('POST', path, agentTok, { actor: AGENT })
+    expect(r.status).toBe(200)
+    expect(r.json.freed).toEqual([waiting])
+  })
+
   it('exact identity match: a padded name is refused; tool-log and skill-usage agent_id are bound', async () => {
     expectBinding403(await call('POST', '/api/memories', agentTok, { agent_id: ` ${AGENT} `, content: 'parnazott' }), 'padded agent_id')
     expectBinding403(await call('POST', '/api/tool-log', agentTok, { session_id: 's', tool_name: 'Bash', agent_id: MAIN_AGENT_ID }), 'tool-log as main')
@@ -934,6 +992,11 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
   it('gromzo relay (CODEXGROMZOCH1213): an agent token speaks on its own Gromzo channel only', async () => {
     expectBinding403(await call('POST', '/api/gromzo-relay/reply', agentTok, { agent: OTHER, text: 'x' }), 'reply as another agent')
     expectBinding403(await call('POST', '/api/gromzo-relay/typing', agentTok, { agent: MAIN_AGENT_ID, on: true }), 'typing as main')
+  })
+
+  it('telegram relay: an agent token speaks in its own Telegram chat only', async () => {
+    expectBinding403(await call('POST', '/api/telegram-relay/reply', agentTok, { agent: OTHER, chat_id: '1', text: 'x' }), 'reply as another agent')
+    expectBinding403(await call('POST', '/api/telegram-relay/typing', agentTok, { agent: MAIN_AGENT_ID, chat_id: '1' }), 'typing as main')
   })
 
   it('vault: an id the ACL lists for the caller 200; another agent\'s id, an unlisted id, ssh 403; listing names only; the main token unchanged', async () => {
@@ -1058,26 +1121,27 @@ async function gateStatus(method: string, path: string, token: string, resolver:
 // One concrete request per allowlist entry. The coverage test fails if an entry
 // is added without a sample, so this list cannot silently rot.
 const ALLOWLIST_SAMPLES: Array<[string, string]> = [
-  ['GET', '/api/schedules'], ['GET', '/api/schedules/summary'], ['HEAD', '/api/schedules'],
+  ['GET', '/api/schedules'], ['GET', '/api/schedules/summary'], ['HEAD', '/api/schedules'], ['GET', '/api/task-runs'],
   ['POST', '/api/messages'], ['GET', '/api/messages'], ['GET', '/api/messages/42'], ['PUT', '/api/messages/42'],
   ['GET', '/api/kanban'], ['GET', '/api/kanban/abc123'], ['GET', '/api/kanban/abc123/comments'],
   ['GET', '/api/kanban-projects'], ['POST', '/api/kanban'], ['PUT', '/api/kanban/abc123'],
   ['POST', '/api/kanban/abc123/claim'], ['POST', '/api/kanban/abc123/release'], ['POST', '/api/kanban/abc123/move'],
   ['POST', '/api/kanban/abc123/comments'], ['POST', '/api/kanban/abc123/archive'], ['POST', '/api/kanban/abc123/unarchive'],
-  ['POST', '/api/kanban/abc123/labels'], ['POST', '/api/kanban/abc123/blockers'],
+  ['POST', '/api/kanban/abc123/labels'], ['POST', '/api/kanban/abc123/blockers'], ['POST', '/api/kanban/abc123/notify-unblocked'],
   ['GET', '/api/board/cards'], ['POST', '/api/board/cards'], ['GET', '/api/board/cards/abc123'],
   ['POST', '/api/board/cards/abc123/comments'], ['POST', '/api/board/cards/abc123/move'], ['GET', '/api/board/report'],
   ['GET', '/api/memories'], ['GET', '/api/memories/42'], ['POST', '/api/memories'], ['PATCH', '/api/memories/42'], ['PUT', '/api/memories/42'],
   ['GET', '/api/daily-log'], ['GET', '/api/daily-log/dates'], ['POST', '/api/daily-log'],
   ['GET', '/api/approvals'], ['GET', '/api/approvals/abc-123'], ['POST', '/api/approvals'], ['POST', '/api/approvals/abc-123/consume'], ['POST', '/api/schedule-proposals'], ['POST', '/api/voice-actions'],
   ['GET', '/api/agents'],
-  ['GET', '/api/vault'], ['GET', '/api/vault/teszt-sajat'], ['POST', '/api/vault/resolve'], ['GET', '/api/vault/web-logins'], ['POST', '/api/vault/web-logins/shop-example-com/login'],
+  ['GET', '/api/vault'], ['GET', '/api/vault/teszt-sajat'], ['POST', '/api/vault/resolve'], ['GET', '/api/vault/web-logins'], ['POST', '/api/vault/web-logins/shop-example-com/login'], ['POST', '/api/vault/web-logins/shop-example-com/program-login'],
   ['POST', '/api/agent-taskstate/alfa'], ['GET', '/api/agent-taskstate/alfa'], ['GET', '/api/agent-taskstate/alfa/replay'], ['POST', '/api/agent-taskstate/alfa/consume'],
   ['POST', '/api/skill-usage'], ['POST', '/api/tool-log'], ['GET', '/api/voice/directive'], ['POST', '/api/voice/tts'],
   ['POST', '/api/skills/propose'], ['GET', '/api/updates'],
   ['GET', '/api/updates/rebase-plan'], ['POST', '/api/updates/rebase-request'], ['GET', '/api/claude-plans/state'], ['GET', '/api/claude-plans/readiness'],
   ['GET', '/api/promises'], ['POST', '/api/promises'], ['PUT', '/api/promises/0123abcd'],
   ['POST', '/api/gromzo-relay/reply'], ['POST', '/api/gromzo-relay/typing'],
+  ['POST', '/api/telegram-relay/reply'], ['POST', '/api/telegram-relay/typing'],
 ]
 
 // Card 7b674eec (+ fe3ed181: publish-consume): the three entries bound to ONE agent by name. They cannot sit in ALLOWLIST_SAMPLES (those must pass
@@ -1237,6 +1301,9 @@ describe('allowlist coverage and the measured replay', () => {
       ['POST', '/api/claude-plans'], ['POST', '/api/claude-plans/rotate'], ['GET', '/api/claude-plans/plan-a'],
       ['POST', '/api/agents/marveen/restart'], ['POST', '/api/skills'], ['POST', '/api/skills/propose/x'], ['POST', '/api/updates'],
       ['GET', '/api/updates/status'], ['GET', '/api/claude-plans/state/x'],
+      // AGENTTOKALLOW1224: under /api/messages only the listed routes; the dashboard's own two and any later one stay out
+      ['GET', '/api/messages/threads'], ['GET', '/api/messages/backlog'], ['GET', '/api/messages/later-route'], ['POST', '/api/messages/later-route'],
+      ['POST', '/api/messages/42'], ['PUT', '/api/messages'], ['PUT', '/api/messages/42/later-route'], ['DELETE', '/api/messages/42'],
     ]
     for (const [m, p] of outside) {
       const r = await gateStatus(m, p, agentTok, resolver, undefined, {})

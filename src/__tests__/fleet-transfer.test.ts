@@ -126,6 +126,7 @@ vi.mock('../web/vault-bindings.js', () => ({
 }))
 
 vi.mock('../env.js', () => ({
+  ENV_FILE_PATH: '/mock/project/.env',
   updateEnvFile: vi.fn(),
   readEnvFile: () => ({}),
 }))

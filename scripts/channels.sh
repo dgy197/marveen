@@ -1474,9 +1474,11 @@ EOF_MA
   fi
   unset _ma_line _ma_mode _ma_dir
   # LOUD REGRESSION GUARD, in two triggers. Both mean the same thing: this boot
-  # resolved to the shared ~/.claude, so the main agent rides the rotating
-  # shared credential session -- exactly how the 2026-07-27 evening 401 outage
-  # started, unnoticed for hours because the owner simply got no replies. Both
+  # resolved to the shared ~/.claude, so the main agent shares its settings and
+  # plugins with this machine's own Claude Code. Without a setup-token it also
+  # rides the rotating shared login, which can 401 into a silent channel. With
+  # one, the token won over that login (measured on 2.1.356 with `claude -p` and
+  # a fake Keychain command, AUTHEXPIREDSTART1223). Both
   # surface it at START time: a failures-log line plus a best-effort inter-agent
   # message. Measured, not assumed: the only combination silent on BOTH is an
   # install that never ran isolated AND carries no fleet setup-token -- which is
@@ -1491,7 +1493,7 @@ EOF_MA
   # about, and trigger 2 is structurally blind to it.
   # MAINAUTH1107: neither trigger fires for a main agent on an API key: it does not ride the shared login at all.
   if [ -z "$CFG_ENV" ] && [ "${MAIN_AUTH_EFFECTIVE:-}" != api ] && [ ! -d "$INSTALL_DIR/.channels-config" ] && [ -s "$INSTALL_DIR/store/.claude-oauth-token" ]; then
-    echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN main-agent starting on SHARED ~/.claude although a fleet setup-token exists (store/.claude-oauth-token) -- MAIN_AGENT_ISOLATED_CONFIG is unset, so the main bot authenticates from the rotating shared credential and can 401 into a silent channel." >> "$INSTALL_DIR/store/channels-failures.log"
+    echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN main-agent starting on SHARED ~/.claude although a fleet setup-token exists (store/.claude-oauth-token) -- MAIN_AGENT_ISOLATED_CONFIG is unset, so the main bot shares its settings and plugins with this machine's own Claude Code. It signs in with the setup-token." >> "$INSTALL_DIR/store/channels-failures.log"
     # VOICETOKENLEAK1101 round 3: both guard alerts hand curl the token from a process substitution (printf is a
     # builtin: nothing on any argv, which ps shows to the same user; nothing on disk), never as -H "...Bearer <token>".
     if [ -f "$INSTALL_DIR/store/.dashboard-token" ]; then
@@ -1499,7 +1501,7 @@ EOF_MA
       curl -s --max-time 5 -X POST "http://localhost:${_guard_port:-3420}/api/messages" \
         -H "Content-Type: application/json" \
         -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$INSTALL_DIR/store/.dashboard-token")") \
-        -d "{\"from\":\"$(_guard_sender)\",\"to\":\"${MAIN_AGENT_ID:-marveen}\",\"content\":\"[GUARD] A fo agens a KOZOS ~/.claude alol indult, pedig van flotta setup-token (store/.claude-oauth-token). A MAIN_AGENT_ISOLATED_CONFIG nincs beallitva, ezert az auth a rotalodo megosztott credentialbol megy: ez lejarhat, 401-be all a TUI, es a csatorna NEMAN elerhetetlen lesz. Teendo: MAIN_AGENT_ISOLATED_CONFIG=1 beallitasa, majd channels session restart.\"}" \
+        -d "{\"from\":\"$(_guard_sender)\",\"to\":\"${MAIN_AGENT_ID:-marveen}\",\"content\":\"[GUARD] A fo agens a KOZOS ~/.claude alol indult, pedig van flotta setup-token (store/.claude-oauth-token). A MAIN_AGENT_ISOLATED_CONFIG nincs beallitva, ezert a beallitasai es a pluginjei kozosek a gep sajat Claude Code-javal. A belepest a setup-token adja. Teendo: MAIN_AGENT_ISOLATED_CONFIG=1 beallitasa, majd channels session restart.\"}" \
         -o /dev/null -w '%{http_code}' 2>>"$INSTALL_DIR/store/channels-failures.log" > "$INSTALL_DIR/store/.channels-guard-http.$$" || true
       # Honest delivery (NOTIFYVAKSWEEP826 zaro kor): a fenti WARN csak a helyi
       # logban el -- ha a koordinatornak szolo POST elbukik, az is a logba
@@ -1519,13 +1521,19 @@ EOF_MA
   # deleted with no .env key backing it. Needing that dir is what makes this
   # trigger blind on a fresh install, hence trigger 1.
   if [ -z "$CFG_ENV" ] && [ "${MAIN_AUTH_EFFECTIVE:-}" != api ] && [ -d "$INSTALL_DIR/.channels-config" ]; then
-    echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN main-agent starting on SHARED ~/.claude although isolated dir $INSTALL_DIR/.channels-config exists -- MAIN_AGENT_ISOLATED_CONFIG resolution came back empty (overrides/.env key lost?). Auth rides the rotating shared session and can 401." >> "$INSTALL_DIR/store/channels-failures.log"
+    # Only a launch without a token depends on the shared login (AUTHEXPIREDSTART1223).
+    if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+      _guard_auth="It signs in with the setup-token."; _guard_auth_hu="A belepest a setup-token adja."
+    else
+      _guard_auth="Auth rides the rotating shared session and can 401."; _guard_auth_hu="Az auth a rotalodo shared sessionbol megy, 401-veszely."
+    fi
+    echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN main-agent starting on SHARED ~/.claude although isolated dir $INSTALL_DIR/.channels-config exists -- MAIN_AGENT_ISOLATED_CONFIG resolution came back empty (overrides/.env key lost?). $_guard_auth" >> "$INSTALL_DIR/store/channels-failures.log"
     if [ -f "$INSTALL_DIR/store/.dashboard-token" ]; then
       _guard_port="$(grep -E '^WEB_PORT=' "$INSTALL_DIR/.env" 2>/dev/null | head -1 | cut -d= -f2-)"
       curl -s --max-time 5 -X POST "http://localhost:${_guard_port:-3420}/api/messages" \
         -H "Content-Type: application/json" \
         -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$INSTALL_DIR/store/.dashboard-token")") \
-        -d "{\"from\":\"$(_guard_sender)\",\"to\":\"${MAIN_AGENT_ID:-marveen}\",\"content\":\"[GUARD] A channels session most a KOZOS ~/.claude alol indult, pedig letezik izolalt config dir (.channels-config). A MAIN_AGENT_ISOLATED_CONFIG beallitas valoszinuleg elveszett (store/config-overrides.json torlodott es nincs .env kulcs). Az auth a rotalodo shared sessionbol megy, 401-veszely. Teendo: MAIN_AGENT_ISOLATED_CONFIG=1 visszaallitasa, majd channels session restart.\"}" \
+        -d "{\"from\":\"$(_guard_sender)\",\"to\":\"${MAIN_AGENT_ID:-marveen}\",\"content\":\"[GUARD] A channels session most a KOZOS ~/.claude alol indult, pedig letezik izolalt config dir (.channels-config). A MAIN_AGENT_ISOLATED_CONFIG beallitas valoszinuleg elveszett (store/config-overrides.json torlodott es nincs .env kulcs). $_guard_auth_hu Teendo: MAIN_AGENT_ISOLATED_CONFIG=1 visszaallitasa, majd channels session restart.\"}" \
         -o /dev/null -w '%{http_code}' 2>>"$INSTALL_DIR/store/channels-failures.log" > "$INSTALL_DIR/store/.channels-guard-http.$$" || true
       # Honest delivery (NOTIFYVAKSWEEP826 zaro kor): a fenti WARN csak a helyi
       # logban el -- ha a koordinatornak szolo POST elbukik, az is a logba
@@ -1538,6 +1546,7 @@ EOF_MA
       esac
       unset _guard_port _guard_http
     fi
+    unset _guard_auth _guard_auth_hu
   fi
   # Custom provider env for the main agent (e.g. LiteLLM/OpenCode endpoint).
   # The helper reads the main agent's customProvider from agent-config.json,
@@ -1795,6 +1804,12 @@ export "$STATE_ENV_VAR"="$MAIN_CHAN_DIR"
 STATE_DIR_ENV="export ${STATE_ENV_VAR}=$(sh_single_quote "$MAIN_CHAN_DIR") && "
 # gromzo has no channel state dir (no token, no access.json): nothing to export (GROMZONOPROVIDER1108).
 [ "$CHANNEL_PROVIDER" = "gromzo" ] && STATE_DIR_ENV=""
+# GCALMAINAGENTID1219: the main session always carries its own agent id in MARVEEN_MAIN_SESSION_ID, so a hook can tell
+# it from a sub-agent (a sub-agent launch unsets it: CHANNEL_SCRUB_VARS, watchdog.sh). Its own name, not
+# MARVEEN_AGENT_ID: that one is read by the vault client as the claimed agent (vault-dashboard-client.mjs), and the
+# main session does not set it. The raw .env value, as channel-watchdog.sh, stuck-modal-guard.sh and
+# buildMainSessionRespawnCmd export it; unset or empty is marveen.
+STATE_DIR_ENV="${STATE_DIR_ENV}export MARVEEN_MAIN_SESSION_ID=$(sh_single_quote "${MAIN_AGENT_ID:-marveen}") && "
 # TEAMSAPPROVECARD1118: the main agent's Teams plugin (0.3.3+) forwards a click on the dashboard's email approval card
 # to this URL and never hands it to the session (claude-channel-teams docs/approval-cards.md). The plugin accepts only a
 # loopback URL (127.0.0.1, [::1], localhost), so the URL names the loopback address the dashboard listens on for its
@@ -1850,6 +1865,8 @@ fi
 # ends ` && ` and carries no `;`, `&`, `|` or backtick between the two (the helper quotes its own output, so a
 # legitimate value never has them). A flag that is set but is not the literal 1 (e.g. a CRLF-saved `1`) logs one line.
 STATE_OBSERVER_ENV=""
+# _node_bin is unset above (line ~1523); resolve it again for this block.
+_node_bin="${_node_bin-$(command -v node || true)}"
 if [ -n "$MAIN_AGENT_STATE_OBSERVER" ] && [ "$MAIN_AGENT_STATE_OBSERVER" != "1" ]; then
   echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: MAIN_AGENT_STATE_OBSERVER is set but is not the literal 1 (a CRLF-saved .env line?) -- observer off." >> "$INSTALL_DIR/store/channels-failures.log"
 fi

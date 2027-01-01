@@ -21,6 +21,8 @@ export interface FillRequest {
   loginUrl: string
   username: string
   password: string
+  /** The username field, when the entry names one. On a page that shows the password field but not this one the outcome
+   *  is 'no-user-field', nothing typed (ISSUE3756WEBLOGIN1222). Unset: a guess, and a form without a match is allowed. */
   userSelector?: string | null
   passSelector?: string | null
   /** An optional third field of the same form (a company id): typed into the frame of the username, before the
@@ -102,6 +104,12 @@ const OTP_SELECTOR = [
   'iframe[src*="challenges.cloudflare.com"]',
 ].join(', ')
 const OTP_TEXT = /two[- ]factor|2fa|verification code|security code|one[- ]time|ellenőrző kód|biztonsági kód|hitelesítő kód|kétlépcsős|captcha/i
+// A post-password interstitial that still needs the owner to act but shows neither a password field nor an OTP input,
+// so classifyAfterSubmit would otherwise read it as a finished login and close the tab too early (measured on
+// login.microsoftonline.com, Kutato 2026-12-06): a push/number-match approval ("open your Authenticator app and enter
+// the number") and the "Stay signed in?" (KMSI) prompt. Treated as a second factor: the tab is kept open so the owner
+// can approve on the phone and the agent can click through, and a cool-down (not a lock) guards a re-fill.
+const CONTINUE_TEXT = /stay signed in|keep me signed in|bejelentkezve (szeretne|kíván) maradni|maradjon bejelentkezve|approve (the |this )?(sign[- ]?in|request)|open (your |the )?(microsoft )?authenticator|enter the number shown|number shown in|tap the number|hagyja jóvá a bejelentkezési|nyissa meg (a |az )?(microsoft )?authenticator/i
 const ERROR_TEXT = /incorrect|invalid|wrong|failed|not match|hibás|helytelen|érvénytelen|nem megfelelő|sikertelen/i
 
 function originOf(url: string): string | null {
@@ -153,12 +161,20 @@ async function settle(page: Page, ms: number): Promise<void> {
   await page.waitForTimeout(Math.min(ms, 1500)).catch(() => undefined)
 }
 
-async function secondFactorShown(page: Page): Promise<boolean> {
+async function secondFactorShown(page: Page, passSelector: string): Promise<boolean> {
   for (const frame of page.frames()) {
     if (await firstVisible(frame, OTP_SELECTOR)) return true
   }
   const text = await page.locator('body').innerText({ timeout: 2000 }).catch(() => '')
-  return OTP_TEXT.test(text)
+  if (OTP_TEXT.test(text)) return true
+  // CONTINUE_TEXT only on a page WITHOUT a visible password field (Ábel, #3574 review 6390054584): an ordinary login
+  // form's "Keep me signed in" checkbox matches the same words, and a wrong password answered with that form again
+  // must stay wrong (which locks the entry), not turn into 2fa (a cool-down after which it is typed in again).
+  if (!CONTINUE_TEXT.test(text)) return false
+  for (const frame of page.frames()) {
+    if (await firstVisible(frame, passSelector)) return false
+  }
+  return true
 }
 
 // VAULTFALSESUCCESS1211: words a page uses for a login that did not go through, after the form is gone: a failed sign-in,
@@ -171,7 +187,7 @@ export const LOGIN_FAILED_TEXT = new RegExp([
   'lej[aá]rt (?:a )?munkamenet', 'hozz[aá]f[eé]r[eé]s megtagadva',
   '(?:login|log[- ]?in|sign[- ]?in|authentication) (?:failed|error|unsuccessful|was unsuccessful)',
   '(?:invalid|incorrect|wrong) (?:user ?name|username|e-?mail|password|credentials|login)',
-  "(?:could not|couldn't|cannot|can't|unable to) (?:sign|log) (?:you )?in", 'trouble signing you in',
+  "(?:could not|couldn't|cannot|can't|unable to) (?:sign|log) (?:you )?(?:in|on)", 'trouble signing you in',
   'access[_ ]denied', 'session (?:has )?expired', 'AADB2C\\d{4,}',
 ].join('|'), 'i')
 /**
@@ -214,7 +230,7 @@ async function classifyAfterSubmit(page: Page, origin: string, passSelector: str
   // Any visible password field counts, the one in a frame of another origin too (Dani #3475): a page that still asks for
   // a password somewhere has not confirmed the login.
   seen.passwordField = pw !== null
-  seen.secondFactor = await secondFactorShown(page)
+  seen.secondFactor = await secondFactorShown(page, passSelector)
   if (seen.secondFactor) return { outcome: '2fa', seen }
   const text = await page.locator('body').innerText({ timeout: 2000 }).catch(() => '')
   const title = await page.title().catch(() => '')
@@ -308,7 +324,7 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
       await user.press('Enter', { timeout: left() })
       await settle(page, Math.min(left(), 5000))
       if (originOf(page.url()) !== req.origin) return result('origin-mismatch')
-      if (await secondFactorShown(page)) { keepOpen = true; return result('2fa') }
+      if (await secondFactorShown(page, passSelector)) { keepOpen = true; return result('2fa') }
       pw = await findPasswordField(page, req.origin, passSelector)
       if (pw === 'foreign') return result('origin-mismatch')
       if (pw === null) return result('no-form')
@@ -320,6 +336,8 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
       // The extra field must be there before anything is typed: a form without it is not this entry's form.
       if (req.extra && !await firstVisible(pw.frame, req.extra.selector)) return result('no-form')
       const user = await firstVisible(pw.frame, userSelector)
+      // A field the entry names must be there: without it the site would get the password with an empty username.
+      if (!user && req.userSelector) return result('no-user-field')
       if (user) await user.fill(req.username, { timeout: left() })
       const ex = await fillExtra(page, pw.frame)
       if (ex !== 'ok') return result(ex)
@@ -353,6 +371,9 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
     if (judged.outcome === '2fa') keepOpen = true
     return { ...result(judged.outcome), seen: judged.seen }
   } catch {
+    // A page that leaves on a typed value makes the next call throw when the new page arrives between two origin checks
+    // (LOGINFILLERFLAKY1223): the same mismatch as those checks report. A page that did not load has no http address.
+    if (typed && page && /^https?:/.test(page.url()) && originOf(page.url()) !== req.origin) return result('origin-mismatch')
     // An error after the fill or the submit reports submitted (typed or submitted stays true): the caller locks on it.
     return result('unknown')
   } finally {

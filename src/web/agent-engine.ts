@@ -1,9 +1,9 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { PROJECT_ROOT } from '../config.js'
 import { expandAndValidateConfigDir } from '../config-dir-path.js'
-import { atomicWriteFileSync } from './atomic-write.js'
+import { atomicWriteFileSync, readAgentConfigFile } from './atomic-write.js'
 import { logger } from '../logger.js'
 import { getEffectiveSettingValue } from '../settings-store.js'
 import { MXD_AGENT_SOCK_DEFAULT } from './agent-extra-channels.js'
@@ -17,7 +17,7 @@ export type AgentEngine = 'claude' | 'codex'
 //    CODEX_HOME ("seat") can host exactly ONE engine agent, and any other tool
 //    running `codex exec` on the same seat inherits that agent's MCP identity.
 //  - 'overrides': nothing is written into the seat; the same settings travel as
-//    `codex -c key=value` argv overrides read from <workspace>/.codex-overrides,
+//    `codex -c key=value` argv overrides read from codexLaunchFilePath(),
 //    so many agents (and unrelated `codex exec` runs) can share one seat.
 export type CodexIdentity = 'seat' | 'overrides'
 
@@ -43,6 +43,10 @@ export interface AgentEngineConfig {
   /** CODEXUI1213: the model and reasoning effort a Codex agent starts with (`-m`, `-c model_reasoning_effort=`); absent = Codex's own default. */
   codexModel?: string
   codexEffort?: string
+  /** The owner's per-agent Codex executable (a canary); absolute path, held only in the boundary record. */
+  codexBinary?: string
+  /** CODEXWEBSEARCH1224: the owner's web search switch of a relay agent (web_search = "cached"); absent = disabled. */
+  codexWebSearch?: true
 }
 
 // CODEXUI1213: a Codex model or effort value travels on the launch argv, so it is held to an argv-safe shape: letters,
@@ -70,6 +74,103 @@ export function codexLaunchValues(config: Record<string, unknown>, engine: Agent
   if (model !== undefined) out.codexModel = model
   if (effort !== undefined) out.codexEffort = effort
   return out
+}
+
+export function resolveCodexBinary(value: unknown, engine: AgentEngine): string | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string' || !isAbsolute(value) || value.split('/').includes('..') || /[\x00-\x1f\x7f-\x9f]/.test(value)) {
+    throw new Error('codexBinary must be an absolute executable path without parent traversal or control characters')
+  }
+  if (engine !== 'codex') throw new Error('codexBinary is only valid for engine=codex')
+  return value
+}
+
+// CODEXBINWS1216 (the security review of #3499, 2026-12-16): a relay Codex agent writes its own workspace (its
+// sandbox's only writable root: /tmp and $TMPDIR are excluded) and its codexConfigDir is its Codex home. A codexBinary
+// inside either could be replaced by the agent itself, and the next start would run it outside the sandbox. The
+// literal path and the real path both count, for the binary and for each root; a path that does not exist (yet)
+// resolves through its deepest existing ancestor. A path that cannot be examined is refused.
+// Every symlink the resolution passes through counts too, at its real location: an agent could repoint a link
+// inside a root. So does the first missing entry a symlink leads to (an agent could create it), and a root that
+// is a dangling symlink counts where it would be created.
+function realPathThroughAncestors(p: string): string {
+  const rest: string[] = []
+  let cur = p
+  for (;;) {
+    try {
+      return join(realpathSync.native(cur), ...rest)
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw new Error(`codexBinary cannot be examined (${code ?? 'error'} at ${cur})`)
+      const parent = dirname(cur)
+      if (parent === cur) return p
+      rest.unshift(basename(cur))
+      cur = parent
+    }
+  }
+}
+
+function isAtOrBelow(path: string, root: string): boolean {
+  const r = relative(root, path)
+  return r === '' || (r !== '..' && !r.startsWith(`..${sep}`) && !isAbsolute(r))
+}
+
+// CODEXBINWS1216 follow-up: walk `p` the way the system resolves it. `cur` is always a fully resolved directory, so
+// join(cur, segment) is where that entry really lives. Returns the real location of every symlink passed through, in
+// order, and where the path ends: its real path, or, at the first missing entry, that entry's location (`missing`) and
+// the path the rest would take below it (`end`). Whoever can create the missing entry decides what the rest resolves
+// to, so its location counts like a hop. Any other error, or more than 40 links, means the path cannot be examined and
+// is refused.
+function walkSymlinks(p: string): { hops: string[]; missing?: string; end: string } {
+  const hops: string[] = []
+  let pending = p.split(sep).filter(s => s !== '')
+  let cur: string = sep
+  let links = 0
+  while (pending.length) {
+    const seg = pending.shift() as string
+    if (seg === '.') continue
+    if (seg === '..') { cur = dirname(cur); continue }
+    const next = join(cur, seg)
+    let isLink: boolean
+    try {
+      isLink = lstatSync(next).isSymbolicLink()
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      if (code === 'ENOENT' || code === 'ENOTDIR') return { hops, missing: next, end: join(next, ...pending) }
+      throw new Error(`codexBinary cannot be examined (${code ?? 'error'} at ${next})`)
+    }
+    if (!isLink) { cur = next; continue }
+    if (++links > 40) throw new Error(`codexBinary cannot be examined (too many symbolic links at ${next})`)
+    hops.push(next)
+    let target: string
+    try {
+      target = readlinkSync(next)
+    } catch (err) {
+      throw new Error(`codexBinary cannot be examined (${(err as NodeJS.ErrnoException).code ?? 'error'} at ${next})`)
+    }
+    if (isAbsolute(target)) cur = sep
+    pending = [...target.split(sep).filter(s => s !== ''), ...pending]
+  }
+  return { hops, end: cur }
+}
+
+export function refuseAgentWritableCodexBinary(binary: string | undefined, roots: Array<string | null | undefined>): void {
+  if (binary === undefined) return
+  const real = realPathThroughAncestors(binary)
+  const walk = walkSymlinks(binary)
+  const baseForms = [binary, real, ...walk.hops, ...(walk.missing !== undefined ? [walk.missing] : []), walk.end]
+  // On a case-insensitive file system (macOS) the canonical letter case comes only from realpath(3), so each form
+  // also counts with its parent resolved, on the binary side and on the root side (CODEXBINCASE1216).
+  const withParent = (f: string): string => join(realPathThroughAncestors(dirname(f)), basename(f))
+  const forms = [...baseForms, ...baseForms.map(withParent)]
+  for (const root of roots) {
+    if (!root) continue
+    const baseRootForms = [root, realPathThroughAncestors(root), walkSymlinks(root).end]
+    const rootForms = [...baseRootForms, ...baseRootForms.map(withParent)]
+    if (forms.some(f => rootForms.some(r => isAtOrBelow(f, r)))) {
+      throw new Error(`codexBinary must not be inside the agent's workspace or its codexConfigDir (${root}): the agent could replace it`)
+    }
+  }
 }
 
 export function resolveAgentEngine(value: unknown): AgentEngine {
@@ -105,6 +206,20 @@ export function resolveCodexSandbox(value: unknown, engine: AgentEngine): CodexS
   throw new Error(`codexSandbox must be 'full-access' or 'relay'`)
 }
 
+// CODEXWEBSEARCH1224 (owner decision 12-24): off unless it is exactly true, and only under relay. Codex raises "cached"
+// to "live" at full access, so there the switch would promise a mode Codex does not keep.
+export function resolveCodexWebSearch(value: unknown, engine: AgentEngine, sandbox: CodexSandboxProfile): true | undefined {
+  if (value === undefined || value === null || value === false) return undefined
+  if (value !== true) throw new Error('codexWebSearch must be true or false')
+  if (engine !== 'codex' || sandbox !== 'relay') throw new Error(`codexWebSearch needs engine 'codex' with codexSandbox 'relay'`)
+  return true
+}
+
+/** The one web_search value a relay config carries. It is always written out: an absent line lets Codex pick its own mode. */
+function relayWebSearchMode(opts: CodexRenderOptions): 'cached' | 'disabled' {
+  return opts.webSearch ? 'cached' : 'disabled'
+}
+
 // The persisted form of an agent-config.json: the DEFAULT identity is not
 // written (the resolver would refuse `codexIdentity: "seat"` on a claude agent).
 // codexSandbox is dropped for non-codex engines and when it is 'relay' (the
@@ -118,6 +233,8 @@ export function omitDefaultCodexIdentity(config: AgentEngineConfig | Record<stri
   // (its writable workspace) never carries them, so a stale copy there cannot outlive a clear.
   delete persisted.codexModel
   delete persisted.codexEffort
+  delete persisted.codexBinary
+  delete persisted.codexWebSearch
   return persisted
 }
 
@@ -139,16 +256,23 @@ export function validateAgentEngine(config: Record<string, unknown>, hasChannel 
     if (!codexConfigDir) throw new Error('codexConfigDir is required for engine=codex')
     // CODEXGROMZOCH1213: a Codex agent may have Gromzo (gromzo: true); the dashboard holds its mxd connection
     // (gromzo-codex-bridge.ts) and the reply goes out through the relay shim. CODEXOPEN1214: in full-access mode too.
+    // The one other allowed channel is the agent's own Telegram bot (channelProvider: 'telegram', telegram-codex-bridge.ts).
     // Every other channel stays refused.
     const bindings = Object.entries(config).some(([key, value]) =>
       !(key === 'gromzo' && value === true) &&
+      !(key === 'channelProvider' && value === 'telegram') &&
       /channel|telegram|teams|slack|discord|googlechat|gromzo/i.test(key) &&
       value !== undefined && value !== null && value !== false && value !== '' &&
       !(Array.isArray(value) && value.length === 0))
     if (hasChannel || bindings) throw new Error('Codex agents cannot own channel bindings')
     if (config.remoteHost || config.runAsUser) throw new Error('Codex pilot agents must run locally as the dashboard user')
   }
-  return { engine, codexConfigDir, codexIdentity: resolveCodexIdentity(config.codexIdentity, engine), codexSandbox: resolveCodexSandbox(config.codexSandbox, engine), ...codexLaunchValues(config, engine) }
+  const codexIdentity = resolveCodexIdentity(config.codexIdentity, engine)
+  const codexSandbox = resolveCodexSandbox(config.codexSandbox, engine)
+  const launch = codexLaunchValues(config, engine)
+  const codexBinary = resolveCodexBinary(config.codexBinary, engine)
+  const codexWebSearch = resolveCodexWebSearch(config.codexWebSearch, engine, codexSandbox)
+  return { engine, codexConfigDir, codexIdentity, codexSandbox, ...launch, ...(codexBinary !== undefined ? { codexBinary } : {}), ...(codexWebSearch ? { codexWebSearch } : {}) }
 }
 
 // CODEXUI1213: the Codex home the server gives an agent created without a codexConfigDir (the form never sends a path):
@@ -178,7 +302,8 @@ export function codexLoginMissingError(home: string): string {
     'It does not start until the Codex login is done for this agent.'
 }
 
-export const CHANNEL_SCRUB_VARS = ['TELEGRAM_BOT_TOKEN', 'SLACK_BOT_TOKEN', 'SLACK_APP_TOKEN', 'DISCORD_BOT_TOKEN', 'TELEGRAM_STATE_DIR', 'SLACK_STATE_DIR', 'DISCORD_STATE_DIR', 'GOOGLECHAT_STATE_DIR', 'TEAMS_STATE_DIR'] as const
+// GCALMAINAGENTID1219: MARVEEN_MAIN_SESSION_ID marks the main session (channels.sh); a sub-agent never carries it.
+export const CHANNEL_SCRUB_VARS = ['TELEGRAM_BOT_TOKEN', 'SLACK_BOT_TOKEN', 'SLACK_APP_TOKEN', 'DISCORD_BOT_TOKEN', 'TELEGRAM_STATE_DIR', 'SLACK_STATE_DIR', 'DISCORD_STATE_DIR', 'GOOGLECHAT_STATE_DIR', 'TEAMS_STATE_DIR', 'MARVEEN_MAIN_SESSION_ID'] as const
 export const CHANNEL_TOKEN_UNSET = `unset ${CHANNEL_SCRUB_VARS.join(' ')}`
 
 /** Options shared by both Codex renderers (and their preflight/scaffold wrappers). */
@@ -192,6 +317,11 @@ export interface CodexRenderOptions {
   /** Profile 'relay' only: the agent has Gromzo (agent-config `gromzo: true`). Its replies go out through the shim,
    *  so the shim entry is rendered even when the agent's .mcp.json names no marveen-dashboard server (CODEXGROMZOREPLY1214). */
   gromzo?: boolean
+  /** The agent's channel is its own Telegram bot (codexTelegramChannel): its replies (marveen_telegram_reply) go out
+   *  through the shim, so the shim entry is rendered as for Gromzo, in either profile (CODEXTGREPLY1216). */
+  telegram?: boolean
+  /** Profile 'relay' only: the owner turned web search on (web_search = "cached" instead of "disabled", CODEXWEBSEARCH1224). */
+  webSearch?: boolean
 }
 
 // The one MCP entry the relay profile rewrites: the inherited dashboard server
@@ -327,7 +457,9 @@ export function codexRelayMxdRunDir(): string {
   return dirname(MXD_AGENT_SOCK_DEFAULT)
 }
 
-export function codexRelayFilesystemEntries(workspace: string, codexHome: string): Array<[string, 'read' | 'write' | 'none']> {
+type RelayTableEntry = { path: string; access: 'read' | 'write' | 'none'; since: 0 | 1 | 2 | 3 }
+
+function codexRelayFilesystemTable(workspace: string, codexHome: string, webSearch = false): RelayTableEntry[] {
   if (typeof codexHome !== 'string' || !codexHome || !isAbsolute(codexHome)) {
     throw new Error('relay sandbox profile needs the absolute Codex home (codexConfigDir) to hide it from the sandbox')
   }
@@ -353,58 +485,97 @@ export function codexRelayFilesystemEntries(workspace: string, codexHome: string
   if (root !== undefined) {
     throw new Error(`relay sandbox profile refuses workspace ${workspace}: it is inside ${root}, which the relay hides from the sandbox (store/, the Codex home, the mxd run dir, the install dotenv file, the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh, ~/.gmail-mcp or another credential home); the workspace grant would open part of that hidden root`)
   }
-  const entries: Array<[string, 'read' | 'write' | 'none']> = [
-    ['/', 'read'], [workspace, 'write'],
-    ...denied.map((path): [string, 'none'] => [path, 'none']),
+  const entries: RelayTableEntry[] = [
+    { path: '/', access: 'read', since: 0 }, { path: workspace, access: 'write', since: 0 },
+    ...denied.map((path): RelayTableEntry => ({ path, access: 'none', since: 0 })),
     // CODEXRELAYOWNWORDS1214: the workspace is the agent's folder, and the server reads these two as the agent's
     // settings, so the box may not write them. After the hidden roots: a .claude-config link out stays 'none'.
-    ...relayOwnWordsPaths(workspace).map((path): [string, 'read'] => [path, 'read']),
+    ...relayOwnWordsPaths(workspace).map((path): RelayTableEntry => ({ path, access: 'read', since: 1 })),
+    // CODEXRELAYCHANNELS1216: after everything else, so the agent's own channel state is 'none' even inside the writable workspace.
+    ...codexRelayChannelStatePaths(workspace).map((path): RelayTableEntry => ({ path, access: 'none', since: 2 })),
+    // With web search on, the files the agent starts from are read-only in the box, absent ones included.
+    ...(webSearch ? [...RELAY_PLAIN_FILES, RELAY_AGENTS_FOLDER] : [])
+      .map((name): RelayTableEntry => ({ path: join(workspace, name), access: 'read', since: 3 })),
   ]
   const seen = new Set<string>()
-  return entries.filter(([path]) => {
+  return entries.filter(({ path }) => {
     if (seen.has(path)) return false
     seen.add(path)
     return true
   })
 }
 
+export function codexRelayFilesystemEntries(workspace: string, codexHome: string, webSearch = false): Array<[string, 'read' | 'write' | 'none']> {
+  return codexRelayFilesystemTable(workspace, codexHome, webSearch).map(({ path, access }): [string, 'read' | 'write' | 'none'] => [path, access])
+}
+
+// What a relay agent starts from, in its folder.
+const RELAY_PLAIN_FILES = ['CLAUDE.md', 'AGENTS.md', 'AGENTS.override.md', '.mcp.json']
+const RELAY_AGENTS_FOLDER = '.agents'
+const RELAY_AGENTS_FOLDER_MAX_ENTRIES = 5000
+
 function relayOwnWordsPaths(workspace: string): string[] {
   return [join(workspace, 'agent-config.json'), join(workspace, '.claude-config')]
 }
 
+/** CODEXRELAYCHANNELS1216: the agent's own channel state (its bot token and access.json) lives in its folder, under
+ *  .claude; the relay hides the agent's whole .claude folder, lexically and physically (a .claude that links out of
+ *  the folder). Hiding only the channels subfolder was not enough: its parent stays writable, so a process inside the
+ *  box could rename .claude and the next box read the channel state under the new name (measured, Codex 0.163.0).
+ *  A hidden .claude itself cannot be renamed from inside the box (EBUSY). */
+export function codexRelayChannelStatePaths(workspace: string): string[] {
+  const dir = join(workspace, '.claude')
+  return [dir, codexPhysicalPath(dir)]
+}
+
 /**
- * CODEXRELAYOWNWORDS1214: a relay seat rendered before the two read entries above has exactly the other rendered
- * entries in its filesystem table, and the strict check (assertCodexSeatConfigCompatible) would refuse it. Only that
- * exact table is brought up to date, in place: the lines go where the renderer puts them, so the file matches a
- * fresh render. Anything else is left for the strict check to judge. A link or a non-plain file in place of
- * config.toml is refused, never written through. Returns whether it wrote.
+ * A relay seat rendered earlier has exactly the first entries of today's filesystem table. This brings the two
+ * earlier renders (before CODEXRELAYOWNWORDS1214, and before CODEXRELAYCHANNELS1216) up to date, in place: the lines
+ * go where the renderer puts them, so the file matches a fresh render. Anything else is left for the strict check
+ * (assertCodexSeatConfigCompatible) to judge. A link or a non-plain file in place of config.toml is refused, never
+ * written through. Returns whether it wrote.
  */
 export function upgradeRelaySeatOwnWords(home: string, workspace: string, identity: CodexIdentity, opts: CodexRenderOptions = {}): boolean {
   if (opts.profile !== 'relay' || identity !== 'seat') return false
   const configPath = join(home, 'config.toml')
   if (!existsSync(configPath)) return false
-  const rendered = codexRelayFilesystemEntries(workspace, opts.codexHome ?? home).map(([path, access]) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`)
-  // A path a hidden entry already took (a .claude-config that links out) renders 'none', not 'read': only the lines
-  // a fresh render has are added (Samu 97297).
-  const added = relayOwnWordsPaths(workspace).map((path) => `${JSON.stringify(path)} = "read"`).filter((line) => rendered.includes(line))
-  if (added.length === 0) return false
-  const old = rendered.filter((line) => !added.includes(line))
-  const lines = readFileSync(configPath, 'utf-8').split('\n')
+  const table = codexRelayFilesystemTable(workspace, opts.codexHome ?? home, opts.webSearch)
+  const line = (e: RelayTableEntry) => `${JSON.stringify(e.path)} = ${JSON.stringify(e.access)}`
+  const rendered = table.map(line)
+  const content = readFileSync(configPath, 'utf-8')
+  // A file whose web search line is not the one wanted here is left to the strict check, unwritten.
+  if (opts.webSearch && seatTopLevelLines(content).filter((l) => /^web_search\s*=/.test(l)).join('\n') !== `web_search = "${relayWebSearchMode(opts)}"`) return false
+  const lines = content.split('\n')
   const header = `[permissions.${CODEX_RELAY_PERMISSION_PROFILE}.filesystem]`
-  const start = lines.findIndex((line) => stripTomlComment(line).trim() === header)
-  if (start === -1 || lines.findIndex((line, i) => i > start && stripTomlComment(line).trim() === header) !== -1) return false
+  const start = lines.findIndex((l) => stripTomlComment(l).trim() === header)
+  if (start === -1 || lines.findIndex((l, i) => i > start && stripTomlComment(l).trim() === header) !== -1) return false
   let end = start + 1
   while (end < lines.length && !stripTomlComment(lines[end]).trim().startsWith('[')) end++
-  const body = lines.slice(start + 1, end).map((line) => stripTomlComment(line).trim()).filter((line) => line !== '')
-  if (body.length !== old.length || body.some((line, i) => line !== old[i])) return false
+  const body = lines.slice(start + 1, end).map((l) => stripTomlComment(l).trim()).filter((l) => l !== '')
+  let added: string[] | undefined
+  let addedSince: number[] = []
+  for (const gen of [1, 2, 3]) {
+    const old = table.filter((e) => e.since < gen).map(line)
+    if (old.length === rendered.length) continue
+    if (body.length === old.length && body.every((l, i) => l === old[i])) {
+      added = rendered.slice(old.length)
+      addedSince = table.slice(old.length).map((e) => e.since)
+      break
+    }
+  }
+  if (added === undefined) return false
   if (!lstatSync(configPath).isFile()) {
-    throw new Error(`codexSandbox=relay refuses the existing ${configPath}: it needs the relay entries for the agent's own settings, and it is not a plain file, so they are not written through it. Delete it and start the agent so it is re-rendered`)
+    throw new Error(`codexSandbox=relay refuses the existing ${configPath}: it needs the relay entries for the agent's own settings and its channel state, and it is not a plain file, so they are not written through it. Delete it and start the agent so it is re-rendered`)
   }
   let last = end - 1
   while (last > start && stripTomlComment(lines[last]).trim() === '') last--
   lines.splice(last + 1, 0, ...added)
   atomicWriteFileSync(configPath, lines.join('\n'), { mode: 0o600 })
-  logger.info({ agent: opts.agentName, configPath }, 'codexSandbox=relay: added the read entries for the agent\'s own settings (CODEXRELAYOWNWORDS1214)')
+  const parts: string[] = []
+  if (addedSince.includes(1)) parts.push("the read entries for the agent's own settings (CODEXRELAYOWNWORDS1214)")
+  if (addedSince.includes(2)) parts.push("the none entry for the agent's channel state (CODEXRELAYCHANNELS1216)")
+  if (addedSince.includes(3)) parts.push('the read entries for the files the agent starts from')
+  logger.info({ agent: opts.agentName, configPath }, `codexSandbox=relay: added ${parts.join(' and ')}`)
   return true
 }
 
@@ -417,7 +588,8 @@ export function upgradeRelaySeatOwnWords(home: string, workspace: string, identi
  * marveen-dashboard is left for the strict check (assertCodexSeatConfigCompatible) to judge. Whether a shim belongs
  * is the render's decision (relayServers, from the same servers and options the start renders with): without one the
  * fresh render has no shim section, and nothing is written. A link or a non-plain file in place of config.toml is
- * refused, never written through. Returns whether it wrote.
+ * refused, never written through. An agent whose channel is its own Telegram bot gets the same upgrade
+ * (CODEXTGREPLY1216). Returns whether it wrote.
  */
 export function upgradeRelaySeatGromzoShim(home: string, workspace: string, servers: Record<string, unknown>, identity: CodexIdentity, opts: CodexRenderOptions = {}): boolean {
   // CODEXOPEN1214: a full-access seat only for a Gromzo agent, where the render's marveen-dashboard entry is the shim.
@@ -432,20 +604,85 @@ export function upgradeRelaySeatGromzoShim(home: string, workspace: string, serv
   let next: string
   let what: string
   if (!text.split('\n').some((line) => stripTomlComment(line).includes(DASHBOARD_MCP_SERVER))) {
-    next = `${text.endsWith('\n') ? text : `${text}\n`}${shim}`
-    what = 'added the relay shim entry for the agent\'s Gromzo replies'
+    // R4-F8: the shim section only. In a full-access render it can sit before other servers, which the file already
+    // holds: appending the render from the entry to its end wrote their tables a second time (invalid TOML).
+    const section = dashboardSection(rendered)
+    if (section === null) return false
+    // R6: another spelling of the entry key (a quoted or escaped name) is not a mention of the plain name, so the
+    // file reached this branch; on a full-access seat it is not written, and the start is refused.
+    if (opts.profile !== 'relay' && (!lineBasedTomlReadable(text) || text.split('\n').some(namesDashboardEntry))) return false
+    next = `${text.endsWith('\n') ? text : `${text}\n`}${section.endsWith('\n') ? section : `${section}\n`}`
+    what = 'added the relay shim entry for the agent\'s Gromzo or Telegram replies'
   } else {
     const olderShim = shim.replace(`\n${RELAY_SHIM_APPROVAL_LINE}\n`, '\n')
-    if (olderShim === shim || text.split(olderShim).length !== 2) return false
-    next = text.replace(olderShim, () => shim)
-    what = 'added the tool approval setting to the relay shim entry'
+    if (olderShim !== shim && text.split(olderShim).length === 2) {
+      next = text.replace(olderShim, () => shim)
+      what = 'added the tool approval setting to the relay shim entry'
+    } else {
+      // R4-F7: a full-access seat rendered before the agent got its Telegram bot or Gromzo holds the inherited
+      // marveen-dashboard entry (no reply tool). That entry, exactly as the render without the option writes it, is
+      // replaced by the shim section of the fresh render; the entry keeps its position in both renders.
+      if (opts.profile === 'relay') return false
+      const inherited = dashboardSection(renderCodexConfig(workspace, servers, { ...opts, codexHome: opts.codexHome ?? home, gromzo: false, telegram: false }))
+      const fresh = dashboardSection(rendered)
+      if (inherited === null || fresh === null || inherited === fresh || text.split(inherited).length !== 2) return false
+      // The match must be the whole entry: what follows it opens a new table or ends the file. A key added by hand
+      // after the inherited lines would otherwise stay, under the shim's tables.
+      const i = text.indexOf(inherited)
+      if (!SECTION_BOUNDARY.test(text.slice(i + inherited.length))) return false
+      // R5: the substring match does not see the TOML structure. A file this line-based reading cannot follow, or a
+      // line naming marveen-dashboard outside the matched entry (a hand-added subtable such as its .env or .tools.x,
+      // anywhere in the file), is not written over: the shim's own tables would appear twice, or the subtable would
+      // stay in effect under the shim. The start is then refused by assertCodexReplyShimSeat.
+      if (!lineBasedTomlReadable(text) || !namedOnlyWithin(text, i, i + inherited.length)) return false
+      next = text.replace(inherited, () => fresh)
+      what = 'replaced the inherited marveen-dashboard entry by the relay shim for the agent\'s Gromzo or Telegram replies (R4-F7)'
+    }
   }
   if (!lstatSync(configPath).isFile()) {
-    throw new Error(`codexSandbox=relay refuses the existing ${configPath}: it needs the relay shim entry for the agent's Gromzo replies, and it is not a plain file, so it is not written through. Delete it and start the agent so it is re-rendered`)
+    throw new Error(`codexSandbox=${opts.profile === 'relay' ? 'relay' : 'full-access'} refuses the existing ${configPath}: it needs the relay shim entry for the agent's Gromzo or Telegram replies, and it is not a plain file, so it is not written through. Delete it and start the agent so it is re-rendered`)
   }
   atomicWriteFileSync(configPath, next, { mode: 0o600 })
-  logger.info({ agent: opts.agentName, configPath }, `codexSandbox=relay: ${what} (CODEXGROMZOREPLY1214)`)
+  logger.info({ agent: opts.agentName, configPath }, `codexSandbox=${opts.profile === 'relay' ? 'relay' : 'full-access'}: ${what} (CODEXGROMZOREPLY1214)`)
   return true
+}
+
+// The marveen-dashboard section of a render: from its header line up to the next table that opens a new block
+// ("\n\n[") or the end of the string, so its .env subtable belongs to it. Null when the render has none.
+function dashboardSection(rendered: string): string | null {
+  const at = rendered.indexOf(`\n[mcp_servers.${JSON.stringify(DASHBOARD_MCP_SERVER)}]`)
+  if (at === -1) return null
+  const end = rendered.indexOf('\n\n[', at + 1)
+  return end === -1 ? rendered.slice(at) : rendered.slice(at, end)
+}
+
+/**
+ * R4-F7: a full-access seat of an agent with a Telegram bot or Gromzo needs the relay shim as its marveen-dashboard
+ * entry, its only reply path. After the upgrade the file must (R5):
+ *  a. be readable line by line: no TOML multi-line string (''' or """) and every value closes on its own line;
+ *  b. hold the fresh render's shim section exactly once;
+ *  c. have only blank or comment lines after that section, then a table header or the end of the file (a key added
+ *     after it would land in the shim's env table);
+ *  d. name marveen-dashboard as a key (a table header, a subtable, a dotted or plain key) only inside that section.
+ * Otherwise (an edited inherited entry the upgrade could not replace, a hand-added subtable, no marveen-dashboard
+ * table at all because another line only mentions the name) the start is refused with the remedy. The relay
+ * profile is judged by assertCodexSeatConfigCompatible; the overrides identity gets the shim through -c overrides and
+ * is not touched.
+ */
+export function assertCodexReplyShimSeat(home: string, workspace: string, servers: Record<string, unknown>, identity: CodexIdentity, opts: CodexRenderOptions = {}): void {
+  if (!rendersRelayShim(opts) || opts.profile === 'relay' || identity !== 'seat') return
+  const configPath = join(home, 'config.toml')
+  if (!existsSync(configPath)) return
+  const text = readFileSync(configPath, 'utf-8')
+  if (!lineBasedTomlReadable(text)) {
+    throw new Error(`codexSandbox=full-access refuses the existing ${configPath}: the agent has a Telegram or Gromzo channel, and the file has a TOML multi-line string or a value that does not close on its own line, which this line-based check cannot read, so it cannot confirm the relay shim entry. Delete the file and start the agent so it is re-rendered`)
+  }
+  const fresh = dashboardSection(renderCodexConfig(workspace, servers, { ...opts, codexHome: opts.codexHome ?? home }))
+  if (fresh !== null && text.split(fresh).length === 2) {
+    const i = text.indexOf(fresh)
+    if (SECTION_BOUNDARY.test(text.slice(i + fresh.length)) && namedOnlyWithin(text, i, i + fresh.length)) return
+  }
+  throw new Error(`codexSandbox=full-access refuses the existing ${configPath}: the agent has a Telegram or Gromzo channel, and its marveen-dashboard entry is missing or is not the relay shim, so it could not reply. Delete the file and start the agent so it is re-rendered`)
 }
 
 // Read at call time: PROJECT_ROOT may be a lazily mocked getter in tests, which an import-time read would break.
@@ -461,10 +698,63 @@ export function codexRelayDir(agentName: string): string {
   return join(PROJECT_ROOT, 'store', 'codex-relay', agentName)
 }
 
+/**
+ * The `-c` overrides file of a codexIdentity=overrides agent. The one place its path is decided: the writer below, the
+ * launcher call (agent-process.ts), the trace check and the removal all ask here.
+ */
+export function codexLaunchFilePath(agentName: string): string {
+  // The same rule for a usable agent name as the relay spool's.
+  return join(PROJECT_ROOT, 'store', 'codex-launch', `${basename(codexRelayDir(agentName))}.overrides`)
+}
+
+/** Where earlier versions wrote the overrides file: the agent's own folder. Never read any more; a start removes it. */
+export function workspaceCodexOverridesPath(workspace: string): string {
+  return join(workspace, '.codex-overrides')
+}
+
+function writeCodexLaunchFile(agentName: string, content: string): void {
+  const path = codexLaunchFilePath(agentName)
+  const dir = dirname(path)
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  if (!lstatSync(dir).isDirectory()) throw new Error(`The Codex launch folder ${dir} is a link, not a plain folder. Move it aside and start the agent again`)
+  chmodSync(dir, 0o700)
+  const current = lstatSync(path, { throwIfNoEntry: false })
+  if (current && !current.isFile()) throw new Error(`The Codex launch file ${path} is a link or not a plain file. Move it aside and start the agent again`)
+  atomicWriteFileSync(path, content, { mode: 0o600 })
+}
+
+/** Remove an agent's launch file, when the agent itself is removed or replaced. */
+export function removeCodexLaunchFile(agentName: string): void {
+  unlinkIfPresent(codexLaunchFilePath(agentName))
+}
+
+// unlink removes a link itself, never the file it points to.
+function unlinkIfPresent(path: string): void {
+  try {
+    unlinkSync(path)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+  }
+}
+
+// The earlier file can hold token values, so it does not stay in the agent's folder. A relay agent does not start
+// while it is there; a full-access agent does, with a warning.
+function removeWorkspaceCodexOverrides(workspace: string, opts: CodexRenderOptions): void {
+  const path = workspaceCodexOverridesPath(workspace)
+  try {
+    unlinkIfPresent(path)
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code ?? String(err)
+    if (opts.profile === 'relay') throw new Error(`codexSandbox=relay refuses to start: ${path}, left there by an earlier version, cannot be removed (${code}). Remove it yourself, then start the agent`)
+    logger.warn({ agent: opts.agentName, path, code }, 'the Codex overrides file of an earlier version cannot be removed from the agent folder; it is not read any more')
+  }
+}
+
 // Whether a rendered marveen-dashboard entry is the relay shim: always under relay, and in full-access mode for a
-// Gromzo agent (CODEXOPEN1214). Otherwise a full-access agent's inherited servers pass through as they are.
+// Gromzo agent (CODEXOPEN1214) or an agent whose channel is
+// its own Telegram bot (CODEXTGREPLY1216). Otherwise a full-access agent's inherited servers pass through as they are.
 function rendersRelayShim(opts: CodexRenderOptions): boolean {
-  return opts.profile === 'relay' || opts.gromzo === true
+  return opts.profile === 'relay' || opts.gromzo === true || opts.telegram === true
 }
 
 function relayServers(servers: Record<string, unknown>, opts: CodexRenderOptions): Record<string, unknown> {
@@ -474,9 +764,9 @@ function relayServers(servers: Record<string, unknown>, opts: CodexRenderOptions
     throw new Error('relay sandbox profile needs the agent name for the MCP shim entry')
   }
   const relayDir = codexRelayDir(agentName)
-  // CODEXGROMZOREPLY1214: a Gromzo agent gets the shim without a marveen-dashboard entry too (its only reply path);
-  // an agent with neither keeps no MCP server, as before.
-  if (!(DASHBOARD_MCP_SERVER in servers) && opts.gromzo !== true) return {}
+  // CODEXGROMZOREPLY1214: a Gromzo agent and an agent with its own Telegram bot get the shim without a marveen-dashboard
+  // entry too (their only reply path); an agent with none of these keeps no MCP server, as before.
+  if (!(DASHBOARD_MCP_SERVER in servers) && opts.gromzo !== true && opts.telegram !== true) return {}
   const shim = {
     command: 'node',
     args: [relayShimPath()],
@@ -509,13 +799,13 @@ export function renderCodexConfig(workspace: string, servers: Record<string, unk
       `project_doc_max_bytes = ${CODEX_PROJECT_DOC_MAX_BYTES}`,
       `project_doc_fallback_filenames = ${JSON.stringify(CODEX_PROJECT_DOC_FALLBACK_FILENAMES)}`,
       `default_permissions = ${JSON.stringify(CODEX_RELAY_PERMISSION_PROFILE)}`,
-      'web_search = "disabled"',
+      `web_search = "${relayWebSearchMode(opts)}"`,
       'check_for_update_on_startup = false',
       '', '[sandbox_workspace_write]', 'network_access = false',
       'exclude_slash_tmp = true', 'exclude_tmpdir_env_var = true', '',
       '[shell_environment_policy]', 'inherit = "core"', '',
       `[permissions.${CODEX_RELAY_PERMISSION_PROFILE}.filesystem]`,
-      ...codexRelayFilesystemEntries(workspace, opts.codexHome!).map(([path, access]) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`), '',
+      ...codexRelayFilesystemEntries(workspace, opts.codexHome!, opts.webSearch).map(([path, access]) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`), '',
       '[features]', 'apps = false', 'daemon_auto_start = false', '',
       `[projects.${JSON.stringify(workspace)}]`, 'trust_level = "trusted"', '', '[mcp_servers]']
     : ['sandbox_mode = "danger-full-access"', 'approval_policy = "never"',
@@ -592,7 +882,7 @@ export function renderCodexOverrides(workspace: string, servers: Record<string, 
     throw new Error(`codexIdentity=overrides needs an absolute workspace path of letters, digits, '_', '-' and '/' only (no '.', quotes, '=' or whitespace): ${JSON.stringify(workspace)}`)
   }
   const rendered = relayServers(servers, opts)
-  const entries = opts.profile === 'relay' ? codexRelayFilesystemEntries(workspace, opts.codexHome!) : []
+  const entries = opts.profile === 'relay' ? codexRelayFilesystemEntries(workspace, opts.codexHome!, opts.webSearch) : []
   if (entries.some(([path]) => path.includes('\n') || path.includes('\0'))) {
     throw new Error('relay filesystem entry path must not contain a newline or NUL')
   }
@@ -603,7 +893,7 @@ export function renderCodexOverrides(workspace: string, servers: Record<string, 
       'sandbox_mode="workspace-write"',
       'approval_policy="never"',
       `default_permissions=${JSON.stringify(CODEX_RELAY_PERMISSION_PROFILE)}`,
-      'web_search="disabled"',
+      `web_search="${relayWebSearchMode(opts)}"`,
       'check_for_update_on_startup=false',
       'sandbox_workspace_write.network_access=false',
       'sandbox_workspace_write.exclude_slash_tmp=true',
@@ -677,6 +967,115 @@ const DASHBOARD_ENTRY_MARKERS = ['[mcp_servers."marveen-dashboard"', '[mcp_serve
 // assignment, whatever it mentions.
 const DASHBOARD_ENTRY_ASSIGNMENT = /^\s*(?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)\s*=/
 
+// R5/R6: does a line (cut at its comment) NAME the marveen-dashboard entry as a key: a table header or
+// array-of-tables header whose key starts mcp_servers.<name>, or a key/value line whose dotted key starts <name> or
+// mcp_servers.<name>? The key is read segment by segment (R6), so a quoted, literal-quoted or escaped spelling of
+// either part is the same key; a longer name (marveen-dashboard-dev) and a value that merely contains the word do
+// not match. A key this reading cannot decode counts as naming the entry: the start is refused, never let through.
+function namesDashboardEntry(line: string): boolean {
+  const read = tomlLineKey(stripTomlComment(line).trim())
+  if (read === null) return true
+  const { header, key } = read
+  if (key[0] === 'mcp_servers' && key[1] === DASHBOARD_MCP_SERVER) return true
+  return !header && key[0] === DASHBOARD_MCP_SERVER
+}
+
+// R6: the dotted key a line defines: a table or array-of-tables header's key, or the key before '=' of a key/value
+// line (an empty key for any other line); null when the line starts a key this reading cannot decode.
+const TOML_KEY_SEGMENT = /^[ \t]*("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)[ \t]*/
+function tomlLineKey(line: string): { header: boolean, key: string[] } | null {
+  const header = line.startsWith('[')
+  let rest = header ? line.slice(line.startsWith('[[') ? 2 : 1) : line
+  const key: string[] = []
+  for (;;) {
+    const m = TOML_KEY_SEGMENT.exec(rest)
+    if (m === null) return header ? null : { header, key: [] }
+    const segment = tomlKeySegment(m[1])
+    if (segment === null) return null
+    key.push(segment)
+    rest = rest.slice(m[0].length)
+    if (!rest.startsWith('.')) break
+    rest = rest.slice(1)
+  }
+  if (header) return rest.startsWith(']') ? { header, key } : null
+  return rest.startsWith('=') ? { header, key } : { header, key: [] }
+}
+
+// R6: one key segment as TOML reads it: a bare key as written, a literal string without its quotes, a basic string
+// with its escapes decoded (\b \t \n \f \r \e \" \\ \xHH \uHHHH \UHHHHHHHH); null for any other escape.
+const TOML_SIMPLE_ESCAPES: Record<string, string> = { b: '\b', t: '\t', n: '\n', f: '\f', r: '\r', e: '\x1b', '"': '"', '\\': '\\' }
+function tomlKeySegment(raw: string): string | null {
+  if (raw.startsWith("'")) return raw.slice(1, -1)
+  if (!raw.startsWith('"')) return raw
+  const body = raw.slice(1, -1)
+  let out = ''
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] !== '\\') {
+      out += body[i]
+      continue
+    }
+    const c = body[i + 1] ?? ''
+    const width = c === 'u' ? 4 : c === 'U' ? 8 : c === 'x' ? 2 : 0
+    if (width > 0) {
+      const hex = body.slice(i + 2, i + 2 + width)
+      if (!new RegExp(`^[0-9A-Fa-f]{${width}}$`).test(hex)) return null
+      const code = parseInt(hex, 16)
+      if (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return null
+      out += String.fromCodePoint(code)
+      i += 1 + width
+    } else if (Object.prototype.hasOwnProperty.call(TOML_SIMPLE_ESCAPES, c)) {
+      out += TOML_SIMPLE_ESCAPES[c]
+      i += 1
+    } else {
+      return null
+    }
+  }
+  return out
+}
+
+// R5: what may follow a whole marveen-dashboard section: only blank or comment lines, then a table header or the end
+// of the file. Shared by the R4-F7 upgrade and assertCodexReplyShimSeat.
+const SECTION_BOUNDARY = /^(?:[ \t]*(?:#[^\n]*)?\n)*[ \t]*(?:\[|$)/
+
+// R5: the limits of the line-based reading (the same two the relay check enforces): no TOML multi-line string, and
+// every line, cut at its comment, closes its braces and brackets on its own. R6: a multi-line string is one that
+// STARTS with ''' or """ outside another string; three apostrophes inside a rendered basic string (a server name or
+// argument) are text, and refusing them refused every start after the first.
+function lineBasedTomlReadable(text: string): boolean {
+  return text.split('\n').every((line) => {
+    const code = stripTomlComment(line).trim()
+    return !opensMultilineString(code) && tomlLineCloses(code)
+  })
+}
+
+// R6: does a ''' or """ start a string on this line (outside a basic or literal string)?
+function opensMultilineString(line: string): boolean {
+  let quote = ''
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]
+    if (quote === '"') {
+      if (ch === '\\') i++
+      else if (ch === '"') quote = ''
+    } else if (quote === "'") {
+      if (ch === "'") quote = ''
+    } else if (ch === '"' || ch === "'") {
+      if (line[i + 1] === ch && line[i + 2] === ch) return true
+      quote = ch
+    }
+  }
+  return false
+}
+
+// R5: does every line of text that names the marveen-dashboard entry start inside the character range [start, end)?
+function namedOnlyWithin(text: string, start: number, end: number): boolean {
+  let offset = 0
+  for (const line of text.split('\n')) {
+    if (namesDashboardEntry(line) && (offset < start || offset >= end)) return false
+    offset += line.length + 1
+  }
+  return true
+}
+
 // Cut a line at a TOML comment ('#' outside a string): what follows a value is
 // prose, never configuration, so a shim path mentioned only in a comment (a
 // full-line or a trailing one) must not make a section look safe.
@@ -737,6 +1136,7 @@ function relayWebAppsKey(line: string): boolean {
  * preserve. It hides store/, the Codex home, mxd run dir, install .env, agents/,
  * the main agent's channel state, ~/.claude, ~/.claude.json, ~/.codex, ~/.config/gh, ~/.ssh, ~/.gmail-mcp and the other credential homes, and requires
  * web_search = "disabled" and features.apps = false. No-op for full-access.
+ * CODEXWEBSEARCH1224: with the owner's switch on (opts.webSearch) the one accepted line is web_search = "cached".
  */
 export function assertCodexSeatConfigCompatible(home: string, workspace: string, identity: CodexIdentity, opts: CodexRenderOptions = {}): void {
   if (opts.profile !== 'relay') return
@@ -848,11 +1248,12 @@ export function assertCodexSeatConfigCompatible(home: string, workspace: string,
   let sandboxHeaders = 0
   const filesystemHeader = `[permissions.${CODEX_RELAY_PERMISSION_PROFILE}.filesystem]`
   const filesystemLines = new Set(identity === 'seat'
-    ? codexRelayFilesystemEntries(workspace, home).map(([path, access]) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`)
+    ? codexRelayFilesystemEntries(workspace, home, opts.webSearch).map(([path, access]) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`)
     : [])
   const filesystemSeen = new Set<string>()
   let filesystemHeaders = 0
   let defaultPermissionsSeen = false
+  const webSearchLine = `web_search = "${relayWebSearchMode(opts)}"`
   let webSearchSeen = false
   let featuresHeaders = 0
   let appsSeen = false
@@ -872,8 +1273,8 @@ export function assertCodexSeatConfigCompatible(home: string, workspace: string,
       continue
     }
     if (identity === 'seat') {
-      const refuseWebApps = (): never => refuseSeatConfig(`Codex web search and ChatGPT apps settings other than the relay's web_search = "disabled" and [features] apps = false / daemon_auto_start = false are not allowed (${line})`)
-      if (line === 'web_search = "disabled"' && !tableSeen && !webSearchSeen) {
+      const refuseWebApps = (): never => refuseSeatConfig(`Codex web search and ChatGPT apps settings other than the relay's ${webSearchLine} and [features] apps = false / daemon_auto_start = false are not allowed (${line})`)
+      if (line === webSearchLine && !tableSeen && !webSearchSeen) {
         webSearchSeen = true
       } else if (line === '[features]' && featuresHeaders === 0) {
         featuresHeaders += 1
@@ -978,7 +1379,7 @@ export function assertCodexSeatConfigCompatible(home: string, workspace: string,
     refuseSeatConfig('the relay filesystem table must contain exactly the rendered filesystem entries for this workspace')
   }
   if (identity === 'seat' && (!webSearchSeen || featuresHeaders !== 1 || !appsSeen)) {
-    refuseSeatConfig('the relay config must disable Codex web search (web_search = "disabled", before any table) and ChatGPT apps ([features] apps = false) exactly once')
+    refuseSeatConfig(`the relay config must ${opts.webSearch ? 'set' : 'disable'} Codex web search (${webSearchLine}, before any table) and disable ChatGPT apps ([features] apps = false) exactly once`)
   }
   if (dashboardSeen && (!commandSeen || !argsSeen)) refuseShimEntry('missing command/args')
   // CODEXOPEN1214 (Samu, #3540): a shim entry without the approval line that the upgrade did not recognise as the
@@ -1083,14 +1484,20 @@ export function assertCodexHomeOutsideWorkspace(home: string, workspace: string,
   }
 }
 
-/** The profile a seat config.toml was rendered for, from its own top-level settings; null when it names neither. */
-export function codexSeatConfigProfile(content: string): 'relay' | 'full-access' | null {
+/** The settings of a seat config.toml that stand before its first table, without comments. */
+function seatTopLevelLines(content: string): string[] {
   const top: string[] = []
   for (const raw of content.split('\n')) {
     const line = stripTomlComment(raw).trim()
     if (line.startsWith('[')) break
     if (line) top.push(line)
   }
+  return top
+}
+
+/** The profile a seat config.toml was rendered for, from its own top-level settings; null when it names neither. */
+export function codexSeatConfigProfile(content: string): 'relay' | 'full-access' | null {
+  const top = seatTopLevelLines(content)
   const sandbox = top.filter((line) => /^sandbox_mode\s*=/.test(line))
   if (sandbox.length !== 1) return null
   if (/^sandbox_mode\s*=\s*"danger-full-access"$/.test(sandbox[0])) return 'full-access'
@@ -1107,33 +1514,46 @@ export function codexSeatConfigProfile(content: string): 'relay' | 'full-access'
  * chosen profile fresh. Seat identity only: under overrides the file is a shared seat's own and is never moved. A file
  * that names neither profile is left as it is (the strict check judges it under relay). A link or a non-plain file in
  * place of config.toml is refused, never moved. Returns the backup path, or null when nothing was moved.
+ * CODEXWEBSEARCH1224: a relay file rendered with the other position of the web search switch is moved aside the same
+ * way. Only the two rendered values count: any other web_search setting stays for the strict check to refuse.
  */
 export function moveAsideSeatConfigOnProfileSwitch(home: string, identity: CodexIdentity, opts: CodexRenderOptions = {}): string | null {
   if (identity !== 'seat') return null
   const configPath = join(home, 'config.toml')
   if (!existsSync(configPath)) return null
   const wanted = opts.profile === 'relay' ? 'relay' : 'full-access'
-  const current = codexSeatConfigProfile(readFileSync(configPath, 'utf-8'))
-  if (current === null || current === wanted) return null
+  const content = readFileSync(configPath, 'utf-8')
+  const current = codexSeatConfigProfile(content)
+  if (current === null) return null
+  let change = `profile switch ${current} -> ${wanted}`
+  if (current === wanted) {
+    if (wanted !== 'relay') return null
+    const search = seatTopLevelLines(content).filter((line) => /^web_search\s*=/.test(line))
+    const otherMode = relayWebSearchMode({ webSearch: !opts.webSearch })
+    if (search.length !== 1 || search[0] !== `web_search = "${otherMode}"`) return null
+    change = `web search switch ${otherMode} -> ${relayWebSearchMode(opts)}`
+  }
   if (!lstatSync(configPath).isFile()) {
-    throw new Error(`The Codex config ${configPath} was rendered for the ${current} profile, and it is not a plain file, so it is not moved aside for the ${wanted} profile. Move it aside yourself and start the agent so it is re-rendered`)
+    throw new Error(`The Codex config ${configPath} was rendered before the ${change}, and it is not a plain file, so it is not moved aside. Move it aside yourself and start the agent so it is re-rendered`)
   }
   const backup = join(home, `config.toml.bak-${current}-${new Date().toISOString().replace(/[:.]/g, '-')}`)
   if (existsSync(backup)) throw new Error(`The Codex config ${configPath} cannot be moved aside: ${backup} already exists. Try again`)
   renameSync(configPath, backup)
   chmodSync(backup, 0o600)
-  logger.warn({ agent: opts.agentName, configPath, backup }, `Codex profile switch ${current} -> ${wanted}: the old config.toml is kept as ${backup}, and the start renders the ${wanted} profile fresh (CODEXOPEN1214)`)
+  logger.warn({ agent: opts.agentName, configPath, backup }, `Codex ${change}: the old config.toml is kept as ${backup}, and the start renders the ${wanted} profile fresh (CODEXOPEN1214)`)
   return backup
 }
 
 export function preflightCodexHome(home: string, workspace: string, servers: Record<string, unknown>, identity: CodexIdentity = 'seat', opts: CodexRenderOptions = {}): void {
   const renderOpts = { ...opts, codexHome: home }
   assertCodexHomeOutsideWorkspace(home, workspace, renderOpts)
+  assertPlainRelayAgentFiles(workspace, renderOpts)
   // The switch the start would make, made here: the owner's profile change is judged against the fresh render.
   moveAsideSeatConfigOnProfileSwitch(home, identity, renderOpts)
   // The one write here: the same in-place upgrade the start does, so an existing relay seat is judged as it will run.
   upgradeRelaySeatOwnWords(home, workspace, identity, renderOpts)
   upgradeRelaySeatGromzoShim(home, workspace, servers, identity, renderOpts)
+  assertCodexReplyShimSeat(home, workspace, servers, identity, renderOpts)
   assertCodexSeatConfigCompatible(home, workspace, identity, renderOpts)
   assertNoProjectCodexConfig(workspace, renderOpts)
   // Validation only, before anything is written: in overrides mode the seat's
@@ -1153,16 +1573,18 @@ export function scaffoldCodexHome(home: string, workspace: string, servers: Reco
   moveAsideSeatConfigOnProfileSwitch(home, identity, renderOpts)
   upgradeRelaySeatOwnWords(home, workspace, identity, renderOpts)
   upgradeRelaySeatGromzoShim(home, workspace, servers, identity, renderOpts)
+  assertCodexReplyShimSeat(home, workspace, servers, identity, renderOpts)
   assertCodexSeatConfigCompatible(home, workspace, identity, renderOpts)
   assertNoProjectCodexConfig(workspace, renderOpts)
   const dropped = relayDroppedMcpServers(servers, renderOpts)
   if (dropped.length) logger.warn({ workspace, dropped }, 'codexSandbox=relay: inherited MCP servers are not rendered; only the dashboard relay shim runs under relay')
+  removeWorkspaceCodexOverrides(workspace, renderOpts)
   if (identity === 'overrides') {
     // Shared seat: never create or touch <home>/config.toml, and never chmod the
-    // home directory. The agent's identity lives in its OWN workspace, mode 0600
+    // home directory. The agent's identity lives in its own launch file, mode 0600
     // (it names the MCP server and can carry literal token values).
-    atomicWriteFileSync(join(workspace, '.codex-overrides'), `${renderCodexOverrides(workspace, servers, renderOpts).join('\n')}\n`, { mode: 0o600 })
-    syncCodexInstructions(workspace)
+    writeCodexLaunchFile(renderOpts.agentName ?? '', `${renderCodexOverrides(workspace, servers, renderOpts).join('\n')}\n`)
+    syncCodexInstructions(workspace, renderOpts)
     return
   }
   const configPath = join(home, 'config.toml')
@@ -1183,7 +1605,7 @@ export function scaffoldCodexHome(home: string, workspace: string, servers: Reco
   if (renderOpts.profile === 'relay' && existsSync(join(home, 'packages', 'app-server-daemon'))) {
     logger.warn({ home }, RELAY_DAEMON_FOLDER_NOTICE)
   }
-  syncCodexInstructions(workspace)
+  syncCodexInstructions(workspace, renderOpts)
 }
 
 export const RELAY_DAEMON_FOLDER_NOTICE = 'codexSandbox=relay: this Codex seat holds packages/app-server-daemon, a Codex app-server daemon '
@@ -1217,7 +1639,47 @@ function addRelayDaemonAutoStartOff(configPath: string): boolean {
   return true
 }
 
-export function syncCodexInstructions(workspace: string): void {
+export function syncCodexInstructions(workspace: string, opts: CodexRenderOptions = {}): void {
   const source = join(workspace, 'CLAUDE.md')
-  if (existsSync(source)) atomicWriteFileSync(join(workspace, 'AGENTS.md'), readFileSync(source))
+  if (!existsSync(source)) return
+  atomicWriteFileSync(join(workspace, 'AGENTS.md'), opts.profile === 'relay' ? readAgentConfigFile(source, true) : readFileSync(source))
+}
+
+/**
+ * codexSandbox=relay starts from plain files only: each of these is a regular file with one name, or absent. With web
+ * search on, the .agents folder is a real folder or absent too, and holds nothing but folders and such files.
+ */
+export function assertPlainRelayAgentFiles(workspace: string, opts: CodexRenderOptions = {}): void {
+  if (opts.profile !== 'relay') return
+  const isPlain = (path: string): boolean => {
+    const st = lstatSync(path, { throwIfNoEntry: false })
+    return !st || (st.isFile() && st.nlink === 1)
+  }
+  for (const file of RELAY_PLAIN_FILES) {
+    const path = join(workspace, file)
+    if (!isPlain(path)) {
+      throw new Error(`codexSandbox=relay refuses ${path}: it must be a plain file, not a link. Replace it with a plain file, then start the agent`)
+    }
+  }
+  // Where letter case does not matter to the file system, another spelling opens as the same file.
+  for (const name of [...RELAY_PLAIN_FILES, RELAY_AGENTS_FOLDER]) {
+    const path = join(workspace, name)
+    if (lstatSync(path, { throwIfNoEntry: false }) && !readdirSync(workspace).includes(name)) {
+      throw new Error(`codexSandbox=relay refuses ${path}: the folder holds it under another spelling of the name. Check what is in it, then rename it to ${name} or remove it, and start the agent`)
+    }
+  }
+  if (!opts.webSearch) return
+  const folder = join(workspace, RELAY_AGENTS_FOLDER)
+  if (!lstatSync(folder, { throwIfNoEntry: false })) return
+  // Not readdir's own recursive mode: that one walks through links.
+  const paths = [folder]
+  for (let i = 0; i < paths.length; i++) {
+    if (paths.length > RELAY_AGENTS_FOLDER_MAX_ENTRIES) {
+      throw new Error(`codexSandbox=relay with web search on refuses ${folder}: it holds more than ${RELAY_AGENTS_FOLDER_MAX_ENTRIES} entries. Remove what the agent does not need, then start the agent`)
+    }
+    if (lstatSync(paths[i]).isDirectory()) for (const name of readdirSync(paths[i])) paths.push(join(paths[i], name))
+    else if (i === 0 || !isPlain(paths[i])) {
+      throw new Error(`codexSandbox=relay with web search on refuses ${paths[i]}: ${folder} must be a real folder with plain files, without links. Replace the link with what it points to, then start the agent`)
+    }
+  }
 }

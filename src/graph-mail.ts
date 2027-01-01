@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { logger } from './logger.js'
 import { isForwardRecipient, isGraphMessageId } from './graph-forward-validate.js'
 
-// Microsoft Graph mail for a single M365 mailbox (marveen@pecibt.hu), via the
+// Microsoft Graph mail for a single M365 mailbox (mailbox@example.com), via the
 // app-only client-credentials flow. The app registration holds NO tenant-wide
 // Mail.* Graph permission; access is scoped to one mailbox by an Exchange
 // Online RBAC ManagementScope, so this module can only ever touch that box.
