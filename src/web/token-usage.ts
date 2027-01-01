@@ -8,7 +8,7 @@ import { getDb } from '../db.js'
 import { logger } from '../logger.js'
 import { BOT_NAME, MAIN_AGENT_ID, PROJECT_ROOT } from '../config.js'
 import { listAgentNames } from './agent-config.js'
-import { agentIsolatedConfigDir, resolveAgentConfigDirForRead } from './claude-plans.js'
+import { resolveAgentConfigDirForRead } from './claude-plans.js'
 import { mainConfigRoots } from './inbound-probe.js'
 import { toolInputPreview } from './tool-input-preview.js'
 import { resolveMainAgentRotatedConfigDir } from './agent-process.js'
@@ -122,12 +122,9 @@ export function discoverAgentSources(projectRootOverride?: string): AgentTranscr
   // partial row but never rewrite one.
   for (const name of listAgentNames()) {
     let configDir: string | null = null
-    // null also means "the live session is on the shared root again"; the history left in the isolated dir
-    // stays real, so discovery falls back to it (the projects check below drops an absent one).
-    try {
-      configDir = resolveAgentConfigDirForRead(name, projectRootOverride)
-        ?? agentIsolatedConfigDir(name, projectRootOverride)
-    } catch { continue }
+    // ISSUE3679CGUARD1220: history, so a dir the launcher no longer uses is still booked (its rows exist only there).
+    try { configDir = resolveAgentConfigDirForRead(name, projectRootOverride, { history: true }) } catch { continue }
+    if (!configDir) continue
     const isolatedProjects = join(configDir, 'projects')
     if (!existsSync(isolatedProjects)) continue
     // ...unless the agent was never actually migrated, in which case
