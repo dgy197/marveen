@@ -43,7 +43,6 @@ MODULE_ATTRS = {
     'random': ['seed', 'shuffle', 'random', 'uniform'],
     're': ['sub', 'search', 'findall', 'S', 'M', 'match', 'finditer', 'I', 'compile', 'fullmatch', 'escape', 'subn',
            'split'],
-    'sqlite3': ['connect', 'Row'],     # #3841; its extension loading is in NEVER
     'statistics': ['median', 'mean', 'stdev'],
     'struct': ['pack', 'unpack', 'unpack_from'],
     'sys': ['stdin', 'argv', 'exit', 'stderr'],
