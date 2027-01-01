@@ -75,6 +75,8 @@ export interface EnvelopeV1 {
   mime_type?: string
   thread_id?: string
   in_reply_to?: string
+  // CONNMAILGATE1224: the full name of the tool that sends a connectors.hu letter.
+  sender_tool?: string
 }
 
 // What the anchor covers. EnvelopeV1 is assignable to it.
@@ -97,17 +99,18 @@ export interface AnchorFields {
   mime_type?: string | null
   thread_id?: string | null
   in_reply_to?: string | null
+  sender_tool?: string | null
 }
 
 // The optional plain-string keys the anchor adds from LEVELKAPUGOOGLE1201 on (Python: content_anchor's key loop).
-const CONNECTOR_STRING_KEYS = ['message_id', 'reply_all', 'mcp_op', 'from', 'mime_type', 'thread_id', 'in_reply_to'] as const
+const CONNECTOR_STRING_KEYS = ['message_id', 'reply_all', 'mcp_op', 'from', 'mime_type', 'thread_id', 'in_reply_to', 'sender_tool'] as const
 const INLINE_IMAGE_KEYS = new Set(['cid', 'name', 'sha256', 'size', 'content_type'])
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
 const ENVELOPE_KEYS = new Set(['envelope_v', 'to', 'cc', 'bcc', 'text', 'subject', 'html_sha256', 'attachments',
   'render', 'account', 'reply_to', 'body_format', 'message_id', 'reply_all', 'mcp_op', 'inline_images', 'from', 'mime_type',
-  'thread_id', 'in_reply_to'])
+  'thread_id', 'in_reply_to', 'sender_tool'])
 const ATTACHMENT_KEYS = new Set(['name', 'sha256', 'size'])
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -437,12 +440,12 @@ export function verifiedEnvelope(r: BindableApproval): MailEnvelope | null {
 const ENVELOPE_LABELS = {
   hu: { to: 'Címzett', cc: 'Másolat', bcc: 'Titkos másolat', account: 'Fiók', replyTo: 'Válasz erre', render: 'Megjelenítés',
     format: 'Formátum', attachment: 'Csatolmány', text: 'Szöveg', anchor: 'Horgony (sha256)', none: '(nincs)', bytes: 'bájt',
-    op: 'Művelet', messageId: 'Eredeti levél (messageId)', replyAll: 'Válasz mindenkinek', replyAllField: 'replyAll mező',
+    op: 'Művelet', senderTool: 'Küldő eszköz', messageId: 'Eredeti levél (messageId)', replyAll: 'Válasz mindenkinek', replyAllField: 'replyAll mező',
     inlineImage: 'Beágyazott kép', from: 'Feladó (from)', mimeType: 'mimeType', threadId: 'Szál (threadId)',
     inReplyTo: 'Válasz erre (inReplyTo)' },
   en: { to: 'To', cc: 'Cc', bcc: 'Bcc', account: 'Account', replyTo: 'Reply to', render: 'Rendering',
     format: 'Format', attachment: 'Attachment', text: 'Text', anchor: 'Anchor (sha256)', none: '(none)', bytes: 'bytes',
-    op: 'Operation', messageId: 'Original message (messageId)', replyAll: 'Reply to all', replyAllField: 'replyAll field',
+    op: 'Operation', senderTool: 'Sending tool', messageId: 'Original message (messageId)', replyAll: 'Reply to all', replyAllField: 'replyAll field',
     inlineImage: 'Inline image', from: 'From', mimeType: 'mimeType', threadId: 'Thread (threadId)', inReplyTo: 'In reply to (inReplyTo)' },
 }
 
@@ -506,6 +509,7 @@ export function connectorFacts(env: MailEnvelope, lang: 'hu' | 'en' = 'hu'): Arr
   const l = ENVELOPE_LABELS[lang]
   const out: Array<{ title: string; value: string; address?: true }> = []
   if (env.mcp_op) out.push({ title: l.op, value: env.mcp_op })
+  if (env.sender_tool) out.push({ title: l.senderTool, value: env.sender_tool })
   if (env.message_id) out.push({ title: l.messageId, value: env.message_id })
   if (env.reply_all) {
     out.push(env.reply_all === 'True' ? { title: l.replyAll, value: lang === 'hu' ? 'igen' : 'yes' }

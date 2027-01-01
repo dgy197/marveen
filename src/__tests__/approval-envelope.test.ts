@@ -430,14 +430,13 @@ describe('upstream surface (v1.46.1): verifiedEnvelope, the letter only when its
     expect(verifiedEnvelope({ category: 'email_send', action_payload: payload, content_hash: hash })).toEqual({ envelope_v: 1, ...env, bcc: [] })
   })
 
-  // Card 2ff2428c: upstream's signature digest (f44ed8319) and sender_tool (8cc66a808) are not taken, our gate anchors
-  // neither; an envelope carrying one is refused as a whole, so no letter is shown for it.
-  it('a signature or sender_tool key is refused even in an otherwise valid envelope', () => {
+  // Card 2ff2428c: upstream's signature digest (f44ed8319) is not taken, our gate does not anchor it; an envelope
+  // carrying one is refused as a whole, so no letter is shown for it.
+  it('a signature key is refused even in an otherwise valid envelope', () => {
     const ok = { envelope_v: 1, to: ['a@example.com'], cc: [], text: 'x' }
     expect(parseEnvelope(ok)).not.toBeNull()
     const signature = { files: [{ name: 'signature.html', sha256: 'cd'.repeat(32) }], old_address: '' }
     expect(parseEnvelope({ ...ok, signature })).toBeNull()
-    expect(parseEnvelope({ ...ok, sender_tool: 'mcp__a__send_email' })).toBeNull()
   })
 
   it('no letter: another hash, no hash, no envelope, a broken payload, another category', () => {
@@ -501,6 +500,8 @@ describe('connector anchor fields (message_id, reply_all, mcp_op, inline_images,
     { label: 'inline image', env: { ...BASE, inline_images: [IMG] } },
     { label: 'MCP attachment', env: { ...BASE, attachments: [ATT_A] } },
     { label: 'Gmail MCP fields', env: { ...BASE, from: 'x@y.hu', mime_type: 'text/html', thread_id: 't1', in_reply_to: '<m@y.hu>' } },
+    { label: 'connectors.hu iCloud letter', env: { ...BASE, sender_tool: 'mcp__a__icloud_mail_send_message' } },
+    { label: 'connectors.hu Outlook letter', env: { ...BASE, sender_tool: 'mcp__a__send_outlook_message' } },
   ]
 
   it('Python and TS compute the same anchor on every vector', () => {
@@ -515,6 +516,8 @@ describe('connector anchor fields (message_id, reply_all, mcp_op, inline_images,
     expect(reply).not.toBe(computeContentAnchor(VECTORS[2]!.env))
     expect(reply).not.toBe(computeContentAnchor(VECTORS[3]!.env))
     expect(computeContentAnchor(VECTORS[4]!.env)).not.toBe(computeContentAnchor(VECTORS[3]!.env))
+    // the same letter through another tool, or through no named one, needs its own approval
+    expect(new Set([BASE, VECTORS[8]!.env, VECTORS[9]!.env].map(computeContentAnchor)).size).toBe(3)
   })
 
   it('an attachment swap changes the anchor; an envelope without the new keys keeps the old anchor', () => {
@@ -530,6 +533,8 @@ describe('connector anchor fields (message_id, reply_all, mcp_op, inline_images,
     expect(env.inline_images).toEqual([IMG])
     expect(computeContentAnchor(env)).toBe(computeContentAnchor(payload))
     expect(parseEnvelope({ ...payload, message_id: 5 })).toBeNull()
+    expect(parseEnvelope({ ...payload, sender_tool: ['mcp__a__send_outlook_message'] })).toBeNull()
+    expect(parseEnvelope({ ...payload, sender_tool: 'mcp__a__send_outlook_message' })!.sender_tool).toBe('mcp__a__send_outlook_message')
     expect(parseEnvelope({ ...payload, inline_images: [{ ...IMG, path: '/etc/passwd' }] })).toBeNull()
     expect(parseEnvelope({ ...payload, inline_images: [{ ...IMG, sha256: 'zz' }] })).toBeNull()
     expect(parseEnvelope({ ...payload, inline_images: 'x' })).toBeNull()

@@ -15,6 +15,7 @@ export const ONE_LINE_FIELDS: Field[] = [
   ['account', (v) => ({ account: 'acc' + v })],
   ['reply_to', (v) => ({ reply_to: ['r@example.com' + v, '7'] })],
   ['mcp_op', (v) => ({ mcp_op: 'forward' + v })],
+  ['sender_tool', (v) => ({ sender_tool: 'mcp__a__send_email' + v })],
   ['message_id', (v) => ({ message_id: 'm1' + v })],
   ['reply_all', (v) => ({ reply_all: 'raw' + v })],
   ['from', (v) => ({ from: 'alias@example.com' + v })],

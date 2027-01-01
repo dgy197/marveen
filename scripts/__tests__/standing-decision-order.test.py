@@ -2,7 +2,8 @@
 """LATEREJECT1224: the two readers of a standing permission, email-approval-gate.py
 standing_authorized and credential-gate.py alias_authorized, take the owner's last
 decision in the same order: the later second first, within one second a rejection,
-then the later row. A request that closed unanswered decides nothing.
+then the later row. In this fork a request that closed unanswered ends the permission
+too, like a rejection (card 2ff2428c: STANDEXPIRE1224 is not taken).
 
 Both readers get the same rows and must give the same, expected answer. Hermetic: a
 temp database, nothing else is read or written.
@@ -35,8 +36,8 @@ CASES = (
     (((R, T), (A, T)), False),
     (((A, T), (R, T), (X, T)), False),
     (((X, T), (R, T), (A, T)), False),
-    (((A, T), (X, T)), True),
-    (((X, T), (A, T)), True),
+    (((A, T), (X, T)), False),
+    (((X, T), (A, T)), False),
     # different seconds: the later decision wins, whichever row came first
     (((R, T), (A, T + 1)), True),
     (((A, T + 1), (R, T)), True),
@@ -46,7 +47,8 @@ CASES = (
     (((R, T + 5), (A, T + 3)), False),
     # asked again after it, and approved: live again
     (((R, T + 5), (A, T + 9)), True),
-    (((A, T), (X, T + 1), (P, None)), True),
+    (((A, T), (X, T + 1), (P, None)), False),
+    (((X, T), (A, T + 1), (P, None)), True),
     (((R, T), (X, T + 1), (P, None)), False),
 )
 

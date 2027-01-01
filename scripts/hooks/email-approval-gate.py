@@ -472,7 +472,8 @@ def owner_cc_missing(tool_input: dict, owner: str, tool: str = "", draft: bool =
 # send_mail(_auto)$: the harder-mail sends (HARDERMAILGATES1019), the suffix
 # classify_mail_tool gates them by.
 _OWNER_CC_SEND_FALLBACK = re.compile(
-    r"send_email|gmail__(reply|reply_all|send_message|forward)$|send_mail(_auto)?$", re.I)
+    r"send_email|gmail__(reply|reply_all|send_message|forward)$|send_mail(_auto)?$"
+    r"|(icloud_mail_send|send_outlook)_message$|mcp__.*mail.*__.*send[-_]message$", re.I)
 
 
 def owner_cc_scope(tool: str, kind, tool_input: dict):
@@ -951,11 +952,12 @@ def standing_authorized(addr: str, db_path=None):
         con.execute("PRAGMA query_only=ON")
         con.execute("PRAGMA busy_timeout=5000")
         # The LAST resolved decision wins, so a later rejection revokes an
-        # earlier approval. rowid breaks same-second ties deterministically.
+        # earlier approval. Within one second anything but an approval wins (a
+        # rejection, and here also a request that ran out), then rowid.
         row = con.execute(
             f"SELECT id, status FROM approvals WHERE category='{STANDING_CATEGORY}'"
             " AND content_hash=? AND resolved_at IS NOT NULL"
-            " ORDER BY resolved_at DESC, rowid DESC LIMIT 1", (anchor,)).fetchone()
+            " ORDER BY resolved_at DESC, (status = 'approved') ASC, rowid DESC LIMIT 1", (anchor,)).fetchone()
         if row and row[1] == "approved":
             return True, row[0]
         if row:
@@ -1177,8 +1179,9 @@ def content_anchor(env: dict) -> str:
     # LEVELKAPUGOOGLE1201 (v1.56.0, 8fd1d3f2): a connector forward's original (message_id), a reply_all flag, the
     # reply_all/forward tool (mcp_op), the Gmail MCP's inline images and its from/mimeType/threadId/inReplyTo fields
     # join the canon the same way, only when present: every older anchor stays byte-identical.
+    # CONNMAILGATE1224: a connectors.hu letter names the tool that sends it (sender_tool), the same way.
     for key in ("account", "reply_to", "body_format", "message_id", "reply_all", "mcp_op",
-                "inline_images", "from", "mime_type", "thread_id", "in_reply_to"):
+                "inline_images", "from", "mime_type", "thread_id", "in_reply_to", "sender_tool"):
         if env.get(key):
             fields[key] = env[key]
     if env.get("forward"):
@@ -2285,6 +2288,8 @@ def summarize(env: dict) -> str:
             extra += f" | {label}: {shown_text(env[key])}"
     if env.get("mcp_op"):
         extra += f" | Muvelet: {shown_text(env['mcp_op'])}"
+    if env.get("sender_tool"):
+        extra += f" | Kuldo eszkoz: {shown_text(env['sender_tool'])}"
     if env.get("message_id"):
         extra += f" | Eredeti level (messageId): {shown_text(env['message_id'])}"
     if env.get("reply_all") is not None:
@@ -2395,6 +2400,12 @@ def main():
                     kind = "send_email"
             except Exception:  # noqa: BLE001 -- cannot classify = send
                 kind = "send_email"
+        # CONNMAILGATE1224: a raw field holds a letter nobody read, so no level and no approval lets it through,
+        # a draft neither. The key is looked for here first: a call without one never needs the extractor.
+        if kind is not None and any(str(k).strip().lower() == "raw" for k in tool_input):
+            extract = _load_email_extract()
+            if extract.raw_letter_call(kind, tool_input, kind == "manage_email" and manage_email_is_send(tool_input, tool)):
+                deny(f"A level nem engedheto at: {extract.RAW_LETTER_REASON}.")
         # MAILCCGATE1016: the owner-CC check, before the level (it applies at
         # every level) and for drafts too. MCP tools only: the Bash senders
         # carry their own owner-CC default (scripts/support-mail/send.py,
@@ -2427,6 +2438,13 @@ def main():
     level, note = read_email_level()
     prefix = f"({note})\n" if note else ""
     if level >= 3:
+        if kind == "connector_send" and _load_email_extract().connectors_letter_kind(tool):
+            # CONNMAILGATE1224: a connectors.hu letter without a recipient, or with a field its schema does not
+            # have, is not sent unread at level 3 either. The other senders keep their level-3 pass.
+            why = _load_collect_email_envelope()(tool, tool_input)["unreadable_reason"]
+            if why:
+                deny(prefix + f"A level nem olvashato ki teljesen: {why}.\n"
+                     "Fail-closed ezen a szinten is: javitsd a mezot, aztan kuldd ujra.")
         sys.exit(0)
     if tool == "Bash":
         prefix += draft_hint_note(cmd, payload.get("cwd"))
