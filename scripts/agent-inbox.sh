@@ -53,7 +53,7 @@ fi
 # The HTTP status is checked, not assumed: an error body would otherwise read as an empty inbox.
 # curl's own failure (no dashboard: exit 7) must reach the FAIL line as HTTP 000, not end the
 # script in silence under set -e (71263d15 K6.14).
-OUT="$(mktemp)"; trap 'rm -f "$OUT"' EXIT
+OUT="$(mktemp "${TMPDIR:-/tmp}/agent-inbox.XXXXXX")"; trap 'rm -f "$OUT"' EXIT
 CODE="$(curl_tok "$(cat "$TOKEN_FILE")" -s -o "$OUT" -w '%{http_code}' "$URL" || true)"
 if [[ "$CODE" != "200" ]]; then
   echo "FAIL: GET ${URL#http://localhost:3420} -> HTTP ${CODE}" >&2

@@ -72,8 +72,8 @@ function run(cmd: string, args: string[], tokenFile?: string): Promise<{ code: n
 const HELPERS: [string, string, string[]][] = [
   ['agent-inbox.sh', 'bash', ['alfa']],
   ['agent-msg-get.sh', 'bash', ['42']],
-  ['supabase-q.sh', 'sh', ['abcdefghijklmnopqrst', 'select 1']],
-  ['supabase-logs.py', 'python3', ['abcdefghijklmnopqrst', 'select 1']],
+  // Card 2ff2428c: supabase-q.sh and supabase-logs.py are not here. In this fork they read the vault through the signed
+  // client (vault-get.sh, lib/vault_client.py); scripts/__tests__/vault-get.test.sh and vault-client.test.py cover it.
   ['approval-consume.py', 'python3', ['--id', 'a1', '--content-hash', 'ab'.repeat(32), '--consumer', 't']],
 ]
 
