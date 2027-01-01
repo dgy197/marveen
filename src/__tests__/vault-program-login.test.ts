@@ -232,8 +232,8 @@ describe('who may call it', () => {
     expect(row(id).last_result).toBeNull()
   })
 
-  it('the agent-token allowlist lets the call through, and still no change of the entry', () => {
-    expect(isAgentAllowed('/api/vault/web-logins/shop-example-com/program-login', 'POST', 'alpha')).toBe(true)
+  it('the agent-token allowlist keeps the call closed on this install (card 2ff2428c), and no change of the entry', () => {
+    expect(isAgentAllowed('/api/vault/web-logins/shop-example-com/program-login', 'POST', 'alpha')).toBe(false)
     expect(isAgentAllowed('/api/vault/web-logins/shop-example-com', 'PUT', 'alpha')).toBe(false)
   })
 

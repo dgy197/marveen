@@ -167,9 +167,10 @@ export function vaultAndBindEnvSecrets(
   const entries = Object.entries(envSecrets)
     .filter(([, value]) => value)
     .map(([key, value]) => ({ key, value, vaultId: `${slugifyMcp(serverName)}-${key.toLowerCase()}` }))
-  if (entries.some((e) => isSshPrivateKeyId(e.vaultId))) {
+  const pooled = entries.find((e) => isSshPrivateKeyId(e.vaultId))
+  if (pooled) {
     throw new Error(
-      `A(z) "${serverName}" szervernev utkozik az SSH kulcs-pool nevterevel (ssh-key-*). ` +
+      `A(z) "${serverName}" szervernev utkozik az SSH kulcs-pool nevterevel (ssh-key-*): "${pooled.vaultId}". ` +
       `Nevezd at a szervert, es telepitsd ujra. Semmi nem lett a Vaultba irva.`,
     )
   }
