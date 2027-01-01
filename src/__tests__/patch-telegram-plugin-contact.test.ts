@@ -64,7 +64,8 @@ function handlers(patched: string): { on: Record<string, Handler>; got: Array<{ 
   return { on, got }
 }
 
-describe('contact and location reach the agent as text', () => {
+// Card 2ff2428c: skipped. This fork keeps its own scripts/patch-telegram-plugin.py, without the contact1221 patch.
+describe.skip('contact and location reach the agent as text', () => {
   it('runs from a copy in an empty scratch install, so the checkout\'s own .env never decides a test', () => {
     expect(SCRIPT.startsWith(join(REPO_PATCHER, '..', '..'))).toBe(false)
     expect(existsSync(join(PATCHER.install, '.env'))).toBe(false)

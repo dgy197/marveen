@@ -27,6 +27,7 @@ const ALLOWED: Record<string, string> = {
   'src/web/schedule-runner.ts': 'an example zone in the "invalid SCHEDULER_TZ" error message',
   'src/web/time-section-retired.ts': 'the oldest shipped agent time section, kept as match text to recognize it unedited, never rendered (SCAFFOLDTZBLOCK1206)',
   'scripts/hooks/standing_templates.py': 'mail gate: the day a standing template expires, i.e. until when a letter may leave without approval. It must not follow SCHEDULER_TZ, which any agent can change with the shared token (card d2fed3b3); exactly one line, pinned below',
+  'scripts/billingo/kiallitas-elotti-nezes.py': 'the day of a Hungarian invoice is the Hungarian day, whatever the zone of the install (BILLORSZEMREFUND1223)',
   'scripts/systemd/': 'placeholder unit templates; install-linux.sh writes its own units with the host zone (#118)',
 }
 
