@@ -13,14 +13,15 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 // to unlink+rewrite the LIVE .env -- 2026-07-27 incident). Read at import
 // time; production never sets it.
 const PROJECT_ROOT = process.env.CLAUDECLAW_ENV_DIR ?? join(__dirname, '..')
+export const ENV_FILE_PATH = join(PROJECT_ROOT, '.env')
 
 /** The install's .env (CLAUDECLAW_ENV_DIR in tests). */
 export function envFilePath(): string {
-  return join(PROJECT_ROOT, '.env')
+  return ENV_FILE_PATH
 }
 
 export function readEnvFile(keys?: string[]): Record<string, string> {
-  const envPath = envFilePath()
+  const envPath = ENV_FILE_PATH
   let content: string
   try {
     content = readFileSync(envPath, 'utf-8')
@@ -78,7 +79,7 @@ export function isSingleLineEnvValue(value: string): boolean {
 // LF or NUL (env-entry.ts). One bad entry throws InvalidEnvEntryError and the
 // file stays as it was.
 export function updateEnvFile(updates: Record<string, string>): void {
-  const envPath = join(PROJECT_ROOT, '.env')
+  const envPath = ENV_FILE_PATH
   const entries = Object.entries(updates).filter(
     ([, v]) => typeof v === 'string' && v.length > 0,
   )

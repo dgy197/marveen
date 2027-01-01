@@ -31,6 +31,7 @@ import { startAgentProcess, provisionMainAgentSendKey, sweepAgentSendKeysWhenOff
 import { ensureServiceKeys } from './web/service-keys.js'
 import { recordDashboardNode } from './web/bash-sandbox.js'
 import { recordHookPython } from './web/gate-launcher.js'
+import { logGatePython } from './web/gate-block-render.js'
 import { runLogRotationSweep, LOG_ROTATION_SWEEP_MS } from './web/log-rotation.js'
 import { sweepScheduledRunSnapshots } from './web/scheduled-run-snapshot.js'
 import { renameSharedCredentialsIfSafe, fleetTokenBootPass } from './web/claude-credentials-guard.js'
@@ -38,7 +39,7 @@ import { startWebServer } from './web.js'
 import { removeCredentialTmpLeftovers } from './web/agent-package/remote.js'
 import { flushPendingPackageNotices, reapInterruptedPackageInstalls } from './web/agent-package/install.js'
 import { removeOrphanUpdatingTraces } from './web/agent-package/update.js'
-import { notifyOwner } from './notify.js'
+import { noteOwnPendingAlertsAtShutdown, notifyOwner } from './notify.js'
 import { endAllDetachedGroups } from './web/detached-groups.js'
 import { logger } from './logger.js'
 import { sweepBranchReflog } from './action-log.js'
@@ -462,6 +463,8 @@ const shutdown = (): void => {
     try { stopEmbeddingRefreshRunner() } catch (err) { logger.warn({ err }, 'stopEmbeddingRefreshRunner threw during shutdown') }
     try { stopEmbeddingKeepWarmRunner() } catch (err) { logger.warn({ err }, 'stopEmbeddingKeepWarmRunner threw during shutdown') }
     try { stopMemoryGateRunner() } catch (err) { logger.warn({ err }, 'stopMemoryGateRunner threw during shutdown') }
+    // NOTIFYOWNMEMQ1219: the dashboard's own alerts held in memory end with the process; the count goes to the log.
+    try { noteOwnPendingAlertsAtShutdown() } catch (err) { logger.warn({ err }, 'noteOwnPendingAlertsAtShutdown threw during shutdown') }
     if (stopDecaySweep) stopDecaySweep()
     if (digestTimer) clearTimeout(digestTimer)
     if (logRotationInterval) clearInterval(logRotationInterval)
@@ -541,6 +544,9 @@ async function main(): Promise<void> {
   } catch (err) {
     logger.warn({ err }, 'hook python not recorded; the gate launcher tries the system locations')
   }
+  // GSHAREDFOLDERGATE1219 (F1): the interpreter the dashboard checks gate-shaped approval requests with, and its
+  // version, in the log; not awaited, so it never holds the start.
+  void logGatePython()
 
   // MIOAGENTINSTALL1114 T3: an atomic write of the agent package credential interrupted between write and rename
   // leaves its tmp file (holding the token) in the store; nothing else ever removes it.
