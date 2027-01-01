@@ -22,8 +22,9 @@ import { canonicalAgentSpec, canonicalJson, specHash, renderAgentSpec, recheckSt
 import { createAgentFromSpec } from './agent-create.js'
 
 export const AGENT_CREATE_CATEGORY = 'agent_create'
-/** How long the owner has to decide (the approvals timeout). GDECSTALECORE1218: 24 hours, the owner's decision. */
-export const AGENT_CREATE_TIMEOUT_S = 24 * 3600
+/** How long the owner has to decide (the approvals timeout). Fork decision (card 2ff2428c): upstream's 24 hours
+ *  (GDECSTALECORE1218) is not taken. */
+export const AGENT_CREATE_TIMEOUT_S = 3600
 /** An approved request is consumed within this window of its decision (the start-up sweep's reach included). */
 export const AGENT_CREATE_CONSUME_WINDOW_S = 7 * 86400
 
@@ -70,7 +71,7 @@ export async function fileAgentSpecRequest(body: unknown, requestedBy: string, d
   // The count and the insert in ONE synchronous transaction, nothing awaited in between (Dani 81221: counted before the
   // spec's await, 30 parallel requests all passed): better-sqlite3 runs it to the end, so in this process it is atomic.
   // GDECSTALECORE1218 (Samu 45733 4): the same requester asking for the same spec while it is open gets the open request
-  // back (200, no second card, no second notice): a request lives 24 hours, and a retrying agent must not fill the tab.
+  // back (200, no second card, no second notice): a retrying agent must not fill the tab.
   const filed = getDb().transaction((): string | { capped: ReturnType<typeof openCapRefusal> } => {
     const open = getDb().prepare(`
       SELECT id, agent_id, content_hash, timeout_at FROM approvals WHERE category = ? AND status = 'pending' AND (timeout_at IS NULL OR timeout_at > ?)

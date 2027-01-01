@@ -29,7 +29,9 @@
 // GROMZOPERMCHG1217 (slice 3): a category without a kind of its own goes out as the plain card (plain-approval-spec.ts),
 // bound to the server's own hash of the request (db.ts plainCardHash), not to the requester's content_hash.
 import { decideApproval, getApproval, createAgentMessage, recordApprovalGromzoPost, pendingApprovalGromzoPosts, markApprovalGromzoPostChecked, consumingApprovalGromzoPosts, moveApprovalGromzoPost, resolveApproval, GROMZO_ONLY_APPROVAL_CATEGORIES, OWN_CARD_CATEGORIES, isPlainCardCategory, plainCardHash, STANDING_DECISION_CATEGORIES, GROMZO_DECISION_RESOLVER, unwatchedStandingGromzoPosts, standingApprovalSince, type Approval } from '../db.js'
-import { MAIN_AGENT_ID } from '../config.js'
+import { CHANNEL_PROVIDER, MAIN_AGENT_ID, PROJECT_ROOT } from '../config.js'
+import { listAgentNames, readAgentGromzo } from './agent-config.js'
+import { readMainGromzoToken } from './main-gromzo.js'
 import { logger } from '../logger.js'
 import { renderAgentSpec } from './agent-create-spec.js'
 import { verifiedAgentSpec } from './approval-teams-card.js'
@@ -95,12 +97,26 @@ export function plainCardRefusal(approval: Approval, lang: ApprovalLang): PlainC
   return gromzoRowBytes({ title: plainCardTitle(lang), body: card.text, spec_hash: plainCardHash(approval) }) > MXD_ROW_MAX_BYTES ? 'too_long' : null
 }
 
+/** Which switch says this install has Gromzo (routes/approvals.ts gromzoInstallDeps), or null for none. */
+export function gromzoSourceOnDisk(): string | null {
+  try {
+    if (CHANNEL_PROVIDER === 'gromzo') return 'provider'
+    const main = readMainGromzoToken(PROJECT_ROOT)
+    if (main.ok && main.on) return 'main_env'
+    const agent = listAgentNames().find((n) => n !== MAIN_AGENT_ID && readAgentGromzo(n))
+    return agent === undefined ? null : `agent:${isRequesterName(agent) ? agent : '<not an agent name>'}`
+  } catch { return null }
+}
+
 export interface GromzoDecisionDeps {
   call: MxdDashCall
   alert: (text: string) => void
+  /** Fork (card 2ff2428c): false means no Gromzo here: nothing is posted, read or decided. Absent: the caller's deps. */
+  bound?: () => boolean
 }
 const defaultDeps: GromzoDecisionDeps = {
   call: (r) => mxdDashCall(r),
+  bound: () => gromzoSourceOnDisk() !== null,
   alert: (text) => { try { createAgentMessage('system', MAIN_AGENT_ID, text) } catch (err) { logger.error({ err }, 'Gromzo approval alert failed') } },
 }
 
@@ -221,6 +237,7 @@ export async function postApprovalToGromzo(approval: Approval, lang: ApprovalLan
   const specHash = isPlainCardCategory(approval.category) ? plainCardHash(approval) : approval.content_hash
   const label = k?.label ?? approval.category
   try {
+    if (deps.bound?.() === false) return 'unavailable'
     if (!k) return await notVerifiable(approval, deps)
     if (!mxdKindAllowed(k.kind) || !mxdKindAllowed(k.gate)) {
       logger.error({ approvalId: approval.id, kind: k.kind, gate: k.gate }, `${label}: the mxd kind is reserved for the agent path; not posted (the dashboard decides)`)
@@ -327,6 +344,7 @@ function lateRejectionAlert(label: string, a: Approval, late: boolean): string {
 /** One watcher round over the pending rows: reads each answer from mxd and decides (see the order above). */
 export async function gromzoDecisionTick(deps: GromzoDecisionDeps = defaultDeps): Promise<GromzoTickResult[]> {
   const out: GromzoTickResult[] = []
+  if (deps.bound?.() === false) return out
   for (const row of unwatchedStandingGromzoPosts()) {
     if (moveApprovalGromzoPost(row.approval_id, 'pending', 'expired', 'watch_ended')) logger.warn({ approvalId: row.approval_id, category: row.category }, "a standing permission's Gromzo card is no longer watched and no answer was read; an earlier permission stays as it was")
   }

@@ -107,15 +107,16 @@ describe('wiring contracts on the route source', () => {
     expect(send).toBeGreaterThan(guard)
   })
 
-  it('GDECSTALECORE1218: a permission_change request lives exactly 24 hours, whatever timeout_seconds says (Samu 45733 1)', () => {
+  // Fork decision (card 2ff2428c): upstream's fixed 24 hours (GDECSTALECORE1218) is not taken, a permission_change
+  // request lives as every other one does.
+  it('a permission_change request takes the requester value, 24 hours only by default', () => {
     const now = Math.floor(NOW_MS / 1000)
-    for (const t of [undefined, 60, 7 * 24 * 3600, 'x']) {
+    expect(computeTimeoutAt('permission_change', 60, NOW_MS)).toBe(now + 60)
+    expect(computeTimeoutAt('permission_change', 7 * 24 * 3600, NOW_MS)).toBe(now + MAX_TIMEOUT_SECONDS)
+    for (const t of [undefined, 'x']) {
       expect(computeTimeoutAt('permission_change', t, NOW_MS), String(t)).toBe(now + 86400)
-      expect(computeTimeoutAt(' permission_change\n', t, NOW_MS), `padded ${String(t)}`).toBe(now + 86400)
     }
     expect(PERMISSION_CHANGE_TIMEOUT_S).toBe(86400)
-    // another category still takes the requester's value
-    expect(computeTimeoutAt('email_send', 60, NOW_MS)).toBe(now + 60)
   })
 
   it('the POST handler reads timeout_seconds from the body', () => {
