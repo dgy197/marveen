@@ -2302,7 +2302,9 @@ export function substitutionReading(command) {
   const s = String(command ?? '')
   const out = s.split('')
   const ends = new Map() // where a `${ ` stands -> where its `}` stands, -1 when it has none
+  const lastClose = s.lastIndexOf('}')
   for (const { index } of s.matchAll(/\$\{(?=[ \t\n|])/g)) {
+    if (index > lastClose) break // none of the rest can end; 15 000 of them took 33 s, a scan to the end each
     if (!ends.has(index)) funsubEnds(s, index, ends)
     const end = ends.get(index)
     if (end === -1) continue
@@ -2343,8 +2345,8 @@ function funsubEnds(s, at, ends) {
   for (const f of open) ends.set(f.at, -1)
 }
 
-// Index of the `}` closing an unquoted `${` whose text starts at `from`, or -1: no end, or a substitution in it (`$(`, a
-// backtick, `<(`, `>(`), where a `}` may close something else. The text as written is judged too, so a form that is
+// Index of the `}` closing an unquoted `${` whose text starts at `from`, or -1: no end, or a `<(`, `>(` or `$'` in it,
+// where a `}` may close something else (a `$( )` and a backtick are stepped over). The text as written is judged too, so a form that is
 // none loses no denial.
 // More than 32 levels are not followed: one scan per `${` without a bound took 16 s on 90 KB of them.
 function paramEnd(s, from) {
@@ -2352,7 +2354,8 @@ function paramEnd(s, from) {
   for (let i = from; i < s.length; i++) {
     const c = s[i]
     if (c === '\\') i++
-    else if (c === '`' || /^[$<>]\(|^\$'/.test(s.slice(i, i + 2))) return -1
+    else if (c === '`' || s.startsWith('$(', i)) { i = c === '`' ? s.indexOf('`', i + 1) : substEnd(s, i + 2); if (i === -1) return -1 }
+    else if (/^[<>]\(|^\$'/.test(s.slice(i, i + 2))) return -1
     else if (c === "'") { i = s.indexOf("'", i + 1); if (i === -1) return -1 }
     else if (c === '"') {
       while (s[++i] !== '"') {
@@ -5171,7 +5174,15 @@ export function commandPosition(before) {
 // that case and leaves the rest as it was (the reading before F20, never weaker); the end word (`esac`, `}`) is such
 // a place too.
 const WORD_STOP = new Set([' ', '\t', '\n', ';', '&', '|', '<', '>', '(', ')'])
+// Under bothCaseReadings a text this changes counts as a pattern read, and the second reading leaves it as written: so
+// for every gate that calls this, not only through caseBranchesDeep (card 2ff2428c: the download gate calls it itself).
 export function caseBranches(text, skip = []) {
+  if (!caseReading || !text.includes('case')) return text
+  const out = blankCasePatterns(text, skip)
+  if (out !== text) casePatternRead = true
+  return out
+}
+function blankCasePatterns(text, skip) {
   const n = text.length
   const out = text.split('')
   const bodyEnd = (i) => { for (const [a, z] of skip) if (i >= a && i < z) return z; return i }

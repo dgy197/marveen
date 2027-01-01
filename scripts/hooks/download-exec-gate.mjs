@@ -132,7 +132,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 import { commandIndex, functionDefs, insideQuote, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
-import { bothCaseReadings, caseBranches, closedFdReading, commandPosition, coprocReading, everyReading, GROUP_BAR, heredocReadings, oddBlankReading, shellSegments, splitSegments, substitutionReading } from '../self-pace-gate.mjs'
+import { bothCaseReadings, caseBranches, closedFdReading, commandPosition, coprocReading, everyReading, GROUP_BAR, heredocReadings, oddBlankReading, paramWordReading, shellSegments, splitSegments, substitutionReading } from '../self-pace-gate.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 // Fixed paths, no env override (upstream has two env names here): gate-run.sh clears the environment only where
@@ -2486,7 +2486,7 @@ export function decide(command, cwd, opts = {}) {
   return own.allow && seen ? bothRecords(own, seen) : own
 }
 // The second readings this gate takes (it joins continuations itself).
-const shellReadings = (c) => [oddBlankReading(c), closedFdReading(c), coprocReading(c), substitutionReading(c), ...heredocReadings(c)].filter((r) => r != null)
+const shellReadings = (c) => [oddBlankReading(c), closedFdReading(c), coprocReading(c), substitutionReading(c), paramWordReading(c), ...heredocReadings(c)].filter((r) => r != null)
 function decideReadings(command, cwd, opts) {
   const asWritten = decideByValue(command, cwd, opts)
   const named = typeof command === 'string' ? cwdByName(command) : command
