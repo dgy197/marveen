@@ -430,6 +430,16 @@ describe('upstream surface (v1.46.1): verifiedEnvelope, the letter only when its
     expect(verifiedEnvelope({ category: 'email_send', action_payload: payload, content_hash: hash })).toEqual({ envelope_v: 1, ...env, bcc: [] })
   })
 
+  // Card 2ff2428c: upstream's signature digest (f44ed8319) and sender_tool (8cc66a808) are not taken, our gate anchors
+  // neither; an envelope carrying one is refused as a whole, so no letter is shown for it.
+  it('a signature or sender_tool key is refused even in an otherwise valid envelope', () => {
+    const ok = { envelope_v: 1, to: ['a@example.com'], cc: [], text: 'x' }
+    expect(parseEnvelope(ok)).not.toBeNull()
+    const signature = { files: [{ name: 'signature.html', sha256: 'cd'.repeat(32) }], old_address: '' }
+    expect(parseEnvelope({ ...ok, signature })).toBeNull()
+    expect(parseEnvelope({ ...ok, sender_tool: 'mcp__a__send_email' })).toBeNull()
+  })
+
   it('no letter: another hash, no hash, no envelope, a broken payload, another category', () => {
     expect(verifiedEnvelope({ category: 'email_send', action_payload: payload, content_hash: 'f'.repeat(64) })).toBeNull()
     expect(verifiedEnvelope({ category: 'email_send', action_payload: payload, content_hash: null })).toBeNull()

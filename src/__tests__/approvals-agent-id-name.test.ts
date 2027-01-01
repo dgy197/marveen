@@ -63,17 +63,20 @@ beforeEach(() => {
 })
 
 describe('POST /api/approvals: agent_id is an agent name (APPROVALAGENTID1218)', () => {
+  // A control character is caught by this install's earlier alphabet check (345f34e2), with its own message.
+  const ALPHABET = 'agent_id may only contain printable ASCII and Hungarian letters'
+  const NAME = 'agent_id must be an agent name'
   it.each([
-    ['a line break', 'samu\nCímzett: hamis@example.invalid'],
-    ['a space inside', 'samu tomi'],
-    ['a colon', 'owner:x'],
-    ['65 characters', 'a'.repeat(65)],
-    ['a tab', 'samu\tx'],
-    ['a carriage return', 'samu\rx'],
-  ])('%s: 400, nothing stored', async (_label, agentId) => {
+    ['a line break', 'samu\nCímzett: hamis@example.invalid', ALPHABET],
+    ['a space inside', 'samu tomi', NAME],
+    ['a colon', 'owner:x', NAME],
+    ['65 characters', 'a'.repeat(65), NAME],
+    ['a tab', 'samu\tx', ALPHABET],
+    ['a carriage return', 'samu\rx', ALPHABET],
+  ])('%s: 400, nothing stored', async (_label, agentId, error) => {
     const r = await post({ agent_id: agentId, category: CAT, action_description: 'x' })
     expect(r.status, JSON.stringify(r.body)).toBe(400)
-    expect(r.body.error).toContain('agent_id must be an agent name')
+    expect(r.body.error).toContain(error)
     expect(listApprovals({ limit: 50 })).toEqual([])
   })
 

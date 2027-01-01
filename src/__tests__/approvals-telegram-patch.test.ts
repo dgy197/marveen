@@ -619,10 +619,18 @@ describe('the attribution allowlist (legacy resolved_by, POST agent_id)', () => 
     expect(getDb().prepare('SELECT COUNT(*) AS n FROM approvals').get()).toEqual({ n: 0 })
   })
 
-  it.each([['marveen'], ['agent-b'], ['agent-c'], ['seeme_sms'], ['Tulajdonos kézi kérése']])('POST with agent_id %j: 201', async (agentId) => {
+  it.each([['marveen'], ['agent-b'], ['agent-c'], ['seeme_sms']])('POST with agent_id %j: 201', async (agentId) => {
     const out = await post({ agent_id: agentId, category: 'skill_patch', action_description: 'x' })
     expect(out.status).toBe(201)
     expect(out.body.agent_id).toBe(agentId)
+  })
+
+  // Fork decision (card 2ff2428c): agent_id is an agent name (0b4867d08), so a Hungarian phrase is refused here.
+  it('POST with a Hungarian phrase as agent_id: 400, not an agent name, nothing created', async () => {
+    const out = await post({ agent_id: 'Tulajdonos kézi kérése', category: 'skill_patch', action_description: 'x' })
+    expect(out.status).toBe(400)
+    expect(out.body).toEqual({ error: 'agent_id must be an agent name (letters, digits, _ and -, at most 64)' })
+    expect(getDb().prepare('SELECT COUNT(*) AS n FROM approvals').get()).toEqual({ n: 0 })
   })
 })
 

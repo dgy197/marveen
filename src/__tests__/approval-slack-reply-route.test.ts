@@ -52,7 +52,8 @@ describe('reactionRoute with the reply switch', () => {
   })
 
   it('every excluded category stays on the dashboard, server-filed or not', async () => {
-    expect([...REPLY_EXCLUDED_CATEGORIES].sort()).toEqual(['credential_alias', 'data_delete', 'email_standing_recipient', 'payment', 'tvmi_candidate_build', 'update_rebase'])
+    // The union: this install's payment and tvmi_candidate_build, and upstream's Gromzo-only categories.
+    expect([...REPLY_EXCLUDED_CATEGORIES].sort()).toEqual(['credential_alias', 'data_delete', 'drive_folder_allow', 'email_standing_recipient', 'payment', 'setting_change', 'skill_approve', 'tvmi_candidate_build', 'update_rebase'])
     for (const category of REPLY_EXCLUDED_CATEGORIES) {
       for (const serverFiled of [false, true]) {
         const r = await reactionRoute(request({ category, content_hash: 'h' }), serverFiled, deps(), 'x', 'u')
