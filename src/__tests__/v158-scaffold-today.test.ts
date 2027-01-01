@@ -87,7 +87,11 @@ describe('today\'s agents after the v1.58.0 merge', () => {
     expect(ensureGromzoCopyGate(PROBE)).toBe(false)
     expect(readFileSync(agentSettingsPath(PROBE), 'utf-8')).toBe(before)
     writeAgentSettingsFromProfile(PROBE, loadProfileTemplate('default'))
-    expect(readFileSync(agentSettingsPath(PROBE), 'utf-8')).not.toMatch(/plugin_(discord|teams|gromzo-channel)_/)
+    const rendered = JSON.parse(readFileSync(agentSettingsPath(PROBE), 'utf-8')) as { hooks: { PreToolUse: { matcher?: string }[] } }
+    const copyMatchers = rendered.hooks.PreToolUse.filter((e) => JSON.stringify(e).includes('outgoing-copy-gate.py'))
+      .map((e) => e.matcher).join(' ')
+    expect(copyMatchers).toContain('plugin_telegram_')
+    expect(copyMatchers).not.toMatch(/plugin_(discord|teams|gromzo-channel)_/)
   })
 
   it.each([
