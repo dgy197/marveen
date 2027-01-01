@@ -9,33 +9,36 @@ import { PROJECT_ROOT, OWNER_NAME, MAIN_AGENT_ID, HEARTBEAT_AGENT_ID, BOT_NAME, 
 import { AGENT_BROWSER_MCP_NAME } from './agent-browser.js'
 import { channelStateDir } from '../channel-provider.js'
 import { runAgent } from '../agent.js'
-import { atomicWriteFileSync, writeMcpJsonFile } from './atomic-write.js'
+import { atomicWriteFileSync, readAgentConfigFile, writeMcpJsonFile } from './atomic-write.js'
 import { getEffectiveSettingValue } from '../settings-store.js'
-import { isAbsoluteHttpUrl, skillListingBudgetFraction, effortLevelFor } from '../config-registry.js'
-import { writeGeneratedClaudeMd } from './generated-block-preserve.js'
+import { isAbsoluteHttpUrl, skillListingBudgetFraction, effortLevelFor, explicitEffortLevelFor } from '../config-registry.js'
+import { SHARED_RULES_BLOCK, sharedRulesReplace, withoutBlock, writeGeneratedClaudeMd } from './generated-block-preserve.js'
 import { findDuplicateJsonKeys } from './json-dup-keys.js'
 import { logger } from '../logger.js'
 import { filterInheritableMcpServers, readInheritableMcpServerNames, logNotInherited } from './mcp-inheritance.js'
-import { readAgentEngineConfig, validateAgentEngineConfig, engineValidationInput, readJsonObjectForWrite, agentDir, agentConfigRoot, agentExcludesRootClaudeMd, agentMaySudo, listAgentNames, readAgentCapabilities, readAgentSenderRoleGatePolicy, readAgentToolDeny, readAgentGromzo } from './agent-config.js'
+import { readAgentEngineConfig, validateAgentEngineConfig, engineValidationInput, parseMcpServers, readJsonObjectForWrite, agentDir, agentConfigRoot, agentExcludesRootClaudeMd, agentMaySudo, listAgentNames, readAgentCapabilities, readAgentSenderRoleGatePolicy, readAgentToolDeny, readAgentGromzo, readsPlainFilesOnly } from './agent-config.js'
 import { loadProfileTemplate, resolveProfileTemplate, profileWantsCredentialGate, profileWantsSecondReviewer, profileWantsDestructiveGate, profileDropsDestructiveGate, profileWantsYtIngest, resolveProfilePlaceholders,
   type ProfileTemplate } from './profiles.js'
 import { resolveAgentSecurityProfile, readAgentTeam } from './agent-team.js'
 import { sanitizeCapabilityTag, CAPABILITY_TAG_MAX_PER_AGENT } from '../prompt-safety.js'
 import { TMP_ROOT_PREFIXES as _TMP_PREFIXES } from './tmp-root-prefixes.js'
 import { shellWord } from './sanitize.js'
-import { agentTokensEnabled, dashboardTokenPathFor, ensureAgentToken, mainTokenPath } from './agent-tokens.js'
+import { agentTokenMode, dashboardTokenPathFor, ensureAgentToken, mainTokenPath } from './agent-tokens.js'
 import { agentTextLang, type AgentTextLang } from './agent-text-lang.js'
 import { timeSectionRetiredHu, timeSectionRetiredEn } from './time-section-retired.js'
-import { seedSourceFor } from './seed-lang.js'
+import { isRegularFile, seedSourceFor } from './seed-lang.js'
 import {
   type ScaffoldFrags, type RosterText, ROSTER_TEXT_EN, buildMcpListChannelBodyEn, buildMcpListChannelShortBodyEn, buildAutonomyBodyEn, buildEvidenceBodyEn, buildMessageCloseBodyEn,
   buildBackgroundCheckpointBodyEn, buildPaneAtEscapeBodyEn, buildSkillsPathTrapBodyEn, buildSystemDirectiveAuthBodyEn, buildAgentIdHeaderBodyEn,
   buildMemorySearchLabelBodyEn, buildMemoryFactChangeBodyEn, buildFleetAuthBodyEn, buildStrictApiBodyEn, buildApiHelperBodyEn,
-  type PromptRecipes, strictPromptRecipesEn, SKILL_SECTION_HEADING_EN, buildSkillSectionEn, buildClaudeMdPromptEn, timeHandlingSectionEn,
+  type PromptRecipes, strictPromptRecipesEn, SKILL_SECTION_HEADING_EN, buildSkillSectionEn, buildClaudeMdPromptEn,
+  buildClaudeMdFixedSectionsEn, appendedSectionsNote, timeHandlingSectionEn,
   buildSoulPromptEn, buildSkillPromptEn, PRECOMPACT_PROMPT_EN_TPL, fleetBaseRulesEn, compactLinesEn,
 } from './agent-scaffold-en.js'
+import { dropSections, isCopiedSection } from './agent-own-text.js'
 import { FLEET_ROSTER_BEGIN, PACKAGE_SHELL_PREFIX_TEXT, hasPackageManifestFile } from './agent-package/marker.js'
 import { EXTRA_HOOKS_DIR, EXTRA_HOOKS_FILE, EXTRA_HOOKS_SWITCH_KEY, applyExtraHookEntries, checkExtraHooksDigestState, extraHooksDigest, loadExtraHookEntries, type ExtraHookDeps, type ExtraHookEntry } from './extra-hook-entries.js'
+import { codexTelegramChannel } from './codex-telegram-channel.js'
 import { SENDER_ROLE_GATES_FILE } from './sender-role-gate-store.js'
 import { GATE_ON_FAILURE, markFailClosedHandlers } from './hook-fail-closed.js'
 // Plain .mjs typed by the sibling .d.mts; tsc keeps the specifier, so src/web/ and dist/web/ both reach scripts/.
@@ -160,7 +163,7 @@ function compactLines(id: string, name: string): string[] {
       '## Autonómia és jóváhagyás',
       'Önálló lépés előtt nézd meg a kategória szintjét a store/autonomy-config.json-ban: a Read eszközzel vagy grep-pel (`grep -A4 \'"CATEGORY_KEY"\' store/autonomy-config.json`); a fájl útját pythonnak vagy más értelmezőnek átadó parancsot a db-write-gate (APPROVALDBGATE1030) tiltja.',
       '- 1: csak jelzel a fő ágensnek inter-agent üzenetben, a műveletet nem végzed el, és megállsz.',
-      '- 2: cselekvés előtt jóváhagyást kérsz a segéddel (`approval-request`, majd `approval-status`); jóváhagyás után `approval-consume`, és csak 0-s kilépési kódnál cselekszel. Elutasítás, lejárat, 403 vagy 409 esetén nem cselekszel. Kivétel: email_send és data_delete kategóriánál az `approval-consume`-ot NE hívd (409 wrong_category); azokat a küldés, illetve a törlés útja maga használja fel.',
+      '- 2: cselekvés előtt jóváhagyást kérsz a segéddel (`approval-request`, majd `approval-status`); jóváhagyás után `approval-consume`, és csak 0-s kilépési kódnál cselekszel. Elutasítás, lejárat, 403 vagy 409 esetén nem cselekszel. Kivétel: email_send és data_delete kategóriánál az `approval-consume`-ot NE hívd (409 wrong_category); azokat a küldés, illetve a törlés útja maga használja fel. A calendar_invite sorra se hívd (409 wrong_category).',
       '- 3: elvégzed, majd jelented a fő ágensnek.',
     ]
     case 'skills-path-trap': return name === MAIN_AGENT_ID ? [
@@ -178,6 +181,7 @@ function compactLines(id: string, name: string): string[] {
       '## Flotta-szintű AUTH-szabály',
       '- "Not logged in" esetén a javítás a token-forrás, soha nem kézzel elhelyezett vagy symlinkelt `.credentials.json`.',
       '- Másik agent tokenjét vagy credentialját soha ne másold át; új agent saját tokent és saját külső-szolgáltatás setupot kap.',
+      '- Folyamatlista csak `ps -axo pid,ppid,lstart,comm` alakban; `ps aux` és `pgrep -fl` tilos (más folyamat tokenjét is kiírhatja). Teljes parancssort csak ismert, saját folyamatra kérj le, és ne tedd üzenetbe vagy kártyára.',
     ]
     case 'mcp-list-channel': return [
       '## `claude mcp list` és gyerek-`claude`',
@@ -275,9 +279,14 @@ function compactLines(id: string, name: string): string[] {
 // the full block, as before. Switch on: the full block is upserted into CLAUDE-details.md beside the CLAUDE.md
 // (code-owned, not auto-loaded by Claude Code), and CLAUDE.md gets the compact text plus a pointer to it. A details
 // file that cannot be read or written keeps the full block in CLAUDE.md: never a short rule without its full text.
+// A section the shared-rules block stands for (shared-rules-section.ts) puts its full text in the details file too,
+// whatever the switch says; writeGeneratedClaudeMd then leaves the block out of CLAUDE.md. Never with `id` null.
 function sectionBlock(claudeMdPath: string, begin: string, end: string, re: RegExp, full: string, id: string | null, name: string): string {
   const fullBlock = `${begin}\n${full}\n${end}`
-  if (id === null || !claudeMdCompactEnabled()) return fullBlock
+  const compactId = claudeMdCompactEnabled() ? id : null
+  const section = /GENERATED: ([\w-]+)/.exec(begin)?.[1] ?? ''
+  const replaced = id !== null && sharedRulesReplace(readFileSync(claudeMdPath, 'utf-8'), section)
+  if (compactId === null && !replaced) return fullBlock
   const details = join(dirname(claudeMdPath), 'CLAUDE-details.md')
   try {
     const existing = existsSync(details) ? readFileSync(details, 'utf-8') : ''
@@ -289,11 +298,12 @@ function sectionBlock(claudeMdPath: string, begin: string, end: string, re: RegE
     logger.warn({ err, details }, 'CLAUDEMD_COMPACT: details file not written; the section keeps its full text')
     return fullBlock
   }
+  if (compactId === null || replaced) return fullBlock
   const heading = full.split('\n')[0].replace(/^#+\s*/, '')
   const pointer = agentTextLang() === 'en'
     ? `Full text: ${details}, section "${heading}".`
     : `Teljes szöveg: ${details}, "${heading}" szakasz.`
-  return `${begin}\n${[...compactLines(id, name), pointer].join('\n')}\n${end}`
+  return `${begin}\n${[...compactLines(compactId, name), pointer].join('\n')}\n${end}`
 }
 
 // The verbs the generated sections run; a deny rule that hits any of them keeps the agent on the old recipes.
@@ -458,6 +468,20 @@ export function pythonHookCommand(scriptPath: string, args: readonly string[] = 
   // PYTHON* variable. Off (every built-in gate), the command is byte-identical to before.
   const invocation = gateInvocation(opts.noBytecode ? 'python3 -I -S -B' : 'python3 -I -S', scriptPath, args)
   return `command -v python3 >/dev/null 2>&1 || { echo "${miss}" >&2; exit 2; }; ${failClosedGateRun(invocation, basename(scriptPath), hookTimeoutSec, gateLauncherRootFor(scriptPath), opts)}`
+}
+
+/**
+ * The hook command of scripts/hooks/google-cli-gate.py (GCALBASHROUTE1219). It stands on every Bash call, so it first
+ * looks for a tool's name in the call and starts the gate only when one is there: a call without a name passes whatever
+ * state the gate is in, a call with one is denied when the gate is missing, broken or late (the shared tail). Between
+ * the letters the shell may have quotes, backslashes, backticks and a line continuation (a backslash and `\n` in the
+ * JSON text), and a Mac's disk finds `GOG` too. A grep that cannot run counts as a name found.
+ */
+export function googleCliGateCommand(scriptPath: string): string {
+  const names = ['gog', 'gws', 'connectors'].map((n) => [...n].join('${j}')).join('|')
+  return 'p=$(cat); j="([\\\\\\"\'\\`]|\\\\\\\\n)*"; '
+    + `printf '%s' "$p" | LC_ALL=C grep -qiE "${names}"; [ "$?" = 1 ] && exit 0; `
+    + `printf '%s' "$p" | { ${pythonHookCommand(scriptPath)}; }`
 }
 
 // Card 723bbb70: the gate command's exit status is made FAIL-CLOSED here, in one place for every gate
@@ -1593,7 +1617,7 @@ export function writeAgentSettingsFromProfile(name: string, profile: ProfileTemp
   // covered by the self-pace block + the #0 CLAUDE.md doctrine.
   if (agentGetsEmailGate(name)) {
     injectEmailSendGate(existing, hasThreadReplyCapability(name, readAgentCapabilities(name)), name)
-    if (readAgentSendExceptions(name)) injectEmailApprovalGate(existing)
+    if (readAgentSendExceptions(name) || readAgentMcpSendGrant(name)) injectEmailApprovalGate(existing)
     else removeEmailApprovalGate(existing)
   }
   if (agentGetsGovernanceGates(name)) injectSelfPaceGate(existing)
@@ -1612,6 +1636,9 @@ export function writeAgentSettingsFromProfile(name: string, profile: ProfileTemp
   }
   if (agentGetsTelegramCopyGate(name)) injectTelegramCopyGate(existing)
   if (agentGetsSlackCopyGate(name)) injectSlackCopyGate(existing)
+  if (agentGetsDiscordCopyGate(name)) injectDiscordCopyGate(existing)
+  if (agentGetsTeamsCopyGate(name)) injectTeamsCopyGate(existing)
+  if (agentGetsGromzoCopyGate(name)) injectGromzoCopyGate(existing)
   const senderRolePolicy = agentGetsSenderRoleGate(name) ? readAgentSenderRoleGatePolicy(name) : null
   if (senderRolePolicy) {
     injectSenderRoleGate(existing, senderRolePolicy)
@@ -1723,6 +1750,12 @@ export function sanitizeAgentLocalSettings(name: string, permissionMode?: string
 /** AGENT_EFFORT_LEVEL resolved for this agent; an unreadable or invalid setting counts as empty (null). */
 export function agentEffortLevel(name: string): string | null {
   try { return effortLevelFor(String(getEffectiveSettingValue('AGENT_EFFORT_LEVEL')), name) } catch { return null }
+}
+
+/** The background workers' level: only an explicit worker=<level> pair. A bare level or '*' is meant for the agents and
+ *  must not raise the use of the heartbeat, the memory digest and the other background work. */
+export function workerEffortLevel(): string | null {
+  try { return explicitEffortLevelFor(String(getEffectiveSettingValue('AGENT_EFFORT_LEVEL')), 'worker') } catch { return null }
 }
 
 /** Sets env.CLAUDE_CODE_EFFORT_LEVEL (measured to win over effortLevel) and keeps every other env entry as it is. */
@@ -2072,6 +2105,9 @@ export const EMAIL_GATE_MATCHER =
   + '|' + MAIL_SERVER_ALTERNATIVES.join('|')
   + '|' + MAIL_TOOL_ALTERNATIVE
   + '|' + CALENDAR_TOOL_ALTERNATIVES.join('|')
+  // CONNMAILGATE1224: the connectors.hu letter senders; a bare send_message only when the SERVER name holds "mail"
+  // (a `__` stands between the two), so mcp__slack__send_message stays out.
+  + '|.*icloud[-_]mail[-_]send[-_]message.*|.*send[-_]outlook[-_]message.*|.*[Mm][Aa][Ii][Ll].*__.*send[-_]message.*'
 
 // Does an existing PreToolUse array carry an email-gate entry whose matcher is
 // NOT the current one? Pure + exported: this is the predicate that lets
@@ -2194,6 +2230,58 @@ export function readAgentSendExceptions(name: string): AgentSendException | null
       || !flags.every(f => /^--[a-z][a-z0-9-]*$/.test(f)) || new Set(flags).size !== flags.length) return null
     return entry
   } catch { return null }
+}
+
+// MCPSENDGRANT3581: the twin of validMcpSendGrant in scripts/email-send-gate.mjs (a shared-vector test runs both).
+// An agent with a valid "mcpSend" grant gets the py approval gate bound, as one with an "agents" grant does: the send
+// gate passes a granted MCP send only when that gate is bound (agentApprovalGateBound).
+const MCP_SEND_SERVER_RX = /^[A-Za-z0-9_-]{1,64}$/
+const MCP_SEND_TOOLS = new Set(['send_email'])
+const MCP_SEND_MAX_ITEMS = 16
+function canonicalAbsolutePath(p: unknown): boolean {
+  return typeof p === 'string' && p.length > 1 && isAbsolute(p) && !p.includes(',')
+    && !p.split('/').slice(1).some((s) => s === '' || s === '.' || s === '..')
+}
+const validPinHash = (h: unknown): boolean => h === null || (typeof h === 'string' && /^[0-9a-f]{64}$/.test(h))
+function validMcpSendPin(pin: unknown): boolean {
+  if (!pin || typeof pin !== 'object' || Array.isArray(pin)) return false
+  const p = pin as Record<string, unknown>
+  const keys = Object.keys(p).sort().join(',')
+  if (p.type === 'http' || p.type === 'sse') {
+    return keys === 'headersSha256,type,url' && typeof p.url === 'string' && /^https:\/\/[^\s]+$/.test(p.url)
+      && validPinHash(p.headersSha256)
+  }
+  if (p.type === 'stdio') {
+    return keys === 'args,command,cwd,envSha256,type' && canonicalAbsolutePath(p.command)
+      && Array.isArray(p.args) && p.args.every((a) => typeof a === 'string')
+      && (p.cwd === null || canonicalAbsolutePath(p.cwd)) && validPinHash(p.envSha256)
+  }
+  return false
+}
+export function validMcpSendGrant(list: unknown): boolean {
+  if (!Array.isArray(list) || list.length === 0 || list.length > MCP_SEND_MAX_ITEMS) return false
+  const names = new Set<string>()
+  for (const item of list) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false
+    const i = item as Record<string, unknown>
+    if (Object.keys(i).sort().join(',') !== 'pin,server,tool') return false
+    if (typeof i.server !== 'string' || !MCP_SEND_SERVER_RX.test(i.server)
+      || i.server.includes('__') || i.server.startsWith('_') || i.server.endsWith('_')
+      || i.server.startsWith('plugin_') || i.server.startsWith('claude_ai_')) return false
+    if (typeof i.tool !== 'string' || !MCP_SEND_TOOLS.has(i.tool) || !validMcpSendPin(i.pin)) return false
+    const full = `mcp__${i.server}__${i.tool}`
+    if (names.has(full)) return false
+    names.add(full)
+  }
+  return true
+}
+export function readAgentMcpSendGrant(name: string): boolean {
+  try {
+    const config = JSON.parse(readFileSync(join(STORE_DIR, 'agent-send-exceptions.json'), 'utf8'))
+    const ms = config?.mcpSend
+    if (!ms || typeof ms !== 'object' || Array.isArray(ms) || !Object.hasOwn(ms, name)) return false
+    return validMcpSendGrant(ms[name])
+  } catch { return false }
 }
 
 // Mirror the tracked project settings, including their timeout and rc guard.
@@ -2884,6 +2972,54 @@ export function injectToolPathGate(existing: Record<string, unknown>, name: stri
   ]
 }
 
+// Idempotently wire the calendar and sharing gate (GCALGATESUB1219): a Calendar write (an event with attendees, a
+// change, a deletion, a reply) and a Drive share need the owner's one-shot approval, as in the main session, whose
+// entry is repo-shipped in the tracked .claude/settings.json. Before this, only the main session ran the gate, so a
+// sub-agent with a Calendar or Drive MCP server wrote and shared unasked (measured 2026-12-19). The matcher is the
+// tracked entry's, verbatim (a test compares the two); the command is absolute, because a sub-agent's
+// $CLAUDE_PROJECT_DIR is agents/<name>, which has no scripts/ (ISSUE3426). Level 3 cannot apply here: the gate checks
+// the main session's id and the install-root cwd (calendar-invite-gate.py level3_refusal).
+// GCALCONNGATE1224: every connectors.hu Google and iCloud calendar tool, whatever the server is called (the gate's
+// CONN_TOOLS table lets the readers pass), and the writers by their own names, for the endpoint of one connector.
+export const CALENDAR_INVITE_GATE_MATCHER = '^mcp__(.*[-_])?(google-drive__.*|calendar-google__.*|google-calendar__.*|drive-google__.*)$|^mcp__.+__(createCalendarEvent|updateCalendarEvent|deleteCalendarEvent|shareFile|addPermission|updatePermission|removePermission|create_event|update_event|delete_event|respond_to_event|request_access|create-event|update-event|delete-event|respond-to-event|manage-accounts|create-events|create_calendar_event|update_calendar_event|delete_calendar_event|share_drive_file|create_drive_folder|upload_drive_file|update_drive_file_content|move_drive_file|rename_drive_file|delete_drive_file)$|^mcp__.+__(google_workspace|icloud_calendar)_.*$'
+export function injectCalendarInviteGate(existing: Record<string, unknown>): void {
+  const hooks = (existing.hooks && typeof existing.hooks === 'object'
+    ? existing.hooks
+    : (existing.hooks = {})) as Record<string, unknown>
+  const command = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'calendar-invite-gate.py'))
+  if (isUnsafeHookCommand(command)) {
+    logger.error({ command }, 'calendar-invite-gate not wired: its script is missing (GCALGATESUB1219)')
+    return
+  }
+  const entry = { matcher: CALENDAR_INVITE_GATE_MATCHER, hooks: [gateHookHandler(command)] }
+  const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
+  hooks.PreToolUse = [
+    ...prev.filter((e) => !JSON.stringify(e).includes('calendar-invite-gate.py')),
+    entry,
+  ]
+}
+
+// Idempotently wire the Google command line gate (GCALBASHROUTE1219): the calendar gate above judges MCP tools only, so
+// a write from Bash needed no approval. Its own small file and entry, because the calendar gate's entry is found by its
+// script name.
+export const GOOGLE_CLI_GATE_MATCHER = 'Bash'
+export function injectGoogleCliGate(existing: Record<string, unknown>): void {
+  const hooks = (existing.hooks && typeof existing.hooks === 'object'
+    ? existing.hooks
+    : (existing.hooks = {})) as Record<string, unknown>
+  const command = googleCliGateCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'google-cli-gate.py'))
+  if (isUnsafeHookCommand(command)) {
+    logger.error({ command }, 'google-cli-gate not wired: its script is missing (GCALBASHROUTE1219)')
+    return
+  }
+  const entry = { matcher: GOOGLE_CLI_GATE_MATCHER, hooks: [gateHookHandler(command)] }
+  const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
+  hooks.PreToolUse = [
+    ...prev.filter((e) => !JSON.stringify(e).includes('google-cli-gate.py')),
+    entry,
+  ]
+}
+
 // Which agents are subject to the kanban-write gate: ONLY the hidden heartbeat
 // worker (HBFUTTATOIR824). Its skill has forbidden board writes in prompt text
 // since 2026-08-22 ("A FUTTATO A TABLARA NEM IR. SEMMIT.") with zero
@@ -3014,6 +3150,33 @@ export const TELEGRAM_COPY_GATE_MATCHER =
 export const SLACK_COPY_GATE_MATCHER =
   'mcp__plugin_slack-channel_slack__reply|mcp__plugin_slack-channel_slack__edit_message'
 
+// DISCORDCOPYGATE1222. The same two tools on Discord. The hook's own dispatch has had a Discord branch since
+// GATEDISCORD905 and the main agent's committed .claude/settings.json routes both tools to it, but no sub-agent matcher
+// named them: a sub-agent's Discord reply went out unaudited while the same text was blocked on Telegram and Slack.
+export const DISCORD_COPY_GATE_MATCHER =
+  'mcp__plugin_discord_discord__reply|mcp__plugin_discord_discord__edit_message'
+
+// TEAMSCOPYGATE2-1218. The Teams tools that send text of ours, the same list as the main agent's committed project
+// settings (.claude/settings.json). Measured 2026-12-18: no sub-agent on this host owns a Teams bot yet; the matcher is
+// wired anyway, so the next install that gives one a Teams bot does not start without the gate.
+export const TEAMS_COPY_GATE_MATCHER =
+  'mcp__plugin_teams_teams__reply|mcp__plugin_teams_teams__edit_message|mcp__plugin_teams_teams__create_poll'
+  + '|mcp__plugin_teams_teams__dm_member|mcp__plugin_teams_teams__post_to_channel|mcp__plugin_teams_teams__send_file'
+  + '|mcp__plugin_teams_teams__send_activity_notification|mcp__plugin_teams_teams__status_update'
+  + '|mcp__plugin_teams_teams__create_planner_task|mcp__plugin_teams_teams__create_channel'
+
+// GROMZOCOPYGATE1218. The gromzo-channel plugin's tools that send text of ours (typing, download_attachment and history
+// carry none). Measured 2026-12-18: no settings file on this host, nor this scaffold, routed it to the gate, so a
+// Claude agent's Gromzo reply went out unaudited; the hook's gromzo branch already read it (the Codex relay's path).
+// GROMZODECISIONCOPYGATE1218: decision_post too, the decision card's title, body and options (plugin 0.3.11).
+export const GROMZO_COPY_GATE_MATCHER = 'mcp__plugin_gromzo-channel_gromzo__reply|mcp__plugin_gromzo-channel_gromzo__decision_post'
+
+// A copy-gate entry whose matcher names only gromzo-channel tools: this matcher, or an older one of #3635 (the reply
+// alone), which the injector replaces instead of leaving a second entry beside it.
+function isGromzoOnlyMatcher(m: unknown): boolean {
+  return typeof m === 'string' && m.split('|').every((t) => t.startsWith('mcp__plugin_gromzo-channel_gromzo__'))
+}
+
 // Which agents get the outgoing-copy gate on their Telegram send tools: every
 // sub-agent. The MAIN agent is exempt HERE only because it already carries the
 // same hook in its own committed project settings (.claude/settings.json);
@@ -3035,6 +3198,33 @@ export function agentGetsTelegramCopyGate(name: string): boolean {
 // its own committed project settings.
 export function agentGetsSlackCopyGate(name: string): boolean {
   return name !== MAIN_AGENT_ID
+}
+
+// Fork decision (card 2ff2428c): a channel copy gate is wired only for an agent that has the channel (primary, extra,
+// or a channel .env of its own), so a Telegram or channel-less agent's settings.json stays untouched.
+function agentHasChannel(name: string, provider: 'discord' | 'teams'): boolean {
+  if (existsSync(join(agentDir(name), '.claude', 'channels', provider, '.env'))) return true
+  try {
+    const config = JSON.parse(readFileSync(join(agentDir(name), 'agent-config.json'), 'utf-8')) as
+      { channelProvider?: unknown; extraChannels?: unknown }
+    return config.channelProvider === provider
+      || (Array.isArray(config.extraChannels) && config.extraChannels.includes(provider))
+  } catch { return false }
+}
+
+// Discord (DISCORDCOPYGATE1222): every sub-agent that has the channel.
+export function agentGetsDiscordCopyGate(name: string): boolean {
+  return name !== MAIN_AGENT_ID && agentHasChannel(name, 'discord')
+}
+
+// Teams (TEAMSCOPYGATE2-1218): every sub-agent that has the channel.
+export function agentGetsTeamsCopyGate(name: string): boolean {
+  return name !== MAIN_AGENT_ID && agentHasChannel(name, 'teams')
+}
+
+// Gromzo (GROMZOCOPYGATE1218): every sub-agent that has the channel.
+export function agentGetsGromzoCopyGate(name: string): boolean {
+  return name !== MAIN_AGENT_ID && readAgentGromzo(name)
 }
 
 // Idempotently wire the outgoing-copy-gate PreToolUse hook onto the Telegram
@@ -3083,6 +3273,81 @@ export function injectSlackCopyGate(existing: Record<string, unknown>): void {
       const j = JSON.stringify(e)
       if (!j.includes('outgoing-copy-gate.py')) return true
       return (e as { matcher?: unknown })?.matcher !== SLACK_COPY_GATE_MATCHER
+    }),
+    entry,
+  ]
+}
+
+// Same shape as injectSlackCopyGate, for the Discord send tools (DISCORDCOPYGATE1222).
+export function injectDiscordCopyGate(existing: Record<string, unknown>): void {
+  const hooks = (existing.hooks && typeof existing.hooks === 'object'
+    ? existing.hooks
+    : (existing.hooks = {})) as Record<string, unknown>
+  const command = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'outgoing-copy-gate.py'))
+  // Registration guard: a /tmp or missing path must never enter shared settings.
+  if (isUnsafeHookCommand(command)) return
+  const entry = {
+    matcher: DISCORD_COPY_GATE_MATCHER,
+    hooks: [gateHookHandler(command)],
+  }
+  const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
+  hooks.PreToolUse = [
+    ...prev.filter((e) => {
+      const j = JSON.stringify(e)
+      if (!j.includes('outgoing-copy-gate.py')) return true
+      return (e as { matcher?: unknown })?.matcher !== DISCORD_COPY_GATE_MATCHER
+    }),
+    entry,
+  ]
+}
+
+// TEAMSCOPYGATE3-1218: a copy-gate entry whose matcher names Teams tools only is an earlier Teams list, which the
+// current one replaces (else every widening would leave the older entry behind and the gate would run twice).
+function isTeamsOnlyMatcher(m: unknown): boolean {
+  return typeof m === 'string' && m.split('|').every((t) => t.startsWith('mcp__plugin_teams_teams__'))
+}
+
+// Same shape as injectTelegramCopyGate, for the Teams send tools (TEAMSCOPYGATE2-1218).
+export function injectTeamsCopyGate(existing: Record<string, unknown>): void {
+  const hooks = (existing.hooks && typeof existing.hooks === 'object'
+    ? existing.hooks
+    : (existing.hooks = {})) as Record<string, unknown>
+  const command = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'outgoing-copy-gate.py'))
+  // Registration guard: a /tmp or missing path must never enter shared settings.
+  if (isUnsafeHookCommand(command)) return
+  const entry = {
+    matcher: TEAMS_COPY_GATE_MATCHER,
+    hooks: [gateHookHandler(command)],
+  }
+  const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
+  hooks.PreToolUse = [
+    ...prev.filter((e) => {
+      const j = JSON.stringify(e)
+      if (!j.includes('outgoing-copy-gate.py')) return true
+      return !isTeamsOnlyMatcher((e as { matcher?: unknown })?.matcher)
+    }),
+    entry,
+  ]
+}
+
+// Same shape as injectSlackCopyGate, for the Gromzo send tool (GROMZOCOPYGATE1218).
+export function injectGromzoCopyGate(existing: Record<string, unknown>): void {
+  const hooks = (existing.hooks && typeof existing.hooks === 'object'
+    ? existing.hooks
+    : (existing.hooks = {})) as Record<string, unknown>
+  const command = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'outgoing-copy-gate.py'))
+  // Registration guard: a /tmp or missing path must never enter shared settings.
+  if (isUnsafeHookCommand(command)) return
+  const entry = {
+    matcher: GROMZO_COPY_GATE_MATCHER,
+    hooks: [gateHookHandler(command)],
+  }
+  const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
+  hooks.PreToolUse = [
+    ...prev.filter((e) => {
+      const j = JSON.stringify(e)
+      if (!j.includes('outgoing-copy-gate.py')) return true
+      return !isGromzoOnlyMatcher((e as { matcher?: unknown })?.matcher)
     }),
     entry,
   ]
@@ -3190,6 +3455,8 @@ export function agentGetsDestructiveGate(name: string, profile?: ProfileTemplate
 // operator-wired (the doc shows how). UNTRUSTEDREAD1126: Read is in the group too, because a browser snapshot or a
 // download saved to disk is the same external text read back from a file; the hook acts only on files in an
 // untrusted directory (`.playwright-mcp` and the operator's list) and returns silently on every other Read.
+// BASHOUTMARKBUILD1221 (not wired in this fork, card 2ff2428c): upstream puts Bash in the group too: a command can print the same external text (a pull request, a page, a
+// mail). The hook acts only on commands that name a listed reader and returns silently on every other one.
 export const WEBSEARCH_ENVELOPE_SCRIPT = 'browser-content-notice.py'
 export const ENVELOPE_TOOLS = ['WebSearch', 'WebFetch', 'Read'] as const
 // CLAUDEAICONN1205: the hosted claude.ai connectors (Gmail, Google Calendar, Google Drive, Claude Docs) reach the agent as
@@ -3198,15 +3465,28 @@ export const ENVELOPE_TOOLS = ['WebSearch', 'WebFetch', 'Read'] as const
 // documents as the catalog servers, and before this their output reached the agent with no envelope and no label.
 // The two logged-in browser servers seen live (mcp__Claude_Browser__, mcp__claude-in-chrome__) return page text,
 // like playwright (Revizor 98e19bf6 injection finding, gap 1).
-export const ENVELOPE_MCP_SERVERS = ['gmail', 'gmail-v2', 'google-calendar', 'google-drive', 'playwright', 'stripe', 'claude_ai_Gmail', 'claude_ai_Google_Calendar', 'claude_ai_Google_Drive', 'claude_ai_Claude_Docs', 'Claude_Browser', 'claude-in-chrome', 'google-workspace'] as const
+export const ENVELOPE_MCP_SERVERS = ['gmail', 'gmail-v2', 'google-calendar', 'google-drive', 'playwright', 'stripe', 'claude_ai_Gmail', 'claude_ai_Google_Calendar', 'claude_ai_Google_Drive', 'claude_ai_Claude_Docs', 'Claude_Browser', 'claude-in-chrome', 'google-workspace',
+  // ENVSUFFIX1215: a second account of a catalog server is wired under a suffixed name (gmail-erik, google-drive-erik,
+  // google-calendar-maslenaptar; measured 2026-12-15 on a live install, two agents, six servers). Same mail, invites
+  // and Drive files, and before this their output reached the agent with no envelope and was logged with its payload.
+  // Regex fragments, not names: the list is only ever joined into the matcher.
+  'gmail-[A-Za-z0-9-]+', 'google-calendar-[A-Za-z0-9-]+', 'google-drive-[A-Za-z0-9-]+',
+  // CONNENVELOPE1224: a server named after connectors.hu, in any case, also as a hosted claude.ai connector
+  '[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Oo][Rr][Ss][A-Za-z0-9_-]*', 'claude_ai_[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Oo][Rr][Ss][A-Za-z0-9_-]*'] as const
+// CONNENVELOPE1224: connectors.hu serves many connectors behind one server, whose name the user picks; its tools are named
+// <connector>_<tool> whatever that name is. These connectors bring text others can author (mail, CRM notes, invoices,
+// orders, payment notes). nav_ is an ordinary word (navigation), so there the whole tool names count, not the prefix.
+export const CONNECTORS_HU_TOOL_PREFIXES = ['google_workspace', 'icloud_mail', 'icloud_calendar', 'microsoft', 'minicrm', 'pipedrive', 'billingo', 'szamlazz_hu', 'unas', 'wise'] as const
+export const CONNECTORS_HU_NAV_TOOLS = ['query_taxpayer', 'query_invoice_data', 'query_invoice_digest', 'query_invoice_check', 'query_invoice_chain_digest',
+  'query_transaction_status', 'query_transaction_list', 'manage_invoice', 'manage_annulment'] as const
 // GWSENVELOPE1207: the google-workspace MCP server (workspace-mcp) reads the same mail, invites, Drive files and Docs through
 // manage_email, manage_calendar, manage_drive, manage_docs and manage_sheets; measured 2026-12-07 on a live install, 844
 // transcripts used it and none of its results reached the envelope log. The whole server joins: a send or a draft result
 // wrapped in an envelope costs nothing, a read left bare is the injection path.
-// Read is anchored: the matcher is an unanchored regex (it holds `(` and `.*`), and a bare `Read` alternative would
+// Read and Bash are anchored: the matcher is an unanchored regex (it holds `(` and `.*`), and a bare `Read` alternative would
 // also fire on any tool whose name merely contains it (an MCP `...ReadFile`), which the hook would then wrap as a
 // web payload.
-export const WEBSEARCH_ENVELOPE_MATCHER = `WebSearch|WebFetch|^Read$|mcp__(${ENVELOPE_MCP_SERVERS.join('|')})__.*`
+export const WEBSEARCH_ENVELOPE_MATCHER = `WebSearch|WebFetch|^Read$|mcp__(${ENVELOPE_MCP_SERVERS.join('|')})__.*|mcp__.+__(${CONNECTORS_HU_TOOL_PREFIXES.join('|')})_|mcp__.+__nav_(${CONNECTORS_HU_NAV_TOOLS.join('|')})$`
 // The managed matcher before MCPUNTRUSTED1114: still ours, so it is migrated, not kept as an operator group.
 const LEGACY_ENVELOPE_MATCHER = 'WebSearch|WebFetch'
 // GWSENVELOPEFLEET1208: the managed matcher before stripe joined it (#2809). Also ours, migrated in place. Measured
@@ -3220,6 +3500,12 @@ const PRE_READ_ENVELOPE_MATCHER = 'WebSearch|WebFetch|mcp__(gmail|gmail-v2|googl
 const PRE_CONNECTOR_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe)__.*'
 // GWSENVELOPE1207: the managed matcher before google-workspace joined it. Also ours, migrated in place.
 const PRE_GWS_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome)__.*'
+// BASHOUTMARKBUILD1221: the managed matcher before Bash joined it. Also ours, migrated in place.
+const PRE_BASH_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace)__.*'
+// ENVSUFFIX1215: the managed matcher before the suffixed second-account servers joined it. Also ours, migrated in place.
+const PRE_SUFFIX_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|^Bash$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace)__.*'
+// CONNENVELOPE1224: the managed matcher before the connectors.hu tools joined it. Also ours, migrated in place.
+const PRE_CONNECTORS_HU_ENVELOPE_MATCHER = 'WebSearch|WebFetch|^Read$|^Bash$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace|gmail-[A-Za-z0-9-]+|google-calendar-[A-Za-z0-9-]+|google-drive-[A-Za-z0-9-]+)__.*'
 
 // A settings.json hook command, not text in a CLAUDE.md: after a host move the
 // startup migration (ensureWebSearchEnvelope) sees the command no longer wired
@@ -3276,7 +3562,8 @@ export function injectWebSearchEnvelope(existing: Record<string, unknown>): bool
     const managed = typeof g?.matcher === 'string' && (
       g.matcher === WEBSEARCH_ENVELOPE_MATCHER || g.matcher === LEGACY_ENVELOPE_MATCHER || g.matcher === PRE_STRIPE_ENVELOPE_MATCHER ||
       g.matcher === PRE_READ_ENVELOPE_MATCHER ||
-      g.matcher === PRE_CONNECTOR_ENVELOPE_MATCHER || g.matcher === PRE_GWS_ENVELOPE_MATCHER ||
+      g.matcher === PRE_CONNECTOR_ENVELOPE_MATCHER || g.matcher === PRE_GWS_ENVELOPE_MATCHER || g.matcher === PRE_BASH_ENVELOPE_MATCHER ||
+      g.matcher === PRE_SUFFIX_ENVELOPE_MATCHER || g.matcher === PRE_CONNECTORS_HU_ENVELOPE_MATCHER ||
       // a single envelope tool name; this also migrates the old WebSearch-only group
       (ENVELOPE_TOOLS as readonly string[]).includes(g.matcher))
     if (!managed || !Array.isArray(g.hooks)) {
@@ -3306,6 +3593,31 @@ export function injectWebSearchEnvelope(existing: Record<string, unknown>): bool
   }
   hooks.PostToolUse = kept
   return JSON.stringify(hooks.PostToolUse) !== before
+}
+
+// BASHOUTMARKBUILD1221: a command that exits non-zero fires PostToolUseFailure, never PostToolUse, and its output still
+// reaches the model. The same hook labels it there, for Bash only. A managed group already in place is left where it is.
+export function injectBashFailureLabel(existing: Record<string, unknown>): boolean {
+  const hooks = (existing.hooks && typeof existing.hooks === 'object'
+    ? existing.hooks
+    : (existing.hooks = {})) as Record<string, unknown>
+  const command = webSearchEnvelopeCommand()
+  if (isUnsafeHookCommand(command)) return false
+  type G = { matcher?: unknown; hooks?: Array<{ command?: unknown }> }
+  const groups = (Array.isArray(hooks.PostToolUseFailure) ? hooks.PostToolUseFailure : []) as G[]
+  const isEnvelope = (h: { command?: unknown }) => typeof h?.command === 'string' && h.command.includes(WEBSEARCH_ENVELOPE_SCRIPT)
+  // ours from an earlier install path: only the command changes
+  let changed = false
+  for (const g of groups) {
+    if (g?.matcher !== 'Bash' || !Array.isArray(g.hooks)) continue
+    for (const h of g.hooks) if (isEnvelope(h) && h.command !== command) { h.command = command; changed = true }
+  }
+  if (!groups.some((g) => Array.isArray(g?.hooks) && g.hooks.some(isEnvelope) && envelopeToolsCovered(g.matcher).has('Bash'))) {
+    groups.push({ matcher: 'Bash', hooks: [{ type: 'command', command, timeout: 10 } as { command: string }] })
+    changed = true
+  }
+  hooks.PostToolUseFailure = groups
+  return changed
 }
 
 // Startup migration twin for the EXISTING fleet (the scaffold rewrites a
@@ -3587,6 +3899,69 @@ export function ensureSlackCopyGate(name: string): boolean {
     && hookCommandWired(JSON.stringify(e), command))
   if (wiredHere) return false
   injectSlackCopyGate(settings)
+  atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
+  return true
+}
+
+// Same migration for the Discord send tools (DISCORDCOPYGATE1222).
+export function ensureDiscordCopyGate(name: string): boolean {
+  if (!agentGetsDiscordCopyGate(name)) return false
+  const settingsPath = agentSettingsPath(name)
+  if (!existsSync(settingsPath)) return false
+  let settings: Record<string, unknown> = {}
+  try { settings = JSON.parse(readFileSync(settingsPath, 'utf-8')) } catch { return false }
+  const command = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'outgoing-copy-gate.py'))
+  const hooks = (settings.hooks && typeof settings.hooks === 'object')
+    ? settings.hooks as Record<string, unknown>
+    : {}
+  const ptu = Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse : []
+  // The exact command on THIS matcher's entry (HOOKFAILCLOSED1202), as for Telegram and Slack above.
+  const wiredHere = ptu.some((e) => (e as { matcher?: unknown })?.matcher === DISCORD_COPY_GATE_MATCHER
+    && hookCommandWired(JSON.stringify(e), command))
+  if (wiredHere) return false
+  injectDiscordCopyGate(settings)
+  atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
+  return true
+}
+
+// Same migration for the Teams send tools (TEAMSCOPYGATE2-1218).
+export function ensureTeamsCopyGate(name: string): boolean {
+  if (!agentGetsTeamsCopyGate(name)) return false
+  const settingsPath = agentSettingsPath(name)
+  if (!existsSync(settingsPath)) return false
+  let settings: Record<string, unknown> = {}
+  try { settings = JSON.parse(readFileSync(settingsPath, 'utf-8')) } catch { return false }
+  const command = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'outgoing-copy-gate.py'))
+  const hooks = (settings.hooks && typeof settings.hooks === 'object')
+    ? settings.hooks as Record<string, unknown>
+    : {}
+  const ptu = Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse : []
+  // The exact command on THIS matcher's entry (HOOKFAILCLOSED1202), as for Telegram above.
+  const wiredHere = ptu.some((e) => (e as { matcher?: unknown })?.matcher === TEAMS_COPY_GATE_MATCHER
+    && hookCommandWired(JSON.stringify(e), command))
+  if (wiredHere) return false
+  injectTeamsCopyGate(settings)
+  atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
+  return true
+}
+
+// Same migration for the Gromzo send tool (GROMZOCOPYGATE1218).
+export function ensureGromzoCopyGate(name: string): boolean {
+  if (!agentGetsGromzoCopyGate(name)) return false
+  const settingsPath = agentSettingsPath(name)
+  if (!existsSync(settingsPath)) return false
+  let settings: Record<string, unknown> = {}
+  try { settings = JSON.parse(readFileSync(settingsPath, 'utf-8')) } catch { return false }
+  const command = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'outgoing-copy-gate.py'))
+  const hooks = (settings.hooks && typeof settings.hooks === 'object')
+    ? settings.hooks as Record<string, unknown>
+    : {}
+  const ptu = Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse : []
+  // The exact command on THIS matcher's entry (HOOKFAILCLOSED1202), as for Telegram above.
+  const wiredHere = ptu.some((e) => (e as { matcher?: unknown })?.matcher === GROMZO_COPY_GATE_MATCHER
+    && hookCommandWired(JSON.stringify(e), command))
+  if (wiredHere) return false
+  injectGromzoCopyGate(settings)
   atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
   return true
 }
@@ -3971,7 +4346,7 @@ function renderPostureBlock(text: string, posture: QuarantineReaderPosture): str
 // production passes nothing (the profile is read from the agent's config) and
 // only tests supply one, so the opt-in gate can be exercised without writing a
 // fixture into templates/profiles/ where every other suite would see it.
-export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemplate, readExceptionConfig = readAgentSendExceptions): boolean {
+export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemplate, readExceptionConfig = readAgentSendExceptions, readMcpSendGrant = readAgentMcpSendGrant): boolean {
   if (name === MAIN_AGENT_ID) return false
   const settingsPath = agentSettingsPath(name)
   if (!existsSync(settingsPath)) return false
@@ -3993,7 +4368,7 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
     ? hookCommand(join(PROJECT_ROOT, 'scripts', 'email-send-gate.mjs'), [EMAIL_THREAD_REPLY_FLAG, EMAIL_AGENT_FLAG, name])
     : hookCommand(join(PROJECT_ROOT, 'scripts', 'email-send-gate.mjs'), [EMAIL_AGENT_FLAG, name])
   const approvalExpected: Record<string, unknown> = {}
-  if (readExceptionConfig(name)) injectEmailApprovalGate(approvalExpected)
+  if (readExceptionConfig(name) || readMcpSendGrant(name)) injectEmailApprovalGate(approvalExpected)
   const expectedApprovals = ((approvalExpected.hooks as Record<string, unknown> | undefined)?.PreToolUse ?? []) as unknown[]
   // EXACTAPPROVALREMOVE: count on the SAME exact-command match removeEmailApprovalGate
   // uses, not a substring -- an entry carrying the exact approval hook plus sibling
@@ -4250,6 +4625,19 @@ export function decideDefaultTaskSeed(seedWhen: DefaultTaskSeedWhen | undefined,
 }
 
 /**
+ * The files of a shipped task, relative to its directory: the top-level ones and the regular files right under
+ * references/, which a SKILL.md points at (TASKTEXTSIZE1223; the shell seeders copy the same set). Any other nested
+ * directory is left out rather than letting a read throw EISDIR and abort the whole seed for every remaining task.
+ */
+function shippedTaskFiles(src: string): string[] {
+  return readdirSync(src).flatMap((file) => {
+    if (!statSync(join(src, file)).isDirectory()) return [file]
+    if (file !== 'references') return []
+    return readdirSync(join(src, file)).map((ref) => join(file, ref)).filter((ref) => isRegularFile(join(src, ref)))
+  })
+}
+
+/**
  * Seeds the repo's top-level scheduled tasks into ~/.claude. `lang` (PERSONAESC1107 seed A): the install's agent-text
  * language, read only; on en a Markdown file comes from i18n/en/<its repo path> when that exists (src/web/seed-lang.ts,
  * the same rule as the shell seeders). A parameter so a test does not depend on the checkout's .env and CLAUDE.md.
@@ -4283,13 +4671,10 @@ export function ensureDefaultScheduledTasks(lang: AgentTextLang = agentTextLang(
       continue
     }
     mkdirSync(dest, { recursive: true })
-    for (const file of readdirSync(src)) {
+    for (const file of shippedTaskFiles(src)) {
       const srcFile = join(src, file)
       const destFile = join(dest, file)
-      // Seeded task dirs are flat; skip any nested directory rather than
-      // letting readFileSync/copyFileSync throw EISDIR and abort the whole
-      // seed for every remaining task.
-      if (statSync(srcFile).isDirectory()) continue
+      mkdirSync(dirname(destFile), { recursive: true })
       if (file === 'task-config.json') {
         copyTaskConfigWithAgentRewrite(srcFile, destFile)
       } else {
@@ -4353,7 +4738,7 @@ export function scaffoldAgentDir(name: string) {
   // Best-effort: a failure must not abort agent creation -- the generated
   // CLAUDE.md then falls back to the shared token path (dashboardTokenPathFor),
   // and startAgentProcess() retries the provisioning on every start.
-  if (agentTokensEnabled()) {
+  if (agentTokenMode(name) !== 'off') {
     try {
       ensureAgentToken(name)
     } catch (err) {
@@ -4403,8 +4788,8 @@ export function scaffoldAgentDir(name: string) {
   // CODEXCONFHATAR1212: a pending boundary value renders nothing for Codex (no overrides, no seat) until confirmed.
   if (engineConfig.engine === 'codex' && !engineConfig.pending?.length) {
     validateAgentEngineConfig(name, engineValidationInput(name, engineConfig))
-    const servers = JSON.parse(readFileSync(mcpJson, 'utf-8')).mcpServers ?? {}
-    scaffoldCodexHome(engineConfig.codexConfigDir!, dir, servers, engineConfig.codexIdentity, { profile: engineConfig.codexSandbox, agentName: name, gromzo: readAgentGromzo(name) })
+    const servers = parseMcpServers(readAgentConfigFile(mcpJson, engineConfig.codexSandbox === 'relay'), mcpJson)
+    scaffoldCodexHome(engineConfig.codexConfigDir!, dir, servers, engineConfig.codexIdentity, { profile: engineConfig.codexSandbox, agentName: name, webSearch: engineConfig.codexWebSearch, gromzo: readAgentGromzo(name), telegram: codexTelegramChannel(name) })
   }
 }
 
@@ -4704,7 +5089,7 @@ function autonomyLevel2Strict(name: string): string[] {
     'Csak 0-s kilépési kód (HTTP 200) után végezd el a műveletet. 409 (already_consumed, expired, not_approved, hash_mismatch) = NE csináld: kérj új jóváhagyást.',
     // AGENT_TOKENS: the helper sends the agent's OWN token (PR-A0), so the same 403 as the curl recipe's applies.
     ...(ownToken ? [ownTokenConsume403(name)] : []),
-    'Ha a kérésben content_hash volt (`--content-hash <h>`), a felhasználásban is ugyanazt add meg (`--content-hash <h>`). Kivétel: email_send és data_delete kategóriánál NE hívd (409 wrong_category); azokat a küldés, illetve a törlés útja maga használja fel.',
+    'Ha a kérésben content_hash volt (`--content-hash <h>`), a felhasználásban is ugyanazt add meg (`--content-hash <h>`). Kivétel: email_send és data_delete kategóriánál NE hívd (409 wrong_category); azokat a küldés, illetve a törlés útja maga használja fel. A calendar_invite sorra se hívd (409 wrong_category).',
   ]
 }
 
@@ -4766,7 +5151,7 @@ export function buildAutonomyBody(name: string, helper = true, strict = false): 
       // one), so the way out is a new row the main agent files, not a grant of
       // this id. Only said where the recipe really uses the agent's own token.
       ...(tokenPath === mainTokenPath() ? [] : [ownTokenConsume403(name)]),
-      'Ha a kérésben content_hash volt, a felhasználásban is ugyanazt add meg. Kivétel: email_send és data_delete kategóriánál NE hívd (409 wrong_category); azokat a küldés, illetve a törlés útja maga használja fel.',
+      'Ha a kérésben content_hash volt, a felhasználásban is ugyanazt add meg. Kivétel: email_send és data_delete kategóriánál NE hívd (409 wrong_category); azokat a küldés, illetve a törlés útja maga használja fel. A calendar_invite sorra se hívd (409 wrong_category).',
     ]),
     '',
     '**Level 3 (autonóm)**: elvégzed a műveletet, majd utána jelented a főágensnek.',
@@ -5390,13 +5775,25 @@ export function ensureFleetBaseRulesSection(name: string, driveFolder: string): 
 // ensure*Section passes; a file already on the current root is not rewritten.
 // Returns true when the file changed, so the caller can log which agents were
 // re-anchored and from which foreign roots.
+//
+// HOSTMOVEMAINMD1218: the main agent's CLAUDE.md is the one at the project
+// root (as in ensureSoulSection), not agents/<main>/CLAUDE.md, which does not
+// exist. Before this the web.ts boot loop called the function for the main agent
+// too, but it looked in the empty agents/<main>/ dir and returned false, so the
+// main CLAUDE.md never followed a host move. Measured 2026-12-18 on a Linux
+// install moved from another home: its skill-lint line still named the old
+// home, which this user cannot read, so the email-approval gate (correctly,
+// fail-closed) counted `node <unreadable script>` as a possible send and denied
+// the linter run the CLAUDE.md makes mandatory after every skill edit.
 export function ensureProjectRootInClaudeMd(name: string): boolean {
-  const claudeMdPath = join(agentDir(name), 'CLAUDE.md')
+  const claudeMdPath = join(name === MAIN_AGENT_ID ? PROJECT_ROOT : agentDir(name), 'CLAUDE.md')
   if (!existsSync(claudeMdPath)) return false
+  const plainOnly = readsPlainFilesOnly(name)
   let existing: string
   try {
-    existing = readFileSync(claudeMdPath, 'utf-8')
-  } catch {
+    existing = readAgentConfigFile(claudeMdPath, plainOnly)
+  } catch (err) {
+    if (plainOnly) logger.warn({ err, agent: name, path: claudeMdPath }, 'ensureProjectRootInClaudeMd: skipped, CLAUDE.md is not a plain readable file')
     return false
   }
   const r = rewriteForeignProjectRoot(existing, PROJECT_ROOT)
@@ -6224,8 +6621,9 @@ export function ensureMemorySearchLabelSection(name: string): void {
   const hasBlock = MEMORY_SEARCH_LABEL_BLOCK_RE.test(existing)
   // Already carries the label from the generating surface (#1380) and has no
   // block of ours: nothing to back-fill, and a second copy would only cost
-  // context on every session start.
-  if (!hasBlock && /x-memory-search/i.test(existing)) return
+  // context on every session start. A mention in the operator's shared rules is
+  // not that documentation.
+  if (!hasBlock && /x-memory-search/i.test(withoutBlock(existing, SHARED_RULES_BLOCK))) return
 
   const helper = agentUsesApiHelper(name)
   const block = sectionBlock(claudeMdPath, MEMORY_SEARCH_LABEL_BEGIN, MEMORY_SEARCH_LABEL_END, MEMORY_SEARCH_LABEL_BLOCK_RE,
@@ -6379,13 +6777,18 @@ export function buildFleetAuthBody(): string {
     'AMI VISZONT MEGSZEGHETETLEN:',
     '',
     '1. Ha egy agent "Not logged in"-t mutat, a javítás a TOKEN-FORRÁS, nem egy kézzel',
-    '   elhelyezett vagy symlinkelt `.credentials.json`. A kézi credential-elhelyezés hozta',
-    '   vissza a 401-kaszkádot minden alkalommal: a lejárt fájl a Claude Code precedenciája',
-    '   miatt akkor is nyer az érvényes env-tokennel szemben, ha az ott van mellette.',
+    '   elhelyezett vagy symlinkelt `.credentials.json`: a kézzel kitett fájl lejár, és semmi',
+    '   nem jelzi. (A 2.1.354-es Claude Code-on mérve, 2026-12-23: az átadott env-token a',
+    '   lejárt fájl mellett is nyer; a korábbi 401-kaszkád idején úgy figyeltük meg, hogy a',
+    '   lejárt fájl nyert. A Keychain-belépést nem mértük.)',
     '2. SOHA ne másold át másik agent tokenjét vagy credentialjét. Új agent SAJÁT,',
     '   per-agent tokent és saját külső-szolgáltatás setupot kap (saját email, egyedi port,',
     '   saját creds-könyvtár, saját OAuth). A másolás auditálhatatlan, és más megbízó',
     '   adatához is hozzáférést ad.',
+    '3. Folyamatokat CSAK így listázz: `ps -axo pid,ppid,lstart,comm`. A `ps aux` és a `pgrep -fl`',
+    '   tilos: más folyamatok parancssorát és környezeti változóit is kiírhatja, tokennel együtt.',
+    '   A `pgrep -f` csak `-l` és `-a` nélkül mehet, ha elég az azonosító. Teljes parancssort csak egy már',
+    '   ismert, saját folyamat azonosítójára kérj le, és azt se tedd üzenetbe vagy kártyára.',
   ].join('\n')
 }
 
@@ -6408,8 +6811,9 @@ export function ensureFleetAuthSection(name: string): void {
   }
 
   const hasBlock = FLEET_AUTH_BLOCK_RE.test(existing)
-  // Hand-written copy already present and no block of ours: leave it alone.
-  if (!hasBlock && /AUTH-szabály/i.test(existing)) return
+  // Hand-written copy already present and no block of ours: leave it alone. The
+  // operator's shared rules are no such copy.
+  if (!hasBlock && /AUTH-szabály/i.test(withoutBlock(existing, SHARED_RULES_BLOCK))) return
 
   const block = sectionBlock(claudeMdPath, FLEET_AUTH_BEGIN, FLEET_AUTH_END, FLEET_AUTH_BLOCK_RE, buildFleetAuthBody(), 'fleet-auth', name)
   const updated = hasBlock
@@ -6784,7 +7188,76 @@ export function ensureTimeHandlingSection(name: string): boolean {
   return true
 }
 
+/**
+ * A new agent's CLAUDE.md. The model writes only what is about this agent; the rules every agent shares are put after it
+ * here, word for word. They used to be in the prompt with "copy them exactly", so most of the answer was a copy of text
+ * this process already had: slow, and true to the rules only as far as the model copied well.
+ */
 export async function generateClaudeMd(name: string, description: string, model: string): Promise<string> {
+  const fixed = await claudeMdFixedSections(name)
+  const prompt = agentTextLang() === 'en'
+    ? buildClaudeMdPromptEn({ name, description, model, ownerName: OWNER_NAME, fixed })
+    : `You are creating the CLAUDE.md (project instructions) file for an AI agent.
+Agent name: ${name}
+Description of what the agent should do: ${description}
+Model: ${model}
+
+Generate a comprehensive CLAUDE.md that includes:
+- Clear role and responsibilities based on the description above
+- Behavioral guidelines
+- Communication style
+- Language rules (Hungarian with ${OWNER_NAME}, English for code/technical)
+- Tool usage guidelines relevant to the agent's role
+- Any domain-specific instructions
+
+The owner's name is ${OWNER_NAME}. Use this exact name everywhere the CLAUDE.md
+refers to the owner/user. Do not substitute or invent any other name.
+
+IMPORTANT FORMATTING RULES:
+- Write ALL Hungarian text with proper accents (á, é, í, ó, ö, ő, ú, ü, ű). NEVER write Hungarian without accents.
+- The agent's first line description should reflect what the user typed as description, in Hungarian with accents.
+- Never use em dash (—), only simple hyphen (-).
+
+${appendedSectionsNote(fixed)}
+
+Output ONLY the markdown content, no code fences.`
+
+  const { text, error } = await runAgent(prompt)
+  if (!text) throw new Error(error ? blockedHint('CLAUDE.md', error) : noOutputHint('CLAUDE.md'))
+  let cleaned = text.trim()
+  if (cleaned.startsWith('```')) {
+    cleaned = cleaned.replace(/^```\w*\n?/, '').replace(/\n?```$/, '')
+  }
+  // A shared section the model wrote anyway is dropped, or the file would carry a rule twice, the second time reworded.
+  // Matched by the start of its heading, as the model analysis matches them (agentOwnText): the model shortens headings.
+  // So an own section whose heading starts like a shared one goes too; the log says which headings were dropped.
+  const dropped: string[] = []
+  cleaned = dropSections(cleaned, (title, line) => {
+    const copied = isCopiedSection(title)
+    if (copied) dropped.push(line.slice(0, 120))
+    return copied
+  }).trim()
+  if (dropped.length) logger.info({ name, dropped }, 'new agent: sections of the generated CLAUDE.md dropped, their headings start like a shared section')
+  if (!cleaned) throw new Error(noOutputHint('CLAUDE.md'))
+  return withFixedSections(name, cleaned, fixed)
+}
+
+/**
+ * `own` (the generated text, or the template that stands in for it) followed by what every sub-agent's CLAUDE.md
+ * carries: the shared sections, then the marker-delimited blocks. Single source of truth for those: same builders as the
+ * ensure*Section() functions used on every subsequent respawn.
+ */
+export async function withFixedSections(name: string, own: string, fixed?: string): Promise<string> {
+  const helper = agentUsesApiHelper(name)
+  const strict = agentRunsStrict(name)
+  return own.trimEnd()
+    + '\n\n' + (fixed ?? await claudeMdFixedSections(name))
+    + '\n\n' + FLEET_ROSTER_BEGIN + '\n' + buildFleetRosterBody(name) + '\n' + FLEET_ROSTER_END
+    + '\n\n' + AUTONOMY_BEGIN + '\n' + buildAutonomyBody(name, helper, strict) + '\n' + AUTONOMY_END + '\n'
+}
+
+/** The sections every new sub-agent's CLAUDE.md shares, rendered for `name`, from the memory system to the fleet rules. */
+export async function claudeMdFixedSections(name: string): Promise<string> {
   // Distribution-safe default-drive line: only emit a concrete folder when this
   // install has one configured (OWNER_DRIVE_FOLDER). A fresh install with no
   // configured folder tells the agent to ask the owner instead of baking in
@@ -6816,36 +7289,13 @@ export async function generateClaudeMd(name: string, description: string, model:
   const R = strictPromptRecipes(name, strict)
   // The generated sections (autonomy, skill) are rendered as on every start: helper recipes unless the settings deny it.
   const helper = agentUsesApiHelper(name)
-  const prompt = agentTextLang() === 'en'
-    ? buildClaudeMdPromptEn({
-        name, description, model, ownerName: OWNER_NAME, appTz: APP_TZ, hostTz, driveFolder: ownerDriveFolder,
+  const text = agentTextLang() === 'en'
+    ? buildClaudeMdFixedSectionsEn({
+        ownerName: OWNER_NAME, appTz: APP_TZ, hostTz, driveFolder: ownerDriveFolder,
         agentsDir: join(PROJECT_ROOT, 'agents'), helper, R, skillSection: buildSkillSection(helper ? name : undefined, tokenPath),
         f: scaffoldFrags(name),
       })
-    : `You are creating the CLAUDE.md (project instructions) file for an AI agent.
-Agent name: ${name}
-Description of what the agent should do: ${description}
-Model: ${model}
-
-Generate a comprehensive CLAUDE.md that includes:
-- Clear role and responsibilities based on the description above
-- Behavioral guidelines
-- Communication style
-- Language rules (Hungarian with ${OWNER_NAME}, English for code/technical)
-- Tool usage guidelines relevant to the agent's role
-- Any domain-specific instructions
-
-The owner's name is ${OWNER_NAME}. Use this exact name everywhere the CLAUDE.md
-refers to the owner/user. Do not substitute or invent any other name.
-
-IMPORTANT FORMATTING RULES:
-- Write ALL Hungarian text with proper accents (á, é, í, ó, ö, ő, ú, ü, ű). NEVER write Hungarian without accents.
-- The agent's first line description should reflect what the user typed as description, in Hungarian with accents.
-- Never use em dash (—), only simple hyphen (-).
-
-IMPORTANT: The CLAUDE.md MUST include the following sections at the end (copy them exactly, replacing AGENT_NAME with ${name}):
-
-## Memoria rendszer
+    : `## Memoria rendszer
 
 A memoria 3 retegbol all (hot/warm/cold) + napi naplo.
 
@@ -6864,7 +7314,7 @@ Memória mentés:
 ${helper ? R.save : `curl -s -X POST ${dashboardOrigin}/api/memories -H "Content-Type: application/json" -H "Authorization: Bearer $(cat ${tokenPath})" -d '{"agent_id":"AGENT_NAME","content":"MIT","category":"CATEGORY","keywords":"kulcsszo1, kulcsszo2"}'`}
 
 Napi napló (append-only):
-${helper ? R.dailyLog : `curl -s -X POST ${dashboardOrigin}/api/daily-log -H "Content-Type: application/json" -H "Authorization: Bearer $(cat ${tokenPath})" -d '{"agent_id":"AGENT_NAME","content":"## HH:MM -- Tema\nMi tortent, mi lett az eredmeny"}'`}
+${helper ? R.dailyLog : `curl -s -X POST ${dashboardOrigin}/api/daily-log -H "Content-Type: application/json" -H "Authorization: Bearer $(cat ${tokenPath})" -d '{"agent_id":"AGENT_NAME","content":"## HH:MM -- Tema\\nMi tortent, mi lett az eredmeny"}'`}
 
 Keresés (mielőtt válaszolsz, nézd meg van-e releváns emlék):
 ${helper ? R.search : `curl -s -D /tmp/mem-fejlec-AGENT_NAME.txt -H "Authorization: Bearer $(cat ${tokenPath})" "${dashboardOrigin}/api/memories?agent=AGENT_NAME&q=KULCSSZO&category=warm"
@@ -6925,25 +7375,8 @@ mondanád egy toolra, hogy "nem elérhető":
 (Mért eset: HBCALMCP808. A heartbeat egy napig üres naptár-szekciót adott,
 miközben mind a 13 calendar-tool ott ült a saját deferred listájában.)
 
-${fleetBaseRulesTemplate({ agentName: name, lang: 'hu', helper, tokenPath, driveFolder: ownerDriveFolder })}
-
-Output ONLY the markdown content, no code fences.`
-
-  const { text, error } = await runAgent(prompt)
-  if (!text) throw new Error(error ? blockedHint('CLAUDE.md', error) : noOutputHint('CLAUDE.md'))
-  let cleaned = text.trim()
-  if (cleaned.startsWith('```')) {
-    cleaned = cleaned.replace(/^```\w*\n?/, '').replace(/\n?```$/, '')
-  }
-  // Append marker-delimited sections after LLM output so the model can never
-  // see or rewrite them. Single source of truth: same builders as the
-  // ensure*Section() functions used on every subsequent respawn.
-  const fleetBody = buildFleetRosterBody(name)
-  const autonomyBody = buildAutonomyBody(name, helper, strict)
-  cleaned = cleaned.trimEnd()
-    + '\n\n' + FLEET_ROSTER_BEGIN + '\n' + fleetBody + '\n' + FLEET_ROSTER_END
-    + '\n\n' + AUTONOMY_BEGIN + '\n' + autonomyBody + '\n' + AUTONOMY_END + '\n'
-  return cleaned
+${fleetBaseRulesTemplate({ agentName: name, lang: 'hu', helper, tokenPath, driveFolder: ownerDriveFolder })}`
+  return text.split('AGENT_NAME').join(name)
 }
 
 /** The inputs the two install-dependent rule texts depend on (plan 4.3, addendum (1)). */
