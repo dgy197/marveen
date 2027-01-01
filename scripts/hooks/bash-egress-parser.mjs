@@ -131,7 +131,7 @@ import { readFileSync, appendFileSync, realpathSync, mkdirSync, lstatSync } from
 import { fileURLToPath } from 'node:url'
 import { isAbsolute, dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
-import { maskInertLiterals } from '../self-pace-gate.mjs'
+import { altReadings, bothCaseReadings, caseTracker, everyReading, heredocReadings, maskInertLiterals } from '../self-pace-gate.mjs'
 import { joinShellLines, shellContext, CTX_CLASS } from '../shell-line-join.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -721,17 +721,29 @@ const PREFIX_OPT_VALUE = {
 const PREFIX_COMMANDS = new Set(['env', 'sudo', 'command', 'exec', 'time', 'nohup', 'nice', 'timeout', 'stdbuf', 'setsid', 'builtin'])
 const PREFIX_POSITIONALS = { timeout: 1 }
 const REDIR_WORD = /^\d*(?:<>|<<<|<<-?|<|>\||>>?|&>>?)&?/
+// The assignments bash takes before a command word: `a=1`, `a+=1`, `a[0]=1`, `a[i]+=1`. A subscript with blanks
+// (`a[1 + 1]=1`) is several words here; commandIndex runs on to the one that closes it.
+const ASSIGNMENT = /^[A-Za-z_]\w*(?:\[.*\])?\+?=/s
+// `coproc NAME` takes a name only before a compound command; before a simple one the next word is the command.
+const COMPOUND_START = /^(?:\(|(?:\{|\[\[|if|while|until|for|case|select)$)/
 // Index of the real command word in `mw` (a sub-command's words): assignments, prefix words and
 // the prefix commands' own options and arguments are skipped.
 export function commandIndex(mw) {
   let i = 0
   while (i < mw.length) {
     // `a=( x y )`: a compound array assignment runs nothing, up to the word that closes it.
-    if (/^[A-Za-z_][A-Za-z0-9_]*\+?=\(/.test(mw[i]) && !/\)$/.test(mw[i])) {
+    if (/^[A-Za-z_]\w*(?:\[.*\])?\+?=\(/s.test(mw[i]) && !/\)$/.test(mw[i])) {
       while (i < mw.length && !/\)$/.test(mw[i])) i++
       i++; continue
     }
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(mw[i])) { i++; continue }
+    if (ASSIGNMENT.test(mw[i])) { i++; continue }
+    // `X[1 + 2]=1`: the subscript is open at the end of the word; `cur[l]` is a glob, and the shell runs what it names
+    if (/^[A-Za-z_]\w*\[[^\]]*$/.test(mw[i])) {
+      let j = i + 1
+      while (j < mw.length && !/\]\+?=/.test(mw[j])) j++
+      if (j < mw.length) { i = j + 1; continue }
+    }
+    if (mw[i] === 'coproc') { i += COMPOUND_START.test(mw[i + 2] ?? '') ? 2 : 1; continue }
     // A redirection may stand before the command word: `<&3 bash`, `2>/dev/null curl ...` (#1931 review 8).
     const redir = REDIR_WORD.exec(mw[i])
     if (redir) { i += redir[0] === mw[i] ? 2 : 1; continue }
@@ -1067,17 +1079,20 @@ function expand(text, env) {
 // shell would run it (top level, inside "...", inside an unquoted-tag heredoc body). Inside '...',
 // $'...' and a quoted-tag heredoc body it is inert text. Lifting it there turned every HANDOFF.md
 // written with `cat > f <<'EOF'` that mentions a curl in backticks into a false deny.
-function substEnd(text, i) { // text[i..] starts with $( -> index just past the matching )
+// F21: a `)` that ends a case pattern (`case w in a) ...;; esac`) does not end the substitution (caseTracker).
+function substEnd(text, i, read = true) { // text[i..] starts with $( -> index just past the matching )
   let depth = 1, j = i + 2, q = null
+  const cases = caseTracker(text, read)
   while (j < text.length && depth > 0) {
     const c = text[j]
     if (q) { if (c === q) q = null; else if (c === '\\' && q === '"') j++ }
     else if (c === "'" || c === '"') q = c
     else if (c === '(') depth++
-    else if (c === ')') depth--
+    else if (c === ')') { if (!cases.pattern(depth)) depth-- }
+    else cases.see(j, depth)
     j++
   }
-  return j
+  return depth > 0 && read ? substEnd(text, i, false) : j
 }
 function backtickEnd(text, i) { // text[i] is ` -> index just past the closing `
   let j = i + 1
@@ -1596,16 +1611,28 @@ export function wgetDestinations(args) {
 // the reading ones too: a read is a connection as well. A doubled slash or a dot segment is folded first, so a
 // spelling some shell might accept is not a way around the literal prefix.
 const NET_REDIR_OP = /(?:&>>?|<>|>>|>\||>&|>|(?<!<)<)(?![<(])/g
-const NET_PATH = /^\/dev\/([^/]*)\/([^/]*)(?:\/|$)/
+const NET_PATH = /^\/dev\/([^/]*)\/([^/]*)(?:\/([^/]*)|$)/
 const NET_PROTO = /^(?:tcp|udp)$/
-function netPathHost(word) {
+// DEVTCPEGRESS1214: the command names the shell's network path somewhere (quotes and backslashes taken out by the
+// caller, doubled slashes and dot segments allowed, any case, no trailing slash needed: `D=$(echo /dev/tcp)` names it).
+export const NET_MENTION = /\/dev\/+(?:\.\/+)*(?:tcp|udp)\b/i
+function netPathHost(word, mentioned = false) {
   // $'...' decodes escapes (\x74 is a letter): a target written that way with an escape in it is not readable here
   if (/\$'[^']*\\/.test(word)) return '<computed network path>'
   const flat = word.replace(/\$(?=['"])/g, '').replace(/\\(.)/gs, '$1').replace(/['"]/g, '').replace(/\/(?:\.?\/)+/g, '/')
+  // DEVTCPEGRESS1214: a target that is computed from its very start (`3<>$F`, `<$(printf ...)`) can be the network
+  // path when the command names it anywhere (`F=$(printf /dev/tcp/%s/80 host)`): fail closed then. Without such a
+  // mention a computed target is an ordinary file, as before.
+  if (mentioned && /^[$`]/.test(flat)) return '<computed network path>'
   const m = NET_PATH.exec(flat)
   if (!m) return null
-  const [, proto, host] = m
-  if (NET_PROTO.test(proto)) return host === '' || /[$`*?[{]/.test(host) ? '<computed host>' : host.toLowerCase()
+  const [, proto, host, port] = m
+  if (NET_PROTO.test(proto)) {
+    if (host === '' || /[$`*?[{]/.test(host)) return '<computed host>'
+    // DEVTCPEGRESS1214: a loopback DevTools port of an agent browser is not local (CDPSUTI1126), as for curl
+    const h = host.toLowerCase()
+    return agentBrowserDest(h, port ?? '')
+  }
   // /dev/$P/host/port: the protocol segment itself is computed, with two more segments after it
   return /[$`]/.test(proto) && /^\/dev\/[^/]*\/[^/]+\/[^/]+/.test(flat) ? '<computed network path>' : null
 }
@@ -1627,8 +1654,9 @@ function shellWordAt(text, from) {
   }
   return text.slice(from, j)
 }
-/** The hosts the command's redirections connect to through the shell's network path, external or computed ones only. */
-export function netRedirectHosts(orig, masked, env, loops, vendorHosts = new Set(), vendorDomains = new Set()) {
+/** The hosts the command's redirections connect to through the shell's network path, external or computed ones only.
+ * `mentioned` (DEVTCPEGRESS1214): the command names /dev/tcp or /dev/udp somewhere, so a fully computed target denies. */
+export function netRedirectHosts(orig, masked, env, loops, vendorHosts = new Set(), vendorDomains = new Set(), mentioned = false) {
   const hosts = new Set()
   NET_REDIR_OP.lastIndex = 0
   for (let m; (m = NET_REDIR_OP.exec(masked)) !== null;) {
@@ -1638,7 +1666,7 @@ export function netRedirectHosts(orig, masked, env, loops, vendorHosts = new Set
     const raw = shellWordAt(orig, from)
     if (!raw) continue
     for (const word of loopVariants(raw, env, loops) ?? [expand(raw, env)]) {
-      const host = netPathHost(word)
+      const host = netPathHost(word, mentioned)
       if (host === null || isLocalHost(host) || vendorHosts.has(host) || hostInDomains(host, vendorDomains)) continue
       hosts.add(host)
     }
@@ -2419,6 +2447,20 @@ function judgeBody(text, depth, vendorHosts, vendorDomains, tainted) {
 // stdinTainted: this text is a function body whose call may receive curl / wget on stdin (the calling
 // command names either), so a shell in it that reads stdin denies (see 'shell-stdin').
 export function classify(command, depth = 0, vendorHosts = new Set(), vendorDomains = new Set(), stdinTainted = false) {
+  const one = (text) => classifyText(text, depth, vendorHosts, vendorDomains, stdinTainted)
+  // F21: a command where a case pattern was read is judged with every `)` counted too; either denial denies
+  const judge = depth === 0 ? (text) => bothCaseReadings(() => one(text), (r) => r.deny) : one
+  // The written command first, so its own denial and reason stand; then the second readings (GATEBSNEWLINE1212,
+  // GATEPARAMHEREDOC1214), which can only add a denial.
+  const written = judge(command)
+  if (written.deny) return written
+  for (const r of everyReading(command, depth === 0 ? altReadings : heredocReadings)) {
+    const alt = judge(r)
+    if (alt.deny) return alt
+  }
+  return written
+}
+function classifyText(command, depth, vendorHosts, vendorDomains, stdinTainted) {
   try {
     return classifyCommand(command, depth, vendorHosts, vendorDomains, stdinTainted)
   } catch (error) {
@@ -2572,7 +2614,8 @@ function classifyCommand(command, depth, vendorHosts, vendorDomains, stdinTainte
     // naming either that cannot be parsed denies, like the internal-error path. Anything else keeps
     // the fail-open (#1931 delta review).
     // EGRESSDEVNET1202: the same for a command that names the shell's network path and cannot be read.
-    const netPath = /\/dev\/(?:tcp|udp)\//.test(norm.replace(/['"\\]/g, '').replace(/\/(?:\.?\/)+/g, '/'))
+    // (DEVTCPEGRESS1214: any mention counts, also without a trailing slash)
+    const netPath = NET_MENTION.test(norm.replace(/['"\\]/g, ''))
     return fetches || netPath ? { deny: true, reason: 'unparseable', hosts: ['<unparseable command>'] } : { deny: false, reason: 'unparseable', hosts: [] }
   }
   sessionEnvProxy ??= envRedirect(masked)
@@ -2605,7 +2648,7 @@ function classifyCommand(command, depth, vendorHosts, vendorDomains, stdinTainte
   const env = collectAssignments(orig, masked)
   const loops = collectLoops(orig, masked, env)
   // EGRESSDEVNET1202: a redirection to the shell's network path (see netRedirectHosts)
-  const netHosts = netRedirectHosts(orig, masked, env, loops, vendorHosts, vendorDomains)
+  const netHosts = netRedirectHosts(orig, masked, env, loops, vendorHosts, vendorDomains, NET_MENTION.test(norm.replace(/['"\\]/g, '')))
   if (netHosts.length) return { deny: true, reason: 'net-redirect', hosts: netHosts }
   const feeds = stdinFeeds(orig, masked, lifted.heredocs, herestrings, env)
   // CDPSUTI1126 (P2b): a command line (its pipelines included) that reads the agent-browser ports file and names a
@@ -2958,7 +3001,9 @@ if (isInvokedDirectly()) {
     // Since curl https:// and wget left the deny list, this hook is the ONLY thing between them and an
     // external host, so an internal error on a command naming either verb denies instead of allowing.
     // Any other command keeps the old fail-open: a parser bug must not stop the fleet's ordinary work.
-    if (!/\b(?:curl|wget)\b/.test(String(payload?.tool_input?.command ?? ''))) { process.stderr.write(`bash-egress-parser: internal error, allowing: ${e?.message}\n`); process.exit(0) }
+    // DEVTCPEGRESS1214: a command naming the shell's network path is held to the same (it is the only gate there too).
+    const cmd = String(payload?.tool_input?.command ?? '')
+    if (!/\b(?:curl|wget)\b/.test(cmd) && !NET_MENTION.test(cmd.replace(/['"\\]/g, ''))) { process.stderr.write(`bash-egress-parser: internal error, allowing: ${e?.message}\n`); process.exit(0) }
     r = { deny: true, reason: 'internal-error', hosts: [`parser hiba: ${e?.message}`] }
   }
   if (r.deny) {

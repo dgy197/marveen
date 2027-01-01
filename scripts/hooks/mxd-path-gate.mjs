@@ -37,7 +37,7 @@ import { fileURLToPath } from 'node:url'
 import { commandIndex, functionDefs, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
 import { joinShellLines } from '../shell-line-join.mjs'
 import {
-  aliasFree, aliasReadings, bothReadings, expandBraces, expandHome, globMatchesName, heredocExpands, isHomeWord, nameForms, newPathMemo, normalizePathSegments, realDeepMemo, shellSegments,
+  aliasFree, aliasReadings, bothCaseReadings, bothReadings, everyReading, expandBraces, expandHome, globMatchesName, heredocExpands, heredocReadings, isHomeWord, nameForms, newPathMemo, normalizePathSegments, realDeepMemo, shellSegments,
   splitSegments, underKey, __probeStats, __resetProbeStats,
 } from '../self-pace-gate.mjs'
 
@@ -120,11 +120,10 @@ export function memoPathKey(p, memo) {
 // The hook entry therefore resolves real paths in a CHILD process, against one deadline well inside the launcher's
 // limit, and the decision itself only reads what was resolved in time (gateDecisionAsync). Not in this process: a
 // lookup stuck in a blocking system call holds a libuv pool thread, and then process.exit itself does not return
-// (Dani's measurement on #3469); a child is killed (SIGKILL) at the deadline instead. Past the deadline only the
-// real-path step is left out: every check that needs no filesystem (the written form with `..` resolved, the glob and
-// brace patterns, the cwds, the variables, the env, entry-point and support-token rules) still runs, so a glob or a
-// `..` into a run dir is still denied. What stays unseen is a symlink on the slow path: the same limit as a path
-// built at run time. Running out of time is no denial in itself. The count caps above (budgetRule) are unchanged.
+// (Dani's measurement on #3469); a child is killed (SIGKILL) at the deadline instead. Every check that needs no
+// filesystem still runs, preserving concrete denial reasons. If any required real path remains unresolved, an
+// otherwise allowing decision denies with resolution-incomplete: a slow lookup must not hide a protected alias.
+// The count caps above (budgetRule) are unchanged.
 //
 // Card ff8723f2 D1 (review B2): 2500 -> 5000 ms. A loaded machine overran 2500 ms and every call then denied. The worst case
 // of one hook run is this deadline + node start-up and the child kill + the synchronous decision (an estimate of under
@@ -133,7 +132,7 @@ export const RESOLVE_BUDGET_MS = 5000
 
 // The real-path forms of a path. No resolver: memoPathKey, synchronously (gateDecision, the default; the fork's per-call
 // memo of card c76a84ce, the same forms as pathKey). With one: only what it has resolved; a path it has not is noted for
-// the next round and read as null (gateDecisionAsync then denies, card ff8723f2: an unresolved path is never allowed).
+// the next round and read as null. Unresolved paths prevent a final async allow (card ff8723f2).
 function realKey(p, resolver, memo) {
   if (!resolver) return memoPathKey(p, memo)
   const q = aliasFree(p) // MACALIAS1225: the child's realpath does not fold the macOS second names back
@@ -676,6 +675,7 @@ function bashVerdict(command, table, ctx) {
     if (seen.size - second > MAX_TEXTS || depth > MAX_DEPTH) throw new BudgetExceeded('texts')
     // (a) the substring rule reads EVERY text, data included (Dani 71573: an accepted price)
     if (namesRunDir(written, table)) return { deny: true, reason: 'run-dir' }
+    if (depth > 0) for (const r of heredocReadings(written)) queue.push({ text: r, depth })
     // The parser reads joined lines only and throws on a text that still holds a line continuation, so every
     // multi-line `cmd \` call was denied (card 6bca30c5). Where the lexer is not sure of the context, the text with
     // EVERY continuation joined is read as well.
@@ -843,7 +843,16 @@ function namesSupportToken(text) {
 // -> { deny: boolean, reason?: 'run-dir'|'ancestor'|'env'|'entry'|'cwd'|'budget'|'support-token'|'support-ancestor' }
 // opts.cwd: the hook payload's cwd. opts.runDirs, opts.supportTokenPaths, opts.codexHomesPaths: tests only.
 export function gateDecision(toolName, toolInput, opts = {}) {
-  return bothReadings(toolName, toolInput, (input) => decideAll(toolName, input, opts))
+  // F21: with case patterns read and with every `)` counted; either denial denies
+  const judge = (input) => bothReadings(toolName, input, (i) => bothCaseReadings(() => decideAll(toolName, i, opts), (r) => r.deny))
+  // The written command first, so its own reason stands; then the second readings, which can only add a denial
+  const written = judge(toolInput)
+  if (written.deny) return written
+  for (const r of toolName === 'Bash' ? everyReading(toolInput?.command) : []) {
+    const alt = judge({ ...toolInput, command: r })
+    if (alt.deny) return alt
+  }
+  return written
 }
 
 function decideAll(toolName, toolInput, opts) {
@@ -904,7 +913,7 @@ export async function gateDecisionAsync(toolName, toolInput, opts = {}) {
   resolver.closed = true
   const decided = gateDecision(toolName, toolInput, { ...opts, resolver })
   const unresolved = resolver.unresolved.size
-  const verdict = unresolved > 0 && !decided.deny ? { deny: true, reason: 'unresolved' } : decided
+  const verdict = unresolved > 0 && !decided.deny ? { deny: true, reason: 'resolution-incomplete' } : decided
   return { verdict, unresolved }
 }
 
@@ -934,6 +943,8 @@ function decideFor(toolName, toolInput, opts, protectedPaths, budgetRx) {
 
 const LIMIT = ' (Szoveg-fek, nem OS-hatar: a futaskor epitett utvonalat nem latja. MXDAGENTSOCKID1106.)'
 export const DENY_MSG = {
+  'resolution-incomplete': 'mxd-kapu: nem minden szukseges valodi utvonal volt feloldhato a korlatos vizsgalatban. ' +
+    'A vedett mappa vagy fajl elerese igy nem zarhato ki. Fail-closed: TILTVA. Probald ujra, ha az utvonalak feloldhatok.' + LIMIT,
   'run-dir': 'mxd-kapu: a hivas az mxd futasi mappajat nevezi (agent.sock, dash.sock vagy egy tokens/ fajl). ' +
     'Sub-agensnek ide nincs ut: a sajat Gromzo-pluginod a sajat folyamatabol kapcsolodik, a diagnozis a doctoron ' +
     'megy. Ha egy forrasfajlban keresel, ami ezt az utvonalat tartalmazza, olvasd a GitHub API-n, vagy a literal ' +
@@ -969,23 +980,20 @@ export const DENY_MSG = {
     'MINTA src/ vagy ./src), vagy keress egy konkret mappaban, ne a telepites gyokeren. Ok: rekurziv olvasas (grep -r, ' +
     'rg, find, tar, cp -r, Grep eszkoz) a store/codex-gromzo egy szulo-mappajan: igy a gazda varakozo szovege is ' +
     'beolvasodna.' + LIMIT,
-  unresolved: 'mxd-kapu (PATHGATESLOWFS1210, card ff8723f2): a hivas egy utvonalanak valodi helye nem volt idoben ' +
-    'feloldhato (lassu meghajto), ezert a kapu nem tudja kizarni, hogy vedett mappara mutat. Fail-closed: TILTVA. ' +
-    'Probald kisebb hivassal, vagy olyan utvonallal, ami gyors meghajton van.' + LIMIT,
 }
-// PATHGATESLOWFS1210: added to a denial taken while some real paths were still unresolved at the deadline.
-// Only on a denial a path decided: an env or entry-point denial reads no real path.
+// PATHGATESLOWFS1210: added to a concrete path denial when some required real paths remain unresolved.
+// Env/entry-point denials keep their own messages; resolution-incomplete has its dedicated message above.
 const PATH_REASONS = new Set(['run-dir', 'ancestor', 'cwd', 'support-token', 'support-ancestor', 'codex-home', 'codex-ancestor', 'gromzo-spool', 'gromzo-spool-ancestor'])
-export const UNRESOLVED_NOTE = ' A valodi utvonal nem volt idoben feloldhato (lassu meghajto): a dontes a leirt alakon szuletett.'
+export const UNRESOLVED_NOTE = ' Egyes valodi utvonalak nem voltak feloldhatok a korlatos vizsgalatban; a konkret tiltasi ok ettol fuggetlenul fennall.'
 
-// One line per deadline overrun in the hooks' shared error log: the kind of call and how many paths stayed unresolved,
+// One line per incomplete resolution in the hooks' shared error log: the kind of call and paths still unresolved,
 // never the payload, so a deliberate slowdown shows. HOOK_ERRLOG_PATH: as in hook_errlog.py (tests).
 export function logBudgetOverrun(toolName, unresolved, denied, env = process.env) {
   const name = String(toolName ?? '')
   const kind = name === 'Bash' ? 'Bash' : /^mcp__/i.test(name) ? 'mcp' : FILE_TOOLS.has(name) || name === 'Grep' || name === 'Glob' ? name : 'other'
   const file = env.HOOK_ERRLOG_PATH || join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'store', 'hook-errors.log')
-  const line = `${new Date().toISOString()} [mxd-path-gate] time budget: ${kind} call, ${unresolved} path(s) not resolved ` +
-    `within ${RESOLVE_BUDGET_MS} ms (slow drive?), fail-closed: ${denied ? 'deny' : 'allow'}\n`
+  const line = `${new Date().toISOString()} [mxd-path-gate] resolution incomplete: ${kind} call, ${unresolved} path(s) not resolved ` +
+    `after bounded resolution (${RESOLVE_BUDGET_MS} ms budget): ${denied ? 'deny' : 'allow'}\n`
   try { appendFileSync(file, line) } catch { /* no log, the decision stands */ }
 }
 
