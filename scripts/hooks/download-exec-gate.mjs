@@ -128,7 +128,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { commandIndex, functionDefs, insideQuote, liftSubstitutions, shellWords } from './bash-egress-parser.mjs'
-import { shellSegments, splitSegments } from '../self-pace-gate.mjs'
+import { bothCaseReadings, shellSegments, splitSegments } from '../self-pace-gate.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 // Fixed paths, no env override (upstream has two env names here): gate-run.sh clears the environment only where
@@ -1754,12 +1754,19 @@ export function decide(command, cwd, opts = {}) {
   // the value it reads may not be what the shell runs: the command is judged as written and by the value, and either
   // denial denies.
   // The second pass runs only when a command word has a value to read (the cost of every other call stays one pass).
+  // Each pass with case patterns read and, where one was, with the text as written (bothCaseReadings): either denial
+  // denies, and what any of the readings saw fetched is recorded.
   const info = { varCmd: false }
-  const asWritten = decideOnce(command, cwd, opts, false, info)
-  if (!asWritten.allow || !info.varCmd) return asWritten
-  const byValue = decideOnce(command, cwd, opts, true, {})
-  if (!byValue.allow) return byValue
-  return { allow: true, record: [...new Set([...(asWritten.record ?? []), ...(byValue.record ?? [])])] }
+  const record = new Set()
+  const pass = (byValue) => bothCaseReadings(() => {
+    const r = decideOnce(command, cwd, opts, byValue, byValue ? {} : info)
+    for (const p of r.record ?? []) record.add(p)
+    return r
+  }, (r) => !r.allow)
+  const asWritten = pass(false)
+  if (!asWritten.allow) return asWritten
+  const byValue = info.varCmd ? pass(true) : asWritten
+  return byValue.allow ? { allow: true, record: [...record] } : byValue
 }
 
 function decideOnce(command, cwd, opts, readVarCmd, info) {

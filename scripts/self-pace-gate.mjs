@@ -2371,6 +2371,7 @@ export function paramWordReading(command) {
   let out = ''
   let last = 0
   for (let i = s.indexOf('${'); i !== -1; i = s.indexOf('${', i + 1)) {
+    if (escapedAt(s, i)) continue // `\${` opens nothing, and a run of them cost a scan to the end each
     const close = paramEnd(s, i + 2)
     if (close === -1) continue
     out += s.slice(last, i) + s.slice(i, close + 1).replace(/[;|&<>()\n]/g, '_')
@@ -2769,12 +2770,17 @@ function substEnd(src, from) {
 }
 // F21: caseBranches over the text and over every $( ) body in it (same length): self-pace reads a substitution's
 // commands in place, so a case inside one is read there.
+// The word `case` is found by the text before it, and an argument can look the same (`echo 'x' - case x in a | sh`): the
+// `|` then is a pipe, not a pattern list. So a text this changed counts as a pattern read, and bothCaseReadings judges
+// the command a second time with the text left as it is (card 2ff2428c, BE-1 B1).
 function caseBranchesDeep(text) {
+  if (!caseReading) return text
   let out = caseBranches(text)
   for (let i = text.indexOf('$('); i !== -1; i = text.indexOf('$(', i + 2)) {
     const e = substEnd(text, i + 2)
     if (e !== -1) out = out.slice(0, i + 2) + caseBranches(out.slice(i + 2, e)) + out.slice(e)
   }
+  if (out !== text) casePatternRead = true
   return out
 }
 // Index of the `"` closing a double-quoted string whose body starts at `from`.
@@ -5201,7 +5207,8 @@ export function caseBranches(text, skip = []) {
       const e = wordEnd(i)
       const w = text.slice(i, e)
       // only `case` is looked at, so commandPosition (which reads the text before) runs rarely
-      if (w === 'case' && commandPosition(text.slice(0, i))) { i = caseAt(e); continue }
+      // (at most 4096 characters of it, as caseTracker: 20 000 `case` words took 10 s with all of it)
+      if (w === 'case' && commandPosition(text.slice(Math.max(0, i - 4096), i))) { i = caseAt(e); continue }
       i = e > i ? e : i + 1
     }
     return { i: n }

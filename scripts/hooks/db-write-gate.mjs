@@ -68,6 +68,7 @@ import {
   dataResidue,
   definiteAssignments,
   aliasReadings,
+  bothCaseReadings,
   bothReadings,
   expandBraces,
   expandHome,
@@ -6552,7 +6553,8 @@ export function gateDecision(toolName, toolInput, opts = {}) {
   targetsMemo = new Map()
   try {
     perlWatchdogOk = watchdogCommand(toolInput?.command)
-    return withPathMemo(() => bothReadings(toolName, toolInput, (input) => decide(toolName, input, opts))) // one path memo per decision (card 7a5f3ca7)
+    // one path memo per decision (card 7a5f3ca7); with case patterns read and with the text as written, either denial denies
+    return withPathMemo(() => bothReadings(toolName, toolInput, (input) => bothCaseReadings(() => decide(toolName, input, opts), (r) => r?.deny)))
   } catch (err) {
     return { deny: true, error: String(err?.stack ?? err) }
   } finally {
