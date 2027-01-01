@@ -116,8 +116,9 @@
 // Known open forms of rule (d) in this install, accepted by its owner (tg 13055, 2026-12-29; card a3ca0dd7 review
 // D12-D20, follow-up card 837c9a98). All of these PASS. X = a package that is not on the list.
 // - Measured, the real tool asked the registry for X: a package name glued to a boolean option with `=`
-//   (`npm install --audit=X`, `npm init --yes=X`, `pnpm add --save-dev=X`); `bun --cwd x X` and `bun -F x X` (bun
-//   takes the `x` for its own subcommand); `pnpm -C . exec npx -y X` (`pnpm exec npx -y X` is denied).
+//   (`pnpm add --save-dev=X`; the npm forms `install --audit=X` and `init --yes=X` are denied since v1.58.0);
+//   `bun --cwd x X` and `bun -F x X` (bun takes the `x` for its own subcommand); `pnpm -C . exec npx -y X`
+//   (`pnpm exec npx -y X` is denied).
 // - Closed since by upstream's v1.58.0 readings: `yarnpkg add X`, a uv option with a value before the subcommand,
 //   `pnpm recursive|multi|m add X`. Not confirmed: whether `npm pack` of a git source runs that source's prepare script.
 // - No bypass, an over-denial: a command word named like an Object.prototype member (`constructor`) makes the gate
@@ -2324,6 +2325,12 @@ export function autoLoadPlace(p, home) {
 // npm takes `config` by any beginning only it has, and `set` is `config set` (npm 10.9 and pnpm 10.32, their command tables)
 const CONFIG_WORDS = { npm: words('config confi conf con c set'), pnpm: words('config c set') }
 function writesPkgConfig(p) {
+  // as this gate read it before upstream's reading below, which only adds: `python x.py -m pip config set` stays one
+  if (['npm', 'pnpm', 'yarn', 'bun', 'uv'].includes(p.cmd) || isPip(p.cmd)) {
+    const pos = positionals(p.args, PM_INSTALL_VALUE[p.cmd] ?? PM_INSTALL_VALUE.npm)
+    if (pos[0] === 'config' && !['get', 'list', 'ls', 'debug'].includes(pos[1] ?? '')) return true
+  }
+  if (/^python[0-9.]*$/.test(p.cmd) && p.args.includes('-m') && isPip(p.args[p.args.indexOf('-m') + 1] ?? '') && p.args.includes('config')) return true
   const [cmd, args] = packageTool(p.cmd, p.args)
   const pm = ['npm', 'pnpm', 'yarn', 'bun', 'uv'].includes(cmd) || isPip(cmd)
   const verbs = CONFIG_WORDS[cmd] ?? words('config')

