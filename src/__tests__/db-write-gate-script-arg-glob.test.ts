@@ -137,3 +137,26 @@ describe('scriptFileRun / reShellText', () => {
     expect(reShellText('bash /x/s.sh "*"', root)).toBe('bash /x/s.sh "*"')
   })
 })
+
+// Card 2ff2428c, review BE-2 (B3, B4): two v1.58.0 readings let through what the version before them denied
+describe('text that becomes shell code stays read', () => {
+  const Q = (code: string) => `cat > t.py <<'E'\n${code}\nE\npython3 t.py`
+  it.each([
+    ['the word open joined by the shell', `python3 -c 'op''en("x.sh","w").write("rm st*/*")'; bash x.sh`],
+    ['the same in double quotes', `python3 -c "op""en('x.sh','w').write('rm st*/*')"; bash x.sh`],
+    ['run by sh', `python3 -c 'op''en("x.sh","w").write("rm st*/*")'; sh x.sh`],
+    ['two globs for os.system, not a comment', Q('import os\nos.system("rm -rf /* */ ")')],
+    ['subprocess', Q('import subprocess\nsubprocess.run("rm -rf /* */ ", shell=True)')],
+    ['perl', `cat > t.pl <<'E'\nsystem("rm -rf /* */ ");\nE\nperl t.pl`],
+    ['ruby, a backtick', "cat > t.rb <<'E'\n`rm -rf /* */ `\nE\nruby t.rb"],
+    ['php', `cat > t.php <<'E'\n<?php passthru("rm -rf /* */ ");\nE\nphp t.php`],
+    ['node', `cat > t.js <<'E'\nrequire('child_process').execSync("rm -rf /* */ ")\nE\nnode t.js`],
+  ])('%s', (_name, command) => {
+    for (const subAgent of [true, false]) expect(gateDecision('Bash', { command }, { cwd: root, root, subAgent, projectDir: root }).deny).toBe(true)
+  })
+  it('a comment in a python or node script that calls no shell still passes', () => {
+    for (const command of [`cat > t.js <<'E'\n/* a comment */\nconsole.log(1)\nE\nnode t.js`, Q('s = """/* a comment */"""\nprint(s)')]) {
+      expect(gateDecision('Bash', { command }, { cwd: root, root, subAgent: true, projectDir: root }).deny).toBe(false)
+    }
+  })
+})

@@ -1032,7 +1032,8 @@ function mayWriteFile(seg) {
   const words = shellWords(seg.own)
   if (!words?.length || seg.bodies?.length || words.redirects.some((r) => r.value !== '/dev/null')) return true
   const name = commandName(words)
-  return !(READERS.has(name) || isReadOnlyFsCommand(words, name) || (SCRIPT_PY_RX.test(name) && !scriptFileRun(words) && !/open|connect/i.test(seg.own)))
+  const opens = /open|connect/i.test(seg.own) || /open|connect/i.test(words.map((w) => w.value).join(' ')) // `'op''en'` is open
+  return !(READERS.has(name) || isReadOnlyFsCommand(words, name) || (SCRIPT_PY_RX.test(name) && !scriptFileRun(words) && !opens))
 }
 // The command text the re-shell reading sees: every segment but the script-file runs above (unsplittable: the whole text). The whole is
 // read when the text a script runs may be this command's own: a python or node script the rest names, when the rest also holds a sign of a
@@ -1589,13 +1590,15 @@ const NAME_TABLE_RX = /\b(?:functions|g?aliases)\s*(?:\[|\+?=)/
 const redefinesName = (cmd, name) => NAME_TABLE_RX.test(cmd)
   || new RegExp(String.raw`(?:^|[\s;&|({])(?:function\s+${escapeRx(name)}(?=[\s({])|${escapeRx(name)}\s*\(\s*\))|\balias\s+(?:-\w+\s+)*['"]?${escapeRx(name)}['"]?=`).test(cmd)
 
-// GATEKDOC1222: the text of a written script that only a python, node, perl, ruby or php runs, without the marks of the block
+// GATEKDOC1222: the text of a written script that only a python or node runs and that calls no shell, without the marks of the block
 // comments in it: an opener (`/*`, `/**`) before a space, a tab or the end of its line, its closer, and
 // the `*` that starts a line between them. A script that edits Kotlin, Java, JS or CSS holds them, and none is a path there.
 // What the comment says is still read, and so is an opener with no closer after it or with anything else right behind it, a
 // closer that goes on, and every text a shell may run.
-const CODE_INTERPRETER_RX = /^(?:python[\d.]*|node|perl|ruby|php)$/
+// (upstream takes perl, ruby and php too: a backtick there is a shell, and `rm /* */` in one is two globs)
+const CODE_INTERPRETER_RX = /^(?:python[\d.]*|node)$/
 function withoutCommentMarks(text, segs, k, targets) {
+  if (SHELL_CALL_RX.test(text) || HIDDEN_CALL_RX.test(text) || PROCESS_REF_RX.test(text)) return text
   let seen = false
   for (const s of segs.slice(k + 1)) {
     if (!targets.some((t) => [s.own, ...s.bodies].join('\n').includes(t))) continue
