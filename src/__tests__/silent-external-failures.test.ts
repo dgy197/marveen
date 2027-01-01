@@ -122,7 +122,7 @@ describe('readJsonObjectForWrite never clobbers an existing config', () => {
       expect(src, f).not.toMatch(/catch \{ \/\* start fresh if file is corrupt \*\/ \}/)
     }
     const proc = read('src/web/agent-process.ts')
-    expect(proc).toContain('const data = readJsonObjectForWrite(dotClaudePath)')
+    expect(proc).toContain('const data = readJsonObjectForWrite(dotClaudePath, (path) => readStampedClaudeJson(path, perUser, perUserOwnDir))')
     expect(proc).toContain('const existing = readJsonObjectForWrite(mcpJsonPath)')
     expect(read('src/web/fleet-transfer.ts')).toContain('const overrides = readJsonObjectForWrite(overridesPath)')
     expect(read('src/web/routes/schedules.ts')).toContain('config = readJsonObjectForWrite(configPath)')
@@ -130,8 +130,9 @@ describe('readJsonObjectForWrite never clobbers an existing config', () => {
     // Twenty-two writers in agent-config.ts (writeAgentExtraChannels, AGENTEXTRACH1006, is the 14th; writeAgentPullDelivery,
     // PULLDELIV920, the 15th; writeAgentGromzo, GROMZOAGENTPICK1101, the 16th; writeAgentTagline, TEAMTAGLINE1102,
     // the 17th; writeAgentAdvisorModel, card dccc28b7, the 18th; writeAgentCodeMode and writeAgentCodeModeLaunched,
-    // CODEMODEFLAG1119, the 19th and 20th; writeAgentSkillOverrides the 21st; writeAgentProjectsRootLaunched the 22nd), one each in the other four.
-    expect(read('src/web/agent-config.ts').match(/= readJsonObjectForWrite\(configPath\)/g)).toHaveLength(22)
+    // CODEMODEFLAG1119, the 19th and 20th; writeAgentSkillOverrides the 21st; writeAgentProjectsRootLaunched the 22nd;
+    // updateLatestRecord, MODELLATEST1223, the 23rd), one each in the other four.
+    expect(read('src/web/agent-config.ts').match(/= readJsonObjectForWrite\(configPath\)/g)).toHaveLength(23)
     expect(read('src/web/agent-team.ts')).toContain('config = readJsonObjectForWrite(configPath)')
     expect(read('src/web/scheduled-tasks-io.ts')).toContain('config = readJsonObjectForWrite(configPath)')
     expect(read('src/web/routes/connectors.ts')).toContain('mcpConfig = readJsonObjectForWrite(mcpPath)')
