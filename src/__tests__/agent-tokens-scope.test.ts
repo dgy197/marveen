@@ -994,9 +994,11 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
     expectBinding403(await call('POST', '/api/gromzo-relay/typing', agentTok, { agent: MAIN_AGENT_ID, on: true }), 'typing as main')
   })
 
-  it('telegram relay: an agent token speaks in its own Telegram chat only', async () => {
-    expectBinding403(await call('POST', '/api/telegram-relay/reply', agentTok, { agent: OTHER, chat_id: '1', text: 'x' }), 'reply as another agent')
-    expectBinding403(await call('POST', '/api/telegram-relay/typing', agentTok, { agent: MAIN_AGENT_ID, chat_id: '1' }), 'typing as main')
+  it('telegram relay: closed to an agent token, its own name included (card 2ff2428c)', async () => {
+    for (const agent of [AGENT, OTHER, MAIN_AGENT_ID]) {
+      expect((await call('POST', '/api/telegram-relay/reply', agentTok, { agent, chat_id: '1', text: 'x' })).status, `reply as ${agent}`).toBe(403)
+      expect((await call('POST', '/api/telegram-relay/typing', agentTok, { agent, chat_id: '1' })).status, `typing as ${agent}`).toBe(403)
+    }
   })
 
   it('vault: an id the ACL lists for the caller 200; another agent\'s id, an unlisted id, ssh 403; listing names only; the main token unchanged', async () => {
@@ -1134,14 +1136,13 @@ const ALLOWLIST_SAMPLES: Array<[string, string]> = [
   ['GET', '/api/daily-log'], ['GET', '/api/daily-log/dates'], ['POST', '/api/daily-log'],
   ['GET', '/api/approvals'], ['GET', '/api/approvals/abc-123'], ['POST', '/api/approvals'], ['POST', '/api/approvals/abc-123/consume'], ['POST', '/api/schedule-proposals'], ['POST', '/api/voice-actions'],
   ['GET', '/api/agents'],
-  ['GET', '/api/vault'], ['GET', '/api/vault/teszt-sajat'], ['POST', '/api/vault/resolve'], ['GET', '/api/vault/web-logins'], ['POST', '/api/vault/web-logins/shop-example-com/login'], ['POST', '/api/vault/web-logins/shop-example-com/program-login'],
+  ['GET', '/api/vault'], ['GET', '/api/vault/teszt-sajat'], ['POST', '/api/vault/resolve'], ['GET', '/api/vault/web-logins'], ['POST', '/api/vault/web-logins/shop-example-com/login'],
   ['POST', '/api/agent-taskstate/alfa'], ['GET', '/api/agent-taskstate/alfa'], ['GET', '/api/agent-taskstate/alfa/replay'], ['POST', '/api/agent-taskstate/alfa/consume'],
   ['POST', '/api/skill-usage'], ['POST', '/api/tool-log'], ['GET', '/api/voice/directive'], ['POST', '/api/voice/tts'],
   ['POST', '/api/skills/propose'], ['GET', '/api/updates'],
   ['GET', '/api/updates/rebase-plan'], ['POST', '/api/updates/rebase-request'], ['GET', '/api/claude-plans/state'], ['GET', '/api/claude-plans/readiness'],
   ['GET', '/api/promises'], ['POST', '/api/promises'], ['PUT', '/api/promises/0123abcd'],
   ['POST', '/api/gromzo-relay/reply'], ['POST', '/api/gromzo-relay/typing'],
-  ['POST', '/api/telegram-relay/reply'], ['POST', '/api/telegram-relay/typing'],
 ]
 
 // Card 7b674eec (+ fe3ed181: publish-consume): the three entries bound to ONE agent by name. They cannot sit in ALLOWLIST_SAMPLES (those must pass
@@ -1301,6 +1302,8 @@ describe('allowlist coverage and the measured replay', () => {
       ['POST', '/api/claude-plans'], ['POST', '/api/claude-plans/rotate'], ['GET', '/api/claude-plans/plan-a'],
       ['POST', '/api/agents/marveen/restart'], ['POST', '/api/skills'], ['POST', '/api/skills/propose/x'], ['POST', '/api/updates'],
       ['GET', '/api/updates/status'], ['GET', '/api/claude-plans/state/x'],
+      // card 2ff2428c: two v1.58.0 routes this install keeps closed to an own token
+      ['POST', '/api/telegram-relay/reply'], ['POST', '/api/telegram-relay/typing'], ['POST', '/api/vault/web-logins/shop-example-com/program-login'],
       // AGENTTOKALLOW1224: under /api/messages only the listed routes; the dashboard's own two and any later one stay out
       ['GET', '/api/messages/threads'], ['GET', '/api/messages/backlog'], ['GET', '/api/messages/later-route'], ['POST', '/api/messages/later-route'],
       ['POST', '/api/messages/42'], ['PUT', '/api/messages'], ['PUT', '/api/messages/42/later-route'], ['DELETE', '/api/messages/42'],

@@ -440,7 +440,8 @@ export const AGENT_TOKEN_ALLOWLIST: readonly AgentAllowEntry[] = [
   { methods: ['POST'], pattern: /^\/api\/approvals\/[^/]+\/consume$/, why: 'one-shot consume of an approved row (APPROVALCONSUME1022); bound to the caller below' },
   { methods: ['GET'], pattern: /^\/api\/agents$/, why: 'fleet roster' },
   { methods: ['POST'], pattern: /^\/api\/gromzo-relay\/(?:reply|typing)$/, why: 'a relay-mode Codex agent\'s Gromzo reply and typing notice, through its relay daemon (CODEXGROMZOCH1213); bound to the caller below' },
-  { methods: ['POST'], pattern: /^\/api\/telegram-relay\/(?:reply|typing)$/, why: 'a Codex agent\'s reply and typing notice in its own Telegram chat, through its relay daemon; bound to the caller below' },
+  // Card 2ff2428c: /api/telegram-relay/* and /api/vault/web-logins/:id/program-login (v1.58.0) are NOT listed: no agent
+  // here runs a relay-mode Codex engine with its own bot, and VAULT_PROGRAM_LOGIN is off. Opening either is the owner's decision.
   // The listing returns id/label/timestamps only, never a value (routes/connectors.ts listSecrets()).
   { methods: ['GET'], pattern: /^\/api\/vault$/, why: 'vault id list, names only' },
   { methods: ['GET'], pattern: /^\/api\/vault\/([^/]+)$/, check: (m, c) => isAgentVaultReadAllowed(c.agent, m[1]!, c.vaultAcl()), why: 'secret read, ONLY ids store/vault-acl.json lists for the caller' },
@@ -449,7 +450,6 @@ export const AGENT_TOKEN_ALLOWLIST: readonly AgentAllowEntry[] = [
   // VAULTLOGIN1112: the route checks the entry's allowed_agents against the token's agent; the answer is an outcome only.
   { methods: ['GET'], pattern: /^\/api\/vault\/web-logins$/, why: 'web login list: origins, usernames, allowed agents; never a password' },
   { methods: ['POST'], pattern: /^\/api\/vault\/web-logins\/[a-z0-9-]{1,64}\/login$/, why: 'vault web login in the agent\'s own browser (marveen-api.sh vault-login)' },
-  { methods: ['POST'], pattern: /^\/api\/vault\/web-logins\/[a-z0-9-]{1,64}\/program-login$/, why: 'vault web login by the entry\'s own program (marveen-api.sh program-login); the route takes an own token only' },
   { methods: ['GET', 'POST'], pattern: /^\/api\/agent-taskstate\/[^/]+(?:\/replay|\/consume)?$/, why: 'task-state save/replay (PreCompact prompt, taskstate-replay hook)' },
   { methods: ['POST'], pattern: /^\/api\/skill-usage$/, why: 'skill-usage-capture hook' },
   { methods: ['POST'], pattern: /^\/api\/tool-log$/, why: 'tool-log-capture hook' },
