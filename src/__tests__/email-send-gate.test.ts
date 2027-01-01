@@ -128,6 +128,45 @@ describe('gateDecision', () => {
 // The verified-recipient gate (2026-08-14, support@connectors.hu bounce): an
 // address that no source ever produced must not reach a To/Cc/Bcc field, not
 // even in a draft -- the owner presses send on what we typed.
+// CONNMAILGATE1224: the raw field holds a letter this gate cannot read.
+describe('a raw field on a letter-writing call', () => {
+  const verified = () => true
+  const readable = { to: ['known@example.com'], subject: 'T', body: 'x' }
+  const decide = (tool: string, input: Record<string, unknown>) => gateDecision(tool, input, verified)
+
+  it('is denied on every send and draft, alone, beside readable fields, empty, and in any case', () => {
+    for (const tool of ['mcp__iroda__google_workspace_send_gmail_message', 'mcp__gmail__send_email', 'mcp__gmail__draft_email',
+      'mcp__gmail__update_draft', 'mcp__gmail__send_draft', 'mcp__iroda__icloud_mail_send_message', 'mcp__icloud-mail__send_message']) {
+      for (const input of [{ raw: 'eA' }, { ...readable, raw: 'eA' }, { ...readable, raw: '' }, { ...readable, raw: null }, { ...readable, RAW: 'eA' }]) {
+        // never 'send_email', the one kind the thread-reply narrowing releases: a raw field with text is refused as
+        // a header injection already (our earlier check), an empty or null one as a raw letter
+        const text = Object.entries(input).some(([k, v]) => k.toLowerCase() === 'raw' && v)
+        const d = decide(tool, input)
+        expect([d.deny, d.kind], `${tool} ${JSON.stringify(input)}`).toEqual([true, text ? 'header-injection' : 'raw-letter'])
+      }
+    }
+  })
+
+  it('without it a draft to a known address still passes and a send keeps its kind', () => {
+    expect(decide('mcp__gmail__draft_email', readable).deny).toBe(false)
+    expect(decide('mcp__gmail__send_email', readable).kind).toBe('send_email')
+  })
+
+  it('on the multiplexer it counts for a send, a draft and an unreadable operation, not for a read', () => {
+    const mux = 'mcp__google-workspace__manage_email'
+    for (const op of [{ operation: 'send', draft: true }, { operation: 'draft' }, { action: 'Reply-All' }, {}]) {
+      expect(decide(mux, { ...readable, ...op, raw: '' }).kind, JSON.stringify(op)).toBe('raw-letter')
+      expect(decide(mux, { ...readable, ...op, raw: 'eA' }).deny, JSON.stringify(op)).toBe(true)
+    }
+    expect(decide(mux, { operation: 'search', raw: true }).deny).toBe(false)
+  })
+
+  it('a tool that writes no letter is not judged by it', () => {
+    expect(decide('mcp__gmail__read_email', { raw: true }).deny).toBe(false)
+    expect(decide('mcp__slack__send_message', { raw: 'eA' }).deny).toBe(false)
+  })
+})
+
 describe('unverified recipients', () => {
   // ledger stand-in: only these two addresses have a recorded source
   const known = new Set(['hello@connectors.hu', 'owner@example.com'])
@@ -515,9 +554,10 @@ describe('injectEmailSendGate', () => {
     // + 1 mail-word-in-the-tool-name alternative (3d6e5181 N4 B1: google_workspace, gws, zoho)
     // + 1 `calendar` server-word alternative and 9 calendar / rule tool-name alternatives
     // (event, invite, meeting, filter, rule; card e057e7bf K1, AC12; calendar, attendee, guest,
-    // appointment: review round 1, L2, the word in the TOOL name counts too).
+    // appointment: review round 1, L2, the word in the TOOL name counts too)
+    // + the 3 connectors.hu letter senders of upstream CONNMAILGATE1224, at the end of the matcher.
     const alts = matcher.split('|')
-    expect(alts).toHaveLength(67)
+    expect(alts).toHaveLength(70)
     for (const w of ['mail', 'outlook', 'exchange', 'ms365', 'm365', 'office365', 'o365', 'imap', 'smtp', 'jmap', 'sieve', 'proton', 'msgraph', 'microsoft', 'calendar']) {
       expect(new RegExp(`^(?:${matcher})$`).test(`mcp__${w}__create_rule`), `mail-server alternative for ${w}`).toBe(true)
     }
@@ -536,6 +576,7 @@ describe('injectEmailSendGate', () => {
     for (const w of ['.*send_email.*', '.*manage_email.*', '.*[Gg]mail.*__.*', '.*draft_email.*', '.*send_draft.*', '.*reply_all.*']) {
       expect(alts, `pre-existing alternative ${w}`).toContain(w)
     }
+    expect(matcher.endsWith('|.*icloud[-_]mail[-_]send[-_]message.*|.*send[-_]outlook[-_]message.*|.*[Mm][Aa][Ii][Ll].*__.*send[-_]message.*')).toBe(true)
     const inner = (hooks[0].hooks as Array<{ command: string }>)[0]
     expect(inner.command).toContain('email-send-gate.mjs')
   })
