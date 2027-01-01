@@ -103,6 +103,6 @@ describe.each(HELPERS)('%s: which dashboard token goes out', (script, cmd, args)
 })
 
 it('approval-consume.py: an explicit --token-file still wins over the environment', async () => {
-  const r = await run('python3', ['approval-consume.py', ...HELPERS[4][2], '--token-file', misnamed], join(ROOT, 'agents', 'nobody', '.dashboard-token'))
+  const r = await run('python3', ['approval-consume.py', ...HELPERS[2][2], '--token-file', misnamed], join(ROOT, 'agents', 'nobody', '.dashboard-token'))
   expect(r.tokens, r.out).toContain(`Bearer ${OWN}`)
 })
