@@ -27,18 +27,19 @@ const {
   initDatabase, saveAgentMemory, getMemoryById, getApproval, resolveApproval, listApprovals, createApproval, updateMemory, getDb,
   createServerFiledApproval, isServerFiledApproval, consumeApproval, consumeCategoryApproval,
 } = await import('../db.js')
-const { tryHandleMemories, memoryDeleteAnchor, memoryVersion } = await import('../web/routes/memories.js')
+const { tryHandleMemories } = await import('../web/routes/memories.js')
+const { memoryDeleteAnchor, memoryVersion } = await import('../web/memory-delete-spec.js')
 const { tryHandleApprovals } = await import('../web/routes/approvals.js')
 
 type Out = { status: number; body: any }
 
-async function del(id: number, approvalId?: string, caller = 'leanscout'): Promise<Out> {
+async function del(id: number, approvalId?: string, caller = 'leanscout', auth: RouteContext['auth'] = { kind: 'token', agent: caller }): Promise<Out> {
   const url = new URL(`http://localhost:3420/api/memories/${id}`)
   if (approvalId) url.searchParams.set('approval_id', approvalId)
   let status = 200
   let body = ''
   const res = { writeHead: (c: number) => { status = c }, end: (b?: string) => { body = b || '' } }
-  const ctx: RouteContext = { req: Readable.from([]) as any, res: res as any, path: url.pathname, method: 'DELETE', url, auth: { kind: 'token', agent: caller } }
+  const ctx: RouteContext = { req: Readable.from([]) as any, res: res as any, path: url.pathname, method: 'DELETE', url, auth }
   expect(await tryHandleMemories(ctx)).toBe(true)
   return { status, body: body ? JSON.parse(body) : null }
 }
@@ -229,6 +230,32 @@ describe('ALLOW: the server-filed path still deletes, exactly once', () => {
     expect(getMemoryById(id)).toBeUndefined()
     expect(getApproval(approvalId)!.consumed_by).toBe('memory-delete')
     expect(getApproval(approvalId)!.consumed_at).not.toBeNull()
+  })
+
+  // v1.58.0 (MEMDELCAP1224) files a dashboard login's request with one more field; the payload binding takes that exact
+  // shape too, and no other (card 2ff2428c S8a)
+  const login = { kind: 'session', user: 'owner' } as unknown as RouteContext['auth']
+  it('a request filed from a dashboard login deletes once, for the login and for the agent', async () => {
+    for (const spender of [login, undefined]) {
+      const { id } = saveAgentMemory('leanscout', 'old note', 'hot')
+      const filed = await del(id, undefined, 'leanscout', login)
+      expect(filed.status).toBe(409)
+      expect(JSON.parse(getApproval(filed.body.approval_id)!.action_payload!)).toEqual({ memory_id: id, version: memoryVersion('old note'), owner_login: true })
+      resolveApproval(filed.body.approval_id, 'approved', 'owner')
+      expect((await del(id, filed.body.approval_id, 'leanscout', spender)).status).toBe(200)
+      expect(getMemoryById(id)).toBeUndefined()
+    }
+  })
+  it('a login request whose payload was changed afterwards is refused, whatever the change', async () => {
+    const { id } = saveAgentMemory('leanscout', 'keep me', 'hot')
+    const filed = await del(id, undefined, 'leanscout', login)
+    resolveApproval(filed.body.approval_id, 'approved', 'owner')
+    const version = memoryVersion('keep me')
+    for (const p of [{ memory_id: id + 1, version, owner_login: true }, { memory_id: id, version: 'x', owner_login: true }, { memory_id: id, version, owner_login: false }, { memory_id: id, version, owner_login: true, x: 1 }]) {
+      getDb().prepare('UPDATE approvals SET action_payload = ? WHERE id = ?').run(JSON.stringify(p), filed.body.approval_id)
+      expect(await del(id, filed.body.approval_id, 'leanscout', login)).toMatchObject({ status: 409, body: { reason: 'payload_mismatch' } })
+    }
+    expect(getMemoryById(id)).toBeDefined()
   })
 
   it('the DB-level consume without requireServerFiled is unchanged (the email path and older callers)', () => {

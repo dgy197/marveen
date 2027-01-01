@@ -8,7 +8,7 @@ import {
   genericTextLimit, GENERIC_TOO_LONG_LINE, GENERIC_OUTCOME_RESERVE,
   genericMemoryDeleteAnchor, genericMemoryVersion, genericVisible, genericFramed,
 } from '../web/approval-generic-buttons.js'
-import { memoryDeleteAnchor, memoryVersion } from '../web/routes/memories.js'
+import { memoryDeleteAnchor, memoryVersion } from '../web/memory-delete-spec.js'
 import { TEST_RUN_PREFIX } from '../test-run-marker.js'
 
 vi.mock('../config.js', async () => {
