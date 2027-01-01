@@ -872,7 +872,10 @@ function packageIn(cmd, args, cwds, allowed, env, ctx) {
   }
   if (isPip(cmd)) {
     const pos = positionals(args, values)
-    if (!verbsOf(cmd).has(pos[0])) return null
+    // the older, shorter list of value options is read too: it judged `pip --log install x`, where the longer one takes the verb
+    // for a value; it knew `install` only
+    const old = ctx.moved ? [] : positionals(args, PIP_VALUE_OURS)
+    if (!verbsOf(cmd).has(pos[0]) && old[0] !== 'install') return null
     // Samu B6/B7: a requirements or constraints file from a URL, an editable install from a VCS or URL, and any
     // index or find-links other than the default one (in the command or its environment) install from elsewhere
     for (let k = 0; k < args.length; k++) {
@@ -889,8 +892,7 @@ function packageIn(cmd, args, cwds, allowed, env, ctx) {
       if (pipIndexArg(a) || (!ctx.uv && beginsOne(a, [...PIP_INDEX])) || /^--(?!proxy=)[\w-]+=.*:\/\//.test(a)) return a
     }
     if (env.some((w) => REGISTRY_ENV.test(w))) return env.find((w) => REGISTRY_ENV.test(w))
-    const old = ctx.moved ? [] : positionals(args, PIP_VALUE_OURS) // the older list judged `install` only
-    return [...pos.slice(1), ...(old[0] === 'install' ? old.slice(1) : [])].find((p) => !pipOk(p)) ?? null
+    return [...(verbsOf(cmd).has(pos[0]) ? pos.slice(1) : []), ...(old[0] === 'install' ? old.slice(1) : [])].find((p) => !pipOk(p)) ?? null
   }
   // `uv add <pkg>` adds a new dependency; `uv run --with <pkg>` installs one for the run (Samu B6)
   if (cmd === 'uv' && (args[0] === 'add' || args[0] === 'run')) {
