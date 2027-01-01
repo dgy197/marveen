@@ -45,8 +45,9 @@ beforeAll(() => {
 beforeEach(() => { initDatabase(':memory:'); vi.useFakeTimers({ toFake: ['Date'] }); at(0); warn.mockClear() })
 afterEach(() => { vi.useRealTimers() })
 
-it('the two categories under test are all the standing ones', () => {
-  expect([...STANDING_DECISION_CATEGORIES].sort()).toEqual(['credential_alias', 'email_standing_recipient'])
+// Fork decision (card 2ff2428c): email_standing_templates is a third standing permission on this install.
+it('the categories under test are all the standing ones', () => {
+  expect([...STANDING_DECISION_CATEGORIES].sort()).toEqual(['credential_alias', 'email_standing_recipient', 'email_standing_templates'])
 })
 
 describe.each([...STANDING_DECISION_CATEGORIES])('%s', (category) => {

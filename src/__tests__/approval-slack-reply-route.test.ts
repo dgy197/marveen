@@ -11,7 +11,8 @@ import { sha256, slackEscape, type SlackCall, type ApprovalSlackPost } from '../
 
 const OWNER = 'U0OWNER01'
 const BOT = 'U0BOTUSR1'
-const ENV = { to: ['a@example.com'], cc: [], text: 'Tárgy: x\n\nSzia' }
+// Card 2ff2428c: the stored payload IS the strict v1 envelope (parseEnvelopePayload), not an {envelope: ...} wrapper.
+const ENV = { envelope_v: 1 as const, to: ['a@example.com'], cc: [] as string[], bcc: [] as string[], text: 'Tárgy: x\n\nSzia' }
 
 function deps(over: Partial<Record<string, string>> = {}): RouteDeps {
   const s: Record<string, string> = { APPROVAL_SLACK_REACTIONS: 'off', APPROVAL_SLACK_REPLIES: 'on', SLACK_OWNER_USER_ID: OWNER, ...over }
@@ -44,7 +45,7 @@ describe('reactionRoute with the reply switch', () => {
 
   it('both switches on: an envelope request is offered both, a description request only the reply', async () => {
     const both = deps({ APPROVAL_SLACK_REACTIONS: 'on' })
-    const env = await reactionRoute(request({ category: 'email_send', action_payload: JSON.stringify({ envelope: ENV }), content_hash: contentAnchor(ENV) }), false, both, 'x', 'u')
+    const env = await reactionRoute(request({ category: 'email_send', action_payload: JSON.stringify(ENV), content_hash: contentAnchor(ENV) }), false, both, 'x', 'u')
     expect(env.ok && env.modes).toEqual({ reaction: true, reply: true })
     expect(env.ok && env.text).toContain('vagy reagálj ✅ / ❌')
     const desc = await reactionRoute(request(), false, both, 'x', 'u')
@@ -52,8 +53,8 @@ describe('reactionRoute with the reply switch', () => {
   })
 
   it('every excluded category stays on the dashboard, server-filed or not', async () => {
-    // The union: this install's payment and tvmi_candidate_build, and upstream's Gromzo-only categories.
-    expect([...REPLY_EXCLUDED_CATEGORIES].sort()).toEqual(['credential_alias', 'data_delete', 'drive_folder_allow', 'email_standing_recipient', 'payment', 'setting_change', 'skill_approve', 'tvmi_candidate_build', 'update_rebase'])
+    // The union: this install's payment, tvmi_candidate_build and email_standing_templates, and upstream's Gromzo-only categories.
+    expect([...REPLY_EXCLUDED_CATEGORIES].sort()).toEqual(['credential_alias', 'data_delete', 'drive_folder_allow', 'email_standing_recipient', 'email_standing_templates', 'payment','setting_change', 'skill_approve', 'tvmi_candidate_build', 'update_rebase'])
     for (const category of REPLY_EXCLUDED_CATEGORIES) {
       for (const serverFiled of [false, true]) {
         const r = await reactionRoute(request({ category, content_hash: 'h' }), serverFiled, deps(), 'x', 'u')

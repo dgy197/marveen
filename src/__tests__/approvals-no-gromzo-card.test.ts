@@ -5,6 +5,7 @@
 // SANDBOX: the DB is in memory; the owner's notices, the Gromzo post and the main agent's queue are recorders.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type http from 'node:http'
+import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
 
 const h = vi.hoisted(() => ({ source: 'main_env' as string | null }))
@@ -77,16 +78,35 @@ describe('a category with its own filing path', () => {
 describe('a category without a Gromzo card', () => {
   // the last one is a name of Object.prototype: free text, never a Gromzo kind. A category key without a card of its own
   // may get the plain card (plain-approval-gromzo.test.ts).
-  for (const category of ['external_message', 'update_rebase', 'email_standing_recipient', 'credential_alias', 'toString']) {
+  // Fork decision (card 2ff2428c): an external_message with a content_hash carries the SMS envelope it is the hash of,
+  // and update_rebase rows are filed by the server only.
+  const SMS = JSON.stringify({ kind: 'sms', number: '36301234567', text: 'Teszt' })
+  const SMS_HASH = createHash('sha256').update(SMS, 'utf8').digest('hex')
+
+  it('external_message with a content_hash and no payload: 400, nothing filed', async () => {
+    const r = await file({ category: 'external_message', content_hash: 'b'.repeat(64) })
+    expect([r.status, r.body.field]).toEqual([400, 'action_payload'])
+    expect(rows()).toEqual([])
+  })
+
+  it('update_rebase: 403, filed by the server only, nothing filed', async () => {
+    const r = await file({ category: 'update_rebase', content_hash: 'b'.repeat(64) })
+    expect(r.status).toBe(403)
+    expect(r.body.error).toMatch(/^category update_rebase is filed by the server only/)
+    expect(rows()).toEqual([])
+  })
+
+  for (const category of ['external_message', 'email_standing_recipient', 'credential_alias', 'toString']) {
     it(`${category}: 201 with every field of the row, and the two added ones`, async () => {
-      const r = await file({ category, content_hash: 'b'.repeat(64) })
+      const hash = category === 'external_message' ? SMS_HASH : 'b'.repeat(64)
+      const r = await file({ category, content_hash: hash, ...(category === 'external_message' ? { action_payload: SMS } : {}) })
       expect(r.status).toBe(201)
       const { gromzo_card, gromzo_note, ...row } = r.body
       expect(gromzo_card).toBe('not_supported')
       expect(gromzo_note).toBe(routes.NO_GROMZO_CARD_NOTE)
       const stored = db.getApproval(r.body.id)!
       expect(row).toEqual({ ...stored, notified_at: null })
-      expect(stored).toMatchObject({ agent_id: 'samu', category, status: 'pending', content_hash: 'b'.repeat(64) })
+      expect(stored).toMatchObject({ agent_id: 'samu', category, status: 'pending', content_hash: hash })
     })
   }
 
@@ -97,14 +117,14 @@ describe('a category without a Gromzo card', () => {
 
   it('without Gromzo: today\'s answer, no added field', async () => {
     h.source = null
-    const r = await file({ category: 'data_delete' })
+    const r = await file({ category: 'credential_alias' })
     expect(r.status).toBe(201)
     expect(Object.keys(r.body)).not.toContain('gromzo_card')
     expect(Object.keys(r.body)).not.toContain('gromzo_note')
   })
 
   it('a row the owner already approved in the chat: no added field, there is no decision to wait for', async () => {
-    const r = await file({ agent_id: 'marveen', category: 'data_delete', owner_approved_message_id: 42 }, OWNER)
+    const r = await file({ agent_id: 'marveen', category: 'credential_alias', owner_approved_message_id: 42 }, OWNER)
     expect([r.status, r.body.status]).toEqual([201, 'approved'])
     expect(Object.keys(r.body)).not.toContain('gromzo_card')
   })
@@ -130,14 +150,12 @@ describe('data_delete: only the memory delete, filed by its own route, has a car
     expect(rows()).toEqual([])
   })
 
-  it('without a hash: 201 with every field of the row, and its own note', async () => {
+  // Fork decision (card 2ff2428c): no data_delete is filed by a caller, with or without a hash (ba394c0b).
+  it('without a hash: 403 too, nothing filed', async () => {
     const r = await file({ category: 'data_delete' })
-    expect(r.status).toBe(201)
-    const { gromzo_card, gromzo_note, ...row } = r.body
-    expect([gromzo_card, gromzo_note]).toEqual(['not_supported', routes.DATA_DELETE_NO_CARD_NOTE])
-    const stored = db.getApproval(r.body.id)!
-    expect(row).toEqual({ ...stored, notified_at: null })
-    expect(stored).toMatchObject({ agent_id: 'samu', category: 'data_delete', status: 'pending', content_hash: null })
+    expect(r.status).toBe(403)
+    expect(r.body).toEqual({ error: 'category data_delete is filed by the server only (DELETE /api/memories/:id)' })
+    expect(rows()).toEqual([])
   })
 
   it('its note says the card does not appear and what to do, and does not send the owner to the dashboard', () => {

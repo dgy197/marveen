@@ -68,7 +68,17 @@ describe('only agent_create is posted with the approval bot; nothing else makes 
   })
   beforeEach(() => { apiCalls.length = 0 })
 
-  it.each(['schedule_change', 'voice_action', 'second_review', 'payment', 'some_new_category'])('%s: no post, no Telegram call, even with the switch on', async (category) => {
+  // Fork decision (card 2ff2428c): the v1.58.0 module can word a schedule_change (SCHEDBOT1220), the route does not
+  // wire that post. A request without its stored spec is not posted by the module either.
+  it('schedule_change: no post, no Telegram call, even with the switch on', async () => {
+    const a = request('schedule_change')
+    expect(await bot.postAgentCreateToTelegramBot(a, 'hu', deps())).toBe('not_agent_create')
+    expect(await bot.postApprovalToTelegramBot(a, 'hu', deps())).toBe('not_verifiable')
+    expect(apiCalls).toEqual([])
+    expect(approvalsSource).not.toContain('postApprovalToTelegramBot')
+  })
+
+  it.each(['voice_action', 'second_review', 'payment', 'some_new_category'])('%s: no post, no Telegram call, even with the switch on', async (category) => {
     const a = request(category)
     expect(await bot.postAgentCreateToTelegramBot(a, 'hu', deps())).toBe('not_agent_create')
     expect(await bot.postApprovalToTelegramBot(a, 'hu', deps())).toBe('not_supported')
@@ -123,7 +133,11 @@ describe('schedule_change and voice_action are the owner\'s alone on every other
     }
   })
   it('POST /api/approvals reserves both categories for the server, like second_review', () => {
-    expect(approvalsSource).toMatch(/category\.trim\(\) === 'second_review' \|\| category\.trim\(\) === SCHEDULE_CHANGE_CATEGORY \|\| category\.trim\(\) === VOICE_ACTION_CATEGORY/)
+    // card 2ff2428c: the reserved names are one map now, the refusal one 403 branch
+    for (const entry of ["['second_review', 'POST /api/review-action']", "[SCHEDULE_CHANGE_CATEGORY, 'POST /api/schedule-proposals']", "[VOICE_ACTION_CATEGORY, 'POST /api/voice-actions']"]) {
+      expect(approvalsSource).toContain(entry)
+    }
+    expect(approvalsSource).toMatch(/const ownPath = OWN_FILING_PATH\.get\(category\.trim\(\)\)\s+if \(ownPath\) \{\s+json\(res, \{ error: `category [^\n]+ is reserved for the server; [^\n]+ \}, 403\)\s+return true/)
   })
   it('the approve branch needs the owner session and the shown hash for both (the owner gate runs first)', () => {
     const ownerGate = approvalsSource.indexOf("if (status === 'approved' && !mayActAsOwner(ctx.auth, req))")

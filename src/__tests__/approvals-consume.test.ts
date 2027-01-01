@@ -194,7 +194,13 @@ describe('validators and the shared window (f2c5edb0)', () => {
     const m = gate.match(/^APPROVAL_WINDOW_S = (\d+)$/m)
     expect(m).not.toBeNull()
     expect(Number(m![1])).toBe(approvalWindowSeconds())
-    expect(gate).not.toContain('EMAIL_APPROVAL_WINDOW_S')
+    // Fork decision (card 2ff2428c): the gate still looks at the variable, only to REFUSE a set non-integer value
+    // (HOOKDEPLOAD1008). It never sets the window: one read, inside the function that returns an error text or None.
+    expect(gate.split('EMAIL_APPROVAL_WINDOW_S"')).toHaveLength(2)
+    const check = gate.slice(gate.indexOf('def _window_env_error():'), gate.indexOf('\ndef ', gate.indexOf('def _window_env_error():') + 1))
+    expect(check).toContain('os.environ.get("EMAIL_APPROVAL_WINDOW_S")')
+    expect(check).not.toMatch(/WINDOW_S\s*=/)
+    expect(gate.match(/^[ \t]*(APPROVAL_)?WINDOW_S\s*=.*$/gm)).toEqual(['APPROVAL_WINDOW_S = 1800', 'WINDOW_S = APPROVAL_WINDOW_S'])
   })
 
   it('consumer and Message-Id validators', () => {

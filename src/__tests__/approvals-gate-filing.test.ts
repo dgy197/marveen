@@ -47,7 +47,9 @@ async function call(body: unknown, auth: Record<string, unknown> = OWNER) {
   await routes.tryHandleApprovals({ req, res, path: '/api/approvals', method: 'POST', url: new URL('http://127.0.0.1:3420/api/approvals'), auth } as any)
   return out
 }
-const settle = () => new Promise((r) => setTimeout(r, 20))
+// Fork decision (card 2ff2428c): the owner notices go out one at a time through a queue, so a test waits for the
+// queue, not only 20 ms. afterEach drains it too, so a notice of one test is never counted in the next one.
+const settle = async () => { await routes.ownerNotificationsSettled(); await new Promise((r) => setTimeout(r, 20)) }
 
 // The seam: an answer in the gate's form ({op, input} only, a known op, a block naming the call and the anchor). A
 // test may force the next answers' code (forced).
@@ -92,7 +94,8 @@ beforeEach(() => {
   routes._setPermissionChangeGromzoPosterForTest(async (a) => { posts.push([a.id, a.category]); return 'posted' })
   routes._setGromzoNoticeWaitMsForTest(null)
 })
-afterEach(() => {
+afterEach(async () => {
+  await settle()
   _setGateRendererForTest(null)
   routes.gromzoInstallDeps.gromzoSource = savedSource
   routes._setPermissionChangeGromzoPosterForTest(null)

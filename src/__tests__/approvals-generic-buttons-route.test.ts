@@ -459,7 +459,8 @@ describe('data_delete: only the server-filed memory delete gets buttons (S1-A)',
     })
     await ownerNotificationsSettled()
     expect(out.status).toBe(403)
-    expect(out.body.error).toBe('category data_delete is filed by the server only (DELETE /api/memories/:id)')
+    // Card 2ff2428c: a request with a content_hash meets the v1.58.0 refusal first, so the 403 is worded by it.
+    expect(out.body.error).toBe('category data_delete with a content_hash is reserved for the server; it is filed by DELETE /api/memories/<id>')
     expect(getDb().prepare("SELECT COUNT(*) AS n FROM approvals WHERE category = 'data_delete'").get()).toEqual({ n: 0 })
     expect(calls).toHaveLength(0)
     expect(issuedNonces).toHaveLength(0)

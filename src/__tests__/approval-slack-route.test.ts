@@ -8,7 +8,8 @@ import { contentAnchor } from '../approval-envelope.js'
 import type { SlackCall, ApprovalSlackPost } from '../approval-slack.js'
 
 const OWNER = 'U0OWNER01'
-const ENV = { to: ['a@example.com'], cc: [], text: 'Tárgy: x\n\nSzia' }
+// Card 2ff2428c: the stored payload IS the strict v1 envelope (parseEnvelopePayload), not an {envelope: ...} wrapper.
+const ENV = { envelope_v: 1 as const, to: ['a@example.com'], cc: [] as string[], bcc: [] as string[], text: 'Tárgy: x\n\nSzia' }
 
 function deps(over: Partial<Record<string, string>> = {}, extra: Partial<RouteDeps> = {}): RouteDeps {
   const s: Record<string, string> = { APPROVAL_SLACK_REACTIONS: 'on', SLACK_OWNER_USER_ID: OWNER, ...over }
@@ -19,7 +20,7 @@ let n = 0
 function request(over: Partial<{ category: string; action_payload: string | null; content_hash: string | null; action_description: string }> = {}): Approval {
   return createApproval({
     id: `appr-${n++}`, agent_id: 'marveen', category: over.category ?? 'email_send', action_description: over.action_description ?? 'Ártalmatlan leírás',
-    action_payload: over.action_payload === undefined ? JSON.stringify({ envelope: ENV }) : over.action_payload,
+    action_payload: over.action_payload === undefined ? JSON.stringify(ENV) : over.action_payload,
     timeout_at: Math.floor(Date.now() / 1000) + 3600,
     content_hash: over.content_hash === undefined ? contentAnchor(ENV) : over.content_hash,
   } as Parameters<typeof createApproval>[0])

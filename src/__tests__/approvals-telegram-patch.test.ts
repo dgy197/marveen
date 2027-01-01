@@ -229,13 +229,14 @@ describe('owner button: success', () => {
     expect(getApproval(b2.id)?.status).toBe('pending')
   })
 
-  it('the outcome text follows EMAIL_APPROVAL_WINDOW_S', async () => {
+  // Fork decision (card 2ff2428c): the send window is fixed (ENVRELAXGATE1104), the environment does not move it.
+  it('the outcome text states the fixed window, whatever EMAIL_APPROVAL_WINDOW_S says', async () => {
     const prev = process.env.EMAIL_APPROVAL_WINDOW_S
     process.env.EMAIL_APPROVAL_WINDOW_S = '600'
     try {
       const { id, nonce } = bound()
       const out = await decide(id, press(nonce))
-      expect(out.body.outcome_text).toContain('A levél 10 percen belül')
+      expect(out.body.outcome_text).toContain('A levél 30 percen belül')
     } finally {
       if (prev === undefined) delete process.env.EMAIL_APPROVAL_WINDOW_S
       else process.env.EMAIL_APPROVAL_WINDOW_S = prev

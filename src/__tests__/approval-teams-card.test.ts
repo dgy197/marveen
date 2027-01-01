@@ -9,7 +9,7 @@ import {
   teamsCardRoute, renderApprovalCard, postApprovalCard, handleTeamsCardAction, APPROVAL_CARD_VERB, CARD_TEXT_PREVIEW,
   type TeamsCardDeps,
 } from '../web/approval-teams-card.js'
-import { contentAnchor } from '../approval-envelope.js'
+import { contentAnchor, parseEnvelopePayload } from '../approval-envelope.js'
 import { ONE_LINE_FIELDS, CONTROL_RX, BREAK, BELL, BIDI_GROUPS, BIDI_RX, INVISIBLE_GROUPS, INVISIBLE_RX, PROPERTY_GROUPS, CONFUSE_GROUPS, CONFUSE_RX, ADDRESS_FIELDS, ADDRESS_CASES, BREAK_IN_ADDRESS_TOKEN } from './helpers/envelope-one-line-fields.js'
 import type { TeamsCreds } from '../teams-send.js'
 
@@ -99,10 +99,15 @@ describe('renderApprovalCard: the server renders the stored envelope, never the 
     const json = JSON.stringify(renderApprovalCard(request(), env, contentAnchor(env), 'e', 'n', 'hu'))
     for (const s of ['Beágyazott kép', `cid:logo1 logo.png (sha256 ${'ab'.repeat(32)})`, 'Feladó (from)', 'alias@example.com']) expect(json).toContain(s)
   })
-  it('ENVSIGNATURE1218: a graph-mail --signature letter shows the signature files and the address swap', () => {
+  // Fork decision (card 2ff2428c): upstream's signature field is not taken here (f44ed8319), the strict parse refuses it.
+  it('ENVSIGNATURE1218: an envelope with a signature field is refused, no card goes out for it', () => {
     const env = { ...ENV, render: '--signature', signature: { files: [{ name: 'signature.html', sha256: 'cd'.repeat(32) }], old_address: 'regi@example.hu' } }
-    const json = JSON.stringify(renderApprovalCard(request(), env, contentAnchor(env), 'e', 'n', 'hu'))
-    for (const s of ['Aláírás', `signature.html (sha256 ${'cd'.repeat(32)})`, 'Aláírás régi címe (a fiók címére cserélve)', 'regi@example.hu']) expect(json).toContain(s)
+    // positive control: the same letter without the signature field is carded
+    const plain = { ...ENV, render: '--signature' }
+    expect(teamsCardRoute(request({ action_payload: JSON.stringify(plain), content_hash: contentAnchor(plain) }), makeDeps().deps).ok).toBe(true)
+    expect(parseEnvelopePayload(JSON.stringify(env))).toBeNull()
+    expect(teamsCardRoute(request({ action_payload: JSON.stringify(env), content_hash: contentAnchor(env) }), makeDeps().deps))
+      .toEqual({ ok: false, reason: 'content_not_verifiable' })
   })
   it('a long text is cut, and the card says where the rest is', () => {
     const long = { ...ENV, text: 'x'.repeat(CARD_TEXT_PREVIEW + 25) }

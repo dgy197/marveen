@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const h = vi.hoisted(() => ({ gromzo: false, internal: 'ask' }))
+const h = vi.hoisted(() => ({ gromzo: false, internal: 'ask', stateDir: '' }))
 const OWNER = '1000000001'
 const BOT_TOKEN = '7000000001:AAsendSECRETpartXYZ'
 const sendSpy = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => 4242))
@@ -17,9 +17,8 @@ vi.mock('../config.js', async (orig) => ({ ...(await orig<typeof import('../conf
 vi.mock('../owner-chat.js', async (orig) => ({ ...(await orig<typeof import('../owner-chat.js')>()), resolveOwnerChatId: () => '1000000001', resolveAlertOwnerChat: () => '1000000001' }))
 vi.mock('../channel-provider.js', async (orig) => {
   const real = await orig<typeof import('../channel-provider.js')>()
-  const { PROJECT_ROOT } = await import('../config.js')
-  const { join: j } = await import('node:path')
-  return { ...real, channelStateDir: () => j(PROJECT_ROOT, '.claude', 'channels', 'telegram'), readChannelToken: () => '7000000001:AAchannelSECRETpartQRS' }
+  // no import of config.js here: config.js imports this module, and the two mock factories would wait for each other
+  return { ...real, channelStateDir: () => h.stateDir, readChannelToken: () => '7000000001:AAchannelSECRETpartQRS' }
 })
 vi.mock('../web/telegram.js', async (orig) => ({ ...(await orig<typeof import('../web/telegram.js')>()), sendTelegramMessage: sendSpy }))
 vi.mock('../web/mxd-dash.js', async (orig) => ({ ...(await orig<typeof import('../web/mxd-dash.js')>()), mxdDashCall: mxdSpy }))
@@ -31,6 +30,7 @@ vi.mock('../settings-store.js', async (orig) => {
   return { ...real, getEffectiveSettingValue: (k: string) => (k === 'INTERNAL_APPROVALS' ? h.internal : real.getEffectiveSettingValue(k)) }
 })
 
+import { PROJECT_ROOT } from '../config.js'
 import { initDatabase, getDb, createApproval, getApproval, decideApproval, recordApprovalGromzoPost } from '../db.js'
 import { tryHandleApprovals, ownerNotificationsSettled, computeTimeoutAt, PERMISSION_CHANGE_TIMEOUT_S, gromzoInstallDeps } from '../web/routes/approvals.js'
 import { AGENT_CREATE_TIMEOUT_S } from '../web/agent-create-approval.js'
@@ -38,6 +38,8 @@ import { postApprovalToGromzo, gromzoDecisionTick } from '../web/agent-create-gr
 import { applyWithoutOwnerButton } from '../web/schedule-change-approval.js'
 import { mainSessionInLogMode } from '../web/internal-approvals.js'
 import type { RouteContext } from '../web/routes/types.js'
+
+h.stateDir = join(PROJECT_ROOT, '.claude', 'channels', 'telegram')
 
 const td = mkdtempSync(join(tmpdir(), 'v158-approvals-'))
 afterAll(() => rmSync(td, { recursive: true, force: true }))
