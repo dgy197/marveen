@@ -7,6 +7,7 @@
 import { MAIN_AGENT_ID } from '../config.js'
 import { runSubAgentRotation, type SubAgentRotationResult } from '../claude-plan-subagent-rotation.js'
 import { probePlanUsage } from '../claude-plan-usage-probe.js'
+import { planGroupRotationOn } from '../claude-plan-group-rotation.js'
 import { paneLooksIdle } from '../pane-state.js'
 import type { ClaudePlan } from './claude-plans.js'
 import type { ClaudePlansState } from './claude-plans-state.js'
@@ -31,6 +32,7 @@ export function runSubAgentStage(plans: ClaudePlan[], state: ClaudePlansState, n
   return runSubAgentRotation({
     plans, state, mainAgentId: MAIN_AGENT_ID, mainPlanId, nowMs,
     deps: {
+      groupRotationOn: planGroupRotationOn,
       listAgents: listAllAgentNames,
       planOf: readAgentClaudePlan,
       configUnreadable: agentConfigUnreadable,

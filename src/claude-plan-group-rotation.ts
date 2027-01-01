@@ -19,9 +19,15 @@ import {
   ROTATION_GATE, type RotationCandidate,
 } from './claude-plan-rotation.js'
 import { selectPlansToProbe } from './claude-plan-usage-probe.js'
+import { getEffectiveSettingValue } from './settings-store.js'
 import type { ClaudePlan } from './web/claude-plans.js'
 import { patchGroups, type ClaudePlansState } from './web/claude-plans-state.js'
 import { mainRotationTooSoon } from './web/claude-rotation-lock.js'
+
+/** Card 2ff2428c: the one reader of the switch. Anything but 'on', or a failed read, keeps the per-agent switching. */
+export function planGroupRotationOn(): boolean {
+  try { return String(getEffectiveSettingValue('PLAN_GROUP_ROTATION')) === 'on' } catch { return false }
+}
 
 export interface AgentGroup {
   plan: ClaudePlan

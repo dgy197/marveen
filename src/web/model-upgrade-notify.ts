@@ -64,7 +64,7 @@ function defaultAgents(): AgentModelRow[] {
 }
 
 function defaultEnabled(): boolean {
-  try { return String(getEffectiveSettingValue('MODEL_UPGRADE_NOTIFY')) === '1' } catch { return true }
+  try { return String(getEffectiveSettingValue('MODEL_UPGRADE_NOTIFY')) === '1' } catch { return false }
 }
 
 export async function runModelUpgradeNotice(deps: {
@@ -106,6 +106,7 @@ export async function runModelUpgradeNotice(deps: {
 
 /** Once, two minutes after the dashboard start (the channels and the bot are up by then); never keeps the process alive. */
 export function scheduleModelUpgradeNotice(): void {
+  if (!defaultEnabled()) return // card 2ff2428c: switched off, not even a timer
   const timer = setTimeout(() => {
     runModelUpgradeNotice().catch(err => logger.warn({ err }, 'model-upgrade notice failed'))
   }, NOTICE_DELAY_MS)

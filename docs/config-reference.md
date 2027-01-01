@@ -187,7 +187,8 @@ Minden dashboard-szerkeszthető beállítás egy bejegyzésként szerepel a regi
 
 | Kulcs | Típus | Alapérték | Leírás | Újraindítás |
 |-------|-------|-----------|--------|-------------|
-| `MODEL_UPGRADE_NOTIFY` | boolean | `1` (be) | Egyszeri üzenet a gazdának a dashboard indulása után, ha egy al-ügynök régebbi Claude-modellen fut, mint amit a családjából a dashboard kínál | igen (a dashboard következő indításakor) |
+| `MODEL_UPGRADE_NOTIFY` | boolean | `0` (ki) | Egyszeri üzenet a gazdának a dashboard indulása után, ha egy al-ügynök régebbi Claude-modellen fut, mint amit a családjából a dashboard kínál | igen (a dashboard következő indításakor) |
+| `PLAN_GROUP_ROTATION` | string | `off` | `on`: a közös előfizetésen lévő ügynökök együtt váltanak kulcsot; `off`: ügynökönként, a mai módon | nem |
 
 #### `MODEL_UPGRADE_NOTIFY`: jelzés újabb Claude-modellről
 
@@ -199,7 +200,7 @@ Mentés gombbal megy. Ha a telepített Claude CLI az újabb modellt még nem tud
 ezt mondja, és gombot nem kínál; Telegram-üzenet ilyenkor nem megy, csak a CLI frissítése utáni
 első induláskor. Ha az újabb modell elveszítené a mostani 1M-es kontextust, a sor ezt is kimondja.
 
-Bekapcsolva (alapértelmezés) a dashboard indulása után két perccel egyetlen összesítő üzenet is
+Bekapcsolva (alapból ki van kapcsolva) a dashboard indulása után két perccel egyetlen összesítő üzenet is
 megy a gazdának (`notifyOwner`, a tulajdonosi üzenetek nyelvén). Minden ügynök és új modell
 párosról csak egyszer szól: a már jelzett párokat a `store/model-upgrade-notified.json` tartja
 nyilván. Ha a küldés nem sikerül, nem jegyzi fel, és a következő induláskor újra próbálja. Ha később
@@ -217,7 +218,7 @@ visszatér rá.
 
 Nem kap jelzést a fő ügynök (a modellje a telepítés alapbeállítását követi), az öröklött (`inherit`)
 modellű, a modellprofilt használó, a Codex-motoros és az egyéni szolgáltatón futó ügynök. A „Mindig a legújabb” értéken álló
-ügynökökön kívül semmi nem vált át magától. Kikapcsolás: `.env`-ben `MODEL_UPGRADE_NOTIFY=0`, vagy a Beállítások oldalon.
+ügynökökön kívül semmi nem vált át magától. Bekapcsolás: `.env`-ben `MODEL_UPGRADE_NOTIFY=1`, vagy a Beállítások oldalon.
 
 **Registry -- Heartbeat modul:**
 

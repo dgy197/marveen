@@ -22,7 +22,8 @@
 //     manual-restart gate), at most SUBAGENT_MAX_DEFERRALS ticks; at a spent
 //     window (100%) it switches at once;
 //   - two or more agents on ONE token plan are a group: they are decided together, instead
-//     of the per-agent rule here (claude-plan-group-rotation.ts, QUOTAROTGROUP1223);
+//     of the per-agent rule here (claude-plan-group-rotation.ts, QUOTAROTGROUP1223), only
+//     with PLAN_GROUP_ROTATION=on (card 2ff2428c);
 //   - output: SUBAGENT_ROTATE / SUBAGENT_NO_ALTERNATIVE lines, never ROTATE:
 //     an older, unedited heartbeat prompt executes every ROTATE line against
 //     the MAIN agent, so a sub-agent line must be one it ignores ("Más sort ne
@@ -47,6 +48,8 @@ export const SUBAGENT_QUIET_PROBE_MS = 30 * 60_000
 export const SUBAGENT_MAX_DEFERRALS = 3
 
 export interface SubAgentRotationDeps {
+  /** The PLAN_GROUP_ROTATION switch; the wiring always passes it. Absent (the tests of this module): upstream's rule. */
+  groupRotationOn?(): boolean
   /** Every agent name (the main agent included; it is skipped here). */
   listAgents(): string[]
   /** The agent's claudePlan field (agent-config.json), null when unset. */
@@ -187,8 +190,10 @@ export async function runSubAgentRotation(input: {
   const lines: string[] = []
   if (plans.length < 2) return { lines, state, mainHandled: false, groupTargets: new Set() }
 
-  const managed = managedSubAgents(plans, mainAgentId, deps)
-  const groups = await runGroupStage({
+  // Off: the per-agent rule alone, as before the groups (no sign-in filter, no group stage, no fleet reservation).
+  const together = deps.groupRotationOn?.() ?? true
+  const managed = managedSubAgents(plans, mainAgentId, together ? deps : { ...deps, takesPlanToken: () => true })
+  const groups = !together ? { lines: [], state, handled: new Set<string>(), targets: new Set<string>() } : await runGroupStage({
     plans, state, managed, mainAgentId, mainPlanId: input.mainPlanId, nowMs,
     deps: {
       listAgents: deps.listAgents,
@@ -206,7 +211,7 @@ export async function runSubAgentRotation(input: {
   const mainActive = state.activePlanByAgent[mainAgentId]
   const givenOut = new Set<string>(groups.targets)
   // The shared fleet token's plan has users of its own: the agents without a plan field.
-  if (state.fleet?.fleetPlanId) givenOut.add(state.fleet.fleetPlanId)
+  if (together && state.fleet?.fleetPlanId) givenOut.add(state.fleet.fleetPlanId)
 
   for (const { name, plan } of managed) {
     if (groups.handled.has(name)) {

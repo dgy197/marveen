@@ -41,7 +41,7 @@ export function latestModelSwitchMessage(agent: string, from: string, to: string
 }
 
 function defaultEnabled(): boolean {
-  try { return String(getEffectiveSettingValue('MODEL_UPGRADE_NOTIFY')) === '1' } catch { return true }
+  try { return String(getEffectiveSettingValue('MODEL_UPGRADE_NOTIFY')) === '1' } catch { return false }
 }
 
 /** Once the session is up. The switch stays recorded until the message went out, so a failed one is sent at the next start. */
