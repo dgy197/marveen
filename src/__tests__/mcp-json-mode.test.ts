@@ -88,7 +88,8 @@ describe('wiring: no .mcp.json writer bypasses the helper', () => {
   })
   it('fleet-transfer writes both .mcp.json files at MCP_JSON_MODE', () => {
     const src = readFileSync(join(ROOT, 'web/fleet-transfer.ts'), 'utf-8')
-    expect(src.match(/'\.mcp\.json'\)[^\n]*plan, \{ mode: MCP_JSON_MODE \}\)/g)?.length).toBe(2)
+    // card 2ff2428c: fleet-transfer stays ours (S7 left out), the writers still pass the tracker.
+    expect(src.match(/'\.mcp\.json'\)[^\n]*tracker, \{ mode: MCP_JSON_MODE \}\)/g)?.length).toBe(2)
   })
   it('agent-process narrows a pre-existing .mcp.json at spawn', () => {
     const src = readFileSync(join(ROOT, 'web/agent-process.ts'), 'utf-8')
