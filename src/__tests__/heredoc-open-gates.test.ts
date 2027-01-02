@@ -132,6 +132,15 @@ describe('a body ended by the substitution around it', () => {
       .flatMap(([place, around]) => LINES.filter((l) => !denies(around(`${l}\n${command}\n`))).map((l) => `${place} | ${l}`))
     expect(missed).toEqual([])
   })
+  // a second heredoc whose body is no shell code made the reading without bodies unreadable too. KNOWN_OPEN (card
+  // e33ff9d0), as before: a quoted tag in the substitution, and `<( )`, next to a body with an open substitution.
+  it.each(['$(', '`', '$((', '$(case a in', "it's", '('])('the download gate reads the line below a second heredoc with %s in it', (body) => {
+    const second = `cat <<'F'\n${body}\nF\n`
+    for (const l of LINES.filter((x) => !x.includes("<<'E'") && !x.startsWith('cat <('))) {
+      for (const t of [`${l}\n${second}bash got.sh`, `${second}${l}\nbash got.sh`]) expect(dl(`bash -c ${quoted(t)}`).allow, t).toBe(false)
+      expect(dl(`bash -c ${quoted(`${l}\n${second}echo hi`)}`).allow, l).toBe(true)
+    }
+  })
   it('a harmless line below it passes the download gate', () => {
     for (const l of LINES) expect(dl(`bash -c ${quoted(`${l}\necho hi`)}`).allow, l).toBe(true)
   })
