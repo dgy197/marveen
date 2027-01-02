@@ -94,7 +94,12 @@ describe('9b4d8a33: vitest runs only inside the safe-vitest sandbox', () => {
 
   it('this very run is inside the sandbox (the suite is started by safe-vitest.sh)', () => {
     // The real probe, no seams: if this test runs at all, globalSetup already passed; this checks it again.
-    expect(() => assertInSafeVitestSandbox()).not.toThrow()
+    // tmpdir-seam gave this worker its own slot below the run dir, so the run's own TMPDIR is put back for the probe.
+    const slot = process.env.TMPDIR
+    try {
+      process.env.TMPDIR = process.env.MARVEEN_SEAM_REAL_TMPDIR ?? slot
+      expect(() => assertInSafeVitestSandbox()).not.toThrow()
+    } finally { process.env.TMPDIR = slot }
   })
 })
 

@@ -14,11 +14,14 @@ describe.skipIf(process.env.MARVEEN_TEST_REAL_TMPDIR === '1')('tmpdir seam', () 
   // Both calls happen under one VITEST_POOL_ID, like the first worker of two parallel runs.
   it('gives two runs different directories, and each teardown removes only its own', () => {
     const saved = process.env.MARVEEN_SEAM_RUN_DIR
+    const real = process.env.MARVEEN_SEAM_REAL_TMPDIR
+    process.env.MARVEEN_SEAM_REAL_TMPDIR = tmpdir() // rm-guard lets this worker remove below its own slot only
     const endA = setup()!
     const a = process.env.MARVEEN_SEAM_RUN_DIR!
     const endB = setup()!
     const b = process.env.MARVEEN_SEAM_RUN_DIR!
     process.env.MARVEEN_SEAM_RUN_DIR = saved
+    process.env.MARVEEN_SEAM_REAL_TMPDIR = real
     expect(a).not.toBe(b)
     endA()
     expect([existsSync(a), existsSync(b)]).toEqual([false, true])
