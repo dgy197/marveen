@@ -12,7 +12,7 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, existsSync, writeFileSync, chmodSync, statSync, lstatSync, symlinkSync, utimesSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 const SH = readFileSync(join(__dirname, '..', '..', 'scripts', 'channels.sh'), 'utf-8')
@@ -43,6 +43,9 @@ function primaryLaunch(): string {
 
 let dir = ''
 let sock = ''
+// card 2ff2428c: the sandbox refuses /tmp, and the seam's tmpdir is too long for a Unix socket path, so the
+// directory goes beside the run's seam dir
+const SOCKBASE = process.env.MARVEEN_SEAM_RUN_DIR ? dirname(process.env.MARVEEN_SEAM_RUN_DIR) : '/tmp'
 afterEach(() => {
   if (sock) spawnSync('tmux', ['-S', sock, 'kill-server'])
   if (dir) rmSync(dir, { recursive: true, force: true })
@@ -74,14 +77,14 @@ function waitServerGone(s: string): string {
 
 describe.skipIf(!HAS_TMUX)('channels.sh tmux auth (real tmux, isolated socket)', () => {
   it('root cause: start-server alone keeps no server, so set-environment -g is lost', () => {
-    dir = mkdtempSync(join(tmpdir(), 'tmuxrace-'))
+    dir = mkdtempSync(join(SOCKBASE, 'tmuxrace-'))
     sock = join(dir, 's')
     const out = bash(`tmux -S ${sock} start-server; ${waitServerGone(sock)}; tmux -S ${sock} set-environment -g X 1 2>&1; echo rc=$?`)
     expect(out).toMatch(/no server running/)
   })
 
   it('the worker wins the race: the channels pane (launched by the real channels.sh lines) still has the token, and the server global env gets it after new-session', () => {
-    dir = mkdtempSync(join(tmpdir(), 'tmuxrace-'))
+    dir = mkdtempSync(join(SOCKBASE, 'tmuxrace-'))
     mkdirSync(join(dir, 'store'))
     sock = join(dir, 's')
     const out = join(dir, 'pane-env')
@@ -109,7 +112,7 @@ describe.skipIf(!HAS_TMUX)('channels.sh tmux auth (real tmux, isolated socket)',
   })
 
   it('without the fix (no -e, no second set-environment) the same race leaves the pane without the token', () => {
-    dir = mkdtempSync(join(tmpdir(), 'tmuxrace-'))
+    dir = mkdtempSync(join(SOCKBASE, 'tmuxrace-'))
     sock = join(dir, 's')
     const out = join(dir, 'pane-env')
     bash(`
@@ -124,7 +127,7 @@ describe.skipIf(!HAS_TMUX)('channels.sh tmux auth (real tmux, isolated socket)',
   })
 
   it('no token configured: nothing sourced, no auth file, nothing breaks', () => {
-    dir = mkdtempSync(join(tmpdir(), 'tmuxrace-'))
+    dir = mkdtempSync(join(SOCKBASE, 'tmuxrace-'))
     mkdirSync(join(dir, 'store'))
     sock = join(dir, 's')
     const n = bash(`TMUX="tmux -S ${sock}"; INSTALL_DIR=${dir}; ${authBlock()}; echo "[\${AUTH_PANE_ENV}]"`)

@@ -432,7 +432,7 @@ describe('scripts/codex-agent.sh model and effort', () => {
     try {
       const overrides = join(dir, '.codex-overrides')
       writeFileSync(overrides, 'approval_policy="never"\n')
-      const result = spawnSync('bash', [launcher, '--run', argvEcho, overrides], { encoding: 'utf-8', env: runEnv('m1', 'e1') })
+      const result = spawnSync('bash', [launcher, '--run', argvEcho, overrides], { encoding: 'utf-8', env: runEnv('m1', 'e1'), cwd: workspaceIn(dir) })
       expect(result.status).toBe(0)
       expect(result.stdout.split('\n')).toEqual(['-m', 'm1', '-c', 'model_reasoning_effort="e1"', '-c', 'approval_policy="never"', ''])
     } finally {
@@ -451,13 +451,21 @@ describe('scripts/codex-agent.sh model and effort', () => {
   })
 })
 
+// The folder the launcher runs in stands for the agent workspace, so it must not hold the overrides file: the
+// default cwd (the checkout) holds the scratch dirs under store/.
+function workspaceIn(dir: string): string {
+  const workspace = join(dir, 'ws')
+  mkdirSync(workspace, { recursive: true })
+  return workspace
+}
+
 describe('scripts/codex-agent.sh --run', () => {
   it('turns each non-empty overrides line into one -c argument, in file order, and nothing else', () => {
     const dir = scratch('codex-run-')
     try {
       const overrides = join(dir, '.codex-overrides')
       writeFileSync(overrides, 'sandbox_mode="danger-full-access"\n\napproval_policy="never"\n\n\nmcp_servers.m.command="bin"\n')
-      const result = spawnSync('bash', [launcher, '--run', argvEcho, overrides], { encoding: 'utf-8' })
+      const result = spawnSync('bash', [launcher, '--run', argvEcho, overrides], { encoding: 'utf-8', cwd: workspaceIn(dir) })
       expect(result.status).toBe(0)
       expect(result.stdout.split('\n')).toEqual([
         '-c', 'sandbox_mode="danger-full-access"',
@@ -534,8 +542,9 @@ describe('scripts/codex-agent.sh --run', () => {
     try {
       writeFileSync(join(dir, 'empty'), '')
       writeFileSync(join(dir, 'blank'), '\n\n\n')
+      const cwd = workspaceIn(dir)
       for (const overrides of [join(dir, 'empty'), join(dir, 'blank')]) {
-        const result = spawnSync('bash', [launcher, '--run', argvEcho, overrides], { encoding: 'utf-8' })
+        const result = spawnSync('bash', [launcher, '--run', argvEcho, overrides], { encoding: 'utf-8', cwd })
         expect(result.status).toBe(1)
         expect(result.stdout).toBe('')
         expect(result.stderr).toContain('overrides file is empty')
