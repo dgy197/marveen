@@ -1908,8 +1908,8 @@ function plainAssignments(text, skip = [], braces = false) {
 // Each segment carries zsh: whether zsh reads its text (the command itself, and what it hands on unless the
 // command is another shell), since only zsh reads glob qualifiers (F13).
 // unread (a Set, given on the last try only): a carried text whose `<<` has no clear end is left out and noted here
-// instead of ending the whole reading, so the other texts, its own second readings among them, are still judged. With
-// cmdVars only a text already noted is left out.
+// instead of ending the whole reading, so the other texts, its own second readings among them, are still judged, and it is
+// read once more with its `<<` taken out. With cmdVars only a text already noted is left out.
 function textsOf(command, cmdVars = null, nearEnds = false, unread = null) {
   const queue = [{ text: String(command ?? ''), depth: 0, zsh: true }]
   const seen = new Set()
@@ -1928,6 +1928,10 @@ function textsOf(command, cmdVars = null, nearEnds = false, unread = null) {
     try { lift = liftSubstitutions(text, { nearEnds }) } catch (e) {
       if (!unread || depth === 0 || (cmdVars && !unread.has(text))) throw e
       unread.add(text)
+      // read with every line as code, no line as a body: a body ended by the `)` around it leaves the lines below it
+      // to the shell (`bash -c 'echo $(echo b <<E<newline>echo 1)<newline>bash got.sh'`)
+      const noBody = text.replace(/(?<!<)<<(?!<)-?/g, ' ')
+      if (noBody !== text) queue.push({ text: noBody, depth, arith, zsh })
       continue
     }
     lift.inners.forEach((inner, k) => queue.push({ text: inner, depth: depth + 1, zsh, arith: text.startsWith('$((', lift.innerAts[k]) }))

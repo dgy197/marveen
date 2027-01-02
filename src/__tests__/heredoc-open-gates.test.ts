@@ -122,6 +122,21 @@ describe.each(GATES)('%s', (gate, command, denies) => {
   })
 })
 
+// card 2ff2428c (BE-5): the `)` of the substitution ends the body, and bash runs the line below it. In a carried text the
+// download gate left the whole text unread. KNOWN_OPEN (card e33ff9d0): as written, in a function and in a substitution it
+// lets the line pass, as before; zsh, the shell of the Bash tool, does not run it there.
+describe('a body ended by the substitution around it', () => {
+  const LINES = ['echo $(echo b <<E\necho 1)', 'echo "$(cat <<E\n1)"', "x=$(cat <<'E'\n1)", 'echo $((1 + $(cat <<E\n1)))', 'cat <(cat <<E\n1)', 'echo $(cat <<-E\n\t1)']
+  it.each(GATES)('%s reads the line below it in shell code', (_gate, command, denies) => {
+    const missed = AROUND.filter(([place]) => ['bash -c', 'bash -c in bash -c', 'eval', 'a heredoc a shell reads'].includes(place))
+      .flatMap(([place, around]) => LINES.filter((l) => !denies(around(`${l}\n${command}\n`))).map((l) => `${place} | ${l}`))
+    expect(missed).toEqual([])
+  })
+  it('a harmless line below it passes the download gate', () => {
+    for (const l of LINES) expect(dl(`bash -c ${quoted(`${l}\necho hi`)}`).allow, l).toBe(true)
+  })
+})
+
 it('a body that is data stays data', () => {
   // the gates read these two lines more strictly than the shell does, whatever stands below them
   const strict = ['two on one line', 'after an arithmetic command']
