@@ -284,7 +284,7 @@ export function buildMessageCloseBodyEn(helper: boolean, f: ScaffoldFrags): stri
       '```bash',
       `bash ${f.closeScript} <id> done --notify false`,
       '```',
-      'For a delegated task, use `--result-file <fájl>` instead of `--notify false` (first write into the file with the Write',
+      'For a delegated task, use `--result-file <file>` instead of `--notify false` (first write into the file with the Write',
       'tool what you did; `-` is stdin), and `failed` instead of `done` on a failure. `--notify` can only be',
       '`true` or `false` (the helper sends a real JSON boolean). Closing a message whose sender is `system`',
       'sends no receipt anyway. Do not use a raw `curl -X PUT` close: it is unsigned, and it swallows the error.',

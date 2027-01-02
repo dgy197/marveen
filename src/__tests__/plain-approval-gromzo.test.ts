@@ -191,10 +191,10 @@ describe('no card, and the requester reads why; the request is filed all the sam
   }
   it('a level 1 category, and one the machine lacks but the shipped config has', async () => {
     await none({ category: 'publish_content' }, 'level_1')
-    // card a6eafcad: a payment request is bound to the sha256 of its payload
+    // card a6eafcad: a payment request is bound to the sha256 of its payload, so it gets the payload note
     expect((await file({ category: 'payment' })).status).toBe(400)
     const action_payload = JSON.stringify({ amount: 1 })
-    await none({ category: 'payment', action_payload, content_hash: createHash('sha256').update(action_payload).digest('hex') }, 'level_1')
+    await none({ category: 'payment', action_payload, content_hash: createHash('sha256').update(action_payload).digest('hex') }, 'payload')
   })
   it('rules that cannot be told: an empty list, no list, no file', async () => {
     for (const c of [[], undefined]) { rules(c); await none({}, 'rules_unreadable') }
