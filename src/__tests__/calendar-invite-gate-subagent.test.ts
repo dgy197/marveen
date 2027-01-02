@@ -147,6 +147,9 @@ describe('the main agent', () => {
     for (const [tool, input] of [
       ['mcp__iroda__google_workspace_delete_drive_file', { fileId: 'probe', permanent: true }],
       ['mcp__iroda__icloud_calendar_some_future_tool', {}],
+      // card 2ff2428c: a name the gate does not know, on a calendar and on a Drive server
+      ['mcp__google-calendar__some_future_tool', {}],
+      ['mcp__google-drive__someFutureTool', {}],
     ] as const) {
       const r = run(tool, input)
       expect(r.stderr).not.toContain(GATE_FAIL_CLOSED_TAG)
@@ -232,6 +235,14 @@ describe('the generated command, run from a sub-agent project dir (no live call:
   })
   it('an event deletion is denied by the gate itself', () => {
     expectGateDenied(run('mcp__server-google-calendar-mcp__delete-event', { calendarId: 'primary', eventId: 'gcalgatesub1219-probe-x' }))
+  })
+  it('an unknown tool of a calendar or a Drive server reaches the gate and is denied by name (card 2ff2428c)', () => {
+    for (const tool of ['mcp__google-calendar__some_future_tool', 'mcp__calendar-google__some_future_tool', 'mcp__google-drive__someFutureTool', 'mcp__drive-google__some_future_tool']) {
+      expect(new RegExp(CALENDAR_INVITE_GATE_MATCHER).test(tool), tool).toBe(true)
+      const r = run(tool, {})
+      expectGateDenied(r)
+      expect(r.stderr, tool).toContain('ismeretlen eszkoz')
+    }
   })
   it('a permission removal is denied by the gate itself', () => {
     expectGateDenied(run('mcp__google-drive__removePermission', { fileId: 'gcalgatesub1219-probe-x', permissionId: 'gcalgatesub1219-probe-x' }))
