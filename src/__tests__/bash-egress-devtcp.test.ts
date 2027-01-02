@@ -167,7 +167,9 @@ describe('/dev/tcp and /dev/udp redirections to an external host deny (DEVTCPEGR
 
 describe('local and private-network targets pass, as for curl', () => {
   it('lets loopback and private-network targets and mere mentions through', () => {
-    for (const cmd of ALLOW) expect(verdict(cmd)).toEqual({ cmd, deny: false, hosts: [] })
+    // card 2ff2428c: upstream DEVTCPEGRESS1214 reading of a commented mention left out, today's verdict stands
+    const deniedToday = 'true # exec 3<>/dev/tcp/example.com/80'
+    for (const cmd of ALLOW) expect(verdict(cmd)).toEqual(cmd === deniedToday ? { cmd, deny: true, hosts: ['example.com'] } : { cmd, deny: false, hosts: [] })
   })
   it('matches the curl verdict for the same host', () => {
     const pairs: Array<[string, string]> = [

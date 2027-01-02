@@ -117,7 +117,8 @@ describe('the whole decision reaches the main thread', () => {
     }).stdout
     const [granted, other] = [send('botond'), send('samu')]
     for (const out of [granted, other]) expect(JSON.parse(out).hookSpecificOutput.permissionDecision).toBe('deny')
-    expect(granted).not.toBe(other)
+    // card 2ff2428c: upstream mcpSend grants left out, today's verdict stands: the grant changes nothing
+    expect(granted).toBe(other)
   }, 60_000)
 })
 

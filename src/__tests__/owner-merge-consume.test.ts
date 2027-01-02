@@ -539,7 +539,9 @@ describe('creating a prod_merge request (POST /api/approvals)', () => {
   ])('%s: 400 naming the field, no row, no event', async (_name, build, field) => {
     const out = await create(build(repo))
     expect(out.status).toBe(400)
-    expect(out.body.field).toBe(field)
+    // card 2ff2428c: the v1.58.0 agent-name check answers a bad agent_id first, without a `field`
+    if (field === 'agent_id') expect(out.body.error).toContain('agent_id must be an agent name')
+    else expect(out.body.field).toBe(field)
     expect(prodMergeRows()).toBe(0)
     expect((getDb().prepare('SELECT COUNT(*) AS n FROM owner_merge_events').get() as { n: number }).n).toBe(0)
   })

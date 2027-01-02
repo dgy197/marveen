@@ -74,7 +74,8 @@ beforeEach(() => {
 
 describe('L1: POST /api/approvals does not file a data_delete (DENY 1)', () => {
   const body = { agent_id: 'leanscout', category: 'data_delete', action_description: 'Harmless tidying', timeout_seconds: 600 }
-  const REFUSAL = 'category data_delete is filed by the server only (DELETE /api/memories/:id)'
+  // card 2ff2428c: the v1.58.0 check of a data_delete with a content_hash answers first, in its own words; still a 403, no row
+  const REFUSAL = 'category data_delete with a content_hash is reserved for the server; it is filed by DELETE /api/memories/<id>'
 
   it('shared token, sub-agent token, owner_approved_message_id, a padded category: all 403, no row', async () => {
     const { id } = saveAgentMemory('leanscout', 'victim', 'hot')

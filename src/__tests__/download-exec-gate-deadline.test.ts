@@ -2,16 +2,27 @@
 // a deny. A preload, loaded into the worker too, breaks the worker on purpose; nothing in a payload is ever run.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { tmpdir } from 'node:os'
 
-const HOOK = join(__dirname, '..', '..', 'scripts', 'hooks', 'download-exec-gate.mjs')
+// card 2ff2428c: upstream's DOWNLOAD_EXEC_LEDGER_FILE / _ALLOWED_FILE env names left out, today's verdict stands: the ledger
+// path is fixed beside the script. So the hook runs from a copy of its files in the temp tree, and records there.
+const SCRIPTS = join(__dirname, '..', '..', 'scripts')
+const FILES = ['hooks/download-exec-gate.mjs', 'hooks/bash-egress-parser.mjs', 'hooks/gate-verdict.mjs', 'hooks/mcp-file-targets.mjs', 'self-pace-gate.mjs', 'shell-line-join.mjs']
 let dir: string
-beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'download-deadline-')) })
+let HOOK: string
+beforeEach(() => {
+  dir = realpathSync(mkdtempSync(join(tmpdir(), 'download-deadline-')))
+  const tree = join(dir, 'tree')
+  mkdirSync(join(tree, 'scripts', 'hooks'), { recursive: true })
+  mkdirSync(join(tree, 'store'))
+  for (const f of FILES) copyFileSync(join(SCRIPTS, f), join(tree, 'scripts', f))
+  HOOK = join(tree, 'scripts', FILES[0])
+})
 afterEach(() => { rmSync(dir, { recursive: true, force: true }) })
 
-const ledger = () => join(dir, 'ledger.jsonl')
+const ledger = () => join(dir, 'tree', 'store', 'download-ledger.jsonl')
 const run = (command: string, { fault = '', env = {} }: { fault?: string; env?: Record<string, string> } = {}) => {
   const preload = join(dir, 'fault.mjs')
   writeFileSync(preload, `import { isMainThread } from 'node:worker_threads'\nif (!isMainThread) { ${fault} }\n`)
@@ -20,7 +31,7 @@ const run = (command: string, { fault = '', env = {} }: { fault?: string; env?: 
     input: JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: dir }),
     encoding: 'utf8',
     timeout: 40_000,
-    env: { ...process.env, DOWNLOAD_EXEC_LEDGER_FILE: ledger(), DOWNLOAD_EXEC_ALLOWED_FILE: join(dir, 'none.json'), ...env },
+    env: { ...process.env, ...env },
   })
   return { status: r.status, stderr: r.stderr, ms: Date.now() - t0 }
 }
