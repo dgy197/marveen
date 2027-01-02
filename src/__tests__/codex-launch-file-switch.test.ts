@@ -2,12 +2,16 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { RouteContext } from '../web/routes/types.js'
 
-// The overrides identity takes no dot in the agent folder's path, so this one is not under the repo like the other route tests'.
-const sandbox = mkdtempSync(join(tmpdir(), 'codex-launch-switch-'))
+// card 2ff2428c: the overrides identity takes no dot in the workspace path and the sandbox temp dir
+// (safe-vitest.XXXXXXXX) has one, so the scratch dirs live under the checkout's ignored store/.
+function dotlessTmp(prefix: string): string {
+  mkdirSync(join(process.cwd(), 'store'), { recursive: true })
+  return mkdtempSync(join(process.cwd(), 'store', `tmp-tests-${prefix}`))
+}
+const sandbox = dotlessTmp('codex-launch-switch-')
 const store = join(sandbox, 'store')
 mkdirSync(store)
 mkdirSync(join(sandbox, '.git'))

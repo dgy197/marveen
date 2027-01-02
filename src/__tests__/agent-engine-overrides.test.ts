@@ -6,7 +6,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import {
   codexLaunchFilePath,
@@ -40,8 +39,15 @@ function shellQuote(value: string): string {
   return execFileSync('bash', ['-c', 'printf %q "$1"', 'quote', value], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] })
 }
 
+// card 2ff2428c: the overrides identity takes no dot in the workspace path and the sandbox temp dir
+// (safe-vitest.XXXXXXXX) has one, so the scratch dirs live under the checkout's ignored store/.
+function dotlessTmp(prefix: string): string {
+  mkdirSync(join(process.cwd(), 'store'), { recursive: true })
+  return mkdtempSync(join(process.cwd(), 'store', `tmp-tests-${prefix}`))
+}
+
 function scratch(prefix: string): string {
-  return mkdtempSync(join(tmpdir(), prefix))
+  return dotlessTmp(prefix)
 }
 
 function writeScript(path: string, body: string): string {

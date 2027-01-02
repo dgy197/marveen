@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   preflightCodexHome,
@@ -28,9 +27,16 @@ const relay = { profile: 'relay', agentName: AGENT } as const
 const noDashboard = { 'aiam-blog': { command: 'node', args: ['/x/blog.mjs'] } }
 const SHIM_HEADER = '[mcp_servers."marveen-dashboard"]'
 
+// card 2ff2428c: the overrides identity takes no dot in the workspace path and the sandbox temp dir
+// (safe-vitest.XXXXXXXX) has one, so the scratch dirs live under the checkout's ignored store/.
+function dotlessTmp(prefix: string): string {
+  mkdirSync(join(process.cwd(), 'store'), { recursive: true })
+  return mkdtempSync(join(process.cwd(), 'store', `tmp-tests-${prefix}`))
+}
+
 beforeEach(() => {
   vi.stubEnv('HOME', '/marveen-gromzo-shim-fixed/user-home')
-  root = mkdtempSync(join(tmpdir(), 'codex-gromzo-shim-'))
+  root = dotlessTmp('codex-gromzo-shim-')
   mkdirSync(join(root, '.git'))
   projectRoot = join(root, 'project')
   ws = join(projectRoot, 'ws')
