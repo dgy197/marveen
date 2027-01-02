@@ -244,10 +244,11 @@ describe('(c2) upgradeLegacyHookCommands: a template hook that moved from fail-c
 })
 
 describe('(d) the tracked main settings and the template', () => {
-  it('.claude/settings.json: every marked handler says "block" (24), no other handler has onFailure', () => {
+  it('.claude/settings.json: every marked handler says "block" (25), no other handler has onFailure', () => {
     const s = JSON.parse(readFileSync(join(REPO, '.claude', 'settings.json'), 'utf-8')) as Record<string, unknown>
+    // 25 since card 2ff2428c: calendar-invite-gate on the calendar and Drive MCP tools.
     // card ff8723f2: one more than upstream's: the fork's settings also carry test-run-gate (upstream has no such gate).
-    expect(expectOnlyMarkedBlock(s, '.claude/settings.json').marked).toBe(24)
+    expect(expectOnlyMarkedBlock(s, '.claude/settings.json').marked).toBe(25)
   })
   it('templates/settings.json.template: every marked handler says "block" (5), no other handler has onFailure', () => {
     expect(expectOnlyMarkedBlock(JSON.parse(tplText()), 'template').marked).toBe(5)

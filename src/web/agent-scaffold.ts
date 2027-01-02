@@ -1635,6 +1635,9 @@ export function writeAgentSettingsFromProfile(name: string, profile: ProfileTemp
   if (agentGetsGovernanceGates(name)) injectMxdPathGate(existing)
   // (g) the native file tools' paths (TOOLPATHGATE1207): every sub-agent, mode per agent in store/tool-path-gate.json
   if (agentGetsGovernanceGates(name)) injectToolPathGate(existing, name)
+  // (h) calendar invites and Drive sharing through an MCP tool (GCALGATESUB1219): every sub-agent. Its Bash twin,
+  // google-cli-gate, is NOT wired here: that is card 3dcc8b05, the owner's decision.
+  if (agentGetsGovernanceGates(name)) injectCalendarInviteGate(existing)
   if (agentGetsKanbanWriteGate(name)) {
     injectKanbanWriteGate(existing)
     injectDigestProvenanceGate(existing)
@@ -2106,6 +2109,9 @@ export const EMAIL_GATE_MATCHER =
   + '|.*create[-_]shared[-_]mailbox[-_]draft.*|.*create[-_]reply[-_]draft.*|.*create[-_]reply[-_]all[-_]draft.*|.*create[-_]forward[-_]draft.*'
   + '|.*create[-_]shared[-_]mailbox[-_]reply[-_]draft.*|.*create[-_]shared[-_]mailbox[-_]reply[-_]all[-_]draft.*|.*create[-_]shared[-_]mailbox[-_]forward[-_]draft.*'
   + '|.*update[-_]mail[-_]message.*|.*update[-_]shared[-_]mailbox[-_]message.*'
+  // CONNMAILGATE1224: the connectors.hu letter senders; a bare send_message only when the SERVER name holds "mail"
+  // (a `__` stands between the two), so mcp__slack__send_message stays out.
+  + '|.*icloud[-_]mail[-_]send[-_]message.*|.*send[-_]outlook[-_]message.*|.*[Mm][Aa][Ii][Ll].*__.*send[-_]message.*'
   + '|' + VERB_ALTERNATIVES.join('|')
   + '|' + MAIL_SERVER_ALTERNATIVES.join('|')
   + '|' + MAIL_TOOL_ALTERNATIVE
@@ -4410,6 +4416,10 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
   const toolGateStale = ptu.some((e) => JSON.stringify(e).includes('tool-path-gate.mjs')
     && (e as { matcher?: unknown })?.matcher !== TOOL_PATH_GATE_MATCHER)
   const needToolGate = agentGetsGovernanceGates(name) && (!hookCommandWired(ptuJson, toolGateCmd) || toolGateStale)
+  const calGateCmd = pythonHookCommand(join(PROJECT_ROOT, 'scripts', 'hooks', 'calendar-invite-gate.py'))
+  const calGateStale = ptu.some((e) => JSON.stringify(e).includes('calendar-invite-gate.py')
+    && (e as { matcher?: unknown })?.matcher !== CALENDAR_INVITE_GATE_MATCHER)
+  const needCalGate = agentGetsGovernanceGates(name) && (!hookCommandWired(ptuJson, calGateCmd) || calGateStale)
   // The destructive gate has the same two failure modes, plus a third that is
   // specific to it: it was hand-wired on 2026-09-08, so an install can carry a
   // correct-looking entry this code never wrote. Treat a stale matcher as
@@ -4435,7 +4445,7 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
     && (!hookCommandWired(ptuJson, reviewerCmd) || reviewerStale)
   // Off with an entry still wired: the entry goes (see removeSecondReviewerGate).
   const dropReviewer = !agentGetsSecondReviewer(name, profile) && hasSecondReviewerHook(ptu)
-  if (!needApproval && !needEmail && !needPace && !needTestRun && !needDbGate && !needMxdGate && !needToolGate && !needDestructive && !dropDestructive && !needCredential && !needReviewer && !dropReviewer) return false
+  if (!needApproval && !needEmail && !needPace && !needTestRun && !needDbGate && !needMxdGate && !needToolGate && !needCalGate && !needDestructive && !dropDestructive && !needCredential && !needReviewer && !dropReviewer) return false
   // The injectors dedupe by script basename, so a stale bare-`node` entry is
   // replaced in place rather than accumulated.
   if (needApproval) {
@@ -4448,6 +4458,7 @@ export function ensureGovernanceGateCommands(name: string, profile?: ProfileTemp
   if (needDbGate) injectDbWriteGate(settings)
   if (needMxdGate) injectMxdPathGate(settings)
   if (needToolGate) injectToolPathGate(settings, name)
+  if (needCalGate) injectCalendarInviteGate(settings)
   if (needDestructive) injectDestructiveGate(settings)
   if (dropDestructive) removeDestructiveGate(settings)
   if (needCredential) injectCredentialGate(settings)
