@@ -1111,7 +1111,9 @@ function placeholder(inner, len) {
 }
 class AmbiguousShellSyntax extends Error {}
 
-export function liftSubstitutions(text) {
+// nearEnds: a body line that is the tag but for blanks around it is body, as the shell reads it; without it such a
+// text is ambiguous (the egress gate denies it).
+export function liftSubstitutions(text, { nearEnds = false } = {}) {
   // herestrings: offsets of every LIVE `<<<` operator (blanked in `stripped`, so the caller cannot
   // find them there any more). A `<<<` inside quotes or a heredoc body is text and is not listed.
   const inners = []; const innerAts = []; const innerEnds = []; const herestrings = []; const bodies = []; let out = ''; let i = 0
@@ -1175,7 +1177,7 @@ export function liftSubstitutions(text) {
       // the bodies follow the logical line of their operators, in order, back to back (lexer rule 5)
       for (const h of pending) {
         if (i !== h.bodyStart) throw new AmbiguousShellSyntax('heredoc-bounds')
-        nearTerminator(text, h)
+        if (!nearEnds) nearTerminator(text, h)
         bodies.push([h.bodyStart, h.bodyEnd])
         if (h.quoted) out += text.slice(h.bodyStart, h.bodyEnd); else copyLive(h.bodyStart, h.bodyEnd)
         out += text.slice(h.bodyEnd, h.termEnd); i = h.termEnd
