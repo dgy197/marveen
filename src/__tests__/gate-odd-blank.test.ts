@@ -26,8 +26,9 @@ describe.each(GATES)('%s gate', (_name, bad, denied) => {
   it('a value that holds a no-break space ends where the shell ends it', () => {
     expect(denied(`A=1\u00a0echo ${bad}`)).toBe(true)
   })
-  it('a real comment and a no-break space in a text still pass', () => {
-    expect(denied(`echo x # ; ${bad}`)).toBe(false)
+  // card 2ff2428c: upstream reads a comment as text; that relaxation was left out, the command behind the # is judged.
+  it('a command behind a real comment sign stays denied, a no-break space in a text passes', () => {
+    expect(denied(`echo x # ; ${bad}`)).toBe(true)
     expect(denied('echo "12\u00a0000 Ft # ma"')).toBe(false)
   })
   // With #3801: the egress and download gates miss this unless both second readings are applied, one on top of the other.
