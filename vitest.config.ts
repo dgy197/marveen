@@ -55,7 +55,8 @@ export default defineConfig({
     // safe-vitest-sandbox-gate (card 9b4d8a33): refuse the run outside the scripts/safe-vitest.sh sandbox
     // (TMPDIR run dir + a refused $HOME write); first, so nothing else starts outside it. Off darwin it is
     // exempt (no sandbox-exec there: CI on ubuntu).
-    globalSetup: ['./src/__tests__/setup/safe-vitest-sandbox-gate.ts', './src/__tests__/setup/global-live-install-gate.ts'],
+    // tmpdir-run-dir makes this run's scratch directory for the worker seams below; after the two gates.
+    globalSetup: ['./src/__tests__/setup/safe-vitest-sandbox-gate.ts', './src/__tests__/setup/global-live-install-gate.ts', './src/__tests__/setup/tmpdir-run-dir.ts'],
     // Hard gates, run in every worker before any test module is imported:
     //  - assert-not-live-install: refuse to run inside a live install (see that
     //    setup file's header for the 2026-07-27 incident it prevents).
@@ -92,21 +93,22 @@ export default defineConfig({
     //  - tmpdir-seam: every worker gets its own TMPDIR, emptied before each test
     //    file, so a test that mkdtemp()s without a teardown stops piling up
     //    entries in the real /tmp (110k measured after weeks of runs, 2026-12-15).
-    //    The worker dirs sit in a directory of the run's own (globalSetup below),
+    //    The worker dirs sit in a directory of the run's own (globalSetup above),
     //    so two runs at the same time do not empty each other's.
     //    MARVEEN_TEST_REAL_TMPDIR=1 turns it off.
-    globalSetup: ['./src/__tests__/setup/tmpdir-run-dir.ts'],
     setupFiles: [
       './src/__tests__/setup/keychain-spawn-guard.ts',
       './src/__tests__/setup/assert-not-live-install.ts',
+      // These three empty their own slots in the run directory, so they come before rm-guard; the guard then pins the
+      // worker's own TMPDIR as its root.
+      './src/__tests__/setup/default-ssh-dir-seam.ts',
+      './src/__tests__/setup/user-systemd-seam.ts',
+      './src/__tests__/setup/tmpdir-seam.ts',
       './src/__tests__/setup/rm-guard.ts',
       './src/__tests__/setup/assert-supported-node.ts',
-      './src/__tests__/setup/default-ssh-dir-seam.ts',
       './src/__tests__/setup/no-live-ollama.ts',
       './src/__tests__/setup/embed-endpoint-seam.ts',
       './src/__tests__/setup/inbound-sig-test-key.ts',
-      './src/__tests__/setup/user-systemd-seam.ts',
-      './src/__tests__/setup/tmpdir-seam.ts',
     ],
   },
 })
