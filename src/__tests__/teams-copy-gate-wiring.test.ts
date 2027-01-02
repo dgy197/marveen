@@ -1,7 +1,6 @@
 /**
  * TEAMSCOPYGATE2-1218: the outgoing-copy gate on the Teams send tools, sub-agent half: the scaffold injector, a fresh
- * render, and the boot migration (ensureTeamsCopyGate). The scaffold matcher names the same ten tools as the main
- * agent's committed .claude/settings.json, and the hook's own dispatch recognises every one of them.
+ * render, and the boot migration (ensureTeamsCopyGate). The hook's own dispatch recognises every tool of the matcher.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -47,21 +46,25 @@ const teamsEntries = (s: Record<string, unknown>) => copyEntries(s).filter((e) =
 
 function render(name: string): Record<string, unknown> {
   mkdirSync(join(agentRoot(name), '.claude'), { recursive: true })
+  writeFileSync(join(agentRoot(name), 'agent-config.json'), JSON.stringify({ extraChannels: ['teams'] }))
   writeAgentSettingsFromProfile(name, loadProfileTemplate('default'))
   return JSON.parse(readFileSync(agentSettingsPath(name), 'utf-8'))
 }
 
 describe('scope and matcher', () => {
-  it('every sub-agent gets it; the main agent is exempt (it carries the matcher in its project settings)', () => {
+  // card 2ff2428c, fork decision: only an agent that has the channel, so the settings of the others stay as they are
+  it('a sub-agent with Teams gets it, one without it does not; the main agent is exempt', () => {
     expect(agentGetsTeamsCopyGate(MAIN_AGENT_ID)).toBe(false)
-    for (const n of ['social', 'heartbeat-worker', TEST_AGENT]) expect(agentGetsTeamsCopyGate(n)).toBe(true)
+    for (const n of ['social', 'heartbeat-worker', TEST_AGENT]) expect(agentGetsTeamsCopyGate(n)).toBe(false)
+    render(TEST_AGENT)
+    expect(agentGetsTeamsCopyGate(TEST_AGENT)).toBe(true)
     expect(ensureTeamsCopyGate(MAIN_AGENT_ID)).toBe(false)
   })
 
-  it('names the ten Teams send tools, the same matcher as the main agent project settings', () => {
+  it('names the ten Teams send tools; the main agent has no Teams, its project settings name none', () => {
     expect(TEAMS_COPY_GATE_MATCHER.split('|')).toEqual(TEAMS_SEND_TOOLS)
     const main = readFileSync(join(__dirname, '..', '..', '.claude', 'settings.json'), 'utf-8')
-    expect(main).toContain(`"matcher": "${TEAMS_COPY_GATE_MATCHER}"`)
+    expect(main).not.toContain('mcp__plugin_teams')
   })
 
   it('a Teams tool that sends no text is not routed to the gate', () => {

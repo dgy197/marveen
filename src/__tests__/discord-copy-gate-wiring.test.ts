@@ -45,14 +45,18 @@ const discordEntries = (s: Record<string, unknown>) => copyEntries(s).filter((e)
 
 function render(name: string): Record<string, unknown> {
   mkdirSync(join(agentRoot(name), '.claude'), { recursive: true })
+  writeFileSync(join(agentRoot(name), 'agent-config.json'), JSON.stringify({ channelProvider: 'discord' }))
   writeAgentSettingsFromProfile(name, loadProfileTemplate('default'))
   return JSON.parse(readFileSync(agentSettingsPath(name), 'utf-8'))
 }
 
 describe('scope', () => {
-  it('every sub-agent gets it; the main agent is exempt (it carries the matcher in its project settings)', () => {
+  // card 2ff2428c, fork decision: only an agent that has the channel, so the settings of the others stay as they are
+  it('a sub-agent with Discord gets it, one without it does not; the main agent is exempt', () => {
     expect(agentGetsDiscordCopyGate(MAIN_AGENT_ID)).toBe(false)
-    for (const n of ['social', 'heartbeat-worker', TEST_AGENT]) expect(agentGetsDiscordCopyGate(n)).toBe(true)
+    for (const n of ['social', 'heartbeat-worker', TEST_AGENT]) expect(agentGetsDiscordCopyGate(n)).toBe(false)
+    render(TEST_AGENT)
+    expect(agentGetsDiscordCopyGate(TEST_AGENT)).toBe(true)
   })
 
   it('the migration never touches the main agent', () => {

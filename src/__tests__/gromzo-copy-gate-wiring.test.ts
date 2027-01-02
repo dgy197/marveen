@@ -1,8 +1,8 @@
 /**
  * GROMZOCOPYGATE1218: the outgoing-copy gate on the gromzo-channel plugin's reply. Measured 2026-12-18: neither the
  * main agent's committed .claude/settings.json nor the agent scaffold routed the tool to the gate, so a Claude agent's
- * Gromzo reply went out unaudited although the hook's gromzo branch would have read it. Covered here: the matcher in
- * both places, the hook's dispatch, the scaffold injector, a fresh render and the boot migration (ensureGromzoCopyGate).
+ * Gromzo reply went out unaudited although the hook's gromzo branch would have read it. Covered here: the scaffold
+ * matcher (this install's main agent has no Gromzo), the hook's dispatch, the scaffold injector, a fresh render and the boot migration (ensureGromzoCopyGate).
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -55,26 +55,26 @@ const routed = (matcher: unknown, tool: string) => typeof matcher === 'string' &
 
 function render(name: string): Record<string, unknown> {
   mkdirSync(join(agentRoot(name), '.claude'), { recursive: true })
+  writeFileSync(join(agentRoot(name), 'agent-config.json'), JSON.stringify({ gromzo: true, extraChannels: ['teams'] }))
   writeAgentSettingsFromProfile(name, loadProfileTemplate('default'))
   return JSON.parse(readFileSync(agentSettingsPath(name), 'utf-8'))
 }
 
 describe('scope and matcher', () => {
-  it('every sub-agent gets it; the main agent is exempt (it carries the matcher in its project settings)', () => {
+  // card 2ff2428c, fork decision: only an agent that has the channel, so the settings of the others stay as they are
+  it('a sub-agent with Gromzo gets it, one without it does not; the main agent is exempt', () => {
     expect(agentGetsGromzoCopyGate(MAIN_AGENT_ID)).toBe(false)
-    for (const n of ['social', 'heartbeat-worker', TEST_AGENT]) expect(agentGetsGromzoCopyGate(n)).toBe(true)
+    for (const n of ['social', 'heartbeat-worker', TEST_AGENT]) expect(agentGetsGromzoCopyGate(n)).toBe(false)
+    render(TEST_AGENT)
+    expect(agentGetsGromzoCopyGate(TEST_AGENT)).toBe(true)
     expect(ensureGromzoCopyGate(MAIN_AGENT_ID)).toBe(false)
   })
 
-  it('names the plugin reply and decision_post tools, and the main agent project settings route both to the copy gate', () => {
+  it('names the plugin reply and decision_post tools; the main agent has no Gromzo, its project settings name none', () => {
     for (const tool of [GROMZO_REPLY, GROMZO_DECISION]) {
       expect(routed(GROMZO_COPY_GATE_MATCHER, tool), tool).toBe(true)
-      const main = JSON.parse(readFileSync(join(__dirname, '..', '..', '.claude', 'settings.json'), 'utf-8')) as
-        { hooks: { PreToolUse: Entry[] } }
-      const gated = main.hooks.PreToolUse.filter((e) => JSON.stringify(e).includes('outgoing-copy-gate.py') && routed(e.matcher, tool))
-      expect(gated, tool).toHaveLength(1)
-      expect(gated[0].matcher).toBe(GROMZO_COPY_GATE_MATCHER)
     }
+    expect(readFileSync(join(__dirname, '..', '..', '.claude', 'settings.json'), 'utf-8')).not.toContain('mcp__plugin_gromzo')
   })
 
   it('the plugin tools that send no text are not routed to the gate', () => {
