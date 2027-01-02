@@ -683,7 +683,7 @@ describe('calendar_invite on the owner\'s Gromzo app', () => {
 describe('email_send on the owner\'s Gromzo app', () => {
   const ENV: MailEnvelope = { envelope_v: 1, to: ['anna@example.hu'], cc: [], bcc: [], text: 'Tárgy: Szia\n\nSzöveg', reply_to: ['INBOX', '42'] }
   function mailRequest(env: MailEnvelope | null = ENV, o: { agent?: string; payload?: string | null; hash?: string } = {}): Approval {
-    const payload = o.payload !== undefined ? o.payload : env ? JSON.stringify({ envelope: env }) : null
+    const payload = o.payload !== undefined ? o.payload : env ? JSON.stringify(env) : null // this server takes the flat v1 envelope only (card 2ff2428c)
     return createApproval({ id: `es-gromzo-${String(n++).padStart(4, '0')}`, agent_id: o.agent ?? 'botond', category: 'email_send',
       action_description: 'AZ ÜGYNÖK SAJÁT LEÍRÁSA', action_payload: payload, timeout_at: Math.floor(Date.now() / 1000) + 3600,
       content_hash: o.hash ?? (env ? contentAnchor(env) : 'a'.repeat(64)) })

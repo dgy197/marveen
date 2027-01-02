@@ -104,10 +104,14 @@ describe('which categories get the plain card', () => {
     for (const c of ['deploy_retry', 'constructor', 'agent_x']) expect(gromzoKindOf(c)?.kind).toBe(spec.PLAIN_REQUEST_KIND)
   })
   it('a category of its own: filed as before, no plain card and the general note', async () => {
-    for (const category of ['external_message', 'update_rebase', 'email_standing_recipient', 'credential_alias', 'Deploy']) {
+    for (const category of ['external_message', 'email_standing_recipient', 'credential_alias', 'Deploy']) {
       expect((await file({ category })).body).toMatchObject({ gromzo_card: 'not_supported', gromzo_note: routes.NO_GROMZO_CARD_NOTE })
     }
+    // card 2ff2428c: here an update_rebase row is filed by the server only (card e3099456)
+    expect((await file({ category: 'update_rebase' })).status).toBe(403)
     expect(h.posts).toEqual([])
+    // the notices are queued; left undrained they land in a later test's DM list
+    await routes.ownerNotificationsSettled()
   })
 })
 

@@ -382,11 +382,12 @@ describe('a reader name the command can turn into another command is no read (GA
 
 describe('a read loop over a variable: the header only names values, the body is judged (GATEFALSEDENY1224)', () => {
   const LIST = 'F=$(ls -d agents/*/site/index.html 2>/dev/null | head -3)'
-  it('the reads pass from the root', () => {
-    allowed(`${LIST}; for f in $F; do cat "$f"; done`)
-    allowed(`cd ${root}; ${LIST}; for f in $F; do grep -i x "$f" | sort -u; done`, '/tmp')
-    allowed('F=site/index.html; for f in "$F" ${G}; do echo "$f"; done')
-    allowed('for f in $F\ndo\n  head -5 "$f"\ndone')
+  // card 2ff2428c: upstream's GATEFALSEDENY1224 relaxation is not taken here, so these are refused today
+  it('the reads are refused from the root too', () => {
+    deniedAllowlist(`${LIST}; for f in $F; do cat "$f"; done`)
+    deniedAllowlist(`cd ${root}; ${LIST}; for f in $F; do grep -i x "$f" | sort -u; done`, '/tmp')
+    deniedAllowlist('F=site/index.html; for f in "$F" ${G}; do echo "$f"; done')
+    deniedAllowlist('for f in $F\ndo\n  head -5 "$f"\ndone')
   })
   it('a write in the body stays denied, whatever else sets the loop variable', () => {
     deniedAllowlist(`${LIST}; for f in $F; do cp /tmp/x "$f"; done`)
@@ -405,10 +406,11 @@ describe('a read loop over a variable: the header only names values, the body is
     denied('for f in $F $(cp /tmp/a $G); do :; done')
   })
   const LOOP = 'for f in $F; do echo "$f"; done'
-  it('what the loop prints may go on to a reader', () => {
-    for (const end of ['| head', '| sort -u', '|& grep -v x | sort -rn | uniq -c', '2>/dev/null | wc -l', '>/dev/null 2>&1; ls', '; echo "a > b | (c"']) allowed(`${LOOP} ${end}`)
-    allowed(`${LIST}; ${LOOP} | head`)
-    allowed(`X=$(ls | head -3); (ls); echo "\${X#(}"; ${LOOP}`)
+  // card 2ff2428c: upstream's GATEFALSEDENY1224 relaxation is not taken here, so these are refused today
+  it('what the loop prints may not go on to a reader either', () => {
+    for (const end of ['| head', '| sort -u', '|& grep -v x | sort -rn | uniq -c', '2>/dev/null | wc -l', '>/dev/null 2>&1; ls', '; echo "a > b | (c"']) deniedAllowlist(`${LOOP} ${end}`)
+    deniedAllowlist(`${LIST}; ${LOOP} | head`)
+    deniedAllowlist(`X=$(ls | head -3); (ls); echo "\${X#(}"; ${LOOP}`)
   })
   it('and to nothing else: a pipe, a file, a group or a substitution around the loop keeps the rule', () => {
     const ends = ['| xargs rm -r', '| xargs tee', '| xargs -I{} cp /tmp/x {}', '| head | xargs rm -r', '|& xargs rm -r', '| sort -o /tmp/l', '| uniq - /tmp/l',

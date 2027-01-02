@@ -126,7 +126,7 @@ describe('HOOKISOAGENTS1105: the agents\' envelope hook runs isolated, the retir
     // the managed tools that group does not cover (UNTRUSTEDREAD1126, BASHOUTMARKBUILD1221)
     expect(s.hooks.PostToolUse[0]).toEqual({ matcher: 'mcp__playwright__browser_.*|WebSearch|WebFetch', hooks: [
       { type: 'command', command: 'python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/browser-content-notice.py"', timeout: 10 }, own] })
-    expect(s.hooks.PostToolUse.map((g) => g.matcher)).toEqual(['mcp__playwright__browser_.*|WebSearch|WebFetch', 'Read|Bash'])
+    expect(s.hooks.PostToolUse.map((g) => g.matcher)).toEqual(['mcp__playwright__browser_.*|WebSearch|WebFetch', 'Read']) // Bash is not wired here (card 2ff2428c)
     expect(injectWebSearchEnvelope(s)).toBe(false)
   })
 

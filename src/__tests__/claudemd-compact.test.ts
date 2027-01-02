@@ -291,7 +291,9 @@ describe('CLAUDEMD_COMPACT on, Hungarian sub-agent', () => {
     expect(blockOf(md, 'skills-path-trap')).toContain(`agents/${n}/.claude/skills`)
     expect(blockOf(md, 'autonomy-wiring')).toMatch(/approval-consume[\s\S]*csak 0-s kilépési kódnál/)
     expect(blockOf(md, 'autonomy-wiring')).toMatch(/email_send és data_delete kategóriánál az `approval-consume`-ot NE hívd/)
-    expect(blockOf(md, 'autonomy-wiring')).toMatch(/calendar_invite és a permission_change sorra se hívd[\s\S]*megosztotta a naptárát/)
+    // card 2ff2428c: the Hungarian text names calendar_invite only; the permission_change passage is not taken
+    expect(blockOf(md, 'autonomy-wiring')).toContain('A calendar_invite sorra se hívd (409 wrong_category).')
+    expect(blockOf(md, 'autonomy-wiring')).not.toContain('permission_change')
     expect(blockOf(md, 'fleet-auth')).toMatch(/soha ne másold/)
     expect(blockOf(md, 'fleet-auth')).toMatch(/`ps aux` és `pgrep -fl` tilos/)
     expectClauses('hu', n, md)
