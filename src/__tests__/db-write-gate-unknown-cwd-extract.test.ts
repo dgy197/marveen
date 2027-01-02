@@ -461,7 +461,10 @@ describe('UNKCWDEXTRACT1121 round 3 X3: an extract to stdout writes no file; a l
 })
 
 describe('GATEUNZIPFLAG1225: unzip options count only where unzip reads them', () => {
-  // RED on the base, every row. Mutants: the stop at the archive name, the unread-option rule, the value skip (-P; -O and -I), the attached value.
+  // card 2ff2428c: upstream b048a9ee3 (GATEUNZIPFLAG1225) left out, today's verdict stands.
+  // KNOWN_OPEN (card e33ff9d0): these extracts pass today. A row turns red when the gate learns to read it.
+  // Only these two are denied inside the install already:
+  const DENIED_IN_INSTALL = ['Z1', 'Z3']
   it.each([
     ['Z1', "unzip -o /tmp/a.zip '*' -p"],
     ['Z2', 'unzip /tmp/a.zip -p'],
@@ -482,14 +485,15 @@ describe('GATEUNZIPFLAG1225: unzip options count only where unzip reads them', (
     ['Z18', 'unzip -oO -p /tmp/a.zip'],
     ['Z19', 'unzip -Op /tmp/a.zip'],
     ['Z20', 'unzip -Ip /tmp/a.zip'],
-  ])('%s is denied after an unknown cd and in the install, for a sub-agent and the main agent', (_n, c) => {
-    for (const cmd of [`cd "$X" && ${c}`, `cd ${root} && ${c}`, `cd ${root}/scripts && ${c}`]) {
-      for (const v of both(cmd)) expect(v, cmd).toMatchObject({ deny: true })
+  ])('%s KNOWN_OPEN: passes today after an unknown cd, for a sub-agent and the main agent', (n, c) => {
+    for (const v of both(`cd "$X" && ${c}`)) expect(v, c).toEqual(PASS)
+    for (const cmd of [`cd ${root} && ${c}`, `cd ${root}/scripts && ${c}`]) {
+      for (const v of both(cmd)) expect(v, cmd).toMatchObject({ deny: DENIED_IN_INSTALL.includes(n) })
     }
   })
-  it('Z13 the same inside $(...) is denied', () => {
+  it('Z13 KNOWN_OPEN: the same inside $(...) passes today', () => {
     const c = 'echo "$(unzip -o /tmp/a.zip x -p)"'
-    for (const v of both(c)) expect(v, c).toMatchObject({ deny: true })
+    for (const v of both(c)) expect(v, c).toEqual(PASS)
   })
   // INVARIANTS (green on the base and after): what only reads stays open.
   it.each([

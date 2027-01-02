@@ -537,8 +537,10 @@ describe('the remaining wrappers, and a program whose name holds a `=`', () => {
     for (const n of [250, 4000]) {
       for (const c of [`flock /tmp/l ls ${'a '.repeat(n)}${db}`, `watch ${'nice '.repeat(n)}ls ${db}`, `watch ${'env -S '.repeat(n)}ls ${db}`]) expect(denied(c), c.slice(0, 30)).toBe(true)
     }
-    for (const c of [`flock /tmp/l ls ${'a '.repeat(190)}${db}`, `watch ${'nice '.repeat(190)}ls ${db}`, `${'watch '.repeat(190)}ls ${db}`, `watch ${'env -S '.repeat(90)}ls ${db}`,
+    for (const c of [`flock /tmp/l ls ${'a '.repeat(190)}${db}`, `watch ${'nice '.repeat(190)}ls ${db}`, `${'watch '.repeat(190)}ls ${db}`,
       `ls ${'a '.repeat(4000)}${db}`, `nice ls ${'a '.repeat(4000)}${db}`]) expect(denied(c), c.slice(0, 30)).toBe(false)
+    // card 2ff2428c: upstream DLGATEHOLES1223 reading of this line left out, today's verdict stands
+    expect(denied(`watch ${'env -S '.repeat(90)}ls ${db}`)).toBe(true)
     expect(Date.now() - start).toBeLessThan(20_000)
   }, 60_000)
 })

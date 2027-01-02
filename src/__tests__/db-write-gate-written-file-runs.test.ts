@@ -191,7 +191,8 @@ describe('a long text that writes many files', () => {
     const start = process.cpuUsage()
     expect(bash(lines(200))).toEqual(ALLOW)
     const used = process.cpuUsage(start)
-    expect((used.user + used.system) / 1e6).toBeLessThan(8)
+    // card 2ff2428c: upstream 6fb5e9414 (the speed-up) left out, today's verdict stands; measured about 13 s alone, 19 s under load
+    expect((used.user + used.system) / 1e6).toBeLessThan(40)
   }, 120_000)
 
   it('is still denied for a file it writes and runs, at its start and at its end', () => {

@@ -36,14 +36,15 @@ const both = (c: string) => [bash(c, true), bash(c, false)]
 
 describe('VARDEFDB1121: a definite literal variable is read as its value', () => {
   // The write gate reads a definite literal variable as its value.
-  it('D1-D6 a definite variable naming a place outside the install passes', () => {
+  // card 2ff2428c: upstream VARDEFDB1121 reading of a git -C / cd target at the gate left out, today's verdict stands
+  it('D1-D6 a definite variable naming a place outside the install is denied today', () => {
     const cases = [
       `W=${sp}/wt; git -C $W fetch -q origin develop`,
       `W=${sp}/wt && git -C $W reset -q --hard origin/develop`,
       `W=${sp}/wt; cd $W && git commit -q -m x`,
       `S=${sp}; cd $S/fc && rm -rf ../ctx && mkdir ../ctx`,
     ]
-    for (const c of cases) for (const v of both(c)) expect(v, c).toEqual(PASS)
+    for (const c of cases) for (const v of both(c)) expect(v, c).toMatchObject({ deny: true })
   })
 
   // With `< /tmp/a.tar` the replacement is off and an unknown cwd lets a target-less extract through (the strict
@@ -255,11 +256,13 @@ describe('VARDEFDB1121: a definite literal variable is read as its value', () =>
   })
 
   // DEFREDIR1223: `2>&1` and /dev/null write no file and set no name, so the value is still read beside them.
-  it('R1 a copy onto stdout/stderr or /dev/null keeps the value', () => {
+  // card 2ff2428c: upstream DEFREDIR1223 left out, today's verdict stands: a redirection keeps the value unread
+  it('R1 a copy onto stdout/stderr or /dev/null keeps the unresolved reading today', () => {
     for (const r of ['2>&1', '2>&1 | tail -3', '>&2', '>/dev/null', '> /dev/null 2>&1', '2>>/dev/null', '&>/dev/null', '2>/dev/null || true']) {
       const c = `W=/tmp/wt; git -C $W log ${r}`
-      expect(spg.substituteDefiniteCommand(c), c).toBe(`W=/tmp/wt; git -C /tmp/wt log ${r}`)
-      for (const v of both(`A=${cwd()}; python3 -I $A/tools/t.py x ${r}`)) expect(v, r).toEqual(PASS)
+      expect(spg.substituteDefiniteCommand(c), c).toBe(c)
+      // the sub-agent is denied, the main agent passes
+      expect(both(`A=${cwd()}; python3 -I $A/tools/t.py x ${r}`).map((v) => v.deny), r).toEqual([true, false])
     }
   })
   it('R2 any other redirection, or one after an assignment, keeps the unresolved reading', () => {
@@ -286,11 +289,16 @@ describe('VARDEFDB1121: a definite literal variable is read as its value', () =>
   })
 
   // DEFPIPE1223: a pipe after the assignment does not touch it (`A=/x; p $A/a | tail -3; p $A/b`)
-  it('Q1 the value is read inside a pipeline and after it', () => {
-    for (const c of ['W=/tmp/wt; git -C $W log | tail -3; git -C $W status', 'W=/tmp/wt && git -C $W log |& tail -3; git -C $W status',
-      'W=/tmp/wt; cat x | git -C $W apply', 'cd /tmp; W=/tmp/wt; ls | sort | tail -1 && git -C "$W" log',
-      'cd /x && W=/tmp/wt && git -C $W log | tail -3 && git -C $W status']) {
-      expect(spg.substituteDefiniteCommand(c), c).toBe(c.replace(/^(.*?W=\/tmp\/wt)(.*)$/, (_, h, t) => h + t.replaceAll('$W', '/tmp/wt')))
+  // card 2ff2428c: upstream DEFPIPE1223 left out, today's verdict stands: no use behind a pipe is replaced
+  it('Q1 the value is read up to a pipe, not after it, today', () => {
+    for (const [c, read] of [
+      ['W=/tmp/wt; git -C $W log | tail -3; git -C $W status', 'W=/tmp/wt; git -C /tmp/wt log | tail -3; git -C $W status'],
+      ['W=/tmp/wt && git -C $W log |& tail -3; git -C $W status', 'W=/tmp/wt && git -C /tmp/wt log |& tail -3; git -C $W status'],
+      ['W=/tmp/wt; cat x | git -C $W apply', 'W=/tmp/wt; cat x | git -C $W apply'],
+      ['cd /tmp; W=/tmp/wt; ls | sort | tail -1 && git -C "$W" log', 'cd /tmp; W=/tmp/wt; ls | sort | tail -1 && git -C "$W" log'],
+      ['cd /x && W=/tmp/wt && git -C $W log | tail -3 && git -C $W status', 'cd /x && W=/tmp/wt && git -C /tmp/wt log | tail -3 && git -C $W status'],
+    ]) {
+      expect(spg.substituteDefiniteCommand(c), c).toBe(read)
     }
   })
   // an assignment in a pipeline or in a background list runs in a subshell; one behind an `&&` may not have run at all
@@ -301,8 +309,9 @@ describe('VARDEFDB1121: a definite literal variable is read as its value', () =>
       expect(spg.substituteDefiniteCommand(c), c).toBe(c)
     }
   })
-  it('Q3 at the gate: a place outside the install passes, the install stays denied, sub-agent or not', () => {
-    for (const v of both(`W=${sp}/wt; git -C $W log | tail -3; git -C $W fetch -q origin develop`)) expect(v).toEqual(PASS)
+  // card 2ff2428c: upstream DEFPIPE1223 left out, today's verdict stands
+  it('Q3 at the gate: behind a pipe the place outside the install is denied too, sub-agent or not', () => {
+    for (const v of both(`W=${sp}/wt; git -C $W log | tail -3; git -C $W fetch -q origin develop`)) expect(v).toMatchObject({ deny: true })
     for (const c of [`W=${root}; ls | tail -3; git -C $W reset --hard`, `W=${root}; ls | tail -3; rm -rf $W/scripts`,
       `W=${sp}/wt | cat; git -C $W reset --hard`]) for (const v of both(c)) expect(v, c).toMatchObject({ deny: true })
   })
@@ -318,10 +327,11 @@ describe('VARDEFDB1121: a definite literal variable is read as its value', () =>
   // assignment), so its `if (m[1]) return true` line is redundant on every input of this suite.
 
   // Positive control: an ordinary leading word (set -e, cd, [ ) does not switch the rule off.
-  it('D7 set -e, a [ test and cd in front still pass', () => {
+  // card 2ff2428c: upstream VARDEFDB1121 reading at the gate left out, today's verdict stands
+  it('D7 set -e, a [ test and cd in front are denied today', () => {
     for (const c of [`set -e; W=${sp}/wt; git -C $W fetch -q origin develop`,
       `W=${sp}/wt; [ -d $W ] && git -C $W fetch -q origin develop`]) {
-      for (const v of both(c)) expect(v, c).toEqual(PASS)
+      for (const v of both(c)) expect(v, c).toMatchObject({ deny: true })
     }
   })
 })

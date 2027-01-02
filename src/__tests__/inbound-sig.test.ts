@@ -464,6 +464,23 @@ describe('guards on the source', () => {
     const v = sp.gateDecision('Bash', { command: cmd }, { projectRoot: TMP, subAgent: true, cwd: TMP })
     return Boolean(v?.deny && v.reason === 'inbound-sig-key')
   }
+  // card 2ff2428c: upstream GATEHMACFP1223 / SIGNKEYGATE1223 relaxations left out, today's verdict stands.
+  // Rows of the two "free" tables below that are denied here:
+  const DENIED_TODAY = new Set([
+    `x=$(cat f | sed 's/.*"//;s/".*//')`, `echo "$(cat f | sed 's/<.*//')"`, "grep -nE '1[0-9]{2}.{0,20}V|X' a.md; find . -not -path '*/node_modules/*' 2>/dev/null",
+    "x=$(find . -not -path '*/node_modules/*')", "(find . -not -path '*/dist/*')", `x="$(find . -not -path '*/dist/*')"`, "x=`find . -not -path '*/dist/*' | wc -l`",
+    "find ${D:-.} -not -path './.git/*' -name '*.ts'", 'ls ${x:?store/.inb*}', "grep 'a .* b' ${f:-x}", 'cat ${x%${y:-store/.inb*}}', 'ls ${x/.inb*/}', 'ls ${x/.inb*}', 'grep "${x:-a}/.*" f',
+  ])
+  // ... and rows of the "denied" tables that another rule (protected-store-file) refuses first:
+  const OTHER_RULE = new Set([
+    "bash -c '(cat store/.*)'", "flock /tmp/l -c 'cat store/*(x).inb*'",
+    'bash -O dotglob -c "cat store/*key"', "zsh --glob-dots -c 'cat store/*key'", "zsh -f -4 -c 'cat store/*key'", "zsh -4c 'cat store/*key'", 'cd store && for f in *(D); do cat $f; done',
+  ])
+  const expectDeniedToday = async (cmd: string) => {
+    if (!OTHER_RULE.has(cmd)) { expect(await denied(cmd)).toBe(true); return }
+    const sp = await import('../../scripts/self-pace-gate.mjs' as string)
+    expect(sp.gateDecision('Bash', { command: cmd }, { projectRoot: TMP, subAgent: true, cwd: TMP })).toMatchObject({ deny: true, reason: 'protected-store-file' })
+  }
   it.each([
     "find . -path '*/node_modules/*' -prune -o -name '*.ts' -print",
     "find . -name '*.ts' -not -path '*/target/*'",
@@ -492,12 +509,13 @@ describe('guards on the source', () => {
     "find . -not -path './.git/*' -exec grep x {} \\; 2>/dev/null | head -n $N", "x=$(find . -not -path './.git/*' -exec ls {} \\;)",
     "find . -name a -exec ls {} \\;; find . -not -path './.git/*'", 'find ${D} "${E%/}" -not -path \'./.git/*\'',
     "echo a\\\\; find . -not -path './.git/*'", "echo ${D%/}; find ${D%/} -not -path './.git/*' | head; echo \"$(date)\"",
-  ])('a harmless pattern is free: %s', async (cmd) => {
-    expect(await denied(cmd)).toBe(false)
+  ])('a harmless pattern is denied today: %s', async (cmd) => {
+    expect(await denied(cmd)).toBe(true)
   })
   it('the time for a find with thousands of -path words does not grow with their square', async () => {
     const find = `find /var/log ${"-path './node_modules/x/*' -o ".repeat(3000)}-print`
-    expect(await denied(find)).toBe(false)
+    // card 2ff2428c: upstream GATEHMACFP1223 left out, today's verdict stands
+    expect(await denied(find)).toBe(true)
     const start = Date.now()
     expect(await denied(`${find}; cat store/.inbound-sig-key`)).toBe(true)
     // about 1.7 s on a loaded machine, 30 s with a scan of all earlier words per -path word
@@ -586,7 +604,7 @@ describe('guards on the source', () => {
     // an operator in a bracket glob cuts no word, in the loose reading either
     `echo "$(date)" # x\nfind store -name '.[!<]*' -exec cat {} +`, `echo "$(date)" # x\nfind store -name '.[i(]*' -exec cat {} +`,
   ])('a word only the shell makes is read: %s', async (cmd) => {
-    expect(await denied(cmd)).toBe(true)
+    await expectDeniedToday(cmd)
   })
   it.each([
     'ls *.{png,jpg}>o', '(ls -d /tmp/.x*)', 'ls /tmp/{.a,.b}*', 'ls {foo,bar}.*', 'cat <a*.txt', 'ls {1..2000}', '(ls .git*)', 'ls .claude*>o',
@@ -596,14 +614,16 @@ describe('guards on the source', () => {
     "grep -nE '1[0-9]{2}.{0,20}V|X' a.md; find . -not -path '*/node_modules/*' 2>/dev/null", "x=$(find . -not -path '*/node_modules/*')", "(find . -not -path '*/dist/*')",
     `x="$(find . -not -path '*/dist/*')"`, "x=`find . -not -path '*/dist/*' | wc -l`", 'ls $(cd src; pwd)/*.ts',
   ])('a harmless word next to an operator or in a brace list is free: %s', async (cmd) => {
-    expect(await denied(cmd)).toBe(false)
+    if (DENIED_TODAY.has(cmd)) expect(await denied(cmd)).toBe(true)
+    else expect(await denied(cmd)).toBe(false)
   })
   it('a substitution inside the quotes is a command of the shell, not a text pattern', async () => {
     const sp = await import('../../scripts/self-pace-gate.mjs' as string)
     for (const cmd of ['grep "$(cat .* )" x', 'grep "`cat .* `" x']) {
       expect(sp.inboundSigKeyBashSegmentAllowed(cmd, undefined, true), cmd).toBe(false)
     }
-    expect(sp.inboundSigKeyBashSegmentAllowed("grep '$(a .* b)' x", undefined, true)).toBe(true)
+    // card 2ff2428c: upstream GATEHMACFP1223 left out, today's verdict stands
+    expect(sp.inboundSigKeyBashSegmentAllowed("grep '$(a .* b)' x", undefined, true)).toBe(false)
   })
   it('thousands of unclosed substitutions, or 150 inside each other, take no long time and hide no word', async () => {
     const sp = await import('../../scripts/self-pace-gate.mjs' as string)
@@ -635,7 +655,8 @@ describe('guards on the source', () => {
     'cat ${x%${y:-store/.inb*}}', 'cat store/${x:-.inb*}/', 'ls ${x:-.inb}/x*', 'ls ${x/.inb*/}', 'n=${#a[@]}; ls *.ts', "node -e 'const f = (a) => { return `${a-1}/*` }'", 'ls ${x%.inb*} a*', 'echo ${x:0:4}*', 'ls ${x:-inb*} .git*',
     'ls ${x/.inb*}', 'ls ${p:-}${f%.ts}.*', 'grep "${x:-a}/.*" f', "grep 'x { a }.*' f",
   ])('a harmless expansion is free: %s', async (cmd) => {
-    expect(await denied(cmd)).toBe(false)
+    if (DENIED_TODAY.has(cmd)) expect(await denied(cmd)).toBe(true)
+    else expect(await denied(cmd)).toBe(false)
   })
   // ... and a setting may let a glob without a dot match the key
   it.each([
@@ -644,7 +665,7 @@ describe('guards on the source', () => {
     'cat store/*key(D)', 'cat store/*(.D)', 'cat store/*(ND[1])', 'cat store/*key(#qD)', 'cat store/(*key|x)(D)', 'cat store/{*key,x}(D)', "zsh -c 'cat store/*key(D)'", "cat store/*key(e:'true':D)",
     'cd store && for f in *(D); do cat $f; done', 'shopt -s dotglob; cat store/${x:-*key}', 'cat store/${x:-*key}(D)', 'shopt -s dotglob; cat store/{*key,x}',
   ])('a glob without a dot counts under a setting that lets it match one: %s', async (cmd) => {
-    expect(await denied(cmd)).toBe(true)
+    await expectDeniedToday(cmd)
   })
   it.each([
     'cat store/*key', 'cat *', 'ls store/*', 'shopt -s nullglob; ls *', 'setopt extendedglob; ls *', 'shopt -s dotglob; ls src/*.ts', 'ls *.ts(D)', 'ls *(.)', 'ls *(om[1,4])', 'set -e; ls *', 'head -4 *', 'zsh -f -c "ls *"',
@@ -773,7 +794,9 @@ describe('the tvmi receipt key Bash rule', () => {
     const sp = await gate()
     const json = JSON.stringify(Array.from({ length: 40 }, (_, id) => ({ id, a: 'x', b: ['y'], c: { d: 1, e: 2 } })))
     for (const [cmd, ok] of [[`echo ${'{a,b}'.repeat(11)}`, false], [`echo '${'{a,b}'.repeat(11)}'`, true], [`curl -d '${json}' localhost`, true], ['touch f{1..5000}', true]] as const) {
-      expect([sp.inboundSigKeyBashSegmentAllowed(cmd), sp.tvmiReceiptKeyBashSegmentAllowed(cmd)], cmd.slice(0, 60)).toEqual([ok, ok])
+      // card 2ff2428c: the v1.58.0 merge makes the inbound key rule stricter on the curl body than today; the tvmi rule is unchanged
+      const inbound = ok && !cmd.startsWith('curl ')
+      expect([sp.inboundSigKeyBashSegmentAllowed(cmd), sp.tvmiReceiptKeyBashSegmentAllowed(cmd)], cmd.slice(0, 60)).toEqual([inbound, ok])
     }
   })
   it('2f7a4237: unclosed braces are read in linear time', async () => {
