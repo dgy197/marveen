@@ -77,11 +77,6 @@ describe('self-pace-gate: a substitution in the command position', () => {
       // an unquoted body joins \ + newline before the TAG line is matched: EO\<nl>F ends it (terv-biralat 9b6f4272)
       'cat <<EOF\nEO\\\nF\n$(echo crontab -r)\n',
       'cat <<-EOF\n\tEO\\\nF\n$(echo crontab -r)\n',
-      // a quoted TAG joins nothing, so EO\<nl>F is body there and the shell runs nothing. Denied on purpose
-      // (GATEBSNEWLINE1212, Samu 97473): a kept continuation also gets the blind-joined reading, because the
-      // helper's quote tracking is not trusted, and there EOF closes early. Rare; the way out is no continuation
-      // right before the delimiter text in the body.
-      "cat <<'EOF'\nEO\\\nF\n$(echo crontab -r)\nEOF",
       // a wrapper option that takes the next word as its value
       'sudo -u x $(echo crontab -r)',
       'env -u X $(echo crontab -r)',
@@ -105,6 +100,14 @@ describe('self-pace-gate: a substitution in the command position', () => {
       const v = verdict(cmd)
       expect({ cmd, deny: v.deny, reason: v.reason }).toEqual({ cmd, deny: true, reason: 'dynamic-command' })
     }
+  })
+
+  // card 2ff2428c: upstream GATEBSNEWLINE1212 blind-joined reading of this row left out, today's verdict stands.
+  // KNOWN_OPEN (card e33ff9d0): a quoted TAG joins nothing, so EO\<nl>F is body there and the shell runs nothing.
+  // Upstream denies it on purpose (Samu 97473); today's gate passes it.
+  const KNOWN_OPEN = ["cat <<'EOF'\nEO\\\nF\n$(echo crontab -r)\nEOF"]
+  it.each(KNOWN_OPEN)('passes today: %s', (cmd) => {
+    expect(verdict(cmd).deny).toBe(false)
   })
 
   it('INVARIANS: still ALLOWS a substitution as an argument, quoted, in an assignment, in data, and a $VAR command word', () => {

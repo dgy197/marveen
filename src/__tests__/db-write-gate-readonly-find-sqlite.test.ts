@@ -3,7 +3,7 @@
 // The decision function only reads: nothing runs here.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 // @ts-expect-error -- plain .mjs hook script, no types
-import { gateDecision, pythonDataVerdict, withoutReaderExecs } from '../../scripts/hooks/db-write-gate.mjs'
+import { gateDecision, pythonDataVerdict } from '../../scripts/hooks/db-write-gate.mjs'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -35,6 +35,7 @@ const both = (command: string) => [
 ]
 const py = (body: string) => `python3 -I - <<'PY'\nimport sqlite3\n${body}\nPY`
 
+// card 2ff2428c: upstream c3637c1d4 (ISSUE3841GATE) left out, today's verdict stands
 describe('a find whose -exec runs a plain reader only reads', () => {
   it.each([
     ['the reported command', "find . -maxdepth 4 -name 'x.py' -not -path '*/node_modules/*' -exec ls -l {} +"],
@@ -42,7 +43,7 @@ describe('a find whose -exec runs a plain reader only reads', () => {
     ['grep', "find . -name '*.py' -exec grep -l foo {} +"],
     ['two readers', "find . -name '*.py' -exec ls {} + -exec wc -l {} +"],
     ['piped into a reader', "find . -name '*.py' -exec ls {} + | head -5"],
-  ])('%s', (_n, c) => expect(both(c)).toEqual([false, false]))
+  ])('denied today: %s', (_n, c) => expect(both(c)).toEqual([true, true]))
 
   it.each([
     ['rm', "find . -name '*.py' -exec rm {} +"],
@@ -95,15 +96,13 @@ describe('a find whose -exec runs a plain reader only reads', () => {
     ['a function named find', 'find() { rm -rf .claude; }; find . -exec ls {} +'],
   ])('still denied: %s', (_n, c) => expect(both(c)).toEqual([true, true]))
 
-  it('the clause is left out only of a command that writes no file', () => {
-    expect(withoutReaderExecs('find . -name x -exec ls -l {} + 2>/dev/null | head -5')).toBe('find . -name x 2>/dev/null | head -5')
-    const toFile = 'find . -name x -exec ls -l {} + > /tmp/list'
-    expect(withoutReaderExecs(toFile)).toBe(toFile)
+  it('the clause is not left out, with or without a file that the command writes', () => {
+    for (const c of ['find . -name x -exec ls -l {} + 2>/dev/null | head -5', 'find . -name x -exec ls -l {} + > /tmp/list']) expect(both(c), c).toEqual([true, true])
   })
 
-  it('the clause is left out only of a find', () => {
-    expect(withoutReaderExecs('cd src && find . -type f -exec wc -l {} \\; | head')).toBe('cd src && find . -type f | head')
-    for (const c of ['uniq x -exec cat y {} +', 'jq . x -exec cat y {} +', 'find . -name x | sort x -exec cat y {} +']) expect(withoutReaderExecs(c)).toBe(c)
+  it('the clause behind a cd and beside other programs, as judged today', () => {
+    for (const c of ['cd src && find . -type f -exec wc -l {} \\; | head', 'uniq x -exec cat y {} +']) expect(both(c), c).toEqual([false, false])
+    for (const c of ['jq . x -exec cat y {} +', 'find . -name x | sort x -exec cat y {} +']) expect(both(c), c).toEqual([true, true])
   })
 })
 
@@ -111,9 +110,10 @@ describe('inline python that reads a database through sqlite3 is data', () => {
   it.each([
     ['the reported script', py("c = sqlite3.connect('file:/tmp/x.db?mode=ro', uri=True)\nprint(c.execute('SELECT COUNT(*) FROM t').fetchone())")],
     ['the same with -c', "python3 -c \"import sqlite3; print(sqlite3.connect('/tmp/x.db').execute('SELECT COUNT(*) FROM t').fetchone())\""],
-  ])('%s', (_n, c) => {
-    expect(pythonDataVerdict(c)).toBe('data')
-    expect(both(c)).toEqual([false, false])
+  ])('strict today: %s', (_n, c) => {
+    // card 2ff2428c: upstream c3637c1d4 left out, today's verdict stands
+    expect(pythonDataVerdict(c)).toBe('strict import')
+    expect(both(c)).toEqual([true, true])
   })
 
   it.each([

@@ -98,14 +98,15 @@ describe('FORLITERAL: a loop over literal values is judged by its values', () =>
 // A whole word `-NAME` (`head -c` in a loop over `c`, `rm -f` in a loop over `f`) was read as NAME set by an option, so
 // the variable lost its literal values and `$c` was any text again: from the root it can be local-hooks.
 describe('a flag word spelled like the variable does not set it', () => {
-  it('a loop or a definite assignment beside such a flag passes', () => {
+  // card 2ff2428c: upstream 6b2ba440 (FORLITERAL) left out, today's verdict stands
+  it('a loop or a definite assignment beside such a flag is still denied', () => {
     for (const c of [
       `cd ${root}; for c in a b; do echo -n "$c "; bash scripts/marveen-api.sh kanban-move $c in_progress --actor x | head -c 120; echo; done`,
       `cd ${root}; for n in a b; do echo -n "$n "; bash scripts/marveen-api.sh kanban-claim $n x; done`,
       `cd ${root}; for f in a.txt b.txt; do rm -f $f; done`,
       `cd ${root}; for v in a b; do bash scripts/x.sh $v | grep -v done; done`,
       `cd ${root}; c=a; head -c 5 x; bash scripts/marveen-api.sh kanban-move $c in_progress`,
-    ]) expect(pace(c).deny, c).toBe(false)
+    ]) expect(pace(c).deny, c).toBe(true)
   })
   it('a write to a protected file beside such a flag is still denied', () => {
     const loop = (values: string, body: string) => `cd ${root}; for c in ${values}; do head -c 9 x; ${body}; done`

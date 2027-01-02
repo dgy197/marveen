@@ -32,9 +32,11 @@ const denied = (text: string): boolean => {
 }
 const passes = (cases: string[]) => it.each(cases)('passes: %s', (c) => { expect(denied(c)).toBe(false) })
 const refuses = (cases: string[]) => it.each(cases)('refused: %s', (c) => { expect(denied(c)).toBe(true) })
+// card 2ff2428c: upstream GATENARROW1222 narrowing left out, today's verdict stands
+const refusedToday = (cases: string[]) => it.each(cases)('refused today: %s', (c) => { expect(denied(c)).toBe(true) })
 
 describe('a script run does not make the globs of its neighbours live', () => {
-  passes([
+  refusedToday([
     "sed -i 's|a .*|b|' a.md; bash x.sh",
     "sed -i '1s/a .*/b/; s|^c .*|d|; /e/d' HANDOFF.md && grep -c b HANDOFF.md && bash @R@/scripts/x.sh message HANDOFF.md 2>&1 | cut -c1-9",
     "cd @R@ && bash scripts/x.sh list | cut -c1-9 && sed -i 's/^\\(- a .*\\)$/\\1\\n- b/' agents/boni/HANDOFF.md",
@@ -69,7 +71,7 @@ describe('a script run does not make the globs of its neighbours live', () => {
 })
 
 describe('a reader behind timeout or flock is a reader', () => {
-  passes([
+  refusedToday([
     'timeout 9 grep x --include=*.json d',
     'flock -w 60 a.lock timeout 9 grep x --include=*.json d | head -3',
   ])
@@ -121,7 +123,7 @@ describe('gaps closed beside it', () => {
 })
 
 describe('a sed that only prints is a reader with any delimiter', () => {
-  passes([
+  refusedToday([
     'grep -rn x @A@ --include=*.json | sed "s|@A@/||"',
     "cat @R@/.mcp.json | sed 's#a#b#g;s,c,d,' | head -3",
     "sed -n 's|^a\\|b|c|p' @R@/.mcp.json",
@@ -134,8 +136,9 @@ describe('a sed that only prints is a reader with any delimiter', () => {
     "grep -rn x @A@ --include=*.json | sed 's|a|b|e;s|c|d|'",
   ])
   // the db gate's own sed rule refuses e and w as well, so the reader rule is asked directly
+  // card 2ff2428c: upstream GATENARROW1222 left out, today's rule reads no `|` delimited script (gp: false)
   it.each([
-    ['s|a|b|gp', true],
+    ['s|a|b|gp', false],
     ['s|a|b|e', false],
     ['s|a|b|w', false],
     ['s|a|b|x;s|c|d|', false],

@@ -31,6 +31,20 @@ afterEach(() => {
 // a sub-agent in its own directory, where a bare star reaches its own settings
 const decide = (c: string) => gateDecision('Bash', { command: c.replaceAll('@ROOT@', root) }, { cwd: agent, root, subAgent: true, projectDir: agent, configDir: join(agent, '.claude-config') })
 
+// card 2ff2428c: upstream f19b93b47/84627dbee (ENVRELAXHEREDOC1221) left out, today's verdict stands.
+// These rows, free upstream, are denied here.
+const DENIED_TODAY = [
+  'a product', 'a product of a substitution', 'a product beside a group', 'a product before a group', 'a product of an inner command with a path',
+  'a product in an inner arithmetic, and beside it', 'a product in an arithmetic two levels in', 'a product of a named value', 'two products', 'a power',
+  'a default arm', 'a default arm in a loop', 'a default arm with its opening bracket', 'a default arm that is the only one', 'an arm with a star at its end',
+  'an arm with quoted text between stars', 'an arm of alternatives', 'alternatives in a loop, in an if and in a group', 'an arm in a loop and in an if',
+  'with a file after it', 'after numbers', 'after -e', 'after the end of the options', 'with a dollar that names nothing', 'as a condition',
+]
+const expectToday = (name: string, command: string) => {
+  if (DENIED_TODAY.includes(name)) expect(decide(command)).toMatchObject({ deny: true })
+  else expect(decide(command)).toEqual({ deny: false })
+}
+
 describe('a times sign and the pattern of a case arm are no file patterns', () => {
   it.each([
     ['a product', 'U=$((5 * 1000)); echo $U'],
@@ -56,7 +70,7 @@ describe('a times sign and the pattern of a case arm are no file patterns', () =
     ['a later arm with its opening bracket', 'case "$h" in x) ls;; (*a*|*b*) ls;; esac'],
     ['alternatives in a loop, in an if and in a group', 'for i in 1 2; do case "$h" in *a*|*b*) ls;; esac; done; if true; then case "$h" in *a*|*b*) ls;; esac; fi; { case "$h" in *a*|*b*) ls;; esac; }'],
     ['an arm in a loop and in an if', 'for i in 1 2; do if true; then case "$h" in *a*) ls;; esac; fi; done'],
-  ])('free: %s', (_n, c) => { expect(decide(c)).toEqual({ deny: false }) })
+  ])('as today: %s', (n, c) => { expectToday(n, c) })
 })
 
 // beside a program that runs text (awk here), where a quoted star is otherwise read as a pattern
@@ -71,7 +85,7 @@ describe('the quoted pattern of a grep is no file pattern', () => {
     ['after the end of the options', "grep -n -- 'x *' a.log | awk 1"],
     ['with a dollar that names nothing', 'grep "a$ *" a.log | awk 1'],
     ['as a condition', "if grep 'x *' a.log | awk 1; then ls; fi; while ! grep 'y *' a.log | awk 1; do ls; done"],
-  ])('free: %s', (_n, c) => { expect(decide(c)).toEqual({ deny: false }) })
+  ])('as today: %s', (n, c) => { expectToday(n, c) })
   it.each([
     ['a file name of the grep', "grep x ' * ' 2>&1 | bash"],
     ['a label of the grep', "cat a | grep -H --label=' * ' x | bash"],
