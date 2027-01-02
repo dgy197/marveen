@@ -424,6 +424,10 @@ def connector_anchor_extras(tool_name, ti: dict, to: list):
     for field, key in MCP_OPTIONAL_FIELDS:
         if ti.get(field) not in (None, ""):
             extras[key] = str(ti[field])
+    # An IMAP-connector send answers a message by reply_to_uid + reply_to_folder: the original joins the anchor
+    # (as the harder-mail reply_to does, which overrides it), only when present.
+    if ti.get("reply_to_uid") not in (None, ""):
+        extras["reply_to"] = [str(ti.get("reply_to_folder") or ""), str(ti["reply_to_uid"])]
     return to, attachments, extras, reason
 
 
