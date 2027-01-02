@@ -87,9 +87,8 @@ describe('the reader and the shells', () => {
 // KNOWN_OPEN (card e33ff9d0): download-exec lets the line below these texts pass today. A list turns red when one is closed.
 const DOLLAR_THEN = ['arithmetic', 'default value', 'comment']
 const KNOWN_OPEN_DL = [
-  '$$ before a quote with an escaped one in it, then arithmetic', '$$ and $ before a quote, then arithmetic',
-  ...['arithmetic', 'default value'].map((t) => `$$ before a quote in a substitution in backticks, then ${t}`),
-  ...['$$ before a quote in a substitution', '$$ before a quote in an expansion', '$$ before a quote that ends in a backslash', 'the same in a word']
+  '$$ before a quote with an escaped one in it, then arithmetic',
+  ...['$$ before a quote in an expansion', '$$ before a quote that ends in a backslash', 'the same in a word']
     .flatMap((n) => DOLLAR_THEN.map((t) => `${n}, then ${t}`)),
 ]
 const knownOpen = (gate: string) =>
