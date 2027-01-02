@@ -31,6 +31,7 @@ Contract: PreToolUse. Reads the hook payload on stdin, exit 0 = allow,
 exit 2 = block (stderr goes back to the model).
 """
 import bisect
+import bisect
 import functools
 import html
 import json
@@ -103,23 +104,167 @@ _HEREDOC = re.compile(r"""(<<-?\s*(?:'(?=\w+')|"(?=\w+")|\\|(?!['"\\]))(\w+)[^\n
 _HEREDOC_DASH = re.compile(r"""(<<-\s*(?:'(?=\w+')|"(?=\w+")|\\|(?!['"\\]))(\w+)[^\n]*)\n(?:.*?\n)??\t*\2(?=\s|$)""", re.S)
 
 
-def _heredoc_at(cmd: str, i: int):
-    """The heredoc match whose `<<` is at index i (the `<<-` form closes at a tab-indented marker line)."""
-    return (_HEREDOC_DASH if cmd.startswith("<<-", i) else _HEREDOC).match(cmd, i)
+# HEREDOCTAG1221 (card 2ff2428c K6): the SHELL reading of a heredoc is a further reading next to the one above and
+# never in its place: the delimiter is the shell's whole word, the body ends at the line that is exactly it (after <<-
+# leading tabs only), and after a `<<` whose word cannot be told (`$`, a backtick, an open quote) no further heredoc is
+# taken out. _read_both_ways runs it only when the two readings met a `<<` they read differently; a send in either
+# reading is a send, so it only adds denials. Twin: SHELL_HEREDOCS / heredocAtShell in email-send-gate.mjs.
+_SHELL_HEREDOCS = False
+_HEREDOCS_DIFFER = False
+_SHELL_META = " \t\n;&|()<>"
+_SHELL_PLAIN_TAG = re.compile(r"""\w[^ \t\n;&|()<>'"\\]*""", re.A)
+_SHELL_DELIM_LIMIT = 256
+
+
+def _heredoc_end_rx(tag: str, tabs: bool):
+    """The line that ends a heredoc as the shell reads it; hooks/heredoc-end-cases.json binds the copies."""
+    return re.compile(("^\t*" if tabs else "^") + re.escape(tag) + "$", re.M)
+
+
+def _heredoc_delimiter(cmd: str, j: int):
+    """(the delimiter word that starts at j with its quotes removed, index after it), or None when it cannot be told."""
+    word, k, n = [], j, len(cmd)
+    while k < n and cmd[k] not in _SHELL_META:
+        if k - j > _SHELL_DELIM_LIMIT:
+            return None
+        c = cmd[k]
+        if c in "'\"":
+            e = cmd.find(c, k + 1, j + _SHELL_DELIM_LIMIT + 1)
+            if e == -1:
+                return None
+            part = cmd[k + 1:e]
+            if "\n" in part or (c == '"' and any(x in part for x in "\\$`")):
+                return None
+            word.append(part)
+            k = e + 1
+        elif c == "\\":
+            if k + 1 >= n or cmd[k + 1] == "\n":
+                return None
+            word.append(cmd[k + 1])
+            k += 2
+        elif c in "$`":
+            return None
+        else:
+            word.append(c)
+            k += 1
+    return None if k == j else ("".join(word), k)
+
+
+def _shell_line_index(cmd: str):
+    """line text -> [(line start, text start)] for every line after the first: as written, and without leading tabs."""
+    exact, tabs = {}, {}
+    pos = cmd.find("\n")
+    while pos != -1:
+        p = pos + 1
+        pos = cmd.find("\n", p)
+        line = cmd[p:len(cmd) if pos == -1 else pos]
+        bare = line.lstrip("\t")
+        exact.setdefault(line, []).append((p, p))
+        tabs.setdefault(bare, []).append((p, p + len(line) - len(bare)))
+    return exact, tabs
+
+
+class _ShellHeredoc:
+    """A heredoc of the shell reading, read like a match of _HEREDOC: group(0) the operator to the end of its closing
+    tag, group(1) the operator line, group(2) the tag; start(), end(), end(1), string."""
+    __slots__ = ("string", "_start", "_end", "_intro", "_tag")
+
+    def __init__(self, string, start, end, intro, tag):
+        self.string, self._start, self._end, self._intro, self._tag = string, start, end, intro, tag
+
+    def group(self, i=0):
+        return (self.string[self._start:self._end], self._intro, self._tag)[i]
+
+    def start(self, i=0):
+        return self._start
+
+    def end(self, i=0):
+        return self._end if i == 0 else self._start + len(self._intro)
+
+
+def _heredoc_at_shell(cmd: str, i: int, ctx: dict, stop: bool = True, plain: bool = False):
+    """The heredoc whose `<<` is at i as the shell reads it, or None. ctx: shared by the calls on ONE cmd string.
+    stop: an untellable `<<` ends the search for this cmd. plain: only WORD, 'WORD' and "WORD" are read (the shared
+    rule of heredoc-end-cases.json)."""
+    if i >= ctx.get("stop_at", len(cmd)):
+        return None
+    dash = cmd[i + 2:i + 3] == "-"
+    j = i + (3 if dash else 2)
+    while cmd[j:j + 1] in (" ", "\t"):
+        j += 1
+    d = _heredoc_delimiter(cmd, j)
+    if d and plain:
+        raw = cmd[j:d[1]]
+        if not _SHELL_PLAIN_TAG.fullmatch(d[0]) or raw not in (d[0], f"'{d[0]}'", f'"{d[0]}"'):
+            d = None
+    if not d:
+        if stop:
+            ctx["stop_at"] = i
+        return None
+    word, we = d
+    # the next newline is remembered: one find per opener on a long line was quadratic
+    if not (we >= ctx.get("nl_from", len(cmd) + 1) and (ctx["nl"] == -1 or ctx["nl"] >= we)):
+        ctx["nl_from"], ctx["nl"] = we, cmd.find("\n", we)
+    nl = ctx["nl"]
+    if nl == -1:
+        return None
+    if "lines" not in ctx:
+        ctx["lines"] = _shell_line_index(cmd)
+    found = ctx["lines"][1 if dash else 0].get(word)
+    if not found:
+        return None
+    k = bisect.bisect_left(found, (nl + 1,))
+    if k == len(found):
+        return None
+    return _ShellHeredoc(cmd, i, found[k][1] + len(word), cmd[i:nl], word)
+
+
+def _heredoc_matches(cmd: str) -> list:
+    """The heredocs of a command (every `<<`, quoted ones included) under the shell's rule. Twin: the exported
+    heredocMatches of email-send-gate.mjs (heredoc-end-conformance.test.ts)."""
+    out, ctx, at = [], {}, cmd.find("<<")
+    while at != -1:
+        if cmd.startswith("<<<", at):
+            at = cmd.find("<<", at + 3)
+            continue
+        m = _heredoc_at_shell(cmd, at, ctx, plain=True)
+        if m:
+            out.append(m)
+            at = cmd.find("<<", m.end())
+        elif "stop_at" in ctx:
+            return out
+        else:
+            at = cmd.find("<<", at + 2)
+    return out
+
+
+def _heredoc_at(cmd: str, i: int, ctx: dict, plain_close: bool = False):
+    """The heredoc match whose `<<` is at index i (the `<<-` form closes at a tab-indented marker line; plain_close:
+    _HEREDOC's own reading, a column-0 marker only), in the reading that is running."""
+    global _HEREDOCS_DIFFER
+    if _SHELL_HEREDOCS:
+        return _heredoc_at_shell(cmd, i, ctx, stop=not plain_close)
+    rx = _HEREDOC_DASH if not plain_close and cmd.startswith("<<-", i) else _HEREDOC
+    m = rx.match(cmd, i)
+    if _READING and not _HEREDOCS_DIFFER:
+        s = _heredoc_at_shell(cmd, i, ctx, stop=not plain_close)
+        if (s.group(0) if s else None) != (m.group(0) if m else None) or (s and s.group(2) != m.group(2)):
+            _HEREDOCS_DIFFER = True
+    return m
 
 
 def _heredoc_raw_matches(cmd: str):
     """PERFMEMO502 (card 502aae6b): the matches of _HEREDOC.finditer(cmd), the same ones in the same order. A match
     starts at a `<<` and needs a newline after it, so no `<<` after the last newline can open one: the scan stops
     there instead of retrying the regex at every later `<<` (each retry read to the end: 'x<<<' x 50000 took 20 s)."""
-    out = []
+    out, ctx = [], {}
     last_nl = cmd.rfind("\n")
     pos = 0
     while True:
         i = cmd.find("<<", pos)
         if i == -1 or i > last_nl:
             return out
-        m = _HEREDOC.match(cmd, i)
+        m = _heredoc_at(cmd, i, ctx, plain_close=True)
         if m:
             out.append(m)
             pos = max(m.end(), i + 1)
@@ -130,6 +275,16 @@ def _heredoc_raw_matches(cmd: str):
 # CCDA9C57: a quoted marker (a quote or a backslash right after `<<` / `<<-`) means the shell
 # expands nothing in the body.
 _HEREDOC_QUOTED = re.compile(r"""<<-?\s*['"\\]""")
+
+
+def _heredoc_intros(cmd: str) -> str:
+    """cmd with every raw heredoc (quoted `<<` included) cut to its operator line: _HEREDOC.sub(r"\1", cmd) in the
+    reading that is running. Twin: cutRawHeredocBodies."""
+    out, last = [], 0
+    for m in _heredoc_raw_matches(cmd):
+        out.append(cmd[last:m.start()] + m.group(1))
+        last = m.end()
+    return "".join(out) + cmd[last:]
 _ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*=")
 # KWSPLIT924: shell reserved words that put the NEXT word in command position.
 # The segmenter splits on operators only, so `if true; then sendmail x; fi`
@@ -543,7 +698,7 @@ def _route_walk(cmd: str, depth: int, acc: dict) -> None:
         raise ValueError("depth")
     for q in _quoted_substitutions(cmd):
         _route_walk(q, depth + 1, acc)
-    for m in _heredoc_matches(cmd):
+    for m in _heredoc_quoted_matches(cmd):
         opener = cmd[cmd.rfind("\n", 0, m.start()) + 1:m.start()] + m.group(1)
         words, body = re.split(r"[\s|;&()]+", opener), cmd[m.end(1) + 1:m.end() - len(m.group(2))]
         if any(_WRAPPER_SHELL.match(_basename(w)) or w == "eval" for w in words):
@@ -736,7 +891,7 @@ def _route_strict(cmd: str, cwd) -> bool:
     if (_ROUTE_EXEC_SYNTAX.search(raw) or _ROUTE_FUNC_DEF.search(skel) or _ROUTE_GLOB_QUAL.search(skel)
             or _ROUTE_EXPAND_RISK.search(raw) or _ROUTE_GLOB_QUAL.search(_route_skeleton(bare, False, "x"))):
         return False
-    for m in _heredoc_matches(cmd):
+    for m in _heredoc_quoted_matches(cmd):
         body = cmd[m.end(1):m.end()].replace("\\\n", "")
         if not _HEREDOC_QUOTED.search(m.group(1)) and (re.search(r"\$\(|`", body) or _ROUTE_EXPAND_RISK.search(body)):
             return False   # an unquoted heredoc body expands its substitutions (and arithmetic)
@@ -805,7 +960,7 @@ def _merge_routes(a: str, b: str) -> str:
 
 def send_route(cmd: str, cwd=None) -> str:
     """card 9c19cb70 (A4-fix3): read both ways (_read_both_ways), the routes merged by _merge_routes."""
-    return _read_both_ways(lambda: _send_route_impl(cmd, cwd), _merge_routes)
+    return _read_both_ways(lambda: _send_route_impl(cmd, cwd), _merge_routes, lambda r: r == "unreadable")
 
 
 def _send_route_impl(cmd: str, cwd=None) -> str:
@@ -839,6 +994,12 @@ _SENDPY = re.compile(r"^send\.py$", re.I)
 # the anchored route): the wider name there would turn today's deny (`python2 $SENDER $ARGS`) into an allow.
 _PYTHON = re.compile(r"^(?:python(?:2(?:\.\d+)?|3(?:\.\d+t?)?)?|pypy(?:2|3)?(?:\.\d+)?)$", re.I)
 _PYTHON3_NAME = re.compile(r"^python(3(\.\d+t?)?)?$", re.I)
+# REPOMAILSEND930: the Bash-side recognition only looked at the names above, so an install's own mail script run with
+# its `send` subcommand passed BOTH gates (measured 2026-09-30 on an install, before such a command existed).
+# A script whose name says mail/smtp is a sender when its FIRST positional argument is `send`. The strict anchor is on
+# purpose: a search reads and a draft script makes a draft, and those must not be blocked.
+# Twin: REPO_MAILPY in scripts/email-send-gate.mjs (same cases in send-invocation-cases.json).
+_REPO_MAILPY = re.compile(r"^[a-z0-9_-]*(mail|smtp)[a-z0-9_-]*\.(py|mjs|js|ts)$", re.I)
 # A ket kapu (ez + scripts/email-send-gate.mjs) SZANDEKOSAN azonos
 # felismeres-szemantikat visel, es ezt kozos eset-lista orzi
 # (send-invocation-cases.json + konformancia-teszt): a divergencia
@@ -2294,7 +2455,7 @@ def _mask_subshell_markers(cmd: str, comments: bool = True) -> str:
 
 
 @functools.lru_cache(maxsize=8)
-def _heredoc_matches(cmd: str) -> tuple:
+def _heredoc_quoted_matches(cmd: str) -> tuple:
     """The heredocs of cmd, in order: _HEREDOC matches whose `<<` is NOT inside quotes.
     A quoted `<<` (`echo "<<EOF"`) is text, and taking it for a heredoc dropped the
     commands after it as a body (H1, card 11f53410). The quote scan skips each heredoc
@@ -2305,6 +2466,7 @@ def _heredoc_matches(cmd: str) -> tuple:
     email-send-gate.mjs (heredocMatches)."""
     found = {}
     n = len(cmd)
+    ctx = {}
     for comments in (True, False):
         i, q = 0, None
         while i < n:
@@ -2357,7 +2519,7 @@ def _heredoc_matches(cmd: str) -> tuple:
                     i += 1
                 continue
             if ch == "<" and cmd.startswith("<<", i):
-                m = _heredoc_at(cmd, i)
+                m = _heredoc_at(cmd, i, ctx)
                 if m:
                     found.setdefault(m.start(), m)
                     i = m.end()
@@ -2374,7 +2536,7 @@ def _heredoc_matches(cmd: str) -> tuple:
 def _strip_heredoc_bodies(cmd: str) -> str:
     """cmd with every heredoc body cut and its opening line kept (was _HEREDOC.sub(r"\\1"))."""
     out, last = [], 0
-    for m in _heredoc_matches(cmd):
+    for m in _heredoc_quoted_matches(cmd):
         out.append(cmd[last:m.start()])
         out.append(m.group(1))
         last = m.end()
@@ -2393,23 +2555,39 @@ _READ_CUT = True
 _READING = False
 
 
-def _read_both_ways(run, merge=None):
+def _read_both_ways(run, merge=None, settled=bool):
     """run() once per reading (cut first, then prod); merge(r_cut, r_prod), default `or`. No except: an exception from
-    either reading propagates exactly as before, the mode is restored in the finally."""
-    global _READ_CUT, _READING
+    either reading propagates exactly as before, the mode is restored in the finally.
+    HEREDOCTAG1221: when that pair met a heredoc the shell reads otherwise, and its result is not yet final
+    (`settled`), the pair runs once more with the shell reading; merge(shell, wide), so wide stays where it decided."""
+    global _READ_CUT, _READING, _SHELL_HEREDOCS, _HEREDOCS_DIFFER
     if _READING:
         return run()
     prev = _READ_CUT
-    _READING = True
-    try:
+
+    def pair():
+        global _READ_CUT
+        _heredoc_quoted_matches.cache_clear()   # its result depends on the heredoc reading, and a hit compares nothing
         _READ_CUT = True
         r1 = run()
         _READ_CUT = False
         r2 = run()
+        return merge(r1, r2) if merge else (r1 or r2)
+
+    _READING = True
+    try:
+        _HEREDOCS_DIFFER = False
+        wide = pair()
+        if not _HEREDOCS_DIFFER or settled(wide):
+            return wide
+        _SHELL_HEREDOCS = True
+        shell = pair()
+        return merge(shell, wide) if merge else (shell or wide)
     finally:
         _READ_CUT = prev
+        _SHELL_HEREDOCS = False
         _READING = False
-    return merge(r1, r2) if merge else (r1 or r2)
+        _heredoc_quoted_matches.cache_clear()
 
 
 def _mark_cut_words(s: str) -> str:
@@ -5416,7 +5594,7 @@ _ENV_ON_LINE = re.compile(r"(?:^|[\s;&|(])(?:g?env)\s")
 
 
 def _env_chdir_on_line(cmd) -> bool:
-    """PERFMEMO502: re.search(r"(?:^|[\s;&|(])(?:g?env)\s[^\n]*(?:-C|--chdir)", cmd), linearly (the regex re-read the
+    """PERFMEMO502: re.search(r"(?:^|[\\s;&|(])(?:g?env)\\s[^\n]*(?:-C|--chdir)", cmd), linearly (the regex re-read the
     rest of the line for every `env `). Every start is tried; for one line end, the first env reads the most."""
     checked_end = -1
     pos = 0
@@ -6404,6 +6582,14 @@ def _head_is_send(toks, depth: int, names=None) -> bool:
     if _UNDECIDABLE_PATH.search(toks[0]) and (_undecidable_recipient_sends(rest) or (
             any(_SENDPY.match(_basename(s)) for s in scripts) and any(_recipient_flag(t) for t in rest))):
         return True
+    # an install's own mail script with the `send` subcommand (REPOMAILSEND930)
+    if any(_REPO_MAILPY.match(c) for c in candidates):
+        positional = [t for t in rest if not t.startswith("-")]
+        # After a runner the first positional is the script itself, not the subcommand.
+        if positional and _REPO_MAILPY.match(_basename(positional[0])):
+            positional = positional[1:]
+        if positional and positional[0].lower() == "send":
+            return True
     # graph-mail kimeno alparanccsal (tsx/node runner utan is)
     if any(_GRAPHMAIL.match(_basename(t)) for t in toks) and "send" in rest:
         return True
@@ -6793,7 +6979,8 @@ def _heredoc_rest_consumer(head, opener, delim):
     is a redirection, not a word, so the words in front of it and behind it are ONE command (`sudo <<'EOF' -s`,
     `A=1 <<'EOF' sudo -s`); a plain command word in front (`cat <<EOF -n`) still ends the walk as no shell. Read with the
     quote-aware segment end and, in addition, the plain one. Mirrors heredocRestConsumer.'''
-    rest = opener[opener.index(delim) + len(delim):]
+    # find, not index: the shell reading's delimiter has its quotes removed (`<<'E'X` -> EX) and may not be in the opener
+    rest = opener[opener.find(delim) + len(delim):]
     if rest[:1] in ("'", '"'):
         rest = rest[1:]
     for aware, redir in ((True, False), (True, True), (False, False), (False, True)):
@@ -7166,12 +7353,12 @@ def _heredoc_program_sends(cmd: str, depth: int = 0, names=None) -> bool:
     # in ONE nested call (no per-heredoc rescans). At the depth bound they are out of sight, so
     # they count as a send, like a shell body there (addition B, fail-closed).
     subs = []
-    for m in _heredoc_matches(cmd):
+    for m in _heredoc_quoted_matches(cmd):
         if not _HEREDOC_QUOTED.match(m.group(1)):
             subs += _body_substitutions(cmd[m.end(1) + 1:m.end() - len(m.group(2))])
     if subs and (depth >= 3 or is_send_invocation("\n".join(subs), _depth=depth + 1, _names=names)):
         return True
-    for m in _heredoc_matches(cmd):
+    for m in _heredoc_quoted_matches(cmd):
         opener = cmd[cmd.rfind("\n", 0, m.start()) + 1:m.start()] + m.group(1)
         w = _HEREDOC_REDIRECT.search(opener)
         if w:
@@ -7286,6 +7473,7 @@ def _quoted_subs_scan(cmd: str, comments: bool) -> list:
     unterminated substitution runs to the end (an unreadable one counts, never skipped)."""
     out, stack, jumps, failed = [], [], {}, set()
     n, i, nparen, start = len(cmd), 0, 0, 0
+    hctx = {}
     while i < n:
         j = jumps.get(i)
         if j is not None:
@@ -7366,7 +7554,7 @@ def _quoted_subs_scan(cmd: str, comments: bool) -> list:
                 mk = _HEREDOC_OPEN.match(cmd, i)
                 key = cmd[i:mk.end() + 1] if mk is not None else None   # opener text + the char after it (a quote pair is checked there)
                 if mk is not None and key not in failed:
-                    m = _heredoc_at(cmd, i)
+                    m = _heredoc_at(cmd, i, hctx)
                     if m is not None:
                         jumps[m.end(1)] = m.end()
                     else:
@@ -9987,7 +10175,7 @@ def _flat_addressed_run_sends(cmd: str, cwd, read_script, depth, cmd_words) -> b
     judged once more with every substitution as one undecidable word -- on the same base the segmenter reads, without
     heredoc bodies and comments (Revizor 4111 L1: an apostrophe in a comment or a heredoc body flipped the flattener
     into quote mode) -- but ONLY the runs that carry an address: an unaddressed `python3 $(...)/x.py` keeps its verdict."""
-    base = _strip_shell_comments(_HEREDOC.sub(r"\1", cmd))
+    base = _strip_shell_comments(_heredoc_intros(cmd))
     flat = flatten_substitutions(base)
     if flat == base:
         return False
@@ -10738,7 +10926,7 @@ try:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from email_extract import (collect_bash_body, collect_harder_mail_text, collect_mcp_body,  # noqa: E402
                                classify_mail_tool, is_harder_mail_tool, is_ms365_tool,
-                               ms365_text_checked)
+                               ms365_text_checked, raw_letter_call, RAW_LETTER_REASON)
 except Exception as _extract_exc:  # noqa: BLE001 -- deliberate fail-closed stub
     _EXTRACT_ERR = repr(_extract_exc)
 
@@ -10759,6 +10947,11 @@ except Exception as _extract_exc:  # noqa: BLE001 -- deliberate fail-closed stub
 
     def ms365_text_checked(tool_input):
         return ("", None)
+
+    RAW_LETTER_REASON = ""
+
+    def raw_letter_call(kind, tool_input, sends=False):
+        return False  # every letter is unreadable here already, so it is denied anyway
 
     def classify_mail_tool(tool_name):
         # Without the shared classifier nothing can be classified precisely.
@@ -10941,6 +11134,10 @@ _HTTP_CHANNEL_TARGETS = (
 _HTTP_TEXT_FIELDS = ("title", "content", "text", "caption", "message")
 
 
+def _segment_found(r) -> bool:
+    return r is not None and r != (None, None)
+
+
 def _prefer_prod_segment(r_cut, r_prod):
     """card 9c19cb70 (A4-fix4): merge of the two readings of a segment finder. The prod reading's segment when it
     found one (so the gate audits exactly what prod audits), else the cut reading's. A miss is None or (None, None)."""
@@ -10951,7 +11148,7 @@ def _prefer_prod_segment(r_cut, r_prod):
 
 def _http_channel_segment(cmd: str):
     """card 9c19cb70 (A4-fix4): read both ways (_read_both_ways), merged by _prefer_prod_segment."""
-    return _read_both_ways(lambda: _http_channel_segment_impl(cmd), _prefer_prod_segment)
+    return _read_both_ways(lambda: _http_channel_segment_impl(cmd), _prefer_prod_segment, _segment_found)
 
 
 def _http_channel_segment_impl(cmd: str):
@@ -11041,15 +11238,141 @@ def http_channel_gate(cmd: str) -> None:
     # reads the rest of the command (a clean channel POST in front of an /api/messages POST used to end the hook here).
 
 
-def collect_channel_body(tool_input: dict, unescape_mdv2: bool) -> str:
+# TEAMSCOPYGATE2-1218: the Adaptive Card keys whose string value the recipient reads (TextBlock and TextRun text,
+# FactSet title/value, Action title, Input label/placeholder/value, ChoiceSet choice title, fallback/alt/error text).
+# TEAMSCOPYGATE3-1218: plus an action's tooltip (schema 1.5: "displayed to the end user as they hover"). Measured on
+# the official schemas (microsoft/AdaptiveCards schemas/1.5.0 and 1.6.0): no other string key is shown text.
+# The subtrees under TEAMS_CARD_HIDDEN never reach the screen: submit data, the msteams mention entities (their text
+# repeats the body's <at> mention) and the automatic refresh action. Only object-valued keys are listed: a string
+# value (url, id, type, style) is skipped anyway, because it is not in TEAMS_CARD_SHOWN. `authentication` is read on
+# purpose: its text and button titles are shown on the sign-in prompt.
+# Keys are compared lowercased (TEAMSCOPYGATE3-1218): the JS renderer reads them case-exact, a Teams client was not
+# measured, so "Text" is read too (the loud side).
+TEAMS_CARD_SHOWN = frozenset({"text", "title", "value", "label", "placeholder", "fallbacktext", "alttext",
+                              "errormessage", "tooltip"})
+TEAMS_CARD_HIDDEN = frozenset({"data", "msteams", "refresh"})
+# TEAMSCOPYGATE3-1218: where `value` is a raw value, not shown (schema: Input.Choice "The raw value for the choice",
+# ChoiceSet/Toggle the selected choice or valueOn/valueOff, Date/Time a YYYY-MM-DD / HH:MM): an accentless multi-word
+# choice value would otherwise block the send. A FactSet fact's and an Input.Text's value are shown and still read.
+TEAMS_CARD_RAW_VALUE_TYPES = frozenset({"input.choice", "input.choiceset", "input.toggle", "input.date", "input.time"})
+
+
+def _teams_card_texts(node, out: list, depth: int = 0, raw_value: bool = False, fact: bool = False) -> None:
+    """The shown strings of an Adaptive Card. A RichTextBlock's inlines may be bare strings: read as text. Past a
+    depth of 64 the rest is read as it is (the loud side), so a deep card cannot hide text from the gate.
+    raw_value: the node is an element of a ChoiceSet's `choices`, whose `value` is not shown.
+    fact: the node is an element of a FactSet's `facts`, whose `value` is shown whatever its own `type` says
+    (Samu's #3632 review: a fact marked "type": "Input.Time" must not hide its value)."""
+    if depth > 64:
+        out.append(str(node))
+        return
+    if isinstance(node, dict):
+        typ = node.get("type")
+        if not fact and isinstance(typ, str) and typ.lower() in TEAMS_CARD_RAW_VALUE_TYPES:
+            raw_value = True
+        for k, v in node.items():
+            kl = k.lower() if isinstance(k, str) else k
+            if kl in TEAMS_CARD_HIDDEN:
+                # Iris's #3631 review: a button's data.dialog (the plugin's task/fetch dialog) opens its card under its
+                # title for the person who clicks: only that documented shape of the data subtree is read.
+                if kl == "data" and isinstance(v, dict):
+                    for dk, dialog in v.items():
+                        if isinstance(dk, str) and dk.lower() == "dialog" and isinstance(dialog, dict):
+                            for ck, cv in dialog.items():
+                                ckl = ck.lower() if isinstance(ck, str) else ck
+                                if ckl == "title" and isinstance(cv, str) and cv.strip():
+                                    out.append(cv)
+                                elif ckl == "card":
+                                    _teams_card_texts(cv, out, depth + 1)
+                continue
+            if kl == "value" and raw_value:
+                continue
+            if kl in TEAMS_CARD_SHOWN and isinstance(v, str):
+                if v.strip():
+                    out.append(v)
+            elif kl == "inlines" and isinstance(v, (list, tuple)):
+                for i in v:
+                    if isinstance(i, str):
+                        if i.strip():
+                            out.append(i)
+                    else:
+                        _teams_card_texts(i, out, depth + 1)
+            elif kl == "facts" and isinstance(v, (list, tuple)):
+                for i in v:
+                    _teams_card_texts(i, out, depth + 1, fact=True)
+            elif kl == "choices" and isinstance(v, (list, tuple)):
+                for i in v:
+                    _teams_card_texts(i, out, depth + 1, raw_value=True)
+            elif isinstance(v, (dict, list, tuple)):
+                _teams_card_texts(v, out, depth + 1)
+    elif isinstance(node, (list, tuple)):
+        for i in node:
+            _teams_card_texts(i, out, depth + 1)
+
+
+def teams_extra_texts(tool_input: dict) -> list:
+    """TEAMSCOPYGATE2-1218: what a Teams send shows the recipient beyond text/caption/question/options (measured on
+    claude-channel-teams 0d8f64ca): the reply card and the per-person user_cards, and the citations (name, abstract,
+    keywords). A value of an unexpected shape is read as it is (the loud side), never skipped. The send_file name is
+    shown on its card too, but it is NOT read: a file name is an identifier, and an accentless one (szamla-2026.pdf)
+    is the usual, deliberate form, which the accent rule would block (measured)."""
+    got = []
+    # TEAMSCOPYGATE3-1218: create_planner_task's title, description and checklist titles and create_channel's
+    # description are prose people read in Planner and on the channel (no reply tool carries these keys). A channel's
+    # name is not read: at most 50 characters, an identifier like a file name.
+    got += [str(tool_input[f]) for f in ("title", "description") if tool_input.get(f)]
+    checklist = tool_input.get("checklist")
+    if isinstance(checklist, (list, tuple)):
+        got += [s for s in (str(c) for c in checklist) if s.strip()]
+    elif checklist:
+        got.append(str(checklist))
+    card = tool_input.get("card")
+    if isinstance(card, (dict, list, tuple)):
+        _teams_card_texts(card, got)
+    elif card:
+        got.append(str(card))
+    user_cards = tool_input.get("user_cards")
+    if isinstance(user_cards, (list, tuple)):
+        for uc in user_cards:
+            if isinstance(uc, dict) and isinstance(uc.get("card"), (dict, list, tuple)):
+                _teams_card_texts(uc["card"], got)
+            elif uc:
+                got.append(str(uc))
+    elif user_cards:
+        got.append(str(user_cards))
+    citations = tool_input.get("citations")
+    if isinstance(citations, (list, tuple)):
+        for c in citations:
+            if isinstance(c, dict):
+                got += [str(c[f]) for f in ("name", "abstract") if c.get(f)]
+                kw = c.get("keywords")
+                if isinstance(kw, (list, tuple)):
+                    got += [str(k) for k in kw if str(k).strip()]
+                elif kw:
+                    got.append(str(kw))
+            elif c:
+                got.append(str(c))
+    elif citations:
+        got.append(str(citations))
+    return got
+
+
+def collect_channel_body(tool_input: dict, unescape_mdv2: bool, label: str = "") -> str:
     """Text of a channel reply. GATEDISCORD905: both the Telegram and the
     Discord reply tool put the prose in `text` (schema-checked, not guessed);
     `caption`/`message` stay in the list because they cost nothing and a
     missed field here is a SILENT ZERO -- empty text exits 0, i.e. fail-open.
     Only Telegram's MarkdownV2 escapes get undone: on Discord a backslash is
     a literal the author wrote, not gate noise."""
-    fields = ("text", "caption", "message")
+    # `question` is the Teams create_poll prompt (REVFOLLOW3564T65 (3)).
+    fields = ("text", "caption", "message", "question")
     got = [str(tool_input[f]) for f in fields if tool_input.get(f)]
+    # The Teams create_poll answers are shown on the card as button titles: read like the buttons below.
+    options = tool_input.get("options")
+    if isinstance(options, (list, tuple)):
+        got += [s for s in (str(o) for o in options) if s.strip()]
+    elif options:
+        got.append(str(options))
     # c67f5f34: the Telegram reply tool's one-tap answer buttons (a Marveen patch
     # of the plugin, scripts/patch-telegram-plugin.py) are outgoing text too: the
     # tapped label is what the recipient sees and sends back. A label this gate
@@ -11065,6 +11388,12 @@ def collect_channel_body(tool_input: dict, unescape_mdv2: bool) -> str:
                             for b in buttons) if s.strip()]
     elif buttons:
         got.append(str(buttons))
+    if label == "Teams":
+        got += teams_extra_texts(tool_input)
+    # GROMZODECISIONCOPYGATE1218: the gromzo-channel decision_post card shows its title and body (its options are read
+    # above); class, reply_to, listed and to are not prose and are not read. A reply carries neither key.
+    if label == "Gromzo":
+        got += [str(tool_input[f]) for f in ("title", "body") if tool_input.get(f)]
     joined = "\n".join(got)
     return MDV2_ESCAPE.sub(r"\1", joined) if unescape_mdv2 else joined
 
@@ -11076,7 +11405,7 @@ def channel_gate(tool_input: dict, label: str, unescape_mdv2: bool) -> None:
     than a slipped accent. A FOUND problem still blocks (exit 2): that is the
     gate's whole point."""
     try:
-        text = collect_channel_body(tool_input, unescape_mdv2)
+        text = collect_channel_body(tool_input, unescape_mdv2, label)
         if not text.strip():
             sys.exit(0)  # files-only reply or empty text: nothing to audit
         # GATECOPY827: a masolhato kodblokk CSAK markdownv2 modban lesz
@@ -11338,7 +11667,7 @@ _IA_SUBST = re.compile(r"\$\(|`|\$\{?\w")
 
 def _ia_segment(cmd: str):
     """card 9c19cb70 (A4-fix4): read both ways (_read_both_ways), merged by _prefer_prod_segment."""
-    return _read_both_ways(lambda: _ia_segment_impl(cmd), _prefer_prod_segment)
+    return _read_both_ways(lambda: _ia_segment_impl(cmd), _prefer_prod_segment, _segment_found)
 
 
 def _ia_segment_impl(cmd: str):
@@ -11544,10 +11873,22 @@ def main():
         # GATESLACK1015 (upstream, card ff8723f2 D3): same audit as Discord, no MarkdownV2 unescaping (mrkdwn: a
         # backslash is a literal the author typed). Without it a Slack send passed this hook unaudited.
         channel_gate(tool_input, "Slack", unescape_mdv2=False)  # exits; never falls through
-    if re.search(r"gromzo.*__reply$", tool, re.I):
+    if re.search(r"teams.*__(reply|edit_message|create_poll|dm_member|post_to_channel|send_file|send_activity_notification|status_update|create_planner_task|create_channel)$", tool, re.I):
+        # REVFOLLOW3564T65 (3): the Teams send tools had no matcher and no branch here, so no Teams text was
+        # audited. create_poll carries its text in question and options (read by collect_channel_body). Teams
+        # markdown is like Slack's: no MarkdownV2 unescaping.
+        # TEAMSCOPYGATE2-1218: dm_member and post_to_channel send `text`, send_file its `caption` (the file name is
+        # not read); the reply card, user_cards and citations are read too (teams_extra_texts).
+        # TEAMSCOPYGATE3-1218: send_activity_notification (the activity feed) and status_update (the 1:1 progress
+        # line) send `text`; create_planner_task and create_channel their prose fields (teams_extra_texts).
+        channel_gate(tool_input, "Teams", unescape_mdv2=False)  # exits; never falls through
+    if re.search(r"gromzo.*__(reply|decision_post)$", tool, re.I):
         # CODEXGROMZOCH1213 (upstream, card ff8723f2 D3): a relay-mode Codex agent's Gromzo reply. The dashboard runs
         # this gate itself before mxd sends (routes/gromzo-relay.ts), with the text as a channel reply's. Gromzo text
         # is plain: no MarkdownV2 unescaping. Without this branch the em dash passed (the gromzo-codex-bridge test).
+        # GROMZOCOPYGATE1218: a Claude agent's gromzo-channel reply (mcp__plugin_gromzo-channel_gromzo__reply) comes here
+        # through its PreToolUse matcher; its reply_to is an opaque room handle and placement a fixed word: not read.
+        # GROMZODECISIONCOPYGATE1218: and its decision_post card (title, body, options), on the same matcher.
         channel_gate(tool_input, "Gromzo", unescape_mdv2=False)  # exits; never falls through
     # COPYGATEMATCHER904: the hook is REGISTERED for manage_email, create_draft,
     # update_draft and the Gmail connector's reply/send_message/forward tools,
@@ -11575,6 +11916,14 @@ def main():
             )
             sys.exit(2)
     mail_kind = classify_mail_tool(tool)
+    is_mux = str(tool or "").lower().replace("-", "_").endswith("email__messages")
+    # CONNMAILGATE1224: the raw field is a letter this audit cannot read; the visible text beside it proves nothing.
+    sends = (is_mux and any(o not in EMAIL_MUX_READ_OPS for o in multiplexer_ops(tool_input))) or (
+        mail_kind == "manage_email"
+        and any(o in MANAGE_EMAIL_OUTBOUND_OPS or manage_email_op_outbound(o) for o in multiplexer_ops(tool_input)))
+    if raw_letter_call(mail_kind, tool_input, sends):
+        sys.stderr.write(f"KIMENO-SZOVEG KAPU: TILTVA, mert {RAW_LETTER_REASON}.\n")
+        sys.exit(2)
     if mail_kind == "manage_email":
         # Same rule as the other two gates: the raw `operation` goes to the shared
         # closed rule (missing, non-string or blank is audited). `action` can only
@@ -11685,6 +12034,9 @@ def main():
         action = mail_tool_action(tool, tool_input)
         if action is None:
             sys.exit(0)
+        if raw_letter_call(action, tool_input):   # CONNMAILGATE1224: a letter under a name only its action tells
+            sys.stderr.write(f"KIMENO-SZOVEG KAPU: TILTVA, mert {RAW_LETTER_REASON}.\n")
+            sys.exit(2)
         text, unreadable = collect_mcp_body(tool_input), None
         if action == "draft" and not text.strip():
             sys.exit(0)
