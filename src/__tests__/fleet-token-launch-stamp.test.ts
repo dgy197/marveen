@@ -133,7 +133,7 @@ describe('agent-process.ts wiring (K3 source guard)', () => {
   const src = readFileSync(join(__dirname, '..', 'web', 'agent-process.ts'), 'utf-8')
 
   it('both new-session sites run inside launchWithStamp, with the main agent excluded', () => {
-    const sites = [...src.matchAll(/launchWithStamp\(name, oauthTokenEnv, \(\) => \{\s*runTmux\([^\n]*'new-session'[^\n]*\n\s*\}, \{ isMain: name === MAIN_AGENT_ID, onStamp: stampAgent \}\)/g)]
+    const sites = [...src.matchAll(/launchWithStamp\(name, oauthTokenEnv, \(\) => \{\s*(?:endSearchMark\(\)\n\s*)?runTmux\([^\n]*'new-session'[^\n]*\n\s*\}, \{ isMain: name === MAIN_AGENT_ID, onStamp: stampAgent \}\)/g)]
     expect(sites.length).toBe(2)
     // no new-session outside a stamp wrapper in the launcher
     const all = [...src.matchAll(/\['new-session', '-d', '-s', session, buildLaunchCmd\(/g)]

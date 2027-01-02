@@ -137,7 +137,7 @@ describe('a sub-agent never carries it', () => {
     expect(exported(`${CHANNEL_TOKEN_UNSET} &&`, { MARVEEN_MAIN_SESSION_ID: 'marveen' })).toBe('<unset>')
     const ap = read('src/web/agent-process.ts')
     expect(ap).toContain('const unsetTokens = CHANNEL_TOKEN_UNSET')
-    expect(ap).toMatch(/const buildLaunchCmd = [^\n]*&& \$\{unsetTokens\} && /)
+    expect(ap).toMatch(/const buildLaunchCmd = [^\n]*\n\s*const cmd = `[^\n]*&& \$\{unsetTokens\} && /)
     expect(ap).toContain('const command = `${CHANNEL_TOKEN_UNSET} && ')
   })
 

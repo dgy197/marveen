@@ -247,8 +247,9 @@ describe('the next start closes the mark', () => {
   it('every start path writes the end of the mark right before its new session', () => {
     const src = readFileSync(resolve('src/web/agent-process.ts'), 'utf-8')
     const sessions = [...src.matchAll(/runTmux\([^\n]*'new-session'/g)].map(m => src.slice(0, m.index).trimEnd().split('\n').at(-1)!.trim())
-    // The last one is the same start's relaunch from /tmp, after its mark is closed.
-    expect(sessions).toEqual(['endSearchMark()', 'endSearchMark()', 'endSearchMark()', expect.stringMatching(/prepareFallbackClaudeMd/)])
+    // The last one is the same start's relaunch from /tmp, after its mark is closed. Here it runs inside the
+    // fleet-token launch stamp, so the line before it is the wrapper (card 2ff2428c).
+    expect(sessions).toEqual(['endSearchMark()', 'endSearchMark()', 'endSearchMark()', 'launchWithStamp(name, oauthTokenEnv, () => {'])
   })
 })
 

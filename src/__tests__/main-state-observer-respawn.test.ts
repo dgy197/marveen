@@ -80,6 +80,9 @@ describe('mainAgentStateObserverLaunchEnv', () => {
 // ---------------------------------------------------------------------------------------------------------------
 // b) buildMainSessionRespawnCmd
 // ---------------------------------------------------------------------------------------------------------------
+// card 2ff2428c: this install also exports the agent key file between the observer prefix and the MCP settings
+const noKey = (c: string) => c.replace(/export MARVEEN_AGENT_KEY_FILE='[^']*' && /, '')
+
 describe('buildMainSessionRespawnCmd: stateObserverEnv', () => {
   const PREFIX = "export CLAUDE_CODE_PLUGIN_DIRS='/x/plugins/agent-state-observer' MARVEEN_AGENT_ID='alfa' MARVEEN_STATE_OBSERVER_DIR='/x/store/mod-state' && "
   const CORE = PREFIX.replace(/ && $/, '')
@@ -97,7 +100,7 @@ describe('buildMainSessionRespawnCmd: stateObserverEnv', () => {
   it('the prefix exactly once, directly after the MARVEEN_MAIN_SESSION_ID export, before claude', () => {
     const cmd = build({ stateObserverEnv: PREFIX })
     expect(cmd.split('CLAUDE_CODE_PLUGIN_DIRS=').length - 1).toBe(1)
-    expect(cmd).toContain(`&& export MARVEEN_MAIN_SESSION_ID='alfa' && ${CORE} && export MCP_SERVER_CONNECTION_BATCH_SIZE=`)
+    expect(noKey(cmd)).toContain(`&& export MARVEEN_MAIN_SESSION_ID='alfa' && ${CORE} && export MCP_SERVER_CONNECTION_BATCH_SIZE=`)
     expect(cmd.indexOf(CORE)).toBeLessThan(cmd.indexOf('/usr/local/bin/claude'))
   })
 
@@ -105,7 +108,7 @@ describe('buildMainSessionRespawnCmd: stateObserverEnv', () => {
     for (const v of [PREFIX, CORE]) {
       const cmd = build({ stateObserverEnv: v })
       expect(cmd, v).not.toMatch(/&&\s*&&/)
-      expect(cmd, v).toContain(`${CORE} && export MCP_SERVER_CONNECTION_BATCH_SIZE=`)
+      expect(noKey(cmd), v).toContain(`${CORE} && export MCP_SERVER_CONNECTION_BATCH_SIZE=`)
     }
   })
 
@@ -198,7 +201,7 @@ describe('mainStateObserverRespawnEnv (throwaway project root, never the live .e
       claudePath: '/c', pluginId: 'telegram@claude-plugins-official', model: 'm', config: mainConfigDecisionForTest(),
       channelStateEnv: { name: 'TELEGRAM_STATE_DIR', dir: '/s' }, continueSession: false, mainAgentId: 'alfa', stateObserverEnv: env,
     } as never)
-    expect(cmd).toContain(`&& export MARVEEN_MAIN_SESSION_ID='alfa' && ${env.replace(/ && $/, '')} && export MCP_`)
+    expect(noKey(cmd)).toContain(`&& export MARVEEN_MAIN_SESSION_ID='alfa' && ${env.replace(/ && $/, '')} && export MCP_`)
   })
 })
 

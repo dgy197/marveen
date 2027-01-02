@@ -102,7 +102,7 @@ export const INVENTORY: Entry[] = [
   },
   {
     file: 'scripts/stuck-modal-guard.sh', match: '"$TMUX_BIN" respawn-pane -k -t "=$SESSION:" "$RESPAWN_CMD"', status: 'n3b',
-    guard: ['KEY_POLICY="$(bash "$INSTALL_DIR/scripts/channels.sh" --interactive-key-policy', '[ "$KEY_POLICY" = allow ] || KEY_UNSET_ENV="unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN && "', 'local RESPAWN_CMD="${KEY_UNSET_ENV}export PATH='], window: 25,
+    guard: ['KEY_POLICY="$(bash "$INSTALL_DIR/scripts/channels.sh" --interactive-key-policy', '[ "$KEY_POLICY" = allow ] || KEY_UNSET_ENV="unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN && "', 'local RESPAWN_CMD="${KEY_UNSET_ENV}export PATH='], window: 40,
     note: 'main channels stuck-modal respawn (not in the blueprint N3b file list; found by this scan, added to N3b)',
   },
   // ---- no claude started ----

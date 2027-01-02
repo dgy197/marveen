@@ -5,7 +5,7 @@
 // out without a prompt), the --settings file (a project settings file switched the sandbox off).
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync, mkdirSync, statSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -152,12 +152,16 @@ describe('syncBashSandboxSettings', () => {
     writeFileSync(vendor, '{}')
     const opts = { dir, vendorPath: vendor, writePathsPath: join(tmpRoot, 'none.json'), enabled: true }
     const fsOf = () => JSON.parse(readFileSync(syncBashSandboxSettings('soma', opts) as string, 'utf-8')).sandbox.filesystem
-    expect(Object.keys(fsOf())).toEqual(['allowWrite'])
+    // card 2ff2428c: this install always denies the receipt key dir; without the switch that is the only denial
+    const tvmi = join(homedir(), 'Library', 'Application Support', 'Marveen')
+    expect(fsOf().denyRead).toEqual([tvmi])
+    expect(fsOf()).not.toHaveProperty('allowRead')
     settings.AGENT_TOKENS_FOR = 'other'
-    expect(Object.keys(fsOf())).toEqual(['allowWrite'])
+    expect(fsOf().denyRead).toEqual([tvmi])
+    expect(fsOf()).not.toHaveProperty('allowRead')
     settings.AGENT_TOKENS_FOR = 'soma'
     expect(fsOf()).toMatchObject({
-      denyRead: [join(STORE, '.dashboard-token'), join(tmpRoot, 'agents', '*', '.dashboard-token')],
+      denyRead: [tvmi, join(STORE, '.dashboard-token'), join(tmpRoot, 'agents', '*', '.dashboard-token')],
       allowRead: [join(tmpRoot, 'agents', 'soma', '.dashboard-token')],
     })
     syncBashSandboxSettings('soma', { dir, enabled: false })
