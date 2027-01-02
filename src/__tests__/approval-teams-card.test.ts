@@ -91,12 +91,12 @@ describe('renderApprovalCard: the server renders the stored envelope, never the 
   })
   it('LEVELKAPUGOOGLE1201: a connector forward shows the operation, the original and reply-all', () => {
     const env = { ...ENV, message_id: 'm2', reply_all: 'True', mcp_op: 'forward' }
-    const json = JSON.stringify(renderApprovalCard(request(), env, contentAnchor(env), 'e', 'n', 'hu'))
+    const json = JSON.stringify(renderApprovalCard(request(), env, contentAnchor(env)!, 'e', 'n', 'hu'))
     for (const s of ['Művelet', 'forward', 'Eredeti levél (messageId)', 'm2', 'Válasz mindenkinek']) expect(json).toContain(s)
   })
   it('PR #3247 review: a Gmail MCP letter shows its inline image and send-as alias', () => {
     const env = { ...ENV, from: 'alias@example.com', inline_images: [{ cid: 'logo1', name: 'logo.png', sha256: 'ab'.repeat(32), size: 2 }] }
-    const json = JSON.stringify(renderApprovalCard(request(), env, contentAnchor(env), 'e', 'n', 'hu'))
+    const json = JSON.stringify(renderApprovalCard(request(), env, contentAnchor(env)!, 'e', 'n', 'hu'))
     for (const s of ['Beágyazott kép', `cid:logo1 logo.png (sha256 ${'ab'.repeat(32)})`, 'Feladó (from)', 'alias@example.com']) expect(json).toContain(s)
   })
   // Fork decision (card 2ff2428c): upstream's signature field is not taken here (f44ed8319), the strict parse refuses it.
@@ -330,7 +330,7 @@ describe('renderApprovalCard: every fact value is one line (ENVTEXTONELINE1218)'
       for (const v of [BREAK, BELL]) {
         it(`${lang}: ${name}: ${JSON.stringify(v)}`, () => {
           const env = { ...ENV, ...make(v) }
-          const card = renderApprovalCard(request(), env, contentAnchor(env), 'e', 'n', lang)
+          const card = renderApprovalCard(request(), env, contentAnchor(env)!, 'e', 'n', lang)
           const facts = (card.body as Array<{ type: string; facts?: Array<{ value: string }> }>).find((b) => b.type === 'FactSet')!.facts!
           for (const f of facts) expect(f.value).not.toMatch(CONTROL_RX)
           for (const f of facts) expect(f.value).not.toContain('\n')
@@ -342,9 +342,9 @@ describe('renderApprovalCard: every fact value is one line (ENVTEXTONELINE1218)'
   }
   for (const [group, raw, shown] of BIDI_GROUPS) {
     it(`a text-direction control (${group}) in a fact shows in a visible form (Samu 103355)`, () => {
-      const env = { ...ENV, attachments: [{ name: `a${raw}b.pdf`, sha256: 'cd'.repeat(32) }] }
+      const env = { ...ENV, attachments: [{ name: `a${raw}b.pdf`, sha256: 'cd'.repeat(32), size: 2 }] }
       for (const lang of ['hu', 'en'] as const) {
-        const card = renderApprovalCard(request(), env, contentAnchor(env), 'e', 'n', lang)
+        const card = renderApprovalCard(request(), env, contentAnchor(env)!, 'e', 'n', lang)
         const facts = (card.body as Array<{ type: string; facts?: Array<{ value: string }> }>).find((b) => b.type === 'FactSet')!.facts!
         for (const f of facts) expect(f.value).not.toMatch(BIDI_RX)
         expect(facts.some((f) => f.value.startsWith(`a${shown}b.pdf`))).toBe(true)
@@ -353,9 +353,9 @@ describe('renderApprovalCard: every fact value is one line (ENVTEXTONELINE1218)'
   }
   for (const [group, raw, shown] of [...INVISIBLE_GROUPS, ...PROPERTY_GROUPS]) {
     it(`a zero-width/invisible character (${group}) in a fact shows in a visible form (APPROVALAGENTID1218)`, () => {
-      const env = { ...ENV, to: [`a${raw}b@example.com`], attachments: [{ name: `a${raw}b.pdf`, sha256: 'cd'.repeat(32) }] }
+      const env = { ...ENV, to: [`a${raw}b@example.com`], attachments: [{ name: `a${raw}b.pdf`, sha256: 'cd'.repeat(32), size: 2 }] }
       for (const lang of ['hu', 'en'] as const) {
-        const card = renderApprovalCard(request(), env, contentAnchor(env), 'e', 'n', lang)
+        const card = renderApprovalCard(request(), env, contentAnchor(env)!, 'e', 'n', lang)
         const facts = (card.body as Array<{ type: string; facts?: Array<{ value: string }> }>).find((b) => b.type === 'FactSet')!.facts!
         for (const f of facts) expect(f.value).not.toMatch(INVISIBLE_RX)
         expect(facts.some((f) => f.value.startsWith(`a${shown}b.pdf`))).toBe(true)
@@ -366,9 +366,9 @@ describe('renderApprovalCard: every fact value is one line (ENVTEXTONELINE1218)'
   for (const [group, raw, shown] of CONFUSE_GROUPS) {
     it(`a confusable character (${group}) in a fact shows in a visible form, once (ONELINECONFUSE1218)`, () => {
       // to and attachments are the card's own facts; from is a connectorFacts one, which oneLine must not escape twice
-      const env = { ...ENV, to: [`a${raw}b@example.com`], from: `f${raw}g@example.com`, attachments: [{ name: `a${raw}b.pdf`, sha256: 'cd'.repeat(32) }] }
+      const env = { ...ENV, to: [`a${raw}b@example.com`], from: `f${raw}g@example.com`, attachments: [{ name: `a${raw}b.pdf`, sha256: 'cd'.repeat(32), size: 2 }] }
       for (const lang of ['hu', 'en'] as const) {
-        const card = renderApprovalCard(request(), env, contentAnchor(env), 'e', 'n', lang)
+        const card = renderApprovalCard(request(), env, contentAnchor(env)!, 'e', 'n', lang)
         const facts = (card.body as Array<{ type: string; facts?: Array<{ value: string }> }>).find((b) => b.type === 'FactSet')!.facts!
         for (const f of facts) expect(f.value).not.toMatch(CONFUSE_RX)
         expect(facts.some((f) => f.value.startsWith(`a${shown}b.pdf`))).toBe(true)
@@ -382,7 +382,7 @@ describe('renderApprovalCard: every fact value is one line (ENVTEXTONELINE1218)'
       it(`${name}: ${what} on the card (ONELINECONFUSE1218, the address token)`, () => {
         const env = { ...ENV, ...make(raw) }
         for (const lang of ['hu', 'en'] as const) {
-          const card = renderApprovalCard(request(), env, contentAnchor(env), 'e', 'n', lang)
+          const card = renderApprovalCard(request(), env, contentAnchor(env)!, 'e', 'n', lang)
           const facts = (card.body as Array<{ type: string; facts?: Array<{ value: string }> }>).find((b) => b.type === 'FactSet')!.facts!
           expect(facts.some((f) => f.value === shown || f.value === `${shown} / 7`), facts.map((f) => f.value).join(' | ')).toBe(true)
         }
@@ -392,7 +392,7 @@ describe('renderApprovalCard: every fact value is one line (ENVTEXTONELINE1218)'
   it('a real U+200B and the six characters "\\u200b" never show alike on the card, own or connector fact (ONELINECONFUSE1218)', () => {
     const show = (v: string) => {
       const env = { ...ENV, to: [v], from: v }
-      const card = renderApprovalCard(request(), env, contentAnchor(env), 'e', 'n', 'hu')
+      const card = renderApprovalCard(request(), env, contentAnchor(env)!, 'e', 'n', 'hu')
       return (card.body as Array<{ type: string; facts?: Array<{ value: string }> }>).find((b) => b.type === 'FactSet')!.facts!.map((f) => f.value)
     }
     const real = show('x\u200by@example.com')
@@ -401,7 +401,7 @@ describe('renderApprovalCard: every fact value is one line (ENVTEXTONELINE1218)'
     expect(literal.filter((v) => v === 'x\\\\u200by@example.com')).toHaveLength(2)
   })
   it('the letter\'s text block keeps its line breaks', () => {
-    const card = renderApprovalCard(request(), ENV, contentAnchor(ENV), 'e', 'n', 'hu')
+    const card = renderApprovalCard(request(), ENV, contentAnchor(ENV)!, 'e', 'n', 'hu')
     expect(JSON.stringify(card.body)).toContain(JSON.stringify(ENV.text))
   })
 })

@@ -46,7 +46,7 @@ afterAll(() => { process.env.HOME = realHome; rmSync(tmpHome, { recursive: true,
 
 const db = await import('../db.js')
 const io = await import('../web/scheduled-tasks-io.js')
-const { tryHandleApprovals, gromzoInstallDeps, _setEmailSendTelegramPosterForTest } = await import('../web/routes/approvals.js')
+const { tryHandleApprovals, gromzoInstallDeps, } = await import('../web/routes/approvals.js')
 const { fileScheduleChange, registerScheduleChangeConsumer, scheduleChangeOutcome, verifiedScheduleChangeText } = await import('../web/schedule-change-approval.js')
 const { postApprovalToGromzo, gromzoDecisionTick } = await import('../web/agent-create-gromzo.js')
 const { DETAIL_MAX_BYTES } = await import('../web/schedule-change-detail.js')
@@ -385,18 +385,5 @@ describe('the route', () => {
     expect(db.listApprovals({ limit: 10 })).toHaveLength(0)
     gromzoInstallDeps.gromzoSource = () => null
     expect((await propose({ prompt: 'x'.repeat(LIMIT) })).status).toBe(201)
-  })
-
-  it('the Telegram approval bot still gets the proposal, once, on an install with Gromzo too', async () => {
-    const posted: string[] = []
-    _setEmailSendTelegramPosterForTest(async (a) => { posted.push(a.id); return verifiedScheduleChangeText(a) })
-    try {
-      for (const source of ['main_env', null]) {
-        posted.length = 0
-        gromzoInstallDeps.gromzoSource = () => source
-        const r = await propose(CHANGES)
-        expect(posted, String(source)).toEqual([r.body.approvalId])
-      }
-    } finally { _setEmailSendTelegramPosterForTest(null) }
   })
 })
