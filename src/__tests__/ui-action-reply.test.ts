@@ -267,9 +267,9 @@ describe('GSETTINGFOLLOW1220: the approvals table and a request only Gromzo can 
     const tbody = { innerHTML: '', querySelectorAll: () => [] }
     new Function(
       'document', 't', 'escapeHtml', 'escapeAttr', '_filterApprovals', '_approvalsState', 'APPROVALS_PAGE_LIMIT',
-      '_approvalBadge', '_updateCountdowns', '_renderApprovalsPagination', '_resolveApproval',
+      '_approvalBadge', '_updateCountdowns', '_renderApprovalsPagination', '_resolveApproval', '_approvalDescriptionCell',
       `${RENDER}\n_renderApprovalsTable()`,
-    )({ getElementById: () => tbody }, makeT(lang), String, String, () => [row], { offset: 0 }, 50, () => '', () => {}, () => {}, () => {})
+    )({ getElementById: () => tbody }, makeT(lang), String, String, () => [row], { offset: 0 }, 50, () => '', () => {}, () => {}, () => {}, () => '')
     return tbody.innerHTML
   }
   const row = { id: 'r1', status: 'pending', agent_id: 'marveen', category: 'setting_change', action_description: 'x' }
