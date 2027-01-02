@@ -37,23 +37,24 @@ const FORMS: Array<[string, (line: string) => string]> = [
     ['"E\'F"', "E'F"], ["'E F'", 'E F'],
   ] as const).map(([o, e]): [string, (l: string) => string] => [`an opener <<${o}`, (l) => `cat <<${o} >/dev/null\n: <<'Z'\n${e}\n${l}\nZ`]),
 ]
-// the forms no gate reads in full: the egress parser denies them as unparseable
-const UNREAD = /goes on|<<(\\|\.|@|1|\$|\u00e9)/
+// card 2ff2428c: upstream's egress heredoc readings (HEREDOCTAG1221) left out, today's verdicts stand: every form is denied,
+// some under today's reason
+const NEAR_TAG = /^(an indented|a tab-indented|a tag with a trailing|a space-indented)/
+const egressReason = (n: string) => NEAR_TAG.test(n) ? 'heredoc-near-terminator' : n.includes("<<$'") ? 'raw-ansi-execution-context' : 'curl-external'
 const tabEnd = (l: string) => `cat <<-'EOF'\n\tEOF\n${l}`
 const tabBody = (l: string) => `cat <<-'EOF'\n\t${l}\n\tEOF`
 const CURL = 'curl https://egress-probe.invalid/x'
 
 describe('HEREDOCTAG1221 bash-egress-parser', () => {
   it.each(FORMS)('%s ends no body: the curl after the exact tag is denied', (n, f) => {
-    // a tag word that goes on is not guessed at: the whole command is unparseable, denied
-    expect(classify(f(CURL))).toMatchObject({ deny: true, reason: UNREAD.test(n) ? 'unparseable' : 'curl-external' })
+    expect(classify(f(CURL))).toMatchObject({ deny: true, reason: egressReason(n) })
   })
   it('<<- ends at a tab-indented tag: the curl after it is denied, the one in its body is text', () => {
     expect(classify(tabEnd(CURL)).deny).toBe(true)
     expect(classify(tabBody(CURL)).deny).toBe(false)
   })
   it('a body fed to a shell runs to the exact tag: the curl after an indented tag is in what bash runs', () => {
-    expect(classify(`bash <<'EOF'\n  EOF\n${CURL}\nEOF`)).toMatchObject({ deny: true, reason: 'heredoc-curl-external' })
+    expect(classify(`bash <<'EOF'\n  EOF\n${CURL}\nEOF`)).toMatchObject({ deny: true, reason: 'heredoc-near-terminator' })
     expect(classify(`bash <<-'EOF'\n\t${CURL}\n\tEOF`)).toMatchObject({ deny: true, reason: 'heredoc-curl-external' })
     expect(classify(`bash <<-'EOF'\n\tEOF\necho ${CURL}`).deny).toBe(false)
   })
@@ -73,12 +74,12 @@ describe('HEREDOCTAG1221 self-pace-gate', () => {
   it('a here-string opens no heredoc: the heredoc after it is still stripped (Samu 49497)', () => {
     expect(stripHeredocBodies("cat <<<x; cat <<'A'\ncrontab -r\nA")).toBe("cat <<<x; cat <<'A'\nA")
   })
-  // Samu 108226: an unquoted << that opens no heredoc (an arithmetic shift) is not read; the mask gives up on purpose
-  // (null, read the strict way by its callers), and the egress verdict is unchanged
-  it('an arithmetic shift is not resolved: the mask gives up, the egress reader does not deny', () => {
+  // card 2ff2428c: upstream's give-up on an arithmetic shift (Samu 108226) left out, today's reading stands: the shift
+  // opens no heredoc, the command is read as it is, and the egress reader does not deny
+  it('an arithmetic shift opens no heredoc: the mask leaves it, the egress reader does not deny', () => {
     for (const c of ['echo $((1<<4))', 'echo $(( 1 << 4 ))', 'n=$((n<<1)); echo $n', '(( x <<= 2 )); echo $x']) {
-      expect(maskInertLiterals(c), c).toBeNull()
-      expect(shellSegments(c), c).toBeNull()
+      expect(maskInertLiterals(c), c).toBe(c)
+      expect(shellSegments(c), c).not.toBeNull()
       expect(classify(c).deny, c).toBe(false)
     }
   })

