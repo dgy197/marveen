@@ -733,14 +733,14 @@ describe('mail-tool names are classified by suffix, identically in Python and JS
     const full = new RegExp(`^(?:${EMAIL_GATE_MATCHER})$`)
     const approvalAlts = matcherAlternativesFor('email-approval-gate.py').map((a) => new RegExp(`^(?:${a})$`))
     expect(NAME_CASES.matcher_must_not_fire).toContain('mcp__plugin_telegram_telegram__reply')
-    // Our matcher is wider by this one (as before v1.58.0): the hooks run on it and find no letter.
+    // Our matcher is wider by this one (as before v1.58.0), and the sub-agent gate refuses it: a mail verb is a letter there.
     const WIDER = new Set(['mcp__slack__mail_send_message'])
     for (const name of NAME_CASES.matcher_must_not_fire) {
       expect(full.test(name), `EMAIL_GATE_MATCHER fires on ${name}`).toBe(WIDER.has(name))
       expect(approvalAlts.some((re) => re.test(name)), `email-approval-gate.py fires on ${name}`).toBe(WIDER.has(name))
       // belt and braces: even a hook that did fire classifies them as not-mail
       expect(classifyMailTool(name), name).toBe(null)
-      expect(gateDecision(name, { text: 'x', to: ['invented@example.com'] }, () => false).deny, name).toBe(false)
+      expect(gateDecision(name, { text: 'x', to: ['invented@example.com'] }, () => false).deny, name).toBe(WIDER.has(name))
     }
   })
 
