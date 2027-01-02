@@ -187,6 +187,8 @@ describe('standing-recipient activation (STANDING_CATEGORY)', () => {
     expect(gate(standingLetter()).code).toBe(2)
     // tidy: the pending row must not answer the owner-control test below (a rejection would, within the same second)
     expect((await patch(pending.body.id, { status: 'timeout', resolved_by: 'test' }, TOKEN)).status).toBe(200)
+    // card 2ff2428c: here a run-out request counts like a rejection within the same second, so it is dated earlier.
+    getDb().prepare('UPDATE approvals SET resolved_at = resolved_at - 5 WHERE id = ?').run(pending.body.id)
   })
 
   it('POSITIVE CONTROL: the owner session activates it, and later letters to it pass', async () => {

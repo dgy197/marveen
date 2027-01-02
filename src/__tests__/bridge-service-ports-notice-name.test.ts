@@ -31,7 +31,8 @@ function mkRes() {
   }
 }
 
-async function putPorts(ports: unknown[]): Promise<number> {
+// card 2ff2428c (053f4e66 B): here the shared token does not reach this PUT, so the notice cases run as the owner.
+async function putPorts(ports: unknown[], auth = { kind: 'session', user: 'owner' } as RouteContext['auth']): Promise<number> {
   const req = Readable.from([Buffer.from(JSON.stringify({ install_id: ID, ports }))]) as unknown as http.IncomingMessage & Record<string, unknown>
   req.headers = {}
   const res = mkRes()
@@ -42,7 +43,7 @@ async function putPorts(ports: unknown[]): Promise<number> {
     path,
     method: 'PUT',
     url: new URL(`http://127.0.0.1:3420${path}`),
-    auth: { kind: 'token' } as RouteContext['auth'],
+    auth,
   } as RouteContext)
   return res.statusCode
 }
@@ -67,6 +68,11 @@ describe('the Bridge port-list notice shows a port name only in the device name 
     rmSync(dir, { recursive: true, force: true })
     if (SUITE_DEFAULT_SSH_DIR === undefined) delete process.env.MARVEEN_SSH_DIR
     else process.env.MARVEEN_SSH_DIR = SUITE_DEFAULT_SSH_DIR
+  })
+
+  it('the shared token is refused, and nothing is announced', async () => {
+    expect(await putPorts([{ name: 'db', port: 5432 }], { kind: 'token' } as RouteContext['auth'])).toBe(403)
+    expect(notices).toHaveLength(0)
   })
 
   it('a plain name goes through unchanged, as name:port', async () => {

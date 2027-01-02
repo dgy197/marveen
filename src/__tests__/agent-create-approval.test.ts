@@ -56,7 +56,7 @@ vi.mock('../db.js', async (orig) => {
 
 const db = await import('../db.js')
 const { tryHandleApprovals, _setAgentCreateNotifierForTest } = await import('../web/routes/approvals.js')
-const { registerAgentCreateConsumer, sweepAgentCreateOnStart, consumeAgentCreate } = await import('../web/agent-create-approval.js')
+const { registerAgentCreateConsumer, sweepAgentCreateOnStart, consumeAgentCreate, AGENT_CREATE_TIMEOUT_S } = await import('../web/agent-create-approval.js')
 registerAgentCreateConsumer()
 
 const TOKEN = ['123456', ':AAH', 'fakefakefakefakefakefake'].join('')
@@ -226,11 +226,13 @@ describe('the decision and the consumer', () => {
     expect(specRow(body.approvalId)!.consumed_at).toBeNull()
   })
 
-  it('GDECSTALECORE1218: a filed request lives exactly 24 hours (the owner\'s decision)', async () => {
+  // card 2ff2428c: our request lifetime stays (AGENT_CREATE_TIMEOUT_S), upstream's 24 hours did not come in.
+  it('GDECSTALECORE1218: a filed request lives exactly AGENT_CREATE_TIMEOUT_S, one hour', async () => {
     const { body } = await file()
     const t = db.getDb().prepare('SELECT a.timeout_at AS timeout_at, s.requested_at AS requested_at FROM approvals a JOIN agent_create_specs s ON s.approval_id = a.id WHERE a.id = ?')
       .get(body.approvalId) as { timeout_at: number; requested_at: number }
-    expect(t.timeout_at - t.requested_at).toBe(86400)
+    expect(AGENT_CREATE_TIMEOUT_S).toBe(3600)
+    expect(t.timeout_at - t.requested_at).toBe(AGENT_CREATE_TIMEOUT_S)
   })
 
   it('an expired request is not approved', async () => {

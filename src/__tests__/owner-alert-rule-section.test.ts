@@ -134,8 +134,9 @@ describe('owner-alert-rule section: one source, and the start wiring', () => {
     }
   })
 
-  it('web.ts calls it on start, on a live instance (inside the !servicesOff block of the main-agent ensures)', () => {
+  // card 2ff2428c: no start writes this section here, the template change has not reached a running install.
+  it('web.ts does not call it on start', () => {
     const web = readFileSync(join(root, 'src', 'web.ts'), 'utf-8').split('\n').filter((l) => !l.trim().startsWith('//')).join('\n')
-    expect(web).toMatch(/if \(!servicesOff\) \{\n\s+ensureFederationClaudeMdSection\(\)\n[^}]*\n\s+ensureSoulSection\(MAIN_AGENT_ID\)\n\s+ensureOwnerAlertRuleSection\(\)\n\s+\}/)
+    expect(web).not.toContain('ensureOwnerAlertRuleSection')
   })
 })

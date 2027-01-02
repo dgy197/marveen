@@ -38,11 +38,12 @@ describe('appendDailyLog heading', () => {
   afterEach(() => { vi.useRealTimers() })
   const at = (iso: string) => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(iso)) }
 
-  it('stores the save time in the install zone, the same in the log row and in its memory mirror', () => {
+  // card 2ff2428c: the heading stamp is not wired into appendDailyLog here, the entry is stored as written.
+  it('stores today\'s entry as written, the same in the log row and in its memory mirror', () => {
     at('2026-12-23T08:19:37Z')
     const { memoryId } = appendDailyLog('geri', '## 09:2x -- Topic', { mirror: true })
-    expect(getDailyLog('geri', '2026-12-23').map((r) => r.content)).toEqual(['## 09:19 -- Topic'])
-    expect(getDb().prepare('SELECT content FROM memories WHERE id = ?').get(memoryId)).toEqual({ content: '[Napló 2026-12-23 09:19] ## 09:19 -- Topic' })
+    expect(getDailyLog('geri', '2026-12-23').map((r) => r.content)).toEqual(['## 09:2x -- Topic'])
+    expect(getDb().prepare('SELECT content FROM memories WHERE id = ?').get(memoryId)).toEqual({ content: '[Napló 2026-12-23 09:19] ## 09:2x -- Topic' })
   })
 
   it('leaves an entry backfilled for an earlier day as written', () => {

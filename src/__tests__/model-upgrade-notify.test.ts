@@ -157,10 +157,11 @@ describe('runModelUpgradeNotice', () => {
 })
 
 describe('the setting', () => {
-  it('MODEL_UPGRADE_NOTIFY is a boolean, on by default', () => {
+  // card 2ff2428c: the notice is off here until the owner switches it on.
+  it('MODEL_UPGRADE_NOTIFY is a boolean, off by default', () => {
     const entry = SETTINGS_REGISTRY.find(e => e.key === 'MODEL_UPGRADE_NOTIFY')
     expect(entry?.type).toBe('boolean')
-    expect(entry?.default).toBe('1')
+    expect(entry?.default).toBe('0')
   })
 
   it('the owner switched it off (MODEL_UPGRADE_NOTIFY=0): nothing is sent, nor recorded', async () => {
@@ -171,7 +172,8 @@ describe('the setting', () => {
     expect(existsSync(PATH)).toBe(false)
   })
 
-  it('left at its default, the notice runs', async () => {
+  it('switched on, the notice runs', async () => {
+    h.notifySetting = '1'
     const n = fakeNotify()
     expect(await runModelUpgradeNotice({ agents: () => ROWS, notify: n.notify, path: PATH, lang: 'hu' })).toBe('sent')
     expect(n.sent).toHaveLength(1)

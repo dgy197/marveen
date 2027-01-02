@@ -30,6 +30,8 @@ vi.mock('../web/autonomy-level.js', async (orig) => {
 
 const { initDatabase, saveAgentMemory, getMemoryById, getApproval, resolveApproval, listApprovals, createApproval, updateMemory, getDb } = await import('../db.js')
 const { tryHandleMemories } = await import('../web/routes/memories.js')
+// card 2ff2428c: our owner notices go out one at a time through a queue, so a count waits for the queue.
+const { ownerNotificationsSettled } = await import('../web/routes/approvals.js')
 
 async function del(id: number, approvalId?: string, caller: string | RouteContext['auth'] = 'leanscout') {
   const url = new URL(`http://localhost:3420/api/memories/${id}`)
@@ -234,14 +236,14 @@ describe('the open delete requests are capped', () => {
 
   it('the fourth of one requester is refused, nothing filed, and the answer says what frees a place; another requester still can', async () => {
     expect(statuses(await askTimes(3, 'leanscout'))).toEqual([409, 409, 409])
-    await flush()
+    await ownerNotificationsSettled()
     const told = ownerTexts.length
     const r = await ask('leanscout')
     expect(r.status).toBe(429)
     expect(r.body.error).toMatch(/^Too many of your open data_delete requests; a place frees up when the owner decides one of yours, or at /)
     expect(r.body.how_to_proceed).toContain('ha a gazda egy nyitott kérést jóváhagy vagy elutasít')
     expect(r.body.approval_id).toBeUndefined()
-    await flush()
+    await ownerNotificationsSettled()
     expect([count(), ownerTexts.length, getMemoryById(r.id) !== undefined]).toEqual([3, told, true])
     expect((await ask('other')).status).toBe(409)
   })
