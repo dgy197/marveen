@@ -190,15 +190,16 @@ const OPENED: Array<[string, () => Probe]> = [
   ['ROOT_CLAUDEMD_EXCLUDE_AGENTS', () => setting('ROOT_CLAUDEMD_EXCLUDE_AGENTS', 'og-sub')],
 ]
 
-// card 2ff2428c: these two also sit behind our bearer-admin gate, which the log mode does not open.
-const BEARER_ADMIN_GATED = new Set(['add an external path', 'assign a skill'])
+// card 2ff2428c: these two also sit behind our code-exec admin gate (card 24e137ef), which the log mode does not
+// open. The action-log row of the internal gate is written before that refusal.
+const CODE_EXEC_GATED = new Set(['add an external path', 'assign a skill'])
 
 describe.each(OPENED)('%s', (row, probe) => {
-  it(BEARER_ADMIN_GATED.has(row) ? 'main agent session on log: the bearer-admin gate still refuses, no row' : 'main agent session on log: passes, one action-log row', async () => {
+  it(CODE_EXEC_GATED.has(row) ? 'main agent session on log: the code-exec gate still refuses' : 'main agent session on log: passes, one action-log row', async () => {
     const r = probe()
-    if (BEARER_ADMIN_GATED.has(row)) {
+    if (CODE_EXEC_GATED.has(row)) {
       expect((await call(r)).status).toBe(403)
-      expect(rows()).toHaveLength(0)
+      expect(rows()).toHaveLength(1)
       return
     }
     expect((await call(r)).status).toBe(r.ok)
@@ -275,7 +276,7 @@ describe('what the button-free path keeps', () => {
   it('channel files and a rejected skill are moved; a refused unassign leaves the skill copy', async () => {
     await call(agent('DELETE', '/api/agents/og-sub/channels/telegram', 200))
     await call({ to: 'skills', method: 'POST', target: `/api/skills/pending/${pending('og-new').id}/reject` })
-    // card 2ff2428c: the bearer-admin gate refuses the shared token here.
+    // card 2ff2428c: the code-exec admin gate refuses the shared token here.
     expect((await call({ to: 'skills', method: 'POST', target: '/api/skills/og-global/assign', body: { agents: [] } })).status).toBe(403)
     expect(setAside().map((f) => f.split('/').pop()!.replace(/--[0-9a-f]{12}$/, '')).sort()).toEqual(['.env', 'access.json', 'og-new'])
     expect(existsSync(p('agents', 'og-sub', '.claude', 'skills', 'og-global'))).toBe(true)
