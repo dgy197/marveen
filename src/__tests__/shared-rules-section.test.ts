@@ -46,7 +46,8 @@ const read = (n: string) => readFileSync(mdPath(n), 'utf-8')
 const details = (n: string) => readFileSync(join(dirname(mdPath(n)), 'CLAUDE-details.md'), 'utf-8')
 const begin = (id: string) => `<!-- BEGIN GENERATED: ${id} `
 const block = (t: string, id: string) => t.slice(t.indexOf(begin(id)), t.indexOf(`<!-- END GENERATED: ${id} -->`))
-const REPLACED = ['message-close', 'background-checkpoint', 'pane-at-escape']
+// card 2ff2428c: here message-close keeps its full text unless the agent runs strict, so skills-path-trap stands in for it
+const REPLACED = ['skills-path-trap', 'background-checkpoint', 'pane-at-escape']
 // Spelled out here, not imported: a name dropped from the code's list has to turn a test red.
 const NEVER = ['autonomy-wiring', 'system-directive-auth', 'fleet-auth', 'evidence-rule', 'memory-search-label', 'mcp-list-channel']
 function start(n: string): string {
@@ -59,6 +60,7 @@ function start(n: string): string {
   S.ensureEvidenceSection(n)
   S.ensureMcpListChannelSection(n)
   S.ensureMessageCloseSection(n)
+  S.ensureSkillsPathTrapSection(n)
   S.ensureBackgroundCheckpointSection(n)
   S.ensurePaneAtEscapeSection(n)
   ensureSharedRulesSection(n, 'after-writers')
@@ -100,10 +102,10 @@ describe('CLAUDEMD_SHARED_RULES', () => {
   it('a section already in the file leaves it, and a line written into it by hand stays', () => {
     settings.CLAUDEMD_SHARED_RULES = '0'
     const before = start('agent-b')
-    writeFileSync(mdPath('agent-b'), before.replace('<!-- END GENERATED: message-close -->', 'HAND LINE\n$&'))
+    writeFileSync(mdPath('agent-b'), before.replace('<!-- END GENERATED: skills-path-trap -->', 'HAND LINE\n$&'))
     settings.CLAUDEMD_SHARED_RULES = '1'
     const text = start('agent-b')
-    expect(text).not.toContain(begin('message-close'))
+    expect(text).not.toContain(begin('skills-path-trap'))
     expect(text).toContain('\nHAND LINE\n')
     expect(text).toContain('own text')
     expect(text).toContain('own tail')
@@ -115,7 +117,7 @@ describe('CLAUDEMD_SHARED_RULES', () => {
     writeFileSync(mdPath('agent-b'), '# agent-b\n')
     settings.CLAUDEMD_SHARED_RULES = '0'
     expect(start('agent-b')).toBe(withFile)
-    expect(withFile).toContain(begin('message-close'))
+    expect(withFile).toContain(begin('skills-path-trap'))
   })
 
   it('switched off: the block is empty and the sections are back', () => {
@@ -127,7 +129,7 @@ describe('CLAUDEMD_SHARED_RULES', () => {
     for (const id of REPLACED) expect(text).toContain(begin(id))
   })
 
-  it.each([['missing', () => rmSync(FILE)], ['comment only', () => writeFileSync(FILE, '<!-- replaces: message-close -->\n')]])(
+  it.each([['missing', () => rmSync(FILE)], ['comment only', () => writeFileSync(FILE, '<!-- replaces: skills-path-trap -->\n')]])(
     'the file %s: the last text stays', (_what, breakFile) => {
       const text = start('agent-b')
       breakFile()
@@ -161,7 +163,7 @@ describe('CLAUDEMD_SHARED_RULES', () => {
   it('the details file cannot be written: the section stays in CLAUDE.md', () => {
     failOn = 'CLAUDE-details.md'
     const text = start('agent-b')
-    expect(text).toContain(begin('message-close'))
+    expect(text).toContain(begin('skills-path-trap'))
     expect(text).not.toContain('CLAUDE-details.md, szakaszok')
   })
 
@@ -173,9 +175,9 @@ describe('CLAUDEMD_SHARED_RULES', () => {
     writeFileSync(file, full.replace(/(BEGIN GENERATED: background-checkpoint [^\n]*\n)[^\n]*/, '$1## an older heading'))
     failOn = 'CLAUDE-details.md'
     const text = start('agent-b')
-    expect([text.includes(begin('background-checkpoint')), text.includes(begin('message-close'))]).toEqual([true, false])
+    expect([text.includes(begin('background-checkpoint')), text.includes(begin('skills-path-trap'))]).toEqual([true, false])
     expect(block(text, 'background-checkpoint')).toBe(block(full, 'background-checkpoint'))
-    expect(text).toContain('CLAUDE-details.md, szakaszok: message-close, pane-at-escape.')
+    expect(text).toContain('CLAUDE-details.md, szakaszok: skills-path-trap, pane-at-escape.')
   })
 
   it.each(NEVER.flatMap((id) => [[id, 'agent-a'], [id, 'agent-b']]))('%s is never replaced (%s): it stays as without the file, with a warning', (id, n) => {
@@ -219,10 +221,10 @@ describe('CLAUDEMD_SHARED_RULES', () => {
   })
 
   it.each(['agent-a', 'agent-b'])('%s: the last line of the block names only the sections that left', (n) => {
-    writeFileSync(FILE, '<!-- replaces: message-close, fleet-roster, evidence-rule, no-such-section -->\n## Shared\n')
+    writeFileSync(FILE, '<!-- replaces: skills-path-trap, fleet-roster, evidence-rule, no-such-section -->\n## Shared\n')
     const text = start(n)
     const file = join(dirname(mdPath(n)), 'CLAUDE-details.md')
-    expect(text).toContain(`## Shared\n\nA fájlból kihagyott szakaszok teljes szövege: ${file}, szakaszok: message-close.\n<!-- END GENERATED: shared-rules -->`)
+    expect(text).toContain(`## Shared\n\nA fájlból kihagyott szakaszok teljes szövege: ${file}, szakaszok: skills-path-trap.\n<!-- END GENERATED: shared-rules -->`)
     writes.length = 0
     expect(start(n)).toBe(text)
     expect(writes).toEqual([])

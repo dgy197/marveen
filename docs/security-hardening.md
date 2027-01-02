@@ -544,7 +544,7 @@ and since ENVSUFFIX1215 a second account of the mail, calendar or Drive server w
 and since CONNENVELOPE1224 connectors.hu: every tool of a server whose name starts with `connectors` (also as a hosted
 claude.ai connector), and on a server of any other name the tools that carry one of its connectors in their own name
 (`mcp__<any>__google_workspace_get_gmail_message`, `mcp__<any>__billingo_get_document`, and the `nav_` tools by their whole name)
-(matcher `WebSearch|WebFetch|^Read$|^Bash$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace|gmail-[A-Za-z0-9-]+|google-calendar-[A-Za-z0-9-]+|google-drive-[A-Za-z0-9-]+|[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Oo][Rr][Ss][A-Za-z0-9_-]*|claude_ai_[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Oo][Rr][Ss][A-Za-z0-9_-]*)__.*|mcp__.+__(google_workspace|icloud_mail|icloud_calendar|microsoft|minicrm|pipedrive|billingo|szamlazz_hu|unas|wise)_|mcp__.+__nav_(query_taxpayer|query_invoice_data|query_invoice_digest|query_invoice_check|query_invoice_chain_digest|query_transaction_status|query_transaction_list|manage_invoice|manage_annulment)$`):
+(matcher `WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace|gmail-[A-Za-z0-9-]+|google-calendar-[A-Za-z0-9-]+|google-drive-[A-Za-z0-9-]+|[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Oo][Rr][Ss][A-Za-z0-9_-]*|claude_ai_[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Oo][Rr][Ss][A-Za-z0-9_-]*)__.*|mcp__.+__(google_workspace|icloud_mail|icloud_calendar|microsoft|minicrm|pipedrive|billingo|szamlazz_hu|unas|wise)_|mcp__.+__nav_(query_taxpayer|query_invoice_data|query_invoice_digest|query_invoice_check|query_invoice_chain_digest|query_transaction_status|query_transaction_list|manage_invoice|manage_annulment)$`):
 an email, a calendar invite, a shared document or a page is text anyone can
 author, and before this it reached the agent with no envelope and no label. A
 server installed under another name (another browser MCP, `mcp__chrome*`) is
@@ -625,6 +625,9 @@ Limits of this layer:
   once that folder is in `UNTRUSTED_READ_DIRS` or `store/untrusted-read-dirs.json`.
 
 #### What a `Bash` command prints (BASHOUTMARK1221, BASHOUTMARKBUILD1221)
+
+**Not wired on this install (card 2ff2428c):** the code is here, but `Bash` is in no default matcher, and no
+start or scaffold step adds it, also not under `PostToolUseFailure`. What follows describes an operator-wired `Bash`.
 
 A command can print the same external text: a pull request's title, body and
 comments are their author's words, a page fetched with `curl` is the site's. So

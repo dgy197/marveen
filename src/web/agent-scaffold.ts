@@ -3536,19 +3536,19 @@ export const LEGACY_ENVELOPE_COMMAND = /^python3 ("(?:\/[^"]*|\$CLAUDE_PROJECT_D
 // group -- unless an operator already wired the envelope under a matcher that
 // covers the tool (e.g. the earlier docs' "...|WebSearch" browser pattern), where a
 // second copy would run the hook twice. Returns whether anything changed.
-function envelopeToolsCovered(matcher: unknown): Set<string> {
+function envelopeToolsCovered(matcher: unknown, tools: readonly string[] = ENVELOPE_TOOLS): Set<string> {
   // Claude Code's PostToolUse matching, as the shipped CLI does it: a missing, '' or '*' matcher matches every
   // tool; a plain name list (letters, digits, _ | , space -) matches the exact names split on | or ,; anything
   // else is an UNANCHORED regex, and an invalid one matches nothing. A non-string matcher (null included) fails
   // the CLI's settings schema, so that group never runs: it covers nothing and the managed group is added.
-  if (matcher === undefined || matcher === '' || matcher === '*') return new Set(ENVELOPE_TOOLS)
+  if (matcher === undefined || matcher === '' || matcher === '*') return new Set(tools)
   if (typeof matcher !== 'string') return new Set()
   if (/^[a-zA-Z0-9_|, -]+$/.test(matcher)) {
     const names = matcher.split(/[|,]/).map((n) => n.trim()).filter(Boolean)
-    return new Set(ENVELOPE_TOOLS.filter((t) => names.includes(t)))
+    return new Set(tools.filter((t) => names.includes(t)))
   }
   const covered = new Set<string>()
-  for (const tool of ENVELOPE_TOOLS) {
+  for (const tool of tools) {
     try { if (new RegExp(matcher).test(tool)) covered.add(tool) } catch { /* invalid regex covers nothing */ }
   }
   return covered
@@ -3605,6 +3605,7 @@ export function injectWebSearchEnvelope(existing: Record<string, unknown>): bool
 
 // BASHOUTMARKBUILD1221: a command that exits non-zero fires PostToolUseFailure, never PostToolUse, and its output still
 // reaches the model. The same hook labels it there, for Bash only. A managed group already in place is left where it is.
+// Not called anywhere on this install: the Bash wiring of the envelope was not taken (card 2ff2428c).
 export function injectBashFailureLabel(existing: Record<string, unknown>): boolean {
   const hooks = (existing.hooks && typeof existing.hooks === 'object'
     ? existing.hooks
@@ -3620,7 +3621,7 @@ export function injectBashFailureLabel(existing: Record<string, unknown>): boole
     if (g?.matcher !== 'Bash' || !Array.isArray(g.hooks)) continue
     for (const h of g.hooks) if (isEnvelope(h) && h.command !== command) { h.command = command; changed = true }
   }
-  if (!groups.some((g) => Array.isArray(g?.hooks) && g.hooks.some(isEnvelope) && envelopeToolsCovered(g.matcher).has('Bash'))) {
+  if (!groups.some((g) => Array.isArray(g?.hooks) && g.hooks.some(isEnvelope) && envelopeToolsCovered(g.matcher, ['Bash']).has('Bash'))) {
     groups.push({ matcher: 'Bash', hooks: [{ type: 'command', command, timeout: 10 } as { command: string }] })
     changed = true
   }

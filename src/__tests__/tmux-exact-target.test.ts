@@ -83,7 +83,8 @@ afterAll(() => {
   process.env.TMUX_TMPDIR = savedEnv.TMUX_TMPDIR
   if (savedEnv.TMUX === undefined) delete process.env.TMUX
   if (savedEnv.TMUX_TMPDIR === undefined) delete process.env.TMUX_TMPDIR
-  rmSync(SOCKDIR, { recursive: true, force: true })
+  // beside the seam dir the rm guard refuses the delete; safe-vitest removes its own run dir at the end
+  try { rmSync(SOCKDIR, { recursive: true, force: true }) } catch (e) { if (!String(e).includes('rm-guard')) throw e }
 })
 
 describe.skipIf(!tmuxBin)('a real caller against an isolated tmux server', () => {

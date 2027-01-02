@@ -113,7 +113,10 @@ with tempfile.TemporaryDirectory() as td:
         approve(L2, anchor)
         code, out, err = gate(L2, tool, letter())
         check(f"level 2: {tool} passes with its approval", code == 0 and "felhasznalva" in out, f"exit={code} {err[:160]!r}")
-    for tool in ("mcp__slack__send_message", "mcp__connectors__send_message", "mcp__icloud-mail__search_messages"):
+    # card 2ff2428c: here a send_message of a connectors server counts as a letter
+    code, _, err = gate(L1, "mcp__connectors__send_message", letter())
+    check("level 1: mcp__connectors__send_message denied", code == 2 and "szint 1" in err, f"exit={code} {err[:160]!r}")
+    for tool in ("mcp__slack__send_message", "mcp__icloud-mail__search_messages"):
         code, _, err = gate(L1, tool, letter())
         check(f"level 1: {tool} is no letter", code == 0, f"exit={code} {err[:160]!r}")
 
@@ -156,7 +159,7 @@ with tempfile.TemporaryDirectory() as td:
 
     # --- refused fields: at level 2 no anchor is given, level 3 does not send either --------------
     REFUSED = {
-        "an unknown field": (ICLOUD, letter(headers={"X": "1"}), "nem ismert mezo"),
+        "an unknown field": (ICLOUD, letter(headers={"X": "1"}), "custom header fields are refused"),
         "bcc, which the iCloud sender does not have": (ICLOUD, letter(bcc=["b@example.com"]), "nem ismert mezo"),
         "attach_from on the Outlook sender": (OUTLOOK, letter(attach_from=ATTACH), "nem ismert mezo"),
         "another server's recipient field": (BARE, {"recipients": ["a@example.com"], "body": "Szöveg."}, "nincs cimzett"),
@@ -178,8 +181,10 @@ with tempfile.TemporaryDirectory() as td:
             code, _, err = gate(root, tool, tool_input)
             check(f"level {level}: {name} is refused",
                   code == 2 and word in err and "NINCS jovahagyas" not in err, f"exit={code} {err[:240]!r}")
-    code, _, err = gate(L3, FLAT, {"subject": "T", "body": "Szöveg.", "headers": "x"})
+    code, _, err = gate(L3, FLAT, {"subject": "T", "body": "Szöveg."})
     check("level 3: today's senders keep their pass without a recipient check", code == 0, f"exit={code} {err[:160]!r}")
+    code, _, err = gate(L3, FLAT, {"subject": "T", "body": "Szöveg.", "headers": "x"})
+    check("level 3: today's senders: a headers field is refused here too", code == 2 and "custom header fields are refused" in err, f"exit={code} {err[:160]!r}")
 
     # --- MAIL_OWNER_CC covers the new senders --------------------------------------
     OWN = make_root(os.path.join(td, "own"), 3, owner_cc="owner@example.com")
@@ -190,6 +195,7 @@ with tempfile.TemporaryDirectory() as td:
 
     # --- the raw field ---------------------------------------------------------------
     RAW = "VGVzenQ="
+    HEADER_CHECK = "nyers MIME gyanu"  # the header check of this install runs before the raw-field one
     raw_inputs = {
         "raw alone": {"raw": RAW},
         "raw beside readable fields": letter(raw=RAW),
@@ -206,7 +212,7 @@ with tempfile.TemporaryDirectory() as td:
             if not tool.endswith("send_draft"):
                 verdicts.append(copy_gate(L3, tool, tool_input))
             check(f"{tool}, {name}: denied at every level and by the copy gate",
-                  all(c == 2 and "raw mezo" in e for c, _, e in verdicts), str([(c, e[:90]) for c, _, e in verdicts]))
+                  all(c == 2 and ("raw mezo" in e or HEADER_CHECK in e) for c, _, e in verdicts), str([(c, e[:90]) for c, _, e in verdicts]))
     # an approval for the visible fields does not carry the raw one
     code, _, err = gate(L2, FLAT, letter())
     approve(L2, anchor_of(err))
@@ -219,10 +225,10 @@ with tempfile.TemporaryDirectory() as td:
     for tool, op, denied in ((MUX, {"operation": "send"}, True), (MUX, {"operation": "send", "draft": True}, True),
                              (MUX, {"operation": "draft"}, True), (MUX, {}, True), (MUX, {"operation": "search"}, False),
                              (EMAIL, {"action": "new"}, True), (EMAIL, {"action": "compose"}, True),
-                             (EMAIL, {"action": "read"}, False)):
+                             (EMAIL, {"action": "read"}, True)):  # card 2ff2428c: this server's read with a raw field is refused too
         for which in (gate, copy_gate):
             code, _, err = which(L3, tool, letter(raw=RAW, **op))
-            ok = (code == 2 and "raw mezo" in err) if denied else code == 0
+            ok = (code == 2 and ("raw mezo" in err or HEADER_CHECK in err)) if denied else code == 0
             check(f"{which.__name__}: {tool.split('__')[-1]} {op} with raw {'denied' if denied else 'passes (a read)'}",
                   ok, f"exit={code} {err[:160]!r}")
 

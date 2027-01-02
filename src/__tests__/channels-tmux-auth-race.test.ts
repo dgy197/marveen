@@ -48,7 +48,8 @@ let sock = ''
 const SOCKBASE = process.env.MARVEEN_SEAM_RUN_DIR ? dirname(process.env.MARVEEN_SEAM_RUN_DIR) : '/tmp'
 afterEach(() => {
   if (sock) spawnSync('tmux', ['-S', sock, 'kill-server'])
-  if (dir) rmSync(dir, { recursive: true, force: true })
+  // beside the seam dir the rm guard refuses the delete; safe-vitest removes its own run dir at the end
+  if (dir) { try { rmSync(dir, { recursive: true, force: true }) } catch (e) { if (!String(e).includes('rm-guard')) throw e } }
 })
 
 function bash(script: string, env: Record<string, string> = {}): string {
