@@ -101,7 +101,8 @@ describe.skipIf(!HAVE_PERL)('the checked-in main settings carry exactly what the
     const entries = (settings.hooks.PreToolUse as { hooks: { command: string; timeout: number }[] }[]).flatMap((e) => e.hooks)
     const wrapped = entries.filter((h) => h.command.includes(GATE_FAIL_CLOSED_TAG))
     // 24 fail-closed gates in the fork's settings: upstream's 23 and test-run-gate (card ff8723f2); download-exec-gate since a3ca0dd7.
-    expect(wrapped.length).toBe(24)
+    // 25 since card 2ff2428c: calendar-invite-gate
+    expect(wrapped.length).toBe(25)
     expect(entries.filter((h) => h.command.includes('gate-run.sh'))).toEqual(wrapped)
     for (const h of wrapped) {
       // The builder adds the launcher itself, so the invocation is what follows the launcher's deadline.

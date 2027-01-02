@@ -84,7 +84,8 @@ describe('a sub-agent\'s settings', () => {
     const s = JSON.parse(readFileSync(path, 'utf-8')) as { hooks: { PreToolUse: Array<{ matcher: string }> } }
     const before = EMAIL_GATE_MATCHER.split('|').slice(0, -3).join('|')
     const senders = ['mcp__iroda__icloud_mail_send_message', 'mcp__iroda__microsoft_send_outlook_message', 'mcp__icloud-mail__send_message']
-    for (const t of senders) expect(fires(before, t), t).toBe(false)
+    // Our own word alternatives (card 3d6e5181) already reached these three names before (card 2ff2428c).
+    for (const t of senders) expect(fires(before, t), t).toBe(true)
     for (const e of s.hooks.PreToolUse) if (JSON.stringify(e).includes('email-send-gate.mjs')) e.matcher = before
     writeFileSync(path, JSON.stringify(s, null, 2))
     expect(ensureGovernanceGateCommands(TEST_AGENT)).toBe(true)

@@ -258,7 +258,7 @@
         "hook": "outgoing-copy-gate",
         "gate": true,
         "purpose": "Copy QA gate on outgoing email (send / draft / reply / forward tool family).",
-        "fingerprint": "be3d85f4263adc862491d0af952e221510f7f0259e92a2a9d4836c591f49a239"
+        "fingerprint": "5c0f035e9d6f8fb4f00175bad4a7e6fefd15b9743192e79e2cd3c7dff7a58031"
       },
       {
         "index": 8,
@@ -338,7 +338,7 @@
         "hook": "email-approval-gate",
         "gate": true,
         "purpose": "Level-aware approval gate on outgoing email (send / draft / reply / forward tool family).",
-        "fingerprint": "ed615d72ed438079abedda33b017d214d3d538cd558bdabab55b0ac528e408e4"
+        "fingerprint": "428b22be351a4065d289fb0fe858b670d0578579df61bcb2dce1147b6de769af"
       },
       {
         "index": 18,
