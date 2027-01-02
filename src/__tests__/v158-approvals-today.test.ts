@@ -14,7 +14,8 @@ const sendSpy = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => 4242))
 const mxdSpy = vi.hoisted(() => vi.fn(async (..._args: unknown[]): Promise<Record<string, unknown>> => { throw new Error('no dash.sock in tests') }))
 
 vi.mock('../config.js', async (orig) => ({ ...(await orig<typeof import('../config.js')>()), MAIN_AGENT_ID: 'marveen', TELEGRAM_BOT_TOKEN: '7000000001:AAsendSECRETpartXYZ', CHANNEL_PROVIDER: 'telegram' }))
-vi.mock('../owner-chat.js', async (orig) => ({ ...(await orig<typeof import('../owner-chat.js')>()), resolveOwnerChatId: () => '1000000001', resolveAlertOwnerChat: () => '1000000001' }))
+// card 2ff2428c: resolveAlertOwnerChat answers { chatId }; a bare string reads as no owner and drops the buttons.
+vi.mock('../owner-chat.js', async (orig) => ({ ...(await orig<typeof import('../owner-chat.js')>()), resolveOwnerChatId: () => '1000000001', resolveAlertOwnerChat: () => ({ chatId: '1000000001' }) }))
 vi.mock('../channel-provider.js', async (orig) => {
   const real = await orig<typeof import('../channel-provider.js')>()
   // no import of config.js here: config.js imports this module, and the two mock factories would wait for each other
