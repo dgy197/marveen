@@ -1152,12 +1152,16 @@ export function upgradePreCompactRecipesToHelper(
  * resolved like the template) that an agent still carries word for word was never edited:
  * it becomes the current template prompt of the same event. Any other prompt was edited by
  * someone and stays. A prompt also counts as stock when it equals a retired entry after
- * upgradePreCompactRecipesToHelper rewrote that entry. Exported for unit tests.
+ * upgradePreCompactRecipesToHelper rewrote that entry. An entry may carry OWN_AGENT_ID_MARK where the shipped prompt
+ * had the agent's own id written in (the curl form of the episode step, card a3ca0dd7): it matches with the id of the
+ * agent being upgraded only. Exported for unit tests.
  */
+export const OWN_AGENT_ID_MARK = '%OWN_AGENT_ID%'
 export function upgradeRetiredHookPrompts(
   existingHooks: Record<string, unknown>,
   tplHooks: Record<string, unknown>,
   retired: Record<string, string[]>,
+  agentId?: string,
 ): boolean {
   let changed = false
   for (const [event, oldPrompts] of Object.entries(retired)) {
@@ -1172,8 +1176,9 @@ export function upgradeRetiredHookPrompts(
     // #2200 review: an agent the #2338 pass (upgradePreCompactRecipesToHelper) already
     // rewrote never edited its prompt either, so a retired entry counts in both forms:
     // as shipped, and as that pass makes it.
-    const accepted = new Set(oldPrompts)
-    for (const old of oldPrompts) {
+    const olds = agentId === undefined ? oldPrompts : oldPrompts.map((o) => o.split(OWN_AGENT_ID_MARK).join(agentId))
+    const accepted = new Set(olds)
+    for (const old of olds) {
       const probe: Record<string, unknown> = { [event]: [{ hooks: [{ type: 'agent', prompt: old }] }] }
       upgradePreCompactRecipesToHelper(probe, resolveTemplatePlaceholders, false)
       accepted.add((probe[event] as HookEntry[])[0].hooks![0].prompt as string)
@@ -1290,14 +1295,14 @@ export function ensureAgentHooks(
     // current one; an edited prompt stays. Before the header pass, so a stock
     // prompt is compared as it shipped.
     const retiredPrompts = retiredHookPromptsFor(readRetiredHookPrompts(), agentTextLang())
-    if (upgradeRetiredHookPrompts(existingHooks, tplHooks, retiredPrompts)) changed = true
+    if (upgradeRetiredHookPrompts(existingHooks, tplHooks, retiredPrompts, name)) changed = true
     // The add pass's blind spot also hides the task-state curl's X-Agent-Id header.
     if (upgradeTaskStateHeaderInHookPrompts(existingHooks)) changed = true
     // #2338: and for the save recipes, which now go through marveen-api.sh.
     if (upgradePreCompactRecipesToHelper(existingHooks)) changed = true
     // #2200 review: once more after the helper pass, so a prompt that pass just turned
     // into a retired stock prompt reaches the template prompt in this start, not the next.
-    if (upgradeRetiredHookPrompts(existingHooks, tplHooks, retiredPrompts)) changed = true
+    if (upgradeRetiredHookPrompts(existingHooks, tplHooks, retiredPrompts, name)) changed = true
     // Matcher pass: a widened template matcher (e.g. SessionStart gaining
     // `clear`) must reach agents whose command string is unchanged.
     if (syncHookMatchers(existingHooks, tplHooks)) changed = true

@@ -30,6 +30,9 @@ describe('researcher profile: store/ secrets (RESEARCHERPERM1003)', () => {
     '.channels-pane-auth', 'backups/vault-key-rescue-20260822/vault.json', 'internal/connectors-hu-secrets.txt',
     'rollback/mainslack1006/env.bak', 'security-forensics/tmux-sendkeys.log',
     'backups/claudeclaw-pre-dbsize-20261202-220745.db', 'internal/x',
+    // This install's own (card a3ca0dd7): the sender keys, env and cookie copies, the launch stamp, patch backups.
+    '.agent-keys/iroda', '.env.bak-20261017-x', 'cdp-cookies-20261024.json', 'fleet-token-launch.json',
+    'local-patch-backups/x/y', 'deploy-backup-x/y',
   ]
 
   for (const f of SECRETS) {
@@ -50,6 +53,24 @@ describe('researcher profile: store/ secrets (RESEARCHERPERM1003)', () => {
       expect(readDeny.some(re => re.test(`store/${f}`))).toBe(true)
     })
   }
+
+  it("denies an agent's own dashboard token to Bash and to the Read tool", () => {
+    expect(bashDenied('curl -s -H "Authorization: Bearer $(cat /x/agents/tartalek/.dashboard-token)" http://localhost:3420/api/kanban')).toBe(true)
+    expect(p.filesystem.deny).toContain('Read(${PROJECT_ROOT}/agents/*/.dashboard-token*)')
+  })
+
+  // Card a3ca0dd7 review B1, B2.
+  it.each(['.agent-keys/iroda', '.env.bak-20261017-x', 'vault.json', 'deploy-backup-x/y', 'local-patch-backups/x/y'])('denies %s from inside store/', (f) => {
+    expect(bashDenied(`cd store && cat ${f}`)).toBe(true)
+  })
+  it('a copy of the vault file or of the package credential is denied to the Read tool too', () => {
+    for (const f of ['vault.json.bak-1', 'agent-package-credential.json.old']) expect(readDeny.some(re => re.test(`store/${f}`)), f).toBe(true)
+  })
+  // B3: a recursive grep of store/ is denied, a path that only contains the letters is not.
+  it('a recursive grep is denied on store/, not on a name that contains the word', () => {
+    for (const c of ['grep -rn x store/', 'grep -n -r x store', 'grep -R x /p/store/', 'cd .. && grep -i -Rn x ./store']) expect(bashDenied(c), c).toBe(true)
+    for (const c of ['grep -rn Billingo projects/restore-notes', 'grep -n x napi-riport.md && ls store/scheduled-runs']) expect(bashDenied(c), c).toBe(false)
+  })
 
   it('every Read deny on store/ resolves to the absolute // form', () => {
     const reads = p.filesystem.deny.filter(r => r.startsWith('Read(${PROJECT_ROOT}/store/'))

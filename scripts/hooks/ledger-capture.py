@@ -529,6 +529,10 @@ def main():
                envelopes=len(CHANNEL_TAG_RE.findall(prompt)))
         sys.exit(0)
     role = _prompt_role(prompt)
+    # PROMPTATTACH1221: the images/documents sent with this prompt (Claude Code
+    # 2.1.348+). They belong to the prompt, not to one envelope, so every row of
+    # the prompt carries the same list; log_inbound() cleans it.
+    attachments = payload.get("attachments")
     for is_framed, m in _scan(prompt):
         matched += 1
         if is_framed:
@@ -567,6 +571,7 @@ def main():
                     sender_id=sender_id,
                     sender_name=sender_name,
                     sender_role=role,
+                    attachments=attachments,
                 )
                 stored += 1
             except Exception as exc:

@@ -7,7 +7,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ensureAgentHooks, upgradeRetiredHookPrompts, upgradePreCompactRecipesToHelper, readRetiredHookPrompts, resolveTemplatePlaceholders, upgradeTaskStateHeaderInHookPrompts } from '../web/agent-scaffold.js'
+import { ensureAgentHooks, OWN_AGENT_ID_MARK, upgradeRetiredHookPrompts, upgradePreCompactRecipesToHelper, readRetiredHookPrompts, resolveTemplatePlaceholders, upgradeTaskStateHeaderInHookPrompts } from '../web/agent-scaffold.js'
 import { PROJECT_ROOT } from '../config.js'
 
 type Hooks = Record<string, Array<{ hooks?: Array<Record<string, unknown>> }>>
@@ -89,6 +89,40 @@ describe('upgradeRetiredHookPrompts', () => {
     const existing: Hooks = { PreCompact: [{ hooks: [{ type: 'agent', prompt: edited }] }] }
     expect(upgradeRetiredHookPrompts(existing, TPL.hooks, RETIRED)).toBe(false)
     expect(existing.PreCompact[0].hooks![0].prompt).toBe(edited)
+  })
+})
+
+// Card a3ca0dd7: every live sub-agent carried the four-step prompt whose steps are all raw curl and whose episode step
+// names the agent itself, so no entry equalled it and the token-reading recipes stayed.
+describe('a retired prompt with the own id written in', () => {
+  const marked = RETIRED.PreCompact.filter((p) => p.includes(OWN_AGENT_ID_MARK))
+  const withPrompt = (prompt: string): Hooks => ({ PreCompact: [{ hooks: [{ type: 'agent', prompt, timeout: 180 }] }] })
+  const live = marked[0]!.split(OWN_AGENT_ID_MARK).join('iroda')
+
+  it('there is one such entry, and as an agent carries it, it reads the token in all five places', () => {
+    expect(marked).toHaveLength(1)
+    expect(live.match(/\.dashboard-token/g)).toHaveLength(5)
+    expect(live).toContain('"agent_id":"iroda"')
+  })
+
+  it('becomes the current prompt for the agent it names, and the token is gone', () => {
+    const hooks = withPrompt(live)
+    expect(upgradeRetiredHookPrompts(hooks, TPL.hooks, RETIRED, 'iroda')).toBe(true)
+    expect(agentPrompt(hooks, 'PreCompact')).toBe(CURRENT)
+    expect(CURRENT).not.toContain('.dashboard-token')
+    expect(upgradeRetiredHookPrompts(hooks, TPL.hooks, RETIRED, 'iroda')).toBe(false)
+  })
+
+  it('stays when it names another agent, when a line was edited, and without an id', () => {
+    for (const [prompt, id] of [[live, 'tartalek'], [`${live}\nmy own line`, 'iroda'], [live, undefined]] as const) {
+      const hooks = withPrompt(prompt)
+      expect(upgradeRetiredHookPrompts(hooks, TPL.hooks, RETIRED, id)).toBe(false)
+      expect(agentPrompt(hooks, 'PreCompact')).toBe(prompt)
+    }
+  })
+
+  it('the current template prompt carries no mark', () => {
+    expect(CURRENT).not.toContain(OWN_AGENT_ID_MARK)
   })
 })
 
@@ -266,7 +300,7 @@ describe('ensureAgentHooks migrates a stock PreCompact prompt', () => {
 
   it('every retired stock prompt is migrated', () => {
     for (const old of RETIRED.PreCompact) {
-      write(old)
+      write(old.split(OWN_AGENT_ID_MARK).join(PROBE))
       ensureAgentHooks(PROBE, scopes())
       expect(read()).toBe(CURRENT)
     }
