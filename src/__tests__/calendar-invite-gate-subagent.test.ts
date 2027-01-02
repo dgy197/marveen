@@ -164,6 +164,13 @@ describe('the main agent', () => {
   })
 })
 
+describe('the Google command line gate (card 3dcc8b05: its wiring is the owner\'s open decision)', () => {
+  it('ships with the code and is wired nowhere: neither the tracked settings nor a sub-agent\'s', () => {
+    expect(readFileSync(join(PROJECT_ROOT, '.claude', 'settings.json'), 'utf-8')).not.toContain('google-cli-gate')
+    expect(JSON.stringify(render())).not.toContain('google-cli-gate')
+  })
+})
+
 describe('the dashboard-restart pass (ensureGovernanceGateCommands)', () => {
   const rewrite = (edit: (s: Settings) => void) => {
     render()
