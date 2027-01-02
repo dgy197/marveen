@@ -2710,6 +2710,10 @@ export function splitSegments(command) {
 // zsh's `{` at the matching `}`, each in command position.
 let caseReading = true
 let casePatternRead = false
+// Card 2ff2428c BE-7: shellSegments reads a command substitution with a heredoc, a comment or a case in it the v1.58.0
+// way. Where the reading before gives another text, this is set, and bothCaseReadings judges that text as well.
+let substAsBefore = false
+let substReadOtherwise = false
 const CASE_WORD_AT = /(?<![^\s;&|()`])(?:case(?=\s)|(?:in|esac|\{|\})(?![^\s;&|()`]))/y
 const ESAC_AFTER = /(?:^|[\s;&|()])(?:in|\}|fi|done|esac)\s*$/
 // A reader that finds no end with the patterns read looks again without them (read: false): `case x in` was only text.
@@ -2742,19 +2746,35 @@ export function caseTracker(text, read = true) {
 }
 // F21 (Samu 49796): reading a pattern's `)` may only ADD a denial. The text rules above are no full shell parser, so a
 // command where one was read is judged a second time with every `)` counted, as before F21, and either denial denies.
+// The same holds for a substitution shellSegments reads otherwise than before v1.58.0 (card 2ff2428c BE-7): the command
+// is judged once more with the substitutions and the case patterns both as before.
 export function bothCaseReadings(judge, denies) {
   if (!caseReading) return judge()
-  const outer = casePatternRead // a judge may call another one: what the inner one read counts for the outer one too
+  // a judge may call another one: what the inner one read counts for the outer one too
+  const outerCase = casePatternRead
+  const outerSubst = substReadOtherwise
   casePatternRead = false
+  substReadOtherwise = false
   try {
     const read = judge()
-    if (denies(read) || !casePatternRead) return read
-    caseReading = false
-    const counted = judge()
-    return denies(counted) ? counted : read
+    if (denies(read)) return read
+    if (casePatternRead) {
+      caseReading = false
+      const counted = judge()
+      if (denies(counted)) return counted
+    }
+    if (substReadOtherwise) {
+      caseReading = false
+      substAsBefore = true
+      const before = judge()
+      if (denies(before)) return before
+    }
+    return read
   } finally {
     caseReading = true
-    casePatternRead ||= outer
+    substAsBefore = false
+    casePatternRead ||= outerCase
+    substReadOtherwise ||= outerSubst
   }
 }
 function substEnd(src, from) {
@@ -5065,6 +5085,15 @@ function resolveLiteralHeredocSubst(cmd) {
     return `'${body.replace(/'/g, '')}'`
   })
 }
+// The reading before v1.58.0, kept as it was (card 2ff2428c BE-7): a body line that only looks like the close leaves the
+// command untouched, so the quoting stays unresolved and the gate denies.
+const LITERAL_HEREDOC_SUBST_BEFORE_RX = /"\$\(\s*cat\s+<<-?\s*(['"])([A-Za-z_]\w*)\1[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*\2[ \t]*\r?\n\s*\)"/g
+function resolveLiteralHeredocSubstBefore(cmd) {
+  return cmd.replace(LITERAL_HEREDOC_SUBST_BEFORE_RX, (full, _q, tag, body) => {
+    if (new RegExp(`^[ \\t]*${tag}[ \\t]*$`, 'm').test(body)) return full
+    return `'${body.replace(/'/g, '')}'`
+  })
+}
 
 // `$(cat PATH)` / `$(< PATH)` only reads a file -- the dashboard token header
 // `-H "Authorization: Bearer $(cat store/.dashboard-token)"` is the fleet's own
@@ -5135,14 +5164,23 @@ function resolveCatSubst(cmd, opts) {
 // case to guard any more: a cd/pushd/popd into the store denies the whole
 // command (scheduleSurfaceDeny, rule 1).
 const FLAT_SUBST_RX = /\$\(([^()'"`$\\]*)\)/g
-function resolveFlatSubst(cmd, opts) {
+function resolveFlatSubst(cmd, opts, before = false) {
   return cmd.replace(FLAT_SUBST_RX, (full, inner) => {
     // opts.keepSubst: a caller's own reference (db-write-gate: a protected install
     // path) keeps the substitution as written, so the word stays unparsable there
     // the first `)` ends the substitution only when it is no part of a comment, a heredoc body or a case pattern in it
-    const unsure = /(?:^|[\s;&|<>])#|<<|(?:^|[\s;&|])case\s/.test(inner)
+    const unsure = !before && /(?:^|[\s;&|<>])#|<<|(?:^|[\s;&|])case\s/.test(inner)
     return unsure || strongRef(scheduleSurfaceRefs(inner, opts)) || opts?.keepSubst?.(inner) ? full : NONCONTENT_MARKER
   })
+}
+
+// The command with its opaque substitutions read as values, and whether the reading before v1.58.0 gave another text.
+function resolveSubsts(joined, opts) {
+  const now = resolveFlatSubst(resolveCatSubst(resolveLiteralHeredocSubst(joined), opts), opts)
+  if (!joined.includes('$(')) return now
+  const before = resolveFlatSubst(resolveCatSubst(resolveLiteralHeredocSubstBefore(joined), opts), opts, true)
+  if (before !== now) substReadOtherwise = true
+  return substAsBefore ? before : now
 }
 
 // Split a command into the segments the SHELL would see: separators inside
@@ -5266,7 +5304,7 @@ export const heredocExpands = (op) => !/^<<-?[ \t]*[^\s;|&<>()]*['"\\]/.test(op)
 export function shellSegments(command, opts) {
   // Join first: the substitution resolvers below must see the text the shell sees. The result is the
   // coordinate system of `heredocs`, `masked` and the segment slices (maskInertLiterals joins again, a no-op).
-  const src = resolveFlatSubst(resolveCatSubst(resolveLiteralHeredocSubst(joinShellLines(String(command ?? ''))), opts), opts)
+  const src = resolveSubsts(joinShellLines(String(command ?? '')), opts)
   const heredocs = []
   // GATECOMMENTQUOTE1104 (upstream): a quote character in a comment must not pair with one on a later line. The shared
   // lexer (shellContext, card 0bb35172) already reads a comment as a comment, so the mask is right without upstream's
