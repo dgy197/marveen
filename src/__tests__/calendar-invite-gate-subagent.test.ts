@@ -147,14 +147,18 @@ describe('the main agent', () => {
     for (const [tool, input] of [
       ['mcp__iroda__google_workspace_delete_drive_file', { fileId: 'probe', permanent: true }],
       ['mcp__iroda__icloud_calendar_some_future_tool', {}],
-      // card 2ff2428c: a name the gate does not know, on a calendar and on a Drive server
-      ['mcp__google-calendar__some_future_tool', {}],
-      ['mcp__google-drive__someFutureTool', {}],
     ] as const) {
       const r = run(tool, input)
       expect(r.stderr).not.toContain(GATE_FAIL_CLOSED_TAG)
       expect(r.stderr).toContain('Ez a hivas jovahagyassal sem mehet')
       expect(r.status).toBe(2)
+    }
+    // card 2ff2428c: a name the gate does not know, on a calendar and on a Drive server
+    for (const tool of ['mcp__google-calendar__some_future_tool', 'mcp__google-drive__someFutureTool']) {
+      const r = run(tool, {})
+      expect(r.stderr).not.toContain(GATE_FAIL_CLOSED_TAG)
+      expect(r.stderr, tool).toContain('ismeretlen eszkoz')
+      expect(r.status, tool).toBe(2)
     }
     expect(run('mcp__iroda__google_workspace_list_calendars', {}).status).toBe(0)
   })
