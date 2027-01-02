@@ -1907,7 +1907,10 @@ function plainAssignments(text, skip = [], braces = false) {
 // read as that command here too, so `S=bash; $S -c '<text>'` has its text judged like `bash -c '<text>'`.
 // Each segment carries zsh: whether zsh reads its text (the command itself, and what it hands on unless the
 // command is another shell), since only zsh reads glob qualifiers (F13).
-function textsOf(command, cmdVars = null, nearEnds = false) {
+// unread (a Set, given on the last try only): a carried text whose `<<` has no clear end is left out and noted here
+// instead of ending the whole reading, so the other texts, its own second readings among them, are still judged. With
+// cmdVars only a text already noted is left out.
+function textsOf(command, cmdVars = null, nearEnds = false, unread = null) {
   const queue = [{ text: String(command ?? ''), depth: 0, zsh: true }]
   const seen = new Set()
   const out = []
@@ -1921,7 +1924,12 @@ function textsOf(command, cmdVars = null, nearEnds = false) {
     seen.add(key)
     if (seen.size > MAX_TEXTS || depth > MAX_DEPTH) throw new BudgetExceeded()
     if (depth > 0 && !arith) for (const r of heredocReadings(text)) queue.push({ text: r, depth, zsh })
-    const lift = liftSubstitutions(text, { nearEnds })
+    let lift
+    try { lift = liftSubstitutions(text, { nearEnds }) } catch (e) {
+      if (!unread || depth === 0 || (cmdVars && !unread.has(text))) throw e
+      unread.add(text)
+      continue
+    }
     lift.inners.forEach((inner, k) => queue.push({ text: inner, depth: depth + 1, zsh, arith: text.startsWith('$((', lift.innerAts[k]) }))
     // `$((n+45))` lifts as `(n+45)`: arithmetic runs nothing, only the substitutions inside it are judged. Text
     // with two words side by side (`$((cd x && make))`) is no valid arithmetic, and bash runs it as a command.
@@ -2530,14 +2538,17 @@ function judgeOnce(command, cwd, opts, readVarCmd, info) {
   const here = typeof cwd === 'string' && cwd.startsWith('/') ? cwd : process.cwd()
   let texts
   let nearEnds = false
+  let unread = null
   try { texts = textsOf(command) } catch (e) {
     if (e instanceof BudgetExceeded) return deny('the command nests too deep to read (substitutions, heredocs, shell text). Split it into simpler calls.')
     // Samu N6 (#3694): an unreadable command passes only when it names nothing this gate judges
     if (JUDGED_TOOL.test(command)) return deny('the command cannot be read (an unbalanced quote or substitution) and it names a download or package tool. Write it again in a form the shell reads.')
     // HEREDOCTAG1221 (card 2ff2428c): a heredoc body with an indented tag line made the whole command unreadable, and it
     // passed with a run of a recorded download after the real end. Read once more, with the ends the shell sees.
+    // `bash -c 'echo $(echo b <<E )<newline>bash got.sh'`: the carried text alone is unreadable, the line below it is not.
     nearEnds = true
-    try { texts = textsOf(command, null, nearEnds) } catch (e2) {
+    unread = new Set()
+    try { texts = textsOf(command, null, nearEnds, unread) } catch (e2) {
       if (e2 instanceof BudgetExceeded) return deny('the command nests too deep to read (substitutions, heredocs, shell text). Split it into simpler calls.')
       return { allow: true, record: [] }
     }
@@ -2561,7 +2572,7 @@ function judgeOnce(command, cwd, opts, readVarCmd, info) {
       if (!fresh.length) break
       if (round >= MAX_DEPTH) return deny('the command nests too deep to read (substitutions, heredocs, shell text). Split it into simpler calls.')
       for (const [n, v] of fresh) byName[n] = v
-      try { texts = textsOf(command, byName, nearEnds) } catch (e) {
+      try { texts = textsOf(command, byName, nearEnds, unread) } catch (e) {
         if (e instanceof BudgetExceeded) return deny('the command nests too deep to read (substitutions, heredocs, shell text). Split it into simpler calls.')
         return deny('the command cannot be read with its command-word variables put in. Write the command words out.')
       }

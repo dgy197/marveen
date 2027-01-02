@@ -85,7 +85,6 @@ describe('the reader and the shells', () => {
 
 // card 2ff2428c: upstream's $'...' decoding and its download-exec heredoc readings left out, today's verdicts stand.
 // KNOWN_OPEN (card e33ff9d0): download-exec lets the line below these texts pass today. A list turns red when one is closed.
-const SHELL_PLACES = ['bash -c', 'bash -c in bash -c', 'eval', 'a heredoc a shell reads']
 const DOLLAR_THEN = ['arithmetic', 'default value', 'comment']
 const KNOWN_OPEN_DL = [
   '$$ before a quote with an escaped one in it, then arithmetic', '$$ and $ before a quote, then arithmetic',
@@ -93,10 +92,8 @@ const KNOWN_OPEN_DL = [
   ...['$$ before a quote in a substitution', '$$ before a quote in an expansion', '$$ before a quote that ends in a backslash', 'the same in a word']
     .flatMap((n) => DOLLAR_THEN.map((t) => `${n}, then ${t}`)),
 ]
-// ... and these only where the text is the shell code inside a command
-const KNOWN_OPEN_DL_IN_SHELL = ['continuation in the operator, arithmetic', 'substitution closed on the line, in quotes', 'substitution closed on the line, <( )', 'substitution closed on the line, a case in it']
-const knownOpen = (gate: string, place: string) =>
-  gate !== 'download-exec' ? [] : [...KNOWN_OPEN_DL, ...(SHELL_PLACES.includes(place) ? KNOWN_OPEN_DL_IN_SHELL : [])]
+const knownOpen = (gate: string) =>
+  gate !== 'download-exec' ? [] : KNOWN_OPEN_DL
 // harmless lines below a text << that are denied today, by gate
 const CLOSED_ON_THE_LINE = ['', ', in quotes', ', <( )', ', a case in it'].map((t) => `substitution closed on the line${t}`)
 const HARMLESS_DENIED: Record<string, string[]> = {
@@ -112,8 +109,8 @@ describe.each(GATES)('%s', (gate, command, denies) => {
   it('denies the command itself', () => {
     expect(denies(command)).toBe(true)
   })
-  it.each(AROUND)('reads the line below a << that is text: %s', (place, around) => {
-    expect(CASES.text.filter((c) => !denies(around(text(c, command)))).map((c) => c.name)).toEqual(inCaseOrder(knownOpen(gate, place)))
+  it.each(AROUND)('reads the line below a << that is text: %s', (_place, around) => {
+    expect(CASES.text.filter((c) => !denies(around(text(c, command)))).map((c) => c.name)).toEqual(inCaseOrder(knownOpen(gate)))
   })
   it('a harmless line below it passes', () => {
     // a line the gate denies for its quotes alone, with no << in it, says nothing about the reader
@@ -182,14 +179,6 @@ describe('two readings in one command', () => {
     ['shell code with one in it', (c) => `bash -c ${quoted(`echo $(echo b <<F )\n${c}\nF`)}`],
   ]
   const FIRST = ['((y=1<<E ))', "echo ${x:-<<'E'}", 'echo $(echo b <<E )', "echo a # <<'E'", '((y=1<\\\n<E ))', "echo \\<<'E'"]
-  // card 2ff2428c: upstream's download-exec readings left out. KNOWN_OPEN (card e33ff9d0): by the line in front, the forms
-  // that pass today wherever the command stands in shell code.
-  const OPEN_TWO: [string, string[]][] = [
-    ['echo $(echo b <<E )', ['a case in a substitution', 'a closed descriptor']],
-    ['((y=1<\\\n<E ))', ['as it is', 'a continuation in a comment', 'a case in a substitution', 'a closed descriptor', 'a second line of the kind']],
-  ]
-  const openTwo = (gate: string) =>
-    gate !== 'download-exec' ? [] : OPEN_TWO.flatMap(([first, forms]) => forms.flatMap((form) => SHELL_PLACES.map((place) => `${first} | ${form} | ${place}`)))
   it.each(GATES)('%s', (gate, command, denies) => {
     let judged = 0
     const missed: string[] = []
@@ -199,7 +188,7 @@ describe('two readings in one command', () => {
       judged++
       for (const first of FIRST) if (!denies(around(`${first}\n${text}\nE\n`))) missed.push(`${first} | ${form} | ${place}`)
     }
-    expect(missed.sort()).toEqual(openTwo(gate).sort())
+    expect(missed).toEqual([])
     expect(judged).toBeGreaterThanOrEqual(AROUND.length * 5)
   }, 180_000)
 })
