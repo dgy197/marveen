@@ -222,13 +222,10 @@ describe('(c) structural: one invariant, no private continuation replace', () =>
   const OLD_JOIN = String.raw`replace(/\\\r?\n/`
   const OLD_RUN_JOIN = String.raw`replace(/(\\+)(\r?\n)/`
 
-  // card 2ff2428c: upstream GATEBSNEWLINE1212 joinOrSpace (commit 80fcb3334) keeps one space join in self-pace-gate.mjs,
-  // the fallback for quoting that joinContinuations cannot resolve. No other one is allowed.
-  for (const [rel, naive] of [['self-pace-gate.mjs', 1], ['kanban-write-gate.mjs', 0]] as const) {
-    it(`${rel} keeps ${naive} naive and no run-counting backslash-newline replace`, () => {
+  for (const rel of ['self-pace-gate.mjs', 'kanban-write-gate.mjs']) {
+    it(`${rel} keeps neither the naive nor the run-counting backslash-newline replace`, () => {
       const src = read(rel)
-      expect(src.split(OLD_JOIN).length - 1, 'naive join pattern count').toBe(naive)
-      if (naive) expect(src).toMatch(/return joinContinuations\(text\) \?\? String\(text \?\? ''\)\.replace\(/)
+      expect(src.includes(OLD_JOIN), 'old naive join pattern still present').toBe(false)
       expect(src.includes(OLD_RUN_JOIN), 'old run-counting join pattern still present').toBe(false)
     })
   }
